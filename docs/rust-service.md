@@ -701,13 +701,17 @@ below runs. `on` is accepted explicitly too. The group's parity and measurement 
   line, a card's plan, platform and plan note, the dashboard's shape check, number texts and zone words. Each call
   site asks the memo with the same arguments at the same point, so the builder runs the same calls in the same order;
   objects are named by their exact address in the held generation (a table built per memo), and the memo is dropped
-  with the generation (at most 4 per generation, 65,536 entries each). Per request only the clock-dependent words and
+  with the generation (at most 4 per generation, 65,536 entries and 4 MiB of kept text each). Per request only
+  the clock-dependent words and
   decisions (relative times, reset-in, reset-due, stale, same-day, expiry passed) and the passed-reset holes are
   computed. The manifest is still read every request; its composition and the profiles' text are reused while its
   bytes and the Open generation are the same.
 - **The Home ETag** (R1b, review L2) is the SHA-256 of everything the bytes are a function of: the build, the three
   generations' content digests, the manifest's bytes, the front door's per-request facts and the page's context. An
-  equal tag means equal bytes, clock-named members included; the 200 KB answer is not hashed per request.
+  equal tag means equal bytes, clock-named members included; the 200 KB answer is not hashed per request. The
+  per-request facts carry the clock (`now`, `updatedAt`), so the tag changes on every request at a new clock
+  (review L3): Home is `no-store`, and a 304 only answers a revalidation that repeats the same clock — nobody
+  should count on Home 304s for cache savings, exactly as today's `res.json` handler (its tag covers `updatedAt`).
 - **A window the per-response pass reads differently from its JSON** (an own `undefined` member, a `Date`, a
   non-finite number, a non-enumerable or inherited member) is refused per request (`input`, review L1); a push over
   the transport's 4 MiB cap is refused once per change key (`cap`, review L4).
@@ -724,9 +728,11 @@ below runs. `on` is accepted explicitly too. The group's parity and measurement 
 The checks: `crates/aac-http/tests/lifecycle.rs` (the fed answer and its ETag, a missing, stale or unproven
 generation, a late push, a restarted service), `aac_views::home::fed` and `js_json` unit tests,
 `crates/aac-views/tests/home_spec.rs` (every Home case and the fuzz seeds through the fed path: equal or
-declined), `tests/unit/web-server/home-feed.test.ts`, and `tests/spec/home-read-parity.mjs` (in `run.mjs`):
-the fed path against today's handler on the real binary under Node, for every Home case, plus the 304, a push
-during a request, a service killed mid-feed and an Open in progress. `tests/spec/bridge-measure.mjs --home`
+declined, and the memo gate at moved clocks — a minute, two hours, the next local midnight, past every reset),
+`tests/unit/web-server/home-feed.test.ts`, and `tests/spec/home-read-parity.mjs` (in `run.mjs`):
+the fed path against today's handler on the real binary under Node, for every Home case, plus the memo asked
+again at the same and at a moved clock, the 304, a push during a request, a service killed mid-feed and an Open
+in progress. `tests/spec/bridge-measure.mjs --home`
 measures off `GET /api/accounts/dashboard`, D7's Home and the fed Home in the same rounds on the large
 synthetic home (whose 30 x 12 dashboard rows reach the real dashboard service through the additional-accounts
 snapshot).
@@ -775,8 +781,11 @@ With the group off nothing below runs and `GET /api/status` is today's handler.
   set: the clock and day words of every time value, the `Date.parse` epochs and the `localeCompare` ranks.
 - **Change keys cost no serialization** where the owner replaces what it changes: each member is compared with
   what was pushed by identity, to the depth `readInputs()` builds fresh (the reports snapshot's arrays hold the
-  reader's immutable rows; the collected panels are replaced per collection). The answers change in place, so
-  their key is their JSON text. A changed member pushes its source and the facts.
+  reader's immutable rows; the collected panels are replaced per collection, and the machines record is handed
+  out as a fresh copy per read). The answers change in place, so their key is their JSON text. A changed member
+  pushes its source and the facts. The replace-don't-edit invariant is held to by
+  `tests/unit/web-server/status-owner-replace.test.ts` (review R2-D1): a machines-only change must move its key,
+  and a deep-frozen read must survive the next scans and collections untouched.
 - **A request carries only** the clock, now's clock and day words (two cached `Intl` formats) and the six
   generation ids (`x-aac-feed`; no body).
 - **The service** (`crates/aac-http/src/status_fed.rs`) parses each generation once when it arrives (proving it
@@ -802,7 +811,8 @@ With the group off nothing below runs and `GET /api/status` is today's handler.
 
 The checks: `crates/aac-http/tests/lifecycle.rs` (the fed answer byte-equal to the envelope read with its ETag;
 a missing, stale or unproven generation; a late push; a restarted service), `status_fed.rs` unit tests,
-`tests/unit/web-server/status-feed.test.ts`, and under `tests/spec`: `read-view-parity.ts` (the 21 raw Status
+`tests/unit/web-server/status-feed.test.ts`, `tests/unit/web-server/status-owner-replace.test.ts`, and under
+`tests/spec`: `read-view-parity.ts` (the 21 raw Status
 cases, the 4 board ages and the prototype name through the fed path, plus a negative control),
 `read-rounding-parity.ts` (the 37 numeric admissions through the fed path), `status-fuzz.ts` and
 `status-read-parity.mjs` (end to end on the real binary and the real owner). `status-measure.mjs` times off, the

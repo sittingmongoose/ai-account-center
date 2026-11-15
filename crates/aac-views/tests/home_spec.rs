@@ -93,29 +93,82 @@ fn build_fed_case(
     // R1b: the same case through the generation's memo, twice: the first build fills it, the second reads only the
     // kept clock-independent parts. All three must be the same view (or the same decline).
     let memos = Memos::default();
-    for round in ["filling", "kept"] {
-        let with_memo = build_fed(FedInput {
-            ctx: &ctx,
+    let fed = |ctx: &HomeContext, memos: Option<&Memos>| {
+        build_fed(FedInput {
+            ctx,
             dashboard: &case.dashboard,
             profiles: &case.profiles,
             antigravity: &case.antigravity,
             ranks: Arc::new(ranks.clone()),
             updated_at: None,
-            memos: Some(&memos),
-        });
-        let same = match (&plain, &with_memo) {
+            memos,
+        })
+    };
+    let equal =
+        |a: &Result<aac_api::home::HomeView, aac_views::js::Decline>,
+         b: &Result<aac_api::home::HomeView, aac_views::js::Decline>| match (a, b) {
             (Ok(a), Ok(b)) => serde_json::to_string(a).ok() == serde_json::to_string(b).ok(),
             (Err(a), Err(b)) => a == b,
             _ => false,
         };
-        if !same {
+    for round in ["filling", "kept"] {
+        if !equal(&plain, &fed(&ctx, Some(&memos))) {
             return Err(format!(
                 "{}: the {round} memo build differs from the plain one",
                 case.name
             ));
         }
     }
+    // R1b (review L1): the memo was filled at the case's clock, and the rounds above reuse that clock. A
+    // memoized part that read the clock would pass them; compare memo builds against plain builds at moved
+    // clocks too: a minute, two hours, the next local midnight in the page zone, and past every window's reset.
+    let mut deltas: Vec<i64> = vec![60_000, 7_200_000];
+    if let Some(zone) = aac_num::intl::Zone::proven(ctx.zone.from, ctx.zone.to, &ctx.zone.offsets)
+        && let Some((clock, _)) = zone.words(ctx.now)
+        && let Some(minutes) = clock_minutes(&clock)
+    {
+        deltas.push((1440 - minutes) * 60_000 + 1_000);
+    }
+    let mut latest_reset: Option<i64> = None;
+    for account in case.dashboard["accounts"].as_array().into_iter().flatten() {
+        for window in account["windows"].as_array().into_iter().flatten() {
+            if let Some(text) = window["resetAt"].as_str()
+                && let Some(ms) = case.presentation["epochs"][text].as_i64()
+            {
+                latest_reset = Some(latest_reset.map_or(ms, |held: i64| held.max(ms)));
+            }
+        }
+    }
+    if let Some(reset) = latest_reset
+        && reset >= ctx.now
+    {
+        deltas.push(reset - ctx.now + 60_000);
+    }
+    for delta in deltas {
+        let mut moved = ctx.clone();
+        moved.now = ctx.now + delta;
+        if !equal(&fed(&moved, None), &fed(&moved, Some(&memos))) {
+            return Err(format!(
+                "{}: at now + {delta} ms the memo build differs from the plain one",
+                case.name
+            ));
+        }
+    }
     Ok(plain)
+}
+
+/// The minutes since local midnight of a page-zone clock word ("3:05 PM").
+fn clock_minutes(clock: &str) -> Option<i64> {
+    let (hour, rest) = clock.split_once(':')?;
+    let (minute, meridiem) = rest.split_once(' ')?;
+    let mut hour: i64 = hour.parse().ok()?;
+    let minute: i64 = minute.parse().ok()?;
+    match meridiem {
+        "PM" if hour != 12 => hour += 12,
+        "AM" if hour == 12 => hour = 0,
+        _ => {}
+    }
+    Some(hour * 60 + minute)
 }
 
 /// Where two texts first differ, with a little of each around it.

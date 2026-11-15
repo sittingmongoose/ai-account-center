@@ -314,17 +314,27 @@ fn collected_source(i: &Inputs, id: &str, label: &str, c: &V, stale: i64, regist
             ("ok", format!("Read {}.", i.clock(at?)))
         } else {
             let text = if registry {
-                let since = problems.iter().filter_map(|p| i.at(&p["since"])).min()?;
+                // Review L1 (R2): the same `${item}` class part_problem declines. TS writes
+                // `${p.item} (${p.reason})` for the first five (String(x), "undefined" when absent)
+                // and Math.min over EVERY since (NaN for a non-time, 0 for null); anything but two
+                // strings and an epoch per since declines rather than worded differently.
+                let since = problems
+                    .iter()
+                    .map(|p| i.at(&p["since"]))
+                    .collect::<Option<Vec<_>>>()?
+                    .into_iter()
+                    .min()?;
+                let shown = problems
+                    .iter()
+                    .take(5)
+                    .map(|p| Some(format!("{} ({})", p["item"].as_str()?, p["reason"].as_str()?)))
+                    .collect::<Option<Vec<_>>>()?
+                    .join(", ");
                 format!(
                     "{} unreadable since {}: {}{}. Their threads show the last good reading.",
                     plural(problems.len(), "registry file"),
                     i.clock(since),
-                    problems
-                        .iter()
-                        .take(5)
-                        .map(|p| format!("{} ({})", s(&p["item"]), s(&p["reason"])))
-                        .collect::<Vec<_>>()
-                        .join(", "),
+                    shown,
                     if problems.len() > 5 {
                         format!(", and {} more", problems.len() - 5)
                     } else {
@@ -837,5 +847,91 @@ mod tests {
         let view = simlock_view(&json!({"capacity":[{"platform":"windows","running":0,"maxRunning":1}],"leases":[]}));
         assert_eq!(view["capacity"][0]["label"], "Other");
         assert_eq!(view["capacity"][0]["overall"], false);
+    }
+
+    // R2-L1: the registry partial-scan sentence declines anything TS could word differently.
+    const NOW: i64 = 1_794_650_400_000; // 2026-11-14T12:00:00.000Z
+    const AS_OF: i64 = NOW - 60_000;
+    const SINCE: i64 = NOW - 10_000;
+
+    fn registry_inputs() -> Inputs<'static> {
+        let presentation: crate::read_context::Presentation = serde_json::from_value(json!({
+            "dates": {
+                AS_OF.to_string(): {"iso": "2026-11-14T11:59:00.000Z", "clock": "11:59 AM", "day": "Nov 14"},
+                SINCE.to_string(): {"iso": "2026-11-14T11:59:50.000Z", "clock": "11:59 AM", "day": "Nov 14"}
+            },
+            "epochs": {},
+            "order": {}
+        }))
+        .expect("presentation");
+        Inputs {
+            native_reports: None,
+            scan_stamps: [None, None],
+            data: Data::Whole(json!({})),
+            ctx: Context::new(presentation),
+            now: NOW,
+            owner_cards: std::cell::OnceCell::new(),
+            trace: RefCell::new(trace::Recorder::default()),
+        }
+    }
+
+    fn registry_detail(problems: V) -> Option<String> {
+        let i = registry_inputs();
+        let registry = json!({"data": [], "asOf": AS_OF, "error": null, "problems": problems});
+        let source = collected_source(&i, "pm-mail", "pm-mail registry", &registry, 120, true)?;
+        Some(source["detail"].as_str()?.to_owned())
+    }
+
+    #[test]
+    fn registry_problems_word_the_partial_scan_sentence() {
+        assert_eq!(
+            registry_detail(json!([{"item": "a.json", "reason": "Bad.", "since": SINCE}])),
+            Some(
+                "1 registry file unreadable since 11:59 AM: a.json (Bad.). Their threads show the last good reading. The rest read 11:59 AM."
+                    .into()
+            )
+        );
+        let seven: Vec<V> = (0..7)
+            .map(|n| json!({"item": format!("a{n}.json"), "reason": "Bad.", "since": SINCE}))
+            .collect();
+        assert_eq!(
+            registry_detail(json!(seven)),
+            Some(
+                "7 registry files unreadable since 11:59 AM: a0.json (Bad.), a1.json (Bad.), a2.json (Bad.), a3.json (Bad.), a4.json (Bad.), and 2 more. Their threads show the last good reading. The rest read 11:59 AM."
+                    .into()
+            )
+        );
+    }
+
+    #[test]
+    fn registry_problems_without_strings_or_times_decline() {
+        for problems in [
+            json!([{"reason": "x", "since": SINCE}]),
+            json!([{"item": 5, "reason": "x", "since": SINCE}]),
+            json!([{"item": "a.json", "reason": null, "since": SINCE}]),
+            json!([
+                {"item": "a.json", "reason": "x", "since": null},
+                {"item": "b.json", "reason": "y", "since": SINCE}
+            ]),
+            json!([
+                {"item": "a.json", "reason": "x", "since": "not-a-time"},
+                {"item": "b.json", "reason": "y", "since": SINCE}
+            ]),
+            json!([
+                {"item": "a.json", "reason": "x", "since": SINCE as f64 + 0.5},
+                {"item": "b.json", "reason": "y", "since": SINCE}
+            ]),
+        ] {
+            assert_eq!(registry_detail(problems.clone()), None, "{problems}");
+        }
+        // Only the first five problems are shown: the sixth's item is never worded.
+        let mut six: Vec<V> = (0..6)
+            .map(|n| json!({"item": format!("a{n}.json"), "reason": "x", "since": SINCE}))
+            .collect();
+        six[5] = json!({"reason": "x", "since": SINCE});
+        assert!(registry_detail(json!(six.clone())).is_some());
+        // But every since enters the Math.min.
+        six[5] = json!({"item": "a5.json", "reason": "x", "since": null});
+        assert_eq!(registry_detail(json!(six)), None);
     }
 }

@@ -15,8 +15,8 @@
 //! table (from any other source) is never memoized. Zone facts and style are part of the memo's identity, compared
 //! in full. Numbers are named by their bits, instants by their value.
 //!
-//! **Bounded.** At most [`CAP`] entries per memo (the rest are computed each time), and a generation keeps at most
-//! [`SLOTS`] memos (one per page zone and style; the oldest goes).
+//! **Bounded.** At most [`CAP`] entries and [`BYTES`] bytes of kept text per memo (the rest are computed each
+//! time), and a generation keeps at most [`SLOTS`] memos (one per page zone and style; the oldest goes).
 use super::windows::WinSpec;
 use crate::js::{R, Style, Zone};
 use serde_json::{Map, Value};
@@ -27,6 +27,9 @@ use std::{
 
 /// Entries one memo holds at most.
 pub const CAP: usize = 1 << 16;
+/// Bytes of kept text one memo holds at most (review L2: the entry cap counts entries, not their size; a long
+/// source line per window could keep a view's worth of text in every entry).
+pub const BYTES: usize = 4 << 20;
 /// Memos (page zone and style) one generation keeps.
 pub const SLOTS: usize = 4;
 
@@ -82,6 +85,26 @@ enum Entry {
     Windows(R<Vec<WinSpec>>),
 }
 
+impl Entry {
+    /// The bytes this entry counts against [`BYTES`]: its text, or the window list's own words (a [`WinSpec`]
+    /// names windows by index; it holds no text). A decline keeps no bytes.
+    fn bytes(&self) -> usize {
+        match self {
+            Entry::Text(Ok(text)) => text.len(),
+            Entry::Text(Err(_)) => 0,
+            Entry::Windows(Ok(specs)) => specs.len() * std::mem::size_of::<WinSpec>(),
+            Entry::Windows(Err(_)) => 0,
+        }
+    }
+}
+
+/// The entries one memo keeps, and their total bytes.
+#[derive(Debug, Default)]
+struct Kept {
+    map: HashMap<Key, Entry>,
+    bytes: usize,
+}
+
 /// The memo of one generation and one page zone and style.
 #[derive(Debug)]
 pub struct Memo {
@@ -91,7 +114,7 @@ pub struct Memo {
     dashboard: usize,
     /// Object address -> (account index, window index or `u32::MAX` for the account itself).
     objects: HashMap<usize, (u32, u32)>,
-    map: RwLock<HashMap<Key, Entry>>,
+    kept: RwLock<Kept>,
 }
 
 fn address(map: &Map<String, Value>) -> usize {
@@ -124,7 +147,7 @@ impl Memo {
             style,
             dashboard: dashboard.as_object().map_or(0, address),
             objects,
-            map: RwLock::new(HashMap::new()),
+            kept: RwLock::new(Kept::default()),
         }
     }
 
@@ -151,14 +174,18 @@ impl Memo {
     }
 
     fn get(&self, key: Key) -> Option<Entry> {
-        self.map.read().ok()?.get(&key).cloned()
+        self.kept.read().ok()?.map.get(&key).cloned()
     }
 
     fn put(&self, key: Key, entry: &Entry) {
-        if let Ok(mut map) = self.map.write()
-            && map.len() < CAP
+        let bytes = entry.bytes();
+        if let Ok(mut kept) = self.kept.write()
+            && kept.map.len() < CAP
+            && kept.bytes + bytes <= BYTES
+            && !kept.map.contains_key(&key)
         {
-            map.entry(key).or_insert_with(|| entry.clone());
+            kept.bytes += bytes;
+            kept.map.insert(key, entry.clone());
         }
     }
 
@@ -188,7 +215,7 @@ impl Memo {
 
     /// Entries kept (tests).
     pub fn len(&self) -> usize {
-        self.map.read().map_or(0, |map| map.len())
+        self.kept.read().map_or(0, |kept| kept.map.len())
     }
 
     /// No entry kept yet.
@@ -328,5 +355,33 @@ mod tests {
             &first,
             &memos.get(&dashboard, &zone(0), crate::js::STYLES[0])
         ));
+    }
+
+    #[test]
+    fn a_memo_holds_at_most_a_byte_budget_of_text() {
+        // Review L2: the entry cap counts entries, not their size; a memo of long source lines must stop
+        // keeping text at the byte budget, and still answer correctly past it.
+        let memo = Memo::new(&json!({"accounts": []}), zone(0), crate::js::STYLES[0]);
+        let long = "x".repeat(1024 * 1024);
+        for i in 0..5 {
+            assert_eq!(
+                memo.text(Key::DateTime(i), || Ok(long.clone())),
+                Ok(long.clone())
+            );
+        }
+        assert!(memo.len() <= 4, "kept {} MiB of text", memo.len());
+        // Past the budget a result is still right, only not kept.
+        assert_eq!(
+            memo.text(Key::DateTime(-1), || Ok("x".into())),
+            Ok("x".into())
+        );
+        assert_eq!(
+            memo.text(Key::DateTime(-1), || Ok("y".into())),
+            Ok("y".into())
+        );
+        // One entry larger than the whole budget is never kept.
+        let huge = "y".repeat(5 * 1024 * 1024);
+        assert_eq!(memo.text(Key::DateTime(-2), || Ok(huge.clone())), Ok(huge));
+        assert!(memo.len() <= 4);
     }
 }

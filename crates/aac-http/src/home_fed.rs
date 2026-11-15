@@ -75,6 +75,9 @@ struct Profiles {
     digest: [u8; 32],
 }
 
+/// R1b (review L4): this cache is process-global while the boot root is per service, so a hit is correct
+/// only while the composition is a function of the manifest bytes alone: `compose_manifest` reads nothing
+/// under the root. If it ever does, key the entry by the root as well.
 static PROFILES: Mutex<Option<Profiles>> = Mutex::new(None);
 
 /// One request's profiles: the rows, their JSON text and the manifest's digest (for the `ETag`).
