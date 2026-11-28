@@ -623,6 +623,78 @@ fn core_candidates(provider: &str, home: &Path, ccs: &Path) -> Vec<Value> {
     }
     unique
 }
+/// What [`codex_tool_login`] found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ToolLogin {
+    /// The login's folder and the workspace account the same read proved.
+    Found(PathBuf, String),
+    /// No tool-owned login has the identity.
+    Absent,
+    /// The logins could not be listed (an unproven file, or a platform without the native
+    /// Codex inventory): nothing is known, never a guess.
+    NotListed,
+}
+
+/// Central Logins step 3 reset claims: the tool-owned Codex login (a T3 instance's home or the
+/// computer's own `~/.codex`, never an AAC saved copy) whose identity key is `identity`. It is
+/// found with the quota inventory's own discovery and identity rule, and the lowest locator wins
+/// when several match, as the dashboard's quota rows pick. Read-only: nothing is renewed or
+/// written, and no token leaves this function.
+pub fn codex_tool_login(home: &Path, ccs: &Path, identity: &str) -> ToolLogin {
+    if !cfg!(target_os = "linux")
+        || !home.is_absolute()
+        || !proof::ascii(&home.to_string_lossy())
+        || !proof::ascii(&ccs.to_string_lossy())
+    {
+        return ToolLogin::NotListed;
+    }
+    let listed = proof::scope(|| json!({"candidates": core_candidates("codex", home, ccs)}));
+    if listed == proof::fallback() {
+        return ToolLogin::NotListed;
+    }
+    let tool_owned = |row: &Value| {
+        let selectors: Vec<&str> = row["selectors"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        selectors.iter().any(|s| *s == "t3" || *s == "discover")
+            && selectors
+                .iter()
+                .all(|s| !s.starts_with("codex-profile:") || *s == "codex-profile:default")
+    };
+    let Some(chosen) = listed["candidates"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|row| {
+            tool_owned(row)
+                && row["identity"]["kind"] == "codex-principal-v1"
+                && row["identity"]["key"] == identity
+        })
+        .min_by(|a, b| a["locator"].as_str().cmp(&b["locator"].as_str()))
+    else {
+        return ToolLogin::Absent;
+    };
+    let (Some(locator), Some(account)) = (chosen["locator"].as_str(), chosen["_account"].as_str())
+    else {
+        return ToolLogin::Absent;
+    };
+    roots(home, ccs, "codex")
+        .into_iter()
+        .map(|(root, _)| root)
+        .find(|root| {
+            let storage = root.join("auth.json");
+            digest(&json!([
+                "codex",
+                storage.to_string_lossy().replace('\\', "/")
+            ])) == locator
+        })
+        .map_or(ToolLogin::Absent, |root| {
+            ToolLogin::Found(root, account.to_owned())
+        })
+}
 fn py_truth(v: &Value) -> bool {
     match v {
         Value::Null => false,
@@ -1166,6 +1238,78 @@ mod inventory_parity_tests {
             3
         );
         assert!(!native.to_string().contains("private-fixture-access"));
+    }
+
+    /// Step 3 reset claims: the T3 login with the pinned identity is found (folder and the
+    /// account the same read proved); a saved copy of that account never is, nor another
+    /// account's T3 login; an unprovable listing is an error, never a guess.
+    #[test]
+    fn the_tool_owned_codex_login_for_a_pinned_identity() {
+        let home = tempfile::tempdir().expect("synthetic home");
+        let encode = |value: &Value| {
+            base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .encode(serde_json::to_vec(value).expect("JWT"))
+        };
+        let write = |root: &Path, account: &str, email: &str| {
+            let claims =
+                json!({"email":email,"https://api.openai.com/auth":{"chatgpt_account_id":account}});
+            let id_token = format!(
+                "{}.{}.c2ln",
+                encode(&json!({"alg":"none"})),
+                encode(&claims)
+            );
+            let auth = json!({"tokens":{"id_token":id_token,"access_token":"private-fixture-access","account_id":account}});
+            fs::create_dir_all(root).expect("root");
+            fs::write(
+                root.join("auth.json"),
+                serde_json::to_vec(&auth).expect("auth"),
+            )
+            .expect("write");
+        };
+        let ccs = home.path().join(".ccs");
+        write(
+            &ccs.join("codex-instances/work"),
+            "acct-work",
+            "work@example.test",
+        );
+        let request = json!({"version":1,"action":"inventory","provider":"codex","homeDir":home.path(),"ccsDir":ccs});
+        let saved = run(&request).expect("inventory");
+        let pinned = saved["candidates"][0]["identity"]["key"]
+            .as_str()
+            .expect("identity")
+            .to_owned();
+        assert_eq!(
+            codex_tool_login(home.path(), &ccs, &pinned),
+            ToolLogin::Absent,
+            "a saved copy is never the tool-owned login"
+        );
+        write(
+            &home.path().join(".codex-t3/other"),
+            "acct-other",
+            "other@example.test",
+        );
+        write(
+            &home.path().join(".codex-t3/work"),
+            "acct-work",
+            "work@example.test",
+        );
+        assert_eq!(
+            codex_tool_login(home.path(), &ccs, &pinned),
+            ToolLogin::Found(home.path().join(".codex-t3/work"), "acct-work".to_owned())
+        );
+        assert_eq!(
+            codex_tool_login(home.path(), &ccs, &"f".repeat(64)),
+            ToolLogin::Absent
+        );
+        let other = home.path().join(".codex-t3/other/auth.json");
+        fs::remove_file(&other).expect("remove");
+        std::os::unix::fs::symlink(home.path().join(".codex-t3/work/auth.json"), &other)
+            .expect("a linked login is unprovable");
+        assert_eq!(
+            codex_tool_login(home.path(), &ccs, &pinned),
+            ToolLogin::NotListed,
+            "an unprovable listing is not a lookup"
+        );
     }
 
     /// AR5b: Codex CLI's auth.json and T3 Code's settings may carry floats and non-ASCII text;

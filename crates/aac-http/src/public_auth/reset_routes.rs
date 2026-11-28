@@ -282,6 +282,7 @@ const SAFE_REASONS: &[&str] = &[
     "no-weekly-usage",
     "signed-out",
     "step3-reset-unavailable",
+    "step3-reset-renewal-due",
 ];
 
 fn safe_reason(code: &str) -> Option<&str> {

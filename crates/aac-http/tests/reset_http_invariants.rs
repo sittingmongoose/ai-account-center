@@ -652,6 +652,176 @@ async fn reset_live_codex_any_usage_prepare_wrong_caller_and_claim_over_http() {
     );
 }
 
+/// A T3 instance's own Codex login for `account` (a ChatGPT user id, so its identity does not
+/// carry the email), fresh enough that Codex has no reason to renew it, plus the fake
+/// app-server's state. Returns the folder and the inventory identity key a pin records.
+fn seed_t3_login(
+    home: &Path,
+    name: &str,
+    account: &str,
+    user: &str,
+    state: Value,
+) -> (PathBuf, String) {
+    let folder = home.join(".codex-t3").join(name);
+    fs::create_dir_all(&folder).unwrap();
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+    let encode = |value: Value| URL_SAFE_NO_PAD.encode(value.to_string());
+    let jwt = |claims: Value| format!("{}.{}.c2ln", encode(json!({"alg":"none"})), encode(claims));
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let renewed = chrono::DateTime::from_timestamp(now, 0)
+        .unwrap()
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    write_private(
+        &folder.join("auth.json"),
+        &json!({
+            "tokens": {
+                "id_token": jwt(json!({
+                    "email": format!("fixture-{account}@example.invalid"),
+                    "https://api.openai.com/auth": {"chatgpt_account_id": account, "chatgpt_user_id": user}
+                })),
+                "access_token": jwt(json!({"exp": now + 86_400})),
+                "account_id": account
+            },
+            "last_refresh": renewed
+        })
+        .to_string(),
+    );
+    write_private(&folder.join("fixture-state.json"), &state.to_string());
+    let identity = aac_core::sha256_hex(
+        serde_json::to_vec(&json!(["codex", [account, user, null, null, null]])).unwrap(),
+    );
+    (folder, identity)
+}
+
+/// Central Logins step 3 on: the saved copies are retired, and each pinned profile is read and
+/// claimed through its T3 instance's own login with the pinned identity, keeping the ticket,
+/// approval and confirmation flow. A profile with no pin is refused with the step 3 reason; a T3
+/// login that answers as another email than the pin is refused as another account.
+#[tokio::test]
+async fn step3_reset_claims_read_and_claim_through_the_pinned_t3_login() {
+    let t3 = std::sync::Mutex::new(None);
+    let srv = ResetServer::start(Some(FAKE_CODEX_SCRIPT), |ccs| {
+        let home = ccs.parent().unwrap();
+        let state = json!({"primary": 3, "secondary": 70, "spent": false});
+        let (claim_folder, claim_key) =
+            seed_t3_login(home, "claimacct", "acct-step3-1", "user-1", state.clone());
+        let (_, mail_key) =
+            seed_t3_login(home, "mailacct", "acct-step3-2", "user-2", state.clone());
+        seed_t3_login(home, "loneacct", "acct-step3-3", "user-3", state);
+        let profile = json!({"type":"codex","created":"2026-11-01T00:00:00.000Z","last_used":null});
+        write_private(
+            &ccs.join("codex-profiles.yaml"),
+            &serde_yaml::to_string(&json!({"profiles": {
+                "claimacct": profile, "mailacct": profile, "loneacct": profile
+            }}))
+            .unwrap(),
+        );
+        // The quarantine moved every saved copy away; only the switch and the registry remain.
+        write_private(
+            &ccs.join("logins-step3.json"),
+            &json!({"version":1,"since":"2026-11-27T18:00:00Z","codex":{
+                "claimacct":{"identity":claim_key,"email":"fixture-acct-step3-1@example.invalid"},
+                "mailacct":{"identity":mail_key,"email":"someone-else@example.invalid"}
+            }})
+            .to_string(),
+        );
+        *t3.lock().unwrap() = Some(claim_folder);
+    })
+    .await;
+    let claim_folder = t3.lock().unwrap().take().unwrap();
+    assert!(
+        !srv.ccs.join("codex-instances").exists(),
+        "no saved copy at all"
+    );
+    let inventory = |account: &'static str| {
+        let srv = &srv;
+        async move {
+            let resp = srv
+                .client
+                .get(format!(
+                    "{}/api/accounts/codex:{account}/reset-claims",
+                    srv.base
+                ))
+                .header(header::COOKIE, &srv.cookie_a)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::OK);
+            read_json(resp).await
+        }
+    };
+
+    // No pin: the honest step 3 refusal, and nothing is read.
+    let lone = inventory("loneacct").await;
+    assert_eq!(lone["status"], "unavailable", "{lone}");
+    assert_eq!(lone["reason"], "step3-reset-unavailable");
+    // The T3 login answers as another email than the pin: refused as another account.
+    let mail = inventory("mailacct").await;
+    assert_eq!(mail["status"], "unavailable", "{mail}");
+    assert_eq!(mail["reason"], "identity-changed");
+    assert!(
+        !srv.ccs
+            .parent()
+            .unwrap()
+            .join(".codex-t3/loneacct/read-count")
+            .exists(),
+        "an unpinned profile never starts Codex"
+    );
+
+    // Pinned and signed in: the inventory lists the grant read through the T3 login.
+    let inv = inventory("claimacct").await;
+    assert_eq!(inv["status"], "ok", "{inv}");
+    let grants = inv["grants"].as_array().unwrap();
+    assert_eq!(grants.len(), 1);
+    assert_eq!(grants[0]["claimable"], true);
+    let grant_key = grants[0]["grantKey"].as_str().unwrap().to_owned();
+    assert!(claim_folder.join("read-count").exists());
+
+    // Prepare and the approved claim: one send, confirmed, through the same T3 login.
+    let prep = read_json(
+        srv.client
+            .post(format!(
+                "{}/api/accounts/codex:claimacct/reset-claims/prepare",
+                srv.base
+            ))
+            .header(header::COOKIE, &srv.cookie_a)
+            .header(header::ORIGIN, &srv.origin)
+            .json(&json!({"grantKey": grant_key}))
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    let token = prep["confirmationToken"].as_str().unwrap().to_owned();
+    let claim = srv
+        .client
+        .post(format!(
+            "{}/api/accounts/codex:claimacct/reset-claims",
+            srv.base
+        ))
+        .header(header::COOKIE, &srv.cookie_a)
+        .header(header::ORIGIN, &srv.origin)
+        .json(&json!({"grantKey": grant_key, "confirmationToken": token}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(claim.status(), StatusCode::OK);
+    let claim_json = read_json(claim).await;
+    assert_eq!(claim_json["outcome"], "claimed", "{claim_json}");
+    assert_eq!(claim_json["verification"], "confirmed");
+    assert_eq!(
+        fs::read_to_string(claim_folder.join("send-count"))
+            .unwrap()
+            .lines()
+            .count(),
+        1,
+        "provider send must happen exactly once"
+    );
+}
+
 #[tokio::test]
 async fn reset_ambiguous_send_persisted_hold_and_check_again_read_only() {
     let srv = ResetServer::start(Some(FAKE_CODEX_SCRIPT), |ccs| {

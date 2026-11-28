@@ -79,6 +79,9 @@ pub(crate) struct SourceContext {
     pub hostname: String,
     /// The PATH the SSH client is found on and runs with.
     pub path: OsString,
+    /// `HOME`: where the quota inventory finds the tool-owned Codex logins (the agent's rule),
+    /// which step 3 reset claims use.
+    pub user_home: Option<PathBuf>,
     log: Option<Arc<aac_log::Log>>,
 }
 
@@ -98,6 +101,9 @@ impl SourceContext {
             known_hosts_file: std::env::var("AAC_AGENT_KNOWN_HOSTS_FILE").ok(),
             hostname: aac_files::process::hostname().unwrap_or_default(),
             path: std::env::var_os("PATH").unwrap_or_default(),
+            user_home: std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute()),
             log: None,
         }
     }
@@ -147,6 +153,8 @@ pub(crate) enum Target {
         home: String,
         account: String,
         profile: String,
+        /// Step 3: the email the profile's pin recorded; the read must answer for it.
+        pinned_email: Option<String>,
     },
     Claude {
         platform: ClaudePlatform,
@@ -160,11 +168,12 @@ pub(crate) enum Target {
 
 pub(crate) fn resolve(ctx: &SourceContext, account: &str) -> Res<Target> {
     if let Some(name) = account.strip_prefix("codex:") {
-        let (home, account) = codex_profile(&ctx.ccs, name)?;
+        let (home, account, pinned_email) = codex_profile(ctx, name)?;
         return Ok(Target::Codex {
             home,
             account,
             profile: name.to_owned(),
+            pinned_email,
         });
     }
     if account.starts_with("zai:") {
@@ -177,18 +186,17 @@ pub(crate) fn resolve(ctx: &SourceContext, account: &str) -> Res<Target> {
 }
 
 /// `codex-profiles.yaml` and the profile's `auth.json`, as `getCodexAuthProfilesSummary` reads
-/// them for the adapter: a registered profile with a decodable `chatgpt_account_id`.
-fn codex_profile(ccs: &Path, name: &str) -> Res<(String, String)> {
+/// them for the adapter: a registered profile with a decodable `chatgpt_account_id`. With
+/// Central Logins step 3 on, the saved copy is retired and the login is the tool-owned one
+/// (`step3_codex_login`); the third value is then the pinned email.
+fn codex_profile(ctx: &SourceContext, name: &str) -> Res<(String, String, Option<String>)> {
+    let ccs = &ctx.ccs;
     let unavailable = "credential-host-unavailable";
-    match aac_files::login_rollback::read_switch(ccs) {
-        Ok(Some(switch)) if switch.codex.is_some() => {
-            // The quarantine retires every saved Codex copy while step 3 is on. Until reset
-            // reads/writes are rebound to the pinned T3 login, refuse honestly and specifically.
-            return Err("step3-reset-unavailable");
-        }
-        Ok(_) => {}
+    let pins = match aac_files::login_rollback::read_switch(ccs) {
+        Ok(Some(switch)) => switch.codex,
+        Ok(None) => None,
         Err(_) => return Err(unavailable),
-    }
+    };
     let registry = read_file(&ccs.join("codex-profiles.yaml"), 4 * 1024 * 1024)
         .map_err(|()| "registry-unavailable")?;
     let profiles = match registry {
@@ -198,9 +206,77 @@ fn codex_profile(ccs: &Path, name: &str) -> Res<(String, String)> {
     if !profiles.contains_key(name) {
         return Err(unavailable);
     }
+    if let Some(pins) = pins {
+        return step3_codex_login(ctx, name, &pins, now_ms());
+    }
     let home = ccs.join("codex-instances").join(name);
     let account = codex_account_id(&home.join("auth.json")).ok_or(unavailable)?;
-    Ok((home.to_str().ok_or(unavailable)?.to_owned(), account))
+    Ok((home.to_str().ok_or(unavailable)?.to_owned(), account, None))
+}
+
+/// No usable pinned T3 login for this profile: no pin, no tool-owned login with the pinned
+/// identity, or the logins could not be listed. The saved copy is never a fallback.
+const STEP3_NO_LOGIN: &str = "step3-reset-unavailable";
+/// The pinned login would be renewed by the Codex process a reset read starts.
+const STEP3_RENEWAL_DUE: &str = "step3-reset-renewal-due";
+/// Codex renews a login it runs on when the access token is close to expiry or the last renewal
+/// is old (eight days in current Codex). A T3 login is T3's to renew, so a reset read runs on one
+/// only while Codex has no reason to renew it.
+const RENEWAL_MARGIN_MS: i64 = 15 * 60 * 1000;
+const RENEWAL_AGE_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
+/// Step 3: the profile's login is the tool-owned Codex login (a T3 instance's home or the
+/// computer's own `~/.codex`) whose identity is the pin, found exactly as the quota rows find it
+/// (the agent's inventory rule, read-only). The expected account comes from the same read that
+/// proved the identity, so a login swapped afterwards fails the transport's account check.
+fn step3_codex_login(
+    ctx: &SourceContext,
+    name: &str,
+    pins: &std::collections::BTreeMap<String, aac_files::login_rollback::CodexPin>,
+    now_ms: i64,
+) -> Res<(String, String, Option<String>)> {
+    let pin = pins.get(name).ok_or(STEP3_NO_LOGIN)?;
+    let user_home = ctx.user_home.as_deref().ok_or(STEP3_NO_LOGIN)?;
+    let aac_agent::ToolLogin::Found(folder, account) =
+        aac_agent::codex_tool_login(user_home, &ctx.ccs, &pin.identity)
+    else {
+        return Err(STEP3_NO_LOGIN);
+    };
+    if !needs_no_renewal(&folder.join("auth.json"), now_ms) {
+        return Err(STEP3_RENEWAL_DUE);
+    }
+    let folder = folder.to_str().ok_or(STEP3_NO_LOGIN)?.to_owned();
+    Ok((folder, account, Some(pin.email.clone())))
+}
+
+/// True when Codex has no reason to renew this login now: an access token valid for more than
+/// the margin and a last renewal (`last_refresh`) younger than the age limit. Unknown is false.
+fn needs_no_renewal(auth: &Path, now_ms: i64) -> bool {
+    let Ok(Some(raw)) = read_file(auth, 1024 * 1024) else {
+        return false;
+    };
+    let Ok(parsed) = serde_json::from_slice::<Value>(&raw) else {
+        return false;
+    };
+    let expires = parsed["tokens"]["access_token"]
+        .as_str()
+        .and_then(jwt_payload)
+        .and_then(|claims| claims["exp"].as_i64())
+        .and_then(|seconds| seconds.checked_mul(1000));
+    let renewed = parsed["last_refresh"]
+        .as_str()
+        .and_then(|text| chrono::DateTime::parse_from_rfc3339(text).ok())
+        .map(|at| at.timestamp_millis());
+    matches!((expires, renewed), (Some(expires), Some(renewed))
+        if expires > now_ms.saturating_add(RENEWAL_MARGIN_MS)
+            && renewed <= now_ms.saturating_add(60_000)
+            && now_ms.saturating_sub(renewed) < RENEWAL_AGE_MS)
 }
 
 /// `validateCodexProfileRegistryData`: the profiles map of a valid registry, or None.
@@ -258,6 +334,16 @@ fn codex_account_id(auth: &Path) -> Option<String> {
     let raw = read_file(auth, 1024 * 1024).ok()??;
     let parsed: Value = serde_json::from_slice(&raw).ok()?;
     let token = parsed.get("tokens")?.get("id_token")?.as_str()?;
+    jwt_payload(token)?
+        .as_object()?
+        .get("https://api.openai.com/auth")?
+        .get("chatgpt_account_id")?
+        .as_str()
+        .map(str::to_owned)
+}
+
+/// The unverified payload of a well-formed JWT (three base64url segments, an object header).
+fn jwt_payload(token: &str) -> Option<Value> {
     let parts: Vec<&str> = token.split('.').collect();
     let segment = |part: &str| {
         !part.is_empty()
@@ -282,13 +368,7 @@ fn codex_account_id(auth: &Path) -> Option<String> {
         serde_json::from_str(&String::from_utf8_lossy(&bytes)).ok()
     };
     decode(parts[0])?.as_object()?;
-    let payload = decode(parts[1])?;
-    payload
-        .as_object()?
-        .get("https://api.openai.com/auth")?
-        .get("chatgpt_account_id")?
-        .as_str()
-        .map(str::to_owned)
+    decode(parts[1]).filter(Value::is_object)
 }
 
 fn claude_target_from_launcher(
@@ -1189,6 +1269,7 @@ pub(crate) fn read(ctx: &SourceContext, db: &Path, account: &str) -> Res<Value> 
             home,
             account: expected,
             profile,
+            ..
         } => json!({
             "op": "sourceCodexRead",
             "routeAccount": account,
@@ -1199,7 +1280,20 @@ pub(crate) fn read(ctx: &SourceContext, db: &Path, account: &str) -> Res<Value> 
         }),
         Target::Claude { .. } => return Err("credential-host-unavailable"),
     };
-    aac_status::reset::service_call(db, body.to_string().as_bytes())
+    let snapshot = aac_status::reset::service_call(db, body.to_string().as_bytes())?;
+    // Step 3: the login must also answer as the pinned email (another member of the same
+    // workspace shares its account id). The send is bound to this read's exact login bytes.
+    if let Target::Codex {
+        pinned_email: Some(pinned),
+        ..
+    } = &target
+        && !snapshot["accountLabel"]
+            .as_str()
+            .is_some_and(|label| label.eq_ignore_ascii_case(pinned))
+    {
+        return Err("identity-changed");
+    }
+    Ok(snapshot)
 }
 
 /// The one provider send for an attempt the ledger began. Never retried here.
@@ -1241,6 +1335,7 @@ pub(crate) fn send(ctx: &SourceContext, db: &Path, write: &Value) -> Res<Value> 
         home,
         account: expected,
         profile,
+        ..
     } = resolve(ctx, account)?
     else {
         return Err("provider-read-only");
@@ -1472,6 +1567,7 @@ mod tests {
             known_hosts_file: Some(ssh_dir.join("known_hosts").to_string_lossy().into_owned()),
             hostname: "ubuntuserver".to_owned(),
             path: bin_dir.as_os_str().to_os_string(),
+            user_home: Some(root.to_path_buf()),
             log: None,
         }
     }
@@ -1646,64 +1742,267 @@ elif action == 'claim':
         );
         assert!(!log_file.exists());
     }
-    #[test]
-    fn step3_quarantine_refuses_the_retired_saved_copy_specifically() {
+    /// A synthetic Codex `auth.json`: an id_token naming `account` and `email`, an access token
+    /// expiring at `expires_s` and the `last_refresh` stamp (omitted when `None`).
+    fn codex_auth(account: &str, email: &str, expires_s: i64, renewed: Option<&str>) -> String {
         use base64::Engine;
-        let root = tempfile::tempdir().unwrap();
-        let ccs = root.path().to_path_buf();
+        let encode = |value: Value| {
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(value.to_string())
+        };
+        let jwt =
+            |claims: Value| format!("{}.{}.c2ln", encode(json!({"alg":"none"})), encode(claims));
+        let mut auth = json!({"tokens":{
+            "id_token": jwt(json!({"email":email,"https://api.openai.com/auth":{"chatgpt_account_id":account}})),
+            "access_token": jwt(json!({"exp":expires_s})),
+            "account_id": account,
+        }});
+        if let Some(renewed) = renewed {
+            auth["last_refresh"] = json!(renewed);
+        }
+        auth.to_string()
+    }
+
+    /// The agent inventory's identity key for a login with only an account and an email.
+    fn identity_key(account: &str, email: &str) -> String {
+        aac_core::sha256_hex(
+            serde_json::to_vec(&json!(["codex", [account, null, null, null, email]])).unwrap(),
+        )
+    }
+
+    fn stamp(at_ms: i64) -> String {
+        chrono::DateTime::from_timestamp_millis(at_ms)
+            .unwrap()
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+    }
+
+    const WORK: (&str, &str) = ("acct-work", "work@example.test");
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    const OTHER: (&str, &str) = ("acct-other", "other@example.test");
+
+    /// A fixture home with the registered `work` profile. With `pins`, its saved copy (signed in
+    /// to WORK) is quarantined by the real step 3 command and the switch names those pins.
+    struct Step3 {
+        root: tempfile::TempDir,
+    }
+
+    impl Step3 {
+        fn new(pins: Option<Vec<(&str, (&str, &str))>>) -> Self {
+            let root = tempfile::tempdir().unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700))
+                    .unwrap();
+            }
+            let fixture = Self { root };
+            let ccs = fixture.ccs();
+            let instance = ccs.join("codex-instances/work");
+            std::fs::create_dir_all(&instance).unwrap();
+            let later = (now_ms() / 1000) + 86_400;
+            std::fs::write(
+                instance.join("auth.json"),
+                codex_auth(WORK.0, WORK.1, later, Some(&stamp(now_ms()))),
+            )
+            .unwrap();
+            std::fs::write(
+                ccs.join("codex-profiles.yaml"),
+                b"version: '1'\ndefault: work\nprofiles:\n  work:\n    type: codex\n    created: '2026-11-01T00:00:00Z'\n    last_used: null\n",
+            )
+            .unwrap();
+            if let Some(pins) = pins {
+                let places = aac_files::login_rollback::Places {
+                    home: fixture.root.path().to_path_buf(),
+                    ccs: ccs.clone(),
+                };
+                let switch = aac_files::login_rollback::Switch {
+                    version: 1,
+                    since: "2026-11-27T18:00:00Z".into(),
+                    codex: Some(
+                        pins.into_iter()
+                            .map(|(name, (account, email))| {
+                                (
+                                    name.to_owned(),
+                                    aac_files::login_rollback::CodexPin {
+                                        identity: identity_key(account, email),
+                                        email: email.into(),
+                                    },
+                                )
+                            })
+                            .collect(),
+                    ),
+                    claude_renewal_host: None,
+                };
+                aac_files::login_rollback::quarantine(
+                    &places,
+                    &[aac_files::login_rollback::Planned {
+                        kind: aac_files::login_rollback::Kind::CodexSaved,
+                        profile: "work".into(),
+                    }],
+                    Some(&switch),
+                    "2026-11-27T18:00:00Z",
+                    "restore",
+                )
+                .unwrap();
+                assert!(
+                    !instance.join("auth.json").exists(),
+                    "the saved copy was quarantined"
+                );
+            }
+            fixture
+        }
+
+        fn ccs(&self) -> PathBuf {
+            self.root.path().join(".ccs")
+        }
+
+        /// A T3 instance's own Codex login, `~/.codex-t3/<name>`.
+        fn t3_login(
+            &self,
+            name: &str,
+            who: (&str, &str),
+            expires_ms: i64,
+            renewed: Option<i64>,
+        ) -> PathBuf {
+            let folder = self.root.path().join(".codex-t3").join(name);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(
+                folder.join("auth.json"),
+                codex_auth(
+                    who.0,
+                    who.1,
+                    expires_ms / 1000,
+                    renewed.map(stamp).as_deref(),
+                ),
+            )
+            .unwrap();
+            folder
+        }
+
+        /// The source as the service builds it, with the fixture as HOME (never the real one).
+        fn ctx(&self) -> SourceContext {
+            let mut ctx = SourceContext::from_env(&self.ccs(), None);
+            ctx.user_home = Some(self.root.path().to_path_buf());
+            ctx
+        }
+
+        fn resolved(&self) -> Res<(String, String, Option<String>)> {
+            match resolve(&self.ctx(), "codex:work")? {
+                Target::Codex {
+                    home,
+                    account,
+                    pinned_email,
+                    ..
+                } => Ok((home, account, pinned_email)),
+                _ => Err("not-codex"),
+            }
+        }
+    }
+
+    const DAY_MS: i64 = 86_400_000;
+
+    /// Switch on and a T3 instance signed in to the pinned account: reset reads and sends use
+    /// that T3 login (folder, account and pinned email), never the retired saved copy.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn step3_reset_claims_use_the_pinned_t3_login() {
+        let fixture = Step3::new(Some(vec![("work", WORK)]));
+        let now = now_ms();
+        fixture.t3_login("other", OTHER, now + DAY_MS, Some(now));
+        let t3 = fixture.t3_login("work", WORK, now + DAY_MS, Some(now));
+        assert_eq!(
+            fixture.resolved(),
+            Ok((
+                t3.to_str().unwrap().to_owned(),
+                WORK.0.to_owned(),
+                Some(WORK.1.to_owned())
+            ))
+        );
+    }
+
+    /// Another account's T3 login is never used for a pinned profile, even with the same email.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn step3_reset_claims_refuse_another_accounts_t3_login() {
+        let fixture = Step3::new(Some(vec![("work", WORK)]));
+        let now = now_ms();
+        fixture.t3_login("other", OTHER, now + DAY_MS, Some(now));
+        fixture.t3_login(
+            "same-email",
+            ("acct-elsewhere", WORK.1),
+            now + DAY_MS,
+            Some(now),
+        );
+        assert_eq!(fixture.resolved(), Err("step3-reset-unavailable"));
+        let db = fixture.root.path().join("claims.sqlite");
+        assert_eq!(
+            read(&fixture.ctx(), &db, "codex:work").err(),
+            Some("step3-reset-unavailable")
+        );
+    }
+
+    /// No pin for the profile, or no T3 login at all: the honest step 3 refusal, and the saved
+    /// copy is never a fallback.
+    #[test]
+    fn step3_reset_claims_without_a_pinned_t3_login_are_refused() {
+        let unpinned = Step3::new(Some(vec![("gmail", WORK)]));
+        let now = now_ms();
+        unpinned.t3_login("work", WORK, now + DAY_MS, Some(now));
+        assert_eq!(unpinned.resolved(), Err("step3-reset-unavailable"));
+        let no_login = Step3::new(Some(vec![("work", WORK)]));
+        assert_eq!(no_login.resolved(), Err("step3-reset-unavailable"));
+    }
+
+    /// AAC never starts Codex on a T3 login Codex would renew: an access token close to expiry,
+    /// an old or missing last renewal.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn step3_reset_claims_never_run_codex_on_a_login_due_for_renewal() {
+        let now = now_ms();
+        for (expires, renewed) in [
+            (now + 5 * 60_000, Some(now)),
+            (now + DAY_MS, Some(now - 8 * DAY_MS)),
+            (now + DAY_MS, None),
+        ] {
+            let fixture = Step3::new(Some(vec![("work", WORK)]));
+            let t3 = fixture.t3_login("work", WORK, expires, renewed);
+            let before = std::fs::read(t3.join("auth.json")).unwrap();
+            assert_eq!(
+                fixture.resolved(),
+                Err("step3-reset-renewal-due"),
+                "{expires} {renewed:?}"
+            );
+            assert_eq!(
+                std::fs::read(t3.join("auth.json")).unwrap(),
+                before,
+                "never written"
+            );
+        }
+    }
+
+    /// Switch off: the saved copy, exactly as before step 3, even when a T3 login is there.
+    #[test]
+    fn without_the_switch_reset_claims_use_the_saved_copy() {
+        let fixture = Step3::new(None);
+        let now = now_ms();
+        fixture.t3_login("work", WORK, now + DAY_MS, Some(now));
+        let saved = fixture.ccs().join("codex-instances/work");
+        assert_eq!(
+            fixture.resolved(),
+            Ok((saved.to_str().unwrap().to_owned(), WORK.0.to_owned(), None))
+        );
+    }
+
+    /// A damaged switch reads nothing.
+    #[test]
+    fn a_damaged_switch_refuses_reset_claims() {
+        let fixture = Step3::new(None);
+        let path = fixture.ccs().join("logins-step3.json");
+        std::fs::write(&path, b"{\"version\":2}").unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
         }
-        let instance = ccs.join("codex-instances/work");
-        std::fs::create_dir_all(&instance).unwrap();
-        let account = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
-        let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD
-            .encode(json!({"https://api.openai.com/auth.chatgpt_account_id":account}).to_string());
-        std::fs::write(
-            instance.join("auth.json"),
-            json!({"tokens":{"id_token":format!("header.{payload}.signature")}}).to_string(),
-        )
-        .unwrap();
-        std::fs::write(
-            ccs.join("codex-profiles.yaml"),
-            b"version: '1'\ndefault: work\nprofiles:\n  work:\n    type: codex\n    created: '2026-11-01T00:00:00Z'\n    last_used: null\n",
-        )
-        .unwrap();
-        let places = aac_files::login_rollback::Places {
-            home: root.path().to_path_buf(),
-            ccs: ccs.clone(),
-        };
-        let pin = aac_files::login_rollback::CodexPin {
-            identity: "a".repeat(64),
-            email: "fixture@example.com".into(),
-        };
-        let switch = aac_files::login_rollback::Switch {
-            version: 1,
-            since: "2026-11-27T18:00:00Z".into(),
-            codex: Some(std::collections::BTreeMap::from([("work".to_owned(), pin)])),
-            claude_renewal_host: None,
-        };
-        aac_files::login_rollback::quarantine(
-            &places,
-            &[aac_files::login_rollback::Planned {
-                kind: aac_files::login_rollback::Kind::CodexSaved,
-                profile: "work".into(),
-            }],
-            Some(&switch),
-            "2026-11-27T18:00:00Z",
-            "restore",
-        )
-        .unwrap();
-        assert!(
-            !instance.join("auth.json").exists(),
-            "the saved copy was quarantined"
-        );
-        let ctx = SourceContext::from_env(root.path(), None);
-        assert_eq!(
-            resolve(&ctx, "codex:work").err(),
-            Some("step3-reset-unavailable")
-        );
+        assert_eq!(fixture.resolved(), Err("credential-host-unavailable"));
     }
 }

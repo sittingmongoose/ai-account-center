@@ -302,7 +302,12 @@ pub fn why_not(reason: &str, provider: &str) -> String {
             "Listed resets need a verified OAuth sign-in on Windows before AAC can use them; a Mac-only sign-in is view-only.".into()
         }
         "credential-host-unavailable" => "AAC can't find this login's saved profile on this computer.".into(),
-        "step3-reset-unavailable" => "Reset claims for this account are not available while Central Logins step 3 is on.".into(),
+        "step3-reset-unavailable" => {
+            "With Central Logins step 3 on, reset claims use this account's T3 Codex login, and no T3 instance on this computer is signed in to it.".into()
+        }
+        "step3-reset-renewal-due" => {
+            "This account's T3 Codex login is due for renewal, and only T3 renews it. Use the account in T3, then check again.".into()
+        }
         "account-changed-usage-unavailable" => "Account changed; usage unavailable. Earlier claim results stay with the previous account.".into(),
         "identity-unconfirmed" | "identity-changed" => {
             "AAC couldn't confirm which account this is, so it won't use this reset.".into()
@@ -1009,6 +1014,12 @@ mod inventory_read_note_tests {
             why_not("ambiguous-code-login", "claude")
                 .contains("several matching Claude Code logins")
         );
+    }
+
+    #[test]
+    fn step3_refusals_say_which_t3_login_is_missing_or_due_for_renewal() {
+        assert!(why_not("step3-reset-unavailable", "codex").contains("no T3 instance"));
+        assert!(why_not("step3-reset-renewal-due", "codex").contains("only T3 renews it"));
     }
 
     #[test]
