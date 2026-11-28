@@ -87,6 +87,7 @@ fn provider(s: &str) -> Option<&'static str> {
         "qwen" => "qwen",
         "zai" | "z.ai" | "glm" | "zcode" => "zai",
         "opencode" | "opencode-go" => "opencode-go",
+        "mistral" | "mistral-vibe" | "vibe" => "mistral",
         _ => return None,
     })
 }

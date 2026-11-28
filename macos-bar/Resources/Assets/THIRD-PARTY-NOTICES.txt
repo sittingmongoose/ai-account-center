@@ -11,6 +11,7 @@ Kimi Code: the official Kimi app icon from the Kimi Code documentation. Kimi is 
 Qwen Token Plan: the official Qwen Cloud symbol from docs.qwencloud.com. Qwen and Qwen Cloud are Alibaba Cloud trademarks.
 Z.ai Coding Plan: the official Z mark from chat.z.ai. Z.ai is a Zhipu AI trademark.
 OpenCode Go: official OpenCode brand-page logos from anomalyco/opencode.
+Mistral Vibe: official site favicon (pixel M) from mistral.ai. Mistral and the Mistral M are Mistral AI trademarks.
 
 Platform glyphs (Apple, Windows): Simple Icons, CC0-1.0 (https://github.com/simple-icons/simple-icons). The Apple logo is an Apple Inc. trademark and the Windows logo a Microsoft trademark; both are used only as platform indicators.
 

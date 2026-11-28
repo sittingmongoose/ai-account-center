@@ -29,7 +29,7 @@ pub fn key_color(key: &str) -> String {
 pub fn provider_hue(provider: &str) -> String {
     match provider {
         "claude" | "codex" | "antigravity" | "cursor" | "muse" | "kimi-code" | "qwen" | "zai"
-        | "opencode-go" => format!("var(--h-{provider})"),
+        | "opencode-go" | "mistral" => format!("var(--h-{provider})"),
         _ => "var(--ink-3)".into(),
     }
 }

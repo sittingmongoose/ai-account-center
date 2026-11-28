@@ -10,6 +10,7 @@ export const PROVIDERS = [
   ['qwen', 'Qwen Token Plan', 'Q'],
   ['zai', 'Z.ai Coding Plan', 'Z'],
   ['opencode-go', 'OpenCode Go', '∞'],
+  ['mistral', 'Mistral Vibe', 'V'],
 ];
 const finite = (value) => typeof value === 'number' && Number.isFinite(value) && value >= 0;
 const percent = (value) => finite(value) && value <= 100;

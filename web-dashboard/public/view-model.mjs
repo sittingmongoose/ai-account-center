@@ -89,8 +89,15 @@ export const PROVIDER_REGISTRY = [
     signIn: 'API key, console wallet by browser session',
     multi: true,
   },
+  {
+    id: 'mistral',
+    label: 'Mistral Vibe',
+    longLabel: 'Mistral Vibe',
+    signIn: 'API key',
+    multi: false,
+  },
 ];
-const CARD_PROVIDERS = ['cursor', 'muse', 'kimi-code', 'qwen', 'zai', 'opencode-go'];
+const CARD_PROVIDERS = ['cursor', 'muse', 'kimi-code', 'qwen', 'zai', 'opencode-go', 'mistral'];
 
 // ---------------------------------------------------------------- formatting
 const finite = (value) => typeof value === 'number' && Number.isFinite(value);

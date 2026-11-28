@@ -1034,6 +1034,7 @@ public partial class MainWindow : Window
         if (provider == "zai") return window.Key switch { "usage-1" => "5-hour tokens", "usage-2" => "Weekly tokens", "usage-3" => "Monthly requests", _ => window.Label };
         var per = period switch { "5h" => "5-hour", "week" => "Weekly", "month" => "Monthly", _ => null };
         if (provider == "opencode-go" && window.Key.StartsWith("console", StringComparison.OrdinalIgnoreCase)) return "Console " + (per ?? window.Label).ToLowerInvariant();
+        if (provider == "mistral") return window.Label;
         return per ?? Formatting.WindowLabel(new DashboardAccount { Provider = provider }, window);
     }
 

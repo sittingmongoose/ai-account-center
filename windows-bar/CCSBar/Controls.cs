@@ -26,7 +26,7 @@ public static class Ui
     private static readonly Dictionary<string, BitmapImage> marks = new();
     private static readonly Dictionary<string, double> markScale = new()
     {
-        ["claude"] = 0.93, ["codex"] = 0.95, ["antigravity"] = 0.97, ["cursor"] = 0.89, ["muse"] = 1, ["kimi-code"] = 0.97, ["qwen"] = 0.93, ["zai"] = 0.92, ["opencode-go"] = 0.84,
+        ["claude"] = 0.93, ["codex"] = 0.95, ["antigravity"] = 0.97, ["cursor"] = 0.89, ["muse"] = 1, ["kimi-code"] = 0.97, ["qwen"] = 0.93, ["zai"] = 0.92, ["opencode-go"] = 0.84, ["mistral"] = 0.9,
     };
     private static readonly HashSet<string> lightVariants = new() { "codex", "cursor", "qwen", "zai", "opencode-go" };
     public static readonly HashSet<string> KnownMarks = new(markScale.Keys);

@@ -569,7 +569,7 @@ public static class Formatting
 
     /// <summary>Claude, Codex and Antigravity first, then the known usage providers, then any other provider the
     /// server reports, in the order it first appears. Nothing is filtered out by name.</summary>
-    public static readonly string[] PreferredOrder = { "claude", "codex", "antigravity", "cursor", "muse", "kimi-code", "qwen", "zai", "opencode-go" };
+    public static readonly string[] PreferredOrder = { "claude", "codex", "antigravity", "cursor", "muse", "kimi-code", "qwen", "zai", "opencode-go", "mistral" };
 
     /// <summary>Providers whose accounts are each their own tray row, listed the way Codex and Claude accounts are
     /// (owner, 2026-11-21): every OpenCode Go account has its own meters, reset times and status.</summary>
@@ -630,7 +630,7 @@ public static class Formatting
     public static string ProviderName(string provider, string? reported = null) => provider switch
     {
         "claude" => "Claude", "codex" => "Codex", "antigravity" => "Antigravity", "cursor" => "Cursor", "muse" => "Muse Code",
-        "kimi-code" => "Kimi Code", "qwen" => "Qwen Token Plan", "zai" => "Z.ai Coding Plan", "opencode-go" => "OpenCode Go",
+        "kimi-code" => "Kimi Code", "qwen" => "Qwen Token Plan", "zai" => "Z.ai Coding Plan", "opencode-go" => "OpenCode Go", "mistral" => "Mistral Vibe",
         _ => string.IsNullOrWhiteSpace(reported) ? provider : reported!
     };
 

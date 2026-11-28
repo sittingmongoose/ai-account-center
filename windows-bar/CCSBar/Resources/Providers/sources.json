@@ -171,5 +171,20 @@
       "opencode-go.png": "22dace667cd35ab4534214c73a0ba6a3061a41c9c8e5dc8fb36447a628cd7635",
       "opencode-go-light.png": "c74d15a45f5f87d84e5688e1a1bb945f62454c016a51537edf8f8bffbcf85b0d"
     }
+  },
+  {
+    "provider": "mistral",
+    "scale": 0.9,
+    "surfaces": "One artwork for both surfaces: the pixel M in Mistral's yellow-to-red gradient reads on light and dark.",
+    "licenseNote": "Mistral and the Mistral M are Mistral AI trademarks. Official site favicon artwork, unmodified, shown to identify the provider.",
+    "sources": [
+      {
+        "url": "https://mistral.ai/favicon.svg",
+        "note": "mistral.ai site favicon (pixel M), fetched 2026-11-28; viewBox crop only"
+      }
+    ],
+    "files": {
+      "mistral.png": "c760d6c741443c5194fd9f90a360e2e5ae0b40b1b826863fc6759dab00ac0189"
+    }
   }
 ]

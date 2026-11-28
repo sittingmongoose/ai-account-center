@@ -1,7 +1,7 @@
 {
   "version": 1,
   "planRetryAfter": { "floorS": 30, "ceilingS": 86400, "defaultS": 600 },
-  "additionalProviders": ["antigravity", "muse", "cursor", "kimi-code", "qwen", "zai", "opencode-go"],
+  "additionalProviders": ["antigravity", "muse", "cursor", "kimi-code", "qwen", "zai", "opencode-go", "mistral"],
   "snapshotOrder": [
     "codex",
     "claude",
@@ -11,7 +11,8 @@
     "kimi-code",
     "qwen",
     "zai",
-    "opencode-go"
+    "opencode-go",
+    "mistral"
   ],
   "signInSessions": ["codex", "muse", "antigravity", "claude"],
   "usageRoutes": {
@@ -25,6 +26,7 @@
     "kimi-code": "kimi-code",
     "opencode-go": "opencode-go",
     "opencode-zen": "opencode-go",
+    "mistral": "mistral",
     "cursor": "cursor",
     "muse-code": "muse",
     "google-antigravity": "antigravity"
@@ -140,6 +142,17 @@
       "analytics": { "order": 8, "label": "OpenCode Go" },
       "page": { "signIn": "API key, console wallet by browser session", "multi": true },
       "failover": { "label": "OpenCode Go", "kinds": ["opencode-go-credential"] },
+      "quota": true
+    },
+    "mistral": {
+      "label": "Mistral Vibe",
+      "longLabel": "Mistral Vibe",
+      "dashboard": true,
+      "card": true,
+      "keyStore": true,
+      "analytics": { "order": 9, "label": "Mistral Vibe" },
+      "page": { "signIn": "API key", "multi": false },
+      "failover": { "label": "Mistral", "kinds": ["mistral-credential"] },
       "quota": true
     },
     "opencode-wallet": {

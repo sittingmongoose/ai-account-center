@@ -1306,4 +1306,62 @@ mod tests {
         assert!(readings[0].at >= NOW - 65 * MINUTE);
         assert_eq!(readings.last().and_then(|r| r.used), Some(45.0));
     }
+
+    #[test]
+    fn mistral_vibe_budget_gets_burn_pace_and_api_budget_keeps_series() {
+        let mut ring = RecentReadings::new();
+        let reset = js::iso_of(NOW + 2 * 24 * 60 * MINUTE).expect("reset iso");
+        let make_row = |at_ms: i64, vibe_pct: f64, api_pct: f64| {
+            json!({
+                "id": "mistral:acct:11111111",
+                "provider": "mistral",
+                "providerLabel": "Mistral Vibe",
+                "label": "Mistral Vibe",
+                "email": null,
+                "plan": "Individual",
+                "platform": "ubuntu",
+                "source": "Mistral usage on Ubuntu",
+                "status": "ok",
+                "sampledAt": js::iso_of(at_ms),
+                "windows": [
+                    {
+                        "key": "vibe-monthly", "label": "Vibe monthly", "kind": "rate_limit",
+                        "usedPercent": vibe_pct, "remainingPercent": 100.0 - vibe_pct,
+                        "resetAt": reset, "windowMinutes": null,
+                        "used": 300.0 * vibe_pct / 100.0, "limit": 300.0, "unit": "USD"
+                    },
+                    {
+                        "key": "api-monthly", "label": "API monthly", "kind": "spend",
+                        "usedPercent": api_pct, "remainingPercent": 100.0 - api_pct,
+                        "resetAt": reset, "windowMinutes": null,
+                        "used": 30.0 * api_pct / 100.0, "limit": 30.0, "unit": "USD"
+                    }
+                ]
+            })
+        };
+        ring.add(&[make_row(NOW - 60 * MINUTE, 10.0, 2.0)], NOW - 60 * MINUTE);
+        ring.add(&[make_row(NOW - 30 * MINUTE, 12.0, 4.0)], NOW - 30 * MINUTE);
+        let latest = make_row(NOW, 16.0, 6.0);
+        let rows = vec![latest];
+        let accounts = crate::projection::project_agent_usage(&rows, NOW, None, false);
+        let (rates, series) = usage_history(&rows, &accounts, None, NOW, Some(&ring));
+        let account_rates = rates
+            .get("mistral:acct:11111111")
+            .expect("mistral burn rates");
+        let vibe_key = burn_key("vibe-monthly", Some("USD"), None);
+        let api_key = burn_key("api-monthly", Some("USD"), None);
+        let vibe_burn = account_rates
+            .get(&vibe_key)
+            .expect("vibe-monthly gets burn/pace");
+        assert_eq!(vibe_burn.pace, Some(6.0));
+        assert!(vibe_burn.projected_full_at.is_some());
+        assert_eq!(vibe_burn.runs_out_before_reset, Some(true));
+        assert!(
+            !account_rates.contains_key(&api_key),
+            "api-monthly spend side line never gets a rate-limit burn pace"
+        );
+        let keys: Vec<&str> = series.iter().map(|s| s.window.as_str()).collect();
+        assert!(keys.contains(&"vibe-monthly"));
+        assert!(keys.contains(&"api-monthly"));
+    }
 }

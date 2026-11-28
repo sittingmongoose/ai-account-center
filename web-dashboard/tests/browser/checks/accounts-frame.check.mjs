@@ -282,8 +282,8 @@ export const tests = {
 	async 'accounts: every card is drawn natively, no Slint dashboard is loaded'(t) {
 		const server = fakeServer();
 		await open(t, server);
-		await t.check('nine provider cards and the settings cards', await t.page.evaluate(() =>
-			document.querySelectorAll('.prov').length === 9 && !!document.querySelector('[data-probe="signin-card"]') && !!document.querySelector('[data-probe="update-card"]')));
+		await t.check('ten provider cards and the settings cards', await t.page.evaluate(() =>
+			document.querySelectorAll('.prov').length === 10 && !!document.querySelector('[data-probe="signin-card"]') && !!document.querySelector('[data-probe="update-card"]')));
 		await t.check('no dashboard iframe, no bridge.js, no dashboard wasm', await t.page.evaluate(() => !document.querySelector('iframe.slint-frame') && !performance.getEntriesByType('resource').some((e) => /\/bridge\.js|ccs_account_dashboard/.test(e.name))));
 		await t.check('Update apps spans the page above the columns', await t.page.evaluate(() => document.querySelector('.ac-page .ac-card')?.dataset.probe === 'update-card' && !!document.querySelector('.ac-top [data-probe="update-card"]')));
 		await t.check('three columns at 1440', await t.page.evaluate(() => document.querySelectorAll('.ac-col').length === 3));

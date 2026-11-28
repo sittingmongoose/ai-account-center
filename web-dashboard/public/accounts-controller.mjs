@@ -32,7 +32,7 @@ export const TERMINAL_POLL_MS = 5_000;
 export const TERMINAL_WATCH_MS = 15 * 60_000;
 export const LEGACY_HIDDEN_KEY = 'aac-hidden-providers';
 const PROVIDERS = Object.keys(PROVIDER_LABELS);
-const KEY_PROVIDERS = ['kimi-code', 'zai', 'opencode-go'];
+const KEY_PROVIDERS = ['kimi-code', 'zai', 'opencode-go', 'mistral'];
 const WEB_SESSION_SURFACES = Object.freeze({ qwen: 'qwen', 'opencode-go': 'opencode-wallet', muse: 'muse' });
 const text = value => typeof value === 'string' ? value : '';
 const label = provider => PROVIDER_LABELS[provider] || 'This provider';

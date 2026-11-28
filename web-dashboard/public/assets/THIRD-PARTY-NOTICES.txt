@@ -32,7 +32,8 @@ Official artwork, unmodified apart from the crop recorded in leptos/src/ui/marks
 also lists each source URL and SHA-256 and the optical scale the dashboard applies:
 - Claude Spark (Anthropic press kit), Codex: OpenAI Blossom (OpenAI brand pack), Google Antigravity,
   Cursor 2D cube (Cursor brand assets), Muse Code: Meta mark, Kimi Code app icon (Moonshot AI,
-  downscaled to 128 px with its own plate), Qwen symbol (Alibaba Qwen), Z.ai, OpenCode Go.
+  downscaled to 128 px with its own plate), Qwen symbol (Alibaba Qwen), Z.ai, OpenCode Go,
+  Mistral Vibe (Mistral AI).
 
 Historical credit
 - From 2026-10 to 2026-11-14 Home, Analytics and Accounts & Settings were drawn with Slint 1.18.1

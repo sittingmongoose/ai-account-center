@@ -8,7 +8,7 @@ and changes nothing. Run the copy in that folder, or point --dir or AAC_USAGE_DI
 
   aac-usage                          every account, with each window's use, reset and burn rate
   aac-usage --provider codex         one provider (codex, claude, antigravity, muse, cursor,
-                                     kimi, qwen, zai, opencode)
+                                     kimi, qwen, zai, opencode, mistral)
   aac-usage --account <text>         accounts whose label, email or profile contains <text>
   aac-usage --json                   the snapshot itself (usage.json), after the same filters
   aac-usage history [filters] [--hours N] [--json]
@@ -38,6 +38,7 @@ PROVIDERS = {
     "qwen": "qwen",
     "zai": "zai", "z.ai": "zai", "glm": "zai", "zcode": "zai",
     "opencode": "opencode-go", "opencode-go": "opencode-go",
+    "mistral": "mistral", "mistral-vibe": "mistral", "vibe": "mistral",
 }
 def computer_labels():
     # Shipped table in source; the publisher copies it beside the standalone reader.

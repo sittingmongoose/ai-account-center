@@ -291,7 +291,8 @@ mod tests {
                 "kimi-code",
                 "qwen",
                 "zai",
-                "opencode-go"
+                "opencode-go",
+                "mistral"
             ]
         );
         assert_eq!(
@@ -305,7 +306,8 @@ mod tests {
                 "kimi-code",
                 "qwen",
                 "zai",
-                "opencode-go"
+                "opencode-go",
+                "mistral"
             ]
         );
         assert_eq!(
@@ -325,6 +327,7 @@ mod tests {
                 ("kimi-code", "kimi-code"),
                 ("opencode-go", "opencode-go"),
                 ("opencode-zen", "opencode-go"),
+                ("mistral", "mistral"),
                 ("cursor", "cursor"),
                 ("muse-code", "muse"),
                 ("google-antigravity", "antigravity")

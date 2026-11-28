@@ -29,6 +29,9 @@ Z.ai is a Zhipu AI trademark. Official bare Z artwork from chat.z.ai, vector, un
 opencode-go
 OpenCode marks belong to the OpenCode project (anomalyco/opencode, code under MIT). Official brand-page SVGs, unmodified.
 
+mistral
+Mistral and the Mistral M are Mistral AI trademarks. Official site favicon artwork from mistral.ai, unmodified (viewBox crop only), shown to identify the provider.
+
 OpenCode
 Official OpenCode marks are MIT licensed:
 

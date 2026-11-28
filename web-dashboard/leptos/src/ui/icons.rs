@@ -188,6 +188,7 @@ fn mark_svg(name: &str) -> &'static str {
         "qwen-light" => include_str!("marks/qwen-light.svg"),
         "opencode-go" => include_str!("marks/opencode-go.svg"),
         "opencode-go-light" => include_str!("marks/opencode-go-light.svg"),
+        "mistral" => include_str!("marks/mistral.svg"),
         _ => "",
     }
 }
@@ -225,6 +226,7 @@ pub fn mark_scale(name: &str) -> f64 {
         "qwen" => 0.93,
         "zai" => 0.92,
         "opencode-go" => 0.84,
+        "mistral" => 0.9,
         _ => 1.0,
     }
 }
@@ -245,6 +247,7 @@ pub fn ProviderMark(provider: String, #[prop(default = 22)] size: u32) -> impl I
             | "qwen"
             | "zai"
             | "opencode-go"
+            | "mistral"
     );
     let box_style = format!("width:{size}px;height:{size}px");
     view! {

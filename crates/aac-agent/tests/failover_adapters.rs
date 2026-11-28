@@ -1107,7 +1107,15 @@ async fn special_opencode_wallet_inventory_collect_partial_rate_limit_and_race()
 
 #[test]
 fn additional_handles_exact_providers_and_rejects_unknown_or_synthetic() {
-    for p in ["muse", "cursor", "kimi-code", "qwen", "zai", "opencode-go"] {
+    for p in [
+        "muse",
+        "cursor",
+        "kimi-code",
+        "qwen",
+        "zai",
+        "opencode-go",
+        "mistral",
+    ] {
         assert!(additional::handles(p), "expected handles({p})");
     }
     for p in [

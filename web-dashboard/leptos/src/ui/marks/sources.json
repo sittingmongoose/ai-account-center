@@ -576,6 +576,47 @@
      "png256": "out/png/opencode-go-light@256.png"
     }
    }
+  },
+  "mistral": {
+   "scale": 0.9,
+   "aspect": 1.376,
+   "surfaces": "One artwork for both surfaces: the pixel M in Mistral's yellow-to-red gradient reads on light and dark.",
+   "licenseNote": "Mistral and the Mistral M are Mistral AI trademarks. Official site favicon artwork, vector, unmodified, shown to identify the provider.",
+   "sources": [
+    {
+     "url": "https://mistral.ai/favicon.svg",
+     "note": "mistral.ai site favicon (pixel M, #FFAF01 to #C4001D), fetched 2026-11-28; the brand kit at https://mistral.ai/brand ships the same M as PNG/zip",
+     "files": [
+      {
+       "file": "src/mistral-favicon.svg",
+       "sha256": "66ceaf186f2075da38e5a3c2e46fc0015936e0cb57692d1f8ae0ba565354874d"
+      }
+     ]
+    }
+   ],
+   "out": {
+    "dark": {
+     "file": "out/mistral.svg",
+     "sha256": "60afdf3509db7438009c1286f0756da412b62691d3ae6ba4a83b07ad5a86ed2f",
+     "viewBox": [
+      6,
+      29,
+      172,
+      125
+     ],
+     "aspect": 1.376,
+     "sourceViewBox": [
+      0,
+      0,
+      183,
+      183
+     ],
+     "wordmarkElementsDropped": 0,
+     "png256": null
+    },
+    "light": null
+   },
+   "scaleNote": "Optical scale set by eye against the Z.ai and Claude marks (2026-11-28), not measured with the marks-v2 tool."
   }
  },
  "platform": {

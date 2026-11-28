@@ -14,6 +14,7 @@ const enc = value => encodeURIComponent(String(value));
 export const PROVIDER_LABELS = Object.freeze({
   claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity', cursor: 'Cursor', muse: 'Muse Code',
   'kimi-code': 'Kimi Code', qwen: 'Qwen Token Plan', zai: 'Z.ai Coding Plan', 'opencode-go': 'OpenCode Go',
+  mistral: 'Mistral Vibe',
 });
 const label = provider => PROVIDER_LABELS[provider] || 'This provider';
 

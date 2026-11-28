@@ -70,7 +70,7 @@ enum ProviderGroupBuilder {
     let grouped = Dictionary(grouping: shown, by: \.provider)
     // Today's tray order: the three account sections, then the other providers.
     let preferredOrder = [
-      "claude", "codex", "antigravity", "cursor", "muse", "kimi-code", "qwen", "zai", "opencode-go",
+      "claude", "codex", "antigravity", "cursor", "muse", "kimi-code", "qwen", "zai", "opencode-go", "mistral",
     ]
     var providers = preferredOrder.filter { grouped[$0] != nil }
     for account in shown where !providers.contains(account.provider) {
@@ -157,6 +157,7 @@ enum ProviderGroupBuilder {
     case "qwen": return "Qwen Token Plan"
     case "zai": return "Z.ai Coding Plan"
     case "opencode-go": return "OpenCode Go"
+    case "mistral": return "Mistral Vibe"
     default: return fallback
     }
   }

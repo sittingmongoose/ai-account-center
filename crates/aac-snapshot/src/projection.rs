@@ -617,7 +617,8 @@ mod tests {
                 "kimi-code",
                 "qwen",
                 "zai",
-                "opencode-go"
+                "opencode-go",
+                "mistral"
             ]
         );
     }

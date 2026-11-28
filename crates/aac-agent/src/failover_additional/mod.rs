@@ -1,5 +1,5 @@
 //! Own-host additional-provider failover discovery and collection (Muse, Cursor, Kimi Code,
-//! Qwen, Z.ai, OpenCode Go), ported from `scripts/account-usage/failover_additional.py`.
+//! Qwen, Z.ai, OpenCode Go, Mistral Vibe), ported from `scripts/account-usage/failover_additional.py`.
 pub(crate) mod cursor;
 pub(crate) mod desktop;
 pub(crate) mod muse;
@@ -15,8 +15,9 @@ use desktop::{
 };
 use muse::{CAPSULE_NAME, MuseError, ReqwestPortalTransport};
 use plans::{
-    MAX_BYTES, ReqwestPlanTransport, aac_key_credential, email_address, env_var_names, fetch_qwen,
-    opencode_aliases, parse_go, parse_kimi, parse_qwen, parse_zai, parse_zai_reset_packs,
+    MAX_BYTES, MISTRAL_BUDGET_URL, MISTRAL_SUBSCRIPTION_URL, ReqwestPlanTransport,
+    aac_key_credential, email_address, env_var_names, fetch_qwen, mistral_plan, opencode_aliases,
+    parse_go, parse_kimi, parse_mistral, parse_qwen, parse_zai, parse_zai_reset_packs,
     plan_account, plan_string, qwen_console_capsule, qwen_credential, qwen_gateway_cookie,
     safari_qwen_candidates,
 };
@@ -191,7 +192,8 @@ fn parse_additional_provider(provider: &str) -> Option<ProviderId> {
         | ProviderId::KimiCode
         | ProviderId::Qwen
         | ProviderId::Zai
-        | ProviderId::OpencodeGo) => Some(id),
+        | ProviderId::OpencodeGo
+        | ProviderId::Mistral) => Some(id),
         _ => None,
     }
 }
@@ -1119,6 +1121,17 @@ async fn collect_plan(
             )
             .await?;
             parse_go(&payload)?
+        }
+        ProviderId::Mistral => {
+            let bearer = || -> Vec<(String, String)> {
+                vec![("Authorization".to_owned(), format!("Bearer {secret}"))]
+            };
+            let windows = parse_mistral(&get_json(MISTRAL_BUDGET_URL, bearer()).await?)?;
+            let plan = get_json(MISTRAL_SUBSCRIPTION_URL, bearer())
+                .await
+                .ok()
+                .and_then(|payload| mistral_plan(&payload));
+            (plan, windows)
         }
         ProviderId::Qwen => {
             let (usage, sub, cfg, addon) = fetch_qwen(client, secret).await?;

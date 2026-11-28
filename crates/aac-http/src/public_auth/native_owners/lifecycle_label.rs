@@ -705,7 +705,10 @@ mod tests {
         let sources::Sources::V2(accounts) = sources::read_registry(&root).unwrap() else {
             panic!("expected migrated registry");
         };
-        assert_eq!(accounts.len(), 7);
+        assert_eq!(
+            accounts.len(),
+            aac_providers::additional_providers().count()
+        );
         assert!(
             accounts
                 .iter()

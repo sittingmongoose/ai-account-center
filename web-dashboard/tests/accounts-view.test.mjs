@@ -158,7 +158,7 @@ test('the page is versioned and lists every provider from the registry, sign-in 
   );
   assert.deepEqual(
     vm.colB.map((p) => p.id),
-    ['cursor', 'muse', 'kimi-code', 'qwen', 'zai', 'opencode-go']
+    ['cursor', 'muse', 'kimi-code', 'qwen', 'zai', 'opencode-go', 'mistral']
   );
   // a provider with no account is still listed, with an empty line and its add action
   const kimi = provider(vm, 'kimi-code');

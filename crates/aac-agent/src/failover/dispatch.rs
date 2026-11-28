@@ -53,6 +53,7 @@ pub(super) fn kinds(provider: &str) -> &'static [&'static str] {
         "qwen" => &["qwen-session"],
         "zai" => &["zai-credential"],
         "opencode-go" => &["opencode-go-credential"],
+        "mistral" => &["mistral-credential"],
         _ => &[],
     }
 }
@@ -272,6 +273,7 @@ pub(super) fn sample(v: &Value, provider: &str, platform: &str, now: i64) -> Opt
         "zai" => "Z.ai",
         "opencode-go" => "OpenCode Go",
         "opencode-wallet" => "OpenCode",
+        "mistral" => "Mistral",
         _ => return None,
     };
     let host = match platform {

@@ -79,6 +79,14 @@ Source: OpenCode brand page SVGs (anomalyco/opencode commit aa481b8f5652f5576c55
 
 OpenCode marks belong to the OpenCode project (code under MIT).
 
+## mistral
+
+Source: mistral.ai site favicon (https://mistral.ai/favicon.svg, the pixel M), fetched 2026-11-28; viewBox crop only, rendered to PNG without recolouring.
+
+`provider-mistral.png` SHA-256: `c760d6c741443c5194fd9f90a360e2e5ae0b40b1b826863fc6759dab00ac0189`
+
+Mistral and the Mistral M are Mistral AI trademarks.
+
 ## platform-apple
 
 Source: Simple Icons 16.33.0 apple.svg (https://cdn.jsdelivr.net/npm/simple-icons@16.33.0/icons/apple.svg), CC0-1.0. Shown as a template glyph tinted by the system.

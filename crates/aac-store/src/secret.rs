@@ -18,7 +18,7 @@ const USERINFO: &str = "URL userinfo";
 
 /// The providers a usage account id may start with: `DashboardProvider` in
 /// `src/web-server/services/account-dashboard-types.ts`.
-pub const ACCOUNT_PROVIDERS: [&str; 9] = [
+pub const ACCOUNT_PROVIDERS: [&str; 10] = [
     "codex",
     "claude",
     "antigravity",
@@ -28,6 +28,7 @@ pub const ACCOUNT_PROVIDERS: [&str; 9] = [
     "qwen",
     "zai",
     "opencode-go",
+    "mistral",
 ];
 
 /// Top-level names of hosts inside a network, never an email domain.

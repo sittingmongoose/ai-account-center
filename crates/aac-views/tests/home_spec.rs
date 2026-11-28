@@ -455,6 +455,87 @@ fn every_opencode_go_account_is_its_own_card() -> Result<(), String> {
     Ok(())
 }
 
+/// Mistral Vibe card: $300 Vibe monthly budget is the headline meter bar (`rate_limit`) and
+/// $30 API monthly budget is the smaller side line (`spend`).
+#[test]
+fn mistral_card_shows_vibe_meter_and_api_spend_side_line() -> Result<(), String> {
+    let text = std::fs::read_to_string(spec_dir().join("cases.json")).map_err(|e| e.to_string())?;
+    let table: Table = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    let mut case = table
+        .cases
+        .into_iter()
+        .find(|c| c.name == "cursor-plans#1")
+        .ok_or("cursor-plans#1 is missing")?;
+    let accounts = case.dashboard["accounts"]
+        .as_array_mut()
+        .ok_or("accounts")?;
+    let mut mistral = accounts[0].clone();
+    let reset = mistral["windows"][0]["resetAt"].clone();
+    mistral["id"] = "mistral:acct:11111111".into();
+    mistral["provider"] = "mistral".into();
+    mistral["providerLabel"] = "Mistral Vibe".into();
+    mistral["label"] = "Mistral Vibe".into();
+    mistral["email"] = serde_json::Value::Null;
+    mistral["plan"] = "Individual".into();
+    mistral["status"] = "ok".into();
+    mistral["windows"] = serde_json::json!([
+        {
+            "key": "vibe-monthly",
+            "label": "Vibe monthly",
+            "kind": "rate_limit",
+            "usedPercent": 6.25,
+            "remainingPercent": 93.75,
+            "resetAt": reset,
+            "windowMinutes": null,
+            "used": 18.75,
+            "limit": 300.0,
+            "unit": "USD"
+        },
+        {
+            "key": "api-monthly",
+            "label": "API monthly",
+            "kind": "spend",
+            "usedPercent": 12.5,
+            "remainingPercent": 87.5,
+            "resetAt": reset,
+            "windowMinutes": null,
+            "used": 3.75,
+            "limit": 30.0,
+            "unit": "USD"
+        }
+    ]);
+    accounts.push(mistral);
+    case.presentation["order"]["mistral:acct:11111111"] = 1000_u64.into();
+    let view = serde_json::to_value(build(envelope_of(&case)?).map_err(|d| format!("{d:?}"))?)
+        .map_err(|e| e.to_string())?;
+    let card = view["cards"]
+        .as_array()
+        .ok_or("cards")?
+        .iter()
+        .find(|card| card["provider"] == "mistral")
+        .ok_or("mistral card missing")?;
+    assert_eq!(card["label"], "Mistral Vibe");
+    assert_eq!(card["plan"], "Individual");
+    let meters = card["meters"].as_array().ok_or("meters")?;
+    assert_eq!(meters.len(), 1, "only Vibe monthly is a headline meter bar");
+    assert_eq!(meters[0]["label"], "Vibe monthly");
+    assert_eq!(meters[0]["valueText"], "6.25");
+    assert_eq!(meters[0]["amount"], "18.75 of 300 USD");
+    let amounts = card["amounts"].as_array().ok_or("amounts")?;
+    assert_eq!(amounts.len(), 1, "API monthly is the smaller side line");
+    assert_eq!(amounts[0]["label"], "API monthly");
+    assert_eq!(amounts[0]["value"], "$3.75");
+    assert_eq!(amounts[0]["unit"], "of $30.00 spent");
+    assert!(
+        amounts[0]["sub"]
+            .as_str()
+            .is_some_and(|s| s.starts_with("Resets ")),
+        "{}",
+        amounts[0]
+    );
+    Ok(())
+}
+
 /// R1b: the memo is used: the first fed build of a case keeps its clock-independent parts, and a second build at
 /// another clock reads them (it adds nothing) and still equals a build without the memo at that clock.
 #[test]

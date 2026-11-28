@@ -24,7 +24,7 @@ const run = (value, strong = false, tone = '') => ({ text: String(value), strong
 export const QUOTA_PROVIDERS = [
   ['claude', 'Claude'], ['codex', 'Codex'], ['antigravity', 'Google Antigravity CLI'], ['cursor', 'Cursor'],
   ['muse', 'Muse Code'], ['kimi-code', 'Kimi Code'], ['qwen', 'Qwen Token Plan'], ['zai', 'Z.ai Coding Plan'],
-  ['opencode-go', 'OpenCode Go'],
+  ['opencode-go', 'OpenCode Go'], ['mistral', 'Mistral Vibe'],
 ];
 export const sev = v => !finite(v) ? 'na' : v > 100 ? 'over' : v >= 95 ? 'crit' : v >= 80 ? 'warn' : 'calm';
 const SEV_INT = { na: -1, calm: 0, warn: 1, crit: 2, over: 3 };

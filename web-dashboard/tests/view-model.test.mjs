@@ -17,7 +17,9 @@ import {
   shortWindowLabel,
   isMaxPlan,
   accountName,
+  period,
 } from '../public/view-model.mjs';
+import { QUOTA_PROVIDERS, mainWindow } from '../public/analytics-quota.mjs';
 import { getDisplayTimeZone, setDisplayTimeZone, displayFormat } from '../public/time-format.mjs';
 
 const now = Date.parse('2026-10-01T15:16:00Z');
@@ -116,7 +118,7 @@ test('the view model is versioned and lists Claude, Codex and Antigravity sectio
   );
   assert.deepEqual(
     vm.registry.map((row) => row.id),
-    ['claude', 'codex', 'antigravity', 'cursor', 'muse', 'kimi-code', 'qwen', 'zai', 'opencode-go']
+    ['claude', 'codex', 'antigravity', 'cursor', 'muse', 'kimi-code', 'qwen', 'zai', 'opencode-go', 'mistral']
   );
   assert.equal(vm.registry.find((row) => row.id === 'muse').count, 0);
   // no Antigravity section without Antigravity accounts
@@ -1559,4 +1561,60 @@ test('an account name is the heading and its email the line under it, on Home ro
   const details = detailsViewModel(data([account({ id: 'codex:work', label: 'Work', email: 'w@example.test' })]), 'codex:work', { now });
   assert.equal(details.title, 'Work');
   assert.deepEqual(details.facts[0], { label: 'Email', value: 'w@example.test', mono: false });
+});
+
+test('Mistral Vibe shows the $300 Vibe budget as its headline meter bar and the $30 API budget as a side line', () => {
+  const mistral = account({
+    id: 'mistral:acct:11111111',
+    provider: 'mistral',
+    providerLabel: 'Mistral Vibe',
+    label: 'Mistral Vibe',
+    email: null,
+    plan: 'Individual',
+    capabilities: {},
+    windows: [
+      window({
+        key: 'vibe-monthly',
+        label: 'Vibe monthly',
+        kind: 'rate_limit',
+        usedPercent: 6.25,
+        remainingPercent: 93.75,
+        resetAt: '2026-11-01T00:00:00Z',
+        windowMinutes: null,
+        used: 18.75,
+        limit: 300,
+        unit: 'USD',
+      }),
+      window({
+        key: 'api-monthly',
+        label: 'API monthly',
+        kind: 'spend',
+        usedPercent: 12.5,
+        remainingPercent: 87.5,
+        resetAt: '2026-11-01T00:00:00Z',
+        windowMinutes: null,
+        used: 3.75,
+        limit: 30,
+        unit: 'USD',
+      }),
+    ],
+  });
+  assert.equal(period(mistral.windows[0]), 'month');
+  assert.equal(period(mistral.windows[1]), 'month');
+  assert.ok(QUOTA_PROVIDERS.some(([id, name]) => id === 'mistral' && name === 'Mistral Vibe'));
+  assert.equal(mainWindow(mistral)?.key, 'vibe-monthly');
+  const vm = dashboardViewModel(data([mistral]), { now });
+  const card = vm.cards.find((c) => c.provider === 'mistral');
+  assert.ok(card);
+  assert.equal(card.label, 'Mistral Vibe');
+  assert.equal(card.plan, 'Individual');
+  assert.equal(card.meters.length, 1);
+  assert.equal(card.meters[0].label, 'Vibe monthly');
+  assert.equal(card.meters[0].valueText, '6.25');
+  assert.equal(card.meters[0].amount, '18.75 of 300 USD');
+  assert.equal(card.amounts.length, 1);
+  assert.equal(card.amounts[0].label, 'API monthly');
+  assert.equal(card.amounts[0].value, '$3.75');
+  assert.equal(card.amounts[0].unit, 'of $30.00 spent');
+  assert.match(card.amounts[0].sub, /^Resets /);
 });

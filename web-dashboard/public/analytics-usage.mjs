@@ -258,8 +258,8 @@ export const TYPES = [
  * the usage: the server groups each log under its route (Claude Code, Codex, the Muse Code CLI and Antigravity are
  * their own provider; OMP and zcode record a route per call). "other" is a route no provider claims, never a guess.
  */
-export const PROVIDER_ORDER = ['claude', 'codex', 'antigravity', 'muse', 'cursor', 'kimi-code', 'qwen', 'zai', 'opencode-go', 'other'];
-export const PROVIDER_LABEL = { claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity', muse: 'Muse Code', cursor: 'Cursor', 'kimi-code': 'Kimi Code', qwen: 'Qwen token plan', zai: 'Z.ai coding plan', 'opencode-go': 'OpenCode Go', other: 'Other' };
+export const PROVIDER_ORDER = ['claude', 'codex', 'antigravity', 'muse', 'cursor', 'kimi-code', 'qwen', 'zai', 'opencode-go', 'mistral', 'other'];
+export const PROVIDER_LABEL = { claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity', muse: 'Muse Code', cursor: 'Cursor', 'kimi-code': 'Kimi Code', qwen: 'Qwen token plan', zai: 'Z.ai coding plan', 'opencode-go': 'OpenCode Go', mistral: 'Mistral Vibe', other: 'Other' };
 const validProvider = p => typeof p === 'string' && /^[a-z][a-z0-9-]{0,39}$/.test(p);
 const providerRank = p => { const i = PROVIDER_ORDER.indexOf(p); return i < 0 ? PROVIDER_ORDER.length - 1 : i; };
 /** Dashboard order; a provider the table does not list sorts before "other", by id. */

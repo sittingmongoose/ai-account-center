@@ -62,6 +62,8 @@ export const ACCOUNT_KINDS = {
     how: 'Usage is read with an API key.' },
   'opencode-go': { kind: 'apikey', kindLabel: 'API key', icon: 'key', src: 'API key', slots: 2, actsMin: 156,
     how: 'Paste a console session on a key’s row for its wallet balance.' },
+  mistral: { kind: 'apikey', kindLabel: 'API key', icon: 'key', src: 'API key', slots: 2, actsMin: 156,
+    how: 'Usage is read with the Mistral Vibe key: the monthly Vibe budget and API budget.' },
 };
 /** Providers with their own sign-in flows sit in the first column on ultra-wide screens. */
 const COL_A = ['claude', 'codex', 'antigravity'];

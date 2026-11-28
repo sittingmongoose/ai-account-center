@@ -98,3 +98,12 @@ OpenCode marks belong to the OpenCode project (anomalyco/opencode, code under MI
 - Source: https://raw.githubusercontent.com/anomalyco/opencode/aa481b8f5652f5576c55f914a64ed270e7daa7e0/packages/console/app/src/asset/brand/opencode-logo-light.svg (dark frame #211E1E, for light surfaces)
 - `opencode-go.png` SHA-256 `22dace667cd35ab4534214c73a0ba6a3061a41c9c8e5dc8fb36447a628cd7635`
 - `opencode-go-light.png` SHA-256 `c74d15a45f5f87d84e5688e1a1bb945f62454c016a51537edf8f8bffbcf85b0d`
+
+## mistral
+
+One artwork for both surfaces: the pixel M in Mistral's yellow-to-red gradient reads on light and dark.
+
+Mistral and the Mistral M are Mistral AI trademarks. Official site favicon artwork, unmodified (viewBox crop only), rendered to PNG.
+
+- Source: https://mistral.ai/favicon.svg (mistral.ai site favicon, pixel M, fetched 2026-11-28)
+- `mistral.png` SHA-256 `c760d6c741443c5194fd9f90a360e2e5ae0b40b1b826863fc6759dab00ac0189`

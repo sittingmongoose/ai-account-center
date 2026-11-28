@@ -356,6 +356,84 @@ pub(crate) fn parse_go(payload: &Value) -> Result<(Option<String>, Vec<Value>), 
     Ok((Some("Go".to_owned()), windows))
 }
 
+/// Mistral's monthly budgets for the key's workspace: the read Mistral Vibe's own client makes.
+pub(crate) const MISTRAL_BUDGET_URL: &str = "https://api.mistral.ai/v1/billing/budget";
+/// The plan name for the same key (`plan_name`); optional, a failed read only leaves it out.
+pub(crate) const MISTRAL_SUBSCRIPTION_URL: &str = "https://api.mistral.ai/v1/billing/subscription";
+
+/// `GET /v1/billing/budget`: `vibe_budget` (the $300/month Vibe pool that Mistral's Vibe client /
+/// T3 Vibe provider spends, tracked as the main `rate_limit` pool for headline meters and
+/// burn/pace) and `api_budget` (the $30/month API pool that omp and direct API clients spend,
+/// tracked as a `spend` side line), each `{usage_percentage (0-100), initial_budget, currency,
+/// reset_at, payg_enabled}`; the top-level copies of the API budget are ignored. Both reset on the
+/// 1st of the month. An absent budget, or one without a percent, is left out. The used amount is
+/// Mistral's `usage_amount` when it sends one, else the reported percent of the reported budget;
+/// amounts are shown only with a currency code. There are no hourly or weekly windows in this
+/// answer.
+pub(crate) fn parse_mistral(payload: &Value) -> Result<Vec<Value>, CollectionError> {
+    let mut windows = Vec::new();
+    for (field, key, label, kind) in [
+        ("vibe_budget", "vibe-monthly", "Vibe monthly", "rate_limit"),
+        ("api_budget", "api-monthly", "API monthly", "spend"),
+    ] {
+        let Some(budget) = payload.get(field).filter(|v| !v.is_null()) else {
+            continue;
+        };
+        let Some(budget) = budget.as_object() else {
+            return Err(CollectionError {
+                status: "error",
+                message: "The usage service returned an invalid plan quota response.",
+                failure_code: None,
+                retry_after: None,
+            });
+        };
+        let Some(percent) = budget.get("usage_percentage").and_then(api_number) else {
+            continue;
+        };
+        let currency = budget
+            .get("currency")
+            .and_then(Value::as_str)
+            .filter(|c| CURRENCY_RE.is_match(c));
+        let limit = budget
+            .get("initial_budget")
+            .and_then(api_number)
+            .filter(|_| currency.is_some());
+        let used = limit.and_then(|limit| {
+            budget
+                .get("usage_amount")
+                .and_then(api_number)
+                .or_else(|| aac_num::py::round(limit * percent / 100.0, 4))
+        });
+        windows.push(usage_window(UsageWindowSpec {
+            key,
+            label,
+            used_percent: Some(percent),
+            reset: budget.get("reset_at"),
+            used,
+            limit,
+            unit: currency.filter(|_| limit.is_some()),
+            kind: Some(kind),
+            ..Default::default()
+        }));
+    }
+    valid_windows(windows)
+}
+
+/// `GET /v1/billing/subscription` `plan_name` (`INDIVIDUAL`, `TEAM`, ...) as a plan label.
+pub(crate) fn mistral_plan(payload: &Value) -> Option<String> {
+    let name = payload.get("plan_name").and_then(Value::as_str)?;
+    let lower = name.to_ascii_lowercase();
+    let mut words = lower.split('_').filter(|w| !w.is_empty()).map(|w| {
+        let mut chars = w.chars();
+        chars
+            .next()
+            .map(|c| c.to_ascii_uppercase().to_string() + chars.as_str())
+            .unwrap_or_default()
+    });
+    let first = words.next()?;
+    plan_label(&json!(words.fold(first, |acc, w| acc + " " + &w)))
+}
+
 fn kimi_counts(detail: &Map<String, Value>) -> (Option<f64>, Option<f64>, Option<f64>) {
     let limit = detail.get("limit").and_then(api_number);
     let mut used = detail.get("used").and_then(api_number);

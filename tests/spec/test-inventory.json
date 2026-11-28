@@ -327,6 +327,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "crates/aac-agent/tests/mistral_budget.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "crates/aac-agent/tests/scan_memory.rs",
       "kind": "internal",
       "evidence": [],

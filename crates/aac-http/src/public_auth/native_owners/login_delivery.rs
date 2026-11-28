@@ -2782,4 +2782,33 @@ mod tests {
             "enrolled"
         );
     }
+
+    #[tokio::test]
+    async fn mistral_api_key_is_deliverable_through_central_logins() {
+        let fake = Fake::new(&["ubuntu", "nas1"]);
+        let known = known();
+        let mut reg = enrolled(&fake, &known).await;
+        let rows = super::accounts(&[json!({
+            "id": "mistral:acct:11111111",
+            "provider": "mistral",
+            "label": "Mistral Vibe"
+        })]);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].provider, "mistral");
+        let v = view(&reg, &known, rows.clone(), AT);
+        let api_kind = v.kinds.iter().find(|k| k.kind == "api-key").unwrap();
+        assert!(api_kind.providers.iter().any(|p| p == "mistral"));
+        let req = body(json!({
+            "kind": "api-key",
+            "provider": "mistral",
+            "account": "mistral:acct:11111111",
+            "secret": "mistral-fixture-key-not-real-9876",
+            "expiresOn": null,
+            "targets": targets(&[("ubuntu", "absent"), ("nas1", "absent")]),
+            "confirm": "deliver"
+        }));
+        let put = parse_put(&req, &rows, &known).unwrap();
+        let receipt = deliver(&fake, &mut reg, &known, put, AT).await.unwrap();
+        assert_eq!(states(&receipt), ["delivered", "delivered"]);
+    }
 }

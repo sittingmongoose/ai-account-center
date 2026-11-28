@@ -84,7 +84,7 @@ fn provider(
     let available = reason.is_null();
     let multi = matches!(
         row.id,
-        Claude | Codex | Antigravity | KimiCode | Zai | OpencodeGo
+        Claude | Codex | Antigravity | KimiCode | Zai | OpencodeGo | Mistral
     );
     let count = accounts
         .iter()

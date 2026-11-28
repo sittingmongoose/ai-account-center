@@ -360,6 +360,111 @@ export const tests = {
 		await t.snap('name-heading-home-cards-402x874');
 	},
 
+	async 'home: Mistral Vibe card shows the $300 Vibe bar and $30 API side line at 402 and 1024'(t) {
+		const reset = new Date(Date.now() + 2 * 86_400_000).toISOString();
+		for (const f of [
+			{ name: '402', width: 402, height: 874, mobile: true, safe: '0,0,34,0' },
+			{ name: '1024', width: 1024, height: 900, mobile: false, safe: '' },
+		]) {
+			await t.step(f.name, async () => {
+				await t.newContext({ viewport: { width: f.width, height: f.height }, isMobile: f.mobile, hasTouch: f.mobile, deviceScaleFactor: 2, serviceWorkers: 'block' });
+				await t.app.signIn();
+				const data = homeAccounts();
+				data.accounts.push({
+					id: 'mistral:acct:11111111',
+					provider: 'mistral',
+					providerLabel: 'Mistral Vibe',
+					label: 'Mistral Vibe',
+					email: null,
+					plan: 'Individual',
+					platform: 'ubuntu',
+					host: 'ubuntu',
+					source: 'Mistral usage on Ubuntu',
+					status: 'ok',
+					message: null,
+					fetchedAt: new Date(Date.now() - 120_000).toISOString(),
+					sampledAt: new Date(Date.now() - 120_000).toISOString(),
+					isActive: false,
+					hidden: false,
+					trayHidden: false,
+					windows: [
+						{
+							key: 'vibe-monthly', label: 'Vibe monthly', kind: 'rate_limit',
+							usedPercent: 6.25, remainingPercent: 93.75, resetAt: reset, windowMinutes: null,
+							used: 18.75, limit: 300, unit: 'USD',
+						},
+						{
+							key: 'api-monthly', label: 'API monthly', kind: 'spend',
+							usedPercent: 12.5, remainingPercent: 87.5, resetAt: reset, windowMinutes: null,
+							used: 3.75, limit: 30, unit: 'USD',
+						},
+					],
+					capabilities: {},
+					signInNeeded: [],
+				});
+				await t.app.stub('/api/accounts/dashboard', data);
+				await t.app.stub('/api/claude/desktop-profiles', homeProfiles());
+				await t.goto(`/app/home${f.safe ? `?safe=${f.safe}` : ''}`, { settleMs: 300 });
+				await t.until('Mistral Vibe card is drawn', () => [...document.querySelectorAll('.hcard')].some((c) => /Mistral Vibe/.test(c.textContent) && /Vibe monthly/.test(c.textContent)), null, { timeout: 60000, hard: true });
+				const card = await t.page.evaluate(() => {
+					const el = [...document.querySelectorAll('.hcard')].find((c) => /Mistral Vibe/.test(c.textContent));
+					if (!el) return null;
+					el.scrollIntoView({ block: 'center' });
+					const meters = [...el.querySelectorAll('.hcard-meters .um')];
+					const amounts = [...el.querySelectorAll('.hamount')];
+					const mark = el.querySelector('.pmark img.mk');
+					return {
+						meterCount: meters.length,
+						meterLabel: meters[0]?.querySelector('.um-label')?.textContent?.trim(),
+						meterNum: meters[0]?.querySelector('.um-num')?.textContent?.trim(),
+						meterAmt: meters[0]?.querySelector('.um-amt')?.textContent?.trim(),
+						amountCount: amounts.length,
+						amountLabel: amounts[0]?.querySelector('dt span')?.textContent?.trim(),
+						amountVal: amounts[0]?.querySelector('dd b')?.textContent?.trim(),
+						amountUnit: amounts[0]?.querySelector('dd .hunit')?.textContent?.trim(),
+						amountSub: amounts[0]?.querySelector('dd small')?.textContent?.trim(),
+						markShown: !!mark && mark.complete && mark.naturalWidth > 0,
+						sideways: document.documentElement.scrollWidth > innerWidth + 1,
+					};
+				});
+				await t.equal(`${f.name}: Mistral card shows Vibe monthly bar and API monthly spend side line`, {
+					meterCount: card?.meterCount,
+					meterLabel: card?.meterLabel,
+					meterNum: card?.meterNum,
+					meterAmt: card?.meterAmt,
+					amountCount: card?.amountCount,
+					amountLabel: card?.amountLabel,
+					amountVal: card?.amountVal,
+					amountUnit: card?.amountUnit,
+					markShown: card?.markShown,
+					sideways: card?.sideways,
+				}, {
+					meterCount: 1,
+					meterLabel: 'Vibe monthly',
+					meterNum: '6.25%',
+					meterAmt: '18.75 of 300 USD',
+					amountCount: 1,
+					amountLabel: 'API monthly',
+					amountVal: '$3.75',
+					amountUnit: 'of $30.00 spent',
+					markShown: true,
+					sideways: false,
+				});
+				await t.check(`${f.name}: API monthly side line carries its reset`, /^Resets /.test(card?.amountSub || ''), card?.amountSub || '');
+				await t.page.waitForTimeout(200);
+				await t.snap(`mistral-home-${f.name}`);
+				const cardRect = await t.page.evaluate(() => {
+					const el = [...document.querySelectorAll('.hcard')].find((c) => /Mistral Vibe/.test(c.textContent));
+					if (!el) return null;
+					const r = el.getBoundingClientRect();
+					return { x: r.left, y: r.top, width: r.width, height: r.height };
+				});
+				if (cardRect) await t.crop(`mistral-card-${f.name}`, cardRect, `Mistral Vibe Home card at ${f.name} px: $300 Vibe monthly headline bar and $30 API monthly side line`, { pad: 8 });
+				await t.audit(`mistral home ${f.name}`);
+			});
+		}
+	},
+
 	async 'home: an accounts-changed hint redraws Home without a reload'(t) {
 		for (const f of [
 			{ name: 'desktop', width: 1440, height: 900 },

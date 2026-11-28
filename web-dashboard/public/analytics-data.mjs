@@ -12,7 +12,7 @@ export const ANALYTICS_PROVIDERS = [
   ['claude', 'Claude'], ['codex', 'Codex'], ['cursor', 'Cursor'],
   ['muse', 'Muse Code'], ['antigravity', 'Google Antigravity CLI'],
   ['kimi-code', 'Kimi Code'], ['qwen', 'Qwen Token Plan'],
-  ['zai', 'Z.ai Coding Plan'], ['opencode-go', 'OpenCode Go'],
+  ['zai', 'Z.ai Coding Plan'], ['opencode-go', 'OpenCode Go'], ['mistral', 'Mistral Vibe'],
 ];
 const array = value => Array.isArray(value) ? value : [];
 const finite = value => typeof value === 'number' && Number.isFinite(value);

@@ -355,6 +355,8 @@ public enum TrayColumns {
       return ["usage-1": "5-hour tokens", "usage-2": "Weekly tokens", "usage-3": "Monthly requests"][window.key] ?? window.label
     case "opencode-go" where window.key.lowercased().hasPrefix("console"):
       return "Console " + (periodLabel ?? window.label).lowercased()
+    case "mistral":
+      return window.label
     default:
       return periodLabel ?? window.label
     }
@@ -502,6 +504,7 @@ public struct MenuBarReading: Sendable, Equatable {
     [
       "claude": "Claude", "codex": "Codex", "antigravity": "Antigravity", "cursor": "Cursor", "muse": "Muse Code",
       "kimi-code": "Kimi Code", "qwen": "Qwen Token Plan", "zai": "Z.ai Coding Plan", "opencode-go": "OpenCode Go",
+      "mistral": "Mistral Vibe",
     ][provider] ?? provider
   }
 
