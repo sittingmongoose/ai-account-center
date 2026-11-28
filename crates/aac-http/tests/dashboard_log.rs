@@ -124,7 +124,10 @@ async fn dashboard_start_writes_service_warnings_to_the_dashboard_log() {
 
     let warnings: Vec<&Value> = found.iter().filter(|entry| is_warning(entry)).collect();
     assert_eq!(warnings.len(), 1, "one start-up warning in {found:#?}");
-    assert_eq!(warnings[0]["message"], "Running build could not be recorded");
+    assert_eq!(
+        warnings[0]["message"],
+        "Running build could not be recorded"
+    );
     assert!(
         found.iter().any(|entry| entry["source"] == "rust-service"
             && entry["level"] == "info"
@@ -133,7 +136,15 @@ async fn dashboard_start_writes_service_warnings_to_the_dashboard_log() {
     );
     // The readers' entry shape: every line keeps its id, time, run and context.
     for entry in &found {
-        for key in ["id", "timestamp", "level", "source", "event", "message", "runId"] {
+        for key in [
+            "id",
+            "timestamp",
+            "level",
+            "source",
+            "event",
+            "message",
+            "runId",
+        ] {
             assert!(entry[key].is_string(), "{key} in {entry}");
         }
         assert!(entry["context"].is_object(), "context in {entry}");

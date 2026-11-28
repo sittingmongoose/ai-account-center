@@ -8,7 +8,11 @@ use std::{fs, sync::Arc};
 fn installed_events_become_entries_once_and_trace_is_never_written() {
     let first = tempfile::tempdir().unwrap();
     let second = tempfile::tempdir().unwrap();
-    fs::write(first.path().join("config.yaml"), "version: 2\nlogging:\n  level: debug\n").unwrap();
+    fs::write(
+        first.path().join("config.yaml"),
+        "version: 2\nlogging:\n  level: debug\n",
+    )
+    .unwrap();
     assert!(aac_log::install(
         Arc::new(Log::new(first.path().to_path_buf())),
         "rust-service"
