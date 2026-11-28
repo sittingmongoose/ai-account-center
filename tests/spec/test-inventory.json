@@ -1607,6 +1607,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "crates/aac-log/tests/subscriber.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "crates/aac-log/tests/vectors.rs",
       "kind": "table",
       "evidence": [
