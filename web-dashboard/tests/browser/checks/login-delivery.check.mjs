@@ -15,6 +15,77 @@ const LEAK = /sk-[A-Za-z0-9]|eyJ[A-Za-z0-9_-]{8}|access_?token|refresh_?token|co
 
 const noSideways = async (t, name) => t.check(name, await t.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
 
+const SECURE_ORIGIN = 'https://secure-aac.example';
+const authCheck = (secure) => ({
+	authRequired: true,
+	authEnabled: true,
+	authConfigured: true,
+	isLocalAccess: false,
+	accessMode: 'login',
+	authenticated: true,
+	wsAllowed: true,
+	username: 'labadmin',
+	secureTransport: secure,
+	secureOrigin: SECURE_ORIGIN,
+	trustedLocalNetwork: false,
+	connection: { peer: '192.0.2.44', trusted: false, proxied: false },
+});
+
+/** A real signed-in session, with GET /api/auth/check afterwards speaking for the fixture's connection. */
+const signedInTransport = async (t, secure) => {
+	await t.newContext({ viewport: { width: 1360, height: 900 }, deviceScaleFactor: 1, serviceWorkers: 'block' });
+	await t.app.signIn();
+	const transport = { secure, checks: 0 };
+	await t.page.route((u) => new URL(u).pathname === '/api/auth/check', async (route) => {
+		if (route.request().method() !== 'GET') return route.continue();
+		transport.checks += 1;
+		await route.fulfill({ json: authCheck(transport.secure) });
+	});
+	return transport;
+};
+
+const openFixturePanel = async (t, secure) => {
+	const transport = await signedInTransport(t, secure);
+	await t.app.stub('/api/accounts/logins/delivery', { ...FIXTURE, generatedAt: new Date().toISOString() });
+	await t.app.stub('/api/accounts/registry', { providers: [], accounts: [], jobs: [], trash: [] });
+	await t.app.noResets();
+	await t.app.open({ page: 'accounts' });
+	await t.until('the static logins are drawn', (n) => document.querySelectorAll(n).length > 0, ROWS, { timeout: 30000, hard: true });
+	if (secure) {
+		await t.until('the transport warning is clear', () => !document.querySelector('[data-probe="ld-transport"]'), null, { timeout: 10000, hard: true });
+	} else {
+		await t.until('the transport warning is shown', () => !!document.querySelector('[data-probe="ld-transport"]'), null, { timeout: 10000, hard: true });
+	}
+	return transport;
+};
+
+const watchSecretRequests = (t) => {
+	const urls = [];
+	t.page.on('request', (request) => {
+		const text = `${request.url()}
+${request.postData() || ''}`;
+		if (text.includes(SECRET)) urls.push(request.url());
+	});
+	return urls;
+};
+
+const capturePuts = async (t) => {
+	const bodies = [];
+	await t.page.route((u) => new URL(u).pathname === '/api/accounts/logins/delivery/put', async (route) => {
+		bodies.push(route.request().postData() || '');
+		await route.fulfill({ json: { loginId: 'aa00bb11', fingerprint: 'sha256:fedcba9876543210', results: [{ computer: 'ubuntu', state: 'delivered', text: 'Delivered' }] } });
+	});
+	return bodies;
+};
+
+const fillSecret = async (t) => {
+	await t.until('secure transport unlocks the secret field', () => {
+		const el = document.querySelector('[data-probe="ld-secret"]');
+		return !!el && !el.disabled;
+	}, null, { timeout: 10000, hard: true });
+	await t.page.locator('[data-probe="ld-secret"]').fill(SECRET);
+};
+
 export const tests = {
 	async 'login delivery: the real routes never echo a secret'(t) {
 		await t.app.open({ page: 'accounts' });
@@ -50,6 +121,7 @@ export const tests = {
 		});
 		await t.app.open({ page: 'accounts' });
 		await t.until('every delivered login is drawn', (n) => document.querySelectorAll(n).length > 0, ROWS, { timeout: 30000 });
+		await t.until('the secure transport read settles', () => !document.querySelector('[data-probe="ld-transport"]'), null, { timeout: 10000, hard: true });
 		await t.check('one row per delivered login', await t.page.locator(ROWS).count() === FIXTURE.logins.length);
 		await t.check('a fingerprint is shown, never a secret', /sha256:0011223344556677/.test(await t.page.locator(ROWS).first().innerText()));
 		await t.check('a computer not read at the last check says so', /Nas1 not checked/.test(await t.page.locator(ROWS).first().innerText()));
@@ -79,7 +151,7 @@ export const tests = {
 		await t.page.locator('[data-probe="ld-new"]').click();
 		await t.check('the secret field is a password field', await t.page.locator('[data-probe="ld-secret"]').getAttribute('type') === 'password');
 		await t.page.locator('[data-probe="ld-account"]').selectOption('claude:sam');
-		await t.page.locator('[data-probe="ld-secret"]').fill(SECRET);
+		await fillSecret(t);
 		await t.check('a computer another one answered for cannot be ticked', await t.page.locator('[data-probe="ld-comp:windows"]').isDisabled());
 		await t.page.locator('[data-probe="ld-comp:mac"]').check();
 		await t.page.locator('[data-probe="ld-review"]').click();
@@ -100,5 +172,71 @@ export const tests = {
 		await t.page.locator('.ld').scrollIntoViewIfNeeded();
 		await t.crop('delivery-phone', '.ld', 'Static logins at 390: each login in short lines (account | end; kind, fingerprint; where; actions), small text, no orphaned word');
 		await t.audit('accounts with static logins at 390');
+	},
+
+	async 'login delivery: insecure transport never receives a secret'(t) {
+		await openFixturePanel(t, false);
+		const secretRequests = watchSecretRequests(t);
+		const note = await t.page.locator('[data-probe="ld-transport"]').innerText();
+		await t.check('the secure address is shown', note.includes(SECURE_ORIGIN), note);
+		await t.page.locator('[data-probe="ld-new"]').click();
+		await t.check('secret entry is disabled on plain HTTP', await t.page.locator('[data-probe="ld-secret"]').isDisabled());
+		await t.page.locator('[data-probe="ld-account"]').selectOption('claude:sam');
+		await t.page.locator('[data-probe="ld-comp:ubuntu"]').check();
+		// Even if the disabled markup is bypassed, the panel must still refuse review and sending.
+		await t.page.evaluate((secret) => {
+			const el = document.querySelector('[data-probe="ld-secret"]');
+			el.value = secret;
+			el.dispatchEvent(new Event('input', { bubbles: true }));
+		}, SECRET);
+		await t.check('Review stays disabled', (await t.page.locator('[data-probe="ld-review"]').getAttribute('aria-disabled')) === 'true');
+		await t.page.evaluate(() => document.querySelector('[data-probe="ld-review"]')?.click());
+		await t.page.waitForTimeout(250);
+		if (await t.page.locator('[data-probe="ld-confirm-go"]').count()) {
+			await t.page.evaluate(() => document.querySelector('[data-probe="ld-confirm-go"]')?.click());
+			await t.page.waitForTimeout(250);
+		}
+		await t.check('no request contains the secret', secretRequests.length === 0, secretRequests.join(', '));
+	},
+
+	async 'login delivery: delivery rechecks transport immediately before sending'(t) {
+		const transport = await openFixturePanel(t, true);
+		const secretRequests = watchSecretRequests(t);
+		await t.page.locator('[data-probe="ld-new"]').click();
+		await t.page.locator('[data-probe="ld-account"]').selectOption('claude:sam');
+		await fillSecret(t);
+		await t.page.locator('[data-probe="ld-comp:ubuntu"]').check();
+		await t.page.locator('[data-probe="ld-review"]').click();
+		await t.until('the confirmation is shown', () => !!document.querySelector('[data-probe="ld-confirm"]'), null, { hard: true });
+		transport.secure = false;
+		const checksBefore = transport.checks;
+		await t.page.locator('[data-probe="ld-confirm-go"]').click();
+		await t.until('the transport refusal is shown', () => /secure connection/.test(document.querySelector('[data-probe="ld-refused"]')?.textContent || ''), null, { timeout: 10000, hard: true });
+		await t.check('the recheck happened', transport.checks > checksBefore, `${checksBefore} -> ${transport.checks}`);
+		await t.check('no request contains the secret after the transport changed', secretRequests.length === 0, secretRequests.join(', '));
+	},
+
+	async 'login delivery: a replace sends the reviewed computers, not later edits'(t) {
+		await openFixturePanel(t, true);
+		const puts = await capturePuts(t);
+		await t.page.locator(ROWS).first().locator('[data-probe="ld-replace"]').click();
+		await fillSecret(t);
+		await t.page.locator('[data-probe="ld-comp:mac"]').uncheck();
+		await t.page.locator('[data-probe="ld-comp:nas1"]').uncheck();
+		await t.check('only Ubuntu is reviewed', await t.page.locator('[data-probe="ld-comp:ubuntu"]').isChecked() && !(await t.page.locator('[data-probe="ld-comp:mac"]').isChecked()) && !(await t.page.locator('[data-probe="ld-comp:nas1"]').isChecked()));
+		await t.page.locator('[data-probe="ld-review"]').click();
+		await t.until('the replace confirmation is shown', () => !!document.querySelector('[data-probe="ld-confirm"]'), null, { hard: true });
+		const text = await t.page.locator('[data-probe="ld-confirm"]').innerText();
+		await t.check('the confirmation names Ubuntu', text.includes('Ubuntu (replaces 00112233)'), text);
+		await t.check('the destination controls are locked', await t.page.locator('[data-probe="ld-comp:mac"]').isDisabled() && await t.page.locator('[data-probe="ld-comp:ubuntu"]').isDisabled());
+		// DOM click is a no-op on the fixed disabled controls, but switches the selection on the unfixed one.
+		await t.page.evaluate(() => {
+			document.querySelector('[data-probe="ld-comp:ubuntu"]')?.click();
+			document.querySelector('[data-probe="ld-comp:mac"]')?.click();
+		});
+		await t.page.locator('[data-probe="ld-confirm-go"]').click();
+		await t.until('the receipt is shown', () => !!document.querySelector('[data-probe="ld-outcome"]'), null, { timeout: 10000, hard: true });
+		const body = JSON.parse(puts[0] || '{}');
+		await t.check('the request is exactly the reviewed Ubuntu replace', puts.length === 1 && body.confirm === 'replace' && body.targets?.length === 1 && body.targets[0].computer === 'ubuntu' && body.targets[0].expect === 'sha256:0011223344556677', puts[0] || 'no put');
 	},
 };

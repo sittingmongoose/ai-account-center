@@ -304,6 +304,36 @@ fn kind_label(kind: &str) -> &'static str {
     }
 }
 
+/// The delivery confirmation's sentence, built from the immutable reviewed form.
+fn deliver_text(form: &Form, labels: &[(String, String)]) -> String {
+    let n = form.computers.len();
+    if form.login_id.is_some() {
+        let named = form
+            .expects()
+            .iter()
+            .map(|(c, e)| {
+                let name = labels
+                    .iter()
+                    .find(|(id, _)| id == c)
+                    .map_or(c.clone(), |(_, l)| l.clone());
+                if e == "absent" {
+                    format!("{name} (none there)")
+                } else {
+                    format!("{name} (replaces {})", short(e))
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!("Replace this login on {named}. A computer holding anything else is left alone.")
+    } else {
+        format!(
+            "Write this {} to {n} computer{}. It is sent once and never shown again.",
+            kind_label(&form.kind),
+            if n == 1 { "" } else { "s" }
+        )
+    }
+}
+
 /// The server's own sentence for a refusal (fixed words; it never echoes the request), else its status.
 pub(crate) fn refusal(status: u16, text: &str) -> String {
     serde_json::from_str::<serde_json::Value>(text)
@@ -319,6 +349,90 @@ pub(crate) fn parse_view(text: &str) -> Result<DeliveryView, FetchError> {
         return Err(FetchError::Version(view.version));
     }
     Ok(view)
+}
+
+/// Whether the server admits this connection for credential transport, and the secure origin it names.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct CredentialTransport {
+    pub secure: bool,
+    pub secure_origin: String,
+}
+
+/// `GET /api/auth/check`'s transport facts. A missing or false `secureTransport` fails closed.
+pub(crate) fn parse_transport(text: &str) -> Result<CredentialTransport, FetchError> {
+    let value: serde_json::Value = serde_json::from_str(text).map_err(|_| FetchError::Malformed)?;
+    Ok(CredentialTransport {
+        secure: value
+            .get("secureTransport")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false),
+        secure_origin: value
+            .get("secureOrigin")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+    })
+}
+
+async fn fetch_transport() -> Result<CredentialTransport, FetchError> {
+    let (status, text) = send("GET", "/api/auth/check", None).await?;
+    if status == 401 {
+        return Err(FetchError::SignedOut);
+    }
+    if status != 200 {
+        return Err(FetchError::Refused(refusal(status, &text)));
+    }
+    parse_transport(&text)
+}
+
+fn loopback_address() -> String {
+    let port = web_sys::window()
+        .and_then(|window| window.location().port().ok())
+        .unwrap_or_default();
+    if port.is_empty() {
+        "http://127.0.0.1".to_owned()
+    } else {
+        format!("http://127.0.0.1:{port}")
+    }
+}
+
+/// The secure address the server names, or this dashboard's loopback address when it has no HTTPS origin.
+pub(crate) fn secure_address(origin: &str, loopback: &str) -> String {
+    let origin = origin.trim();
+    if origin.is_empty() {
+        loopback.to_owned()
+    } else {
+        origin.to_owned()
+    }
+}
+
+/// The panel's fail-closed transport note; `None` only when the server has said this connection is secure.
+pub(crate) fn transport_lock_note(
+    answer: Option<&Result<CredentialTransport, FetchError>>,
+    loopback: &str,
+) -> Option<String> {
+    let (secure, origin, unknown) = match answer {
+        Some(Ok(transport)) => (transport.secure, transport.secure_origin.as_str(), false),
+        _ => (false, "", true),
+    };
+    if secure {
+        return None;
+    }
+    let explicit = !origin.trim().is_empty();
+    let address = secure_address(origin, loopback);
+    let use_it = if explicit {
+        format!("Use {address}.")
+    } else {
+        format!("Use {address} on the dashboard computer, or an HTTPS tunnel.")
+    };
+    let first = if unknown {
+        "The server has not said whether this connection may carry static logins."
+    } else {
+        "This connection is not secure for static logins."
+    };
+    Some(format!(
+        "{first} {use_it} Secret entry and delivery stay off; nothing is sent over plain HTTP."
+    ))
 }
 
 async fn fetch() -> Result<DeliveryView, FetchError> {
@@ -350,7 +464,8 @@ async fn post(action: &str, body: String) -> Result<Option<DeliveryReceipt>, Str
 /// What the second step asks the owner to confirm.
 #[derive(Clone, Debug, PartialEq)]
 enum Pending {
-    Deliver,
+    /// The immutable form and sentence the owner reviewed. `Form`'s `Debug` redacts the secret.
+    Deliver(Form, String),
     Copy(String, String),
     Remove(String, String),
     Trust(String, String),
@@ -360,6 +475,7 @@ enum Pending {
 #[component]
 pub(crate) fn DeliveryPanel(ctx: crate::frame::FrameCtx) -> impl IntoView {
     let state = RwSignal::new(None::<Result<DeliveryView, FetchError>>);
+    let transport = RwSignal::new(None::<Result<CredentialTransport, FetchError>>);
     let form = RwSignal::new(Form::default());
     let open = RwSignal::new(false);
     let pending = RwSignal::new(None::<Pending>);
@@ -368,6 +484,10 @@ pub(crate) fn DeliveryPanel(ctx: crate::frame::FrameCtx) -> impl IntoView {
     let busy = RwSignal::new(false);
     let outcome = RwSignal::new(None::<Result<Vec<String>, String>>);
     let read = move || {
+        leptos::task::spawn_local(async move {
+            let result = fetch_transport().await;
+            let _ = transport.try_set(Some(result));
+        });
         leptos::task::spawn_local(async move {
             let result = fetch().await;
             let _ = state.try_set(Some(result));
@@ -388,6 +508,10 @@ pub(crate) fn DeliveryPanel(ctx: crate::frame::FrameCtx) -> impl IntoView {
             _ => vec![],
         })
     });
+    let transport_secure =
+        Signal::derive(move || transport.with(|answer| matches!(answer, Some(Ok(t)) if t.secure)));
+    let reviewing =
+        Signal::derive(move || pending.with(|p| matches!(p, Some(Pending::Deliver(_, _)))));
     let run = move |action: &'static str, body: String| {
         busy.set(true);
         pending.set(None);
@@ -396,7 +520,24 @@ pub(crate) fn DeliveryPanel(ctx: crate::frame::FrameCtx) -> impl IntoView {
         open.set(false);
         form.set(Form::default());
         leptos::task::spawn_local(async move {
-            let answer = post(action, body).await;
+            let answer = if action == "put" {
+                let check = fetch_transport().await;
+                let secure = check.as_ref().is_ok_and(|t| t.secure);
+                let unknown = check.is_err();
+                let _ = transport.try_set(Some(check));
+                if secure {
+                    post(action, body).await
+                } else if unknown {
+                    Err(
+                        "The server could not confirm a secure connection. Nothing was sent."
+                            .into(),
+                    )
+                } else {
+                    Err("Static logins need a secure connection. Nothing was sent.".into())
+                }
+            } else {
+                post(action, body).await
+            };
             let lines = answer.map(|r| {
                 r.map(|r| receipt_lines(&r, &labels.get_untracked()))
                     .unwrap_or_default()
@@ -421,12 +562,6 @@ pub(crate) fn DeliveryPanel(ctx: crate::frame::FrameCtx) -> impl IntoView {
         form_gen.update(|g| *g = g.wrapping_add(1));
         open.set(true);
     };
-    let confirm_deliver = move |_| {
-        // The secret leaves the page here: the body takes it out of the form.
-        let body = form.try_update(|f| f.take_body()).unwrap_or_default();
-        open.set(false);
-        run("put", body);
-    };
     view! {
         <div class="ld" data-probe="login-delivery">
             <div class="ld-head">
@@ -439,6 +574,9 @@ pub(crate) fn DeliveryPanel(ctx: crate::frame::FrameCtx) -> impl IntoView {
                 </div>
             </div>
             <p class="ac-note ld-lead">"A Claude setup-token token or an API key is entered once and written to the computers you tick. Sign-ins that renew themselves stay on their own computer. What you paste is never shown again; only its fingerprint is kept."</p>
+            {move || transport
+                .with(|answer| transport_lock_note(answer.as_ref(), &loopback_address()))
+                .map(|note| view! { <p class="ac-note crit ld-transport" data-probe="ld-transport">{note}</p> })}
             {move || outcome.get().map(|o| match o {
                 Ok(lines) => view! { <ul class="ld-out" data-probe="ld-outcome">{lines.into_iter().map(|l| view! { <li>{l}</li> }).collect_view()}</ul> }.into_any(),
                 Err(msg) => view! { <p class="ac-note crit" data-probe="ld-refused">{msg}</p> }.into_any(),
@@ -475,7 +613,7 @@ pub(crate) fn DeliveryPanel(ctx: crate::frame::FrameCtx) -> impl IntoView {
                         <div class="ld-form" role="group" aria-label="Deliver a static login">
                             <label class="field">
                                 <span class="field-label">"Kind"</span>
-                                <select class="field-input" data-probe="ld-kind" disabled=replace
+                                <select class="field-input" data-probe="ld-kind" disabled=move || replace || reviewing.get()
                                     on:change=move |e| { let k = event_target_value(&e); form.update(|f| { f.kind = k; f.account.clear(); f.provider.clear(); }); }>
                                     {kinds.iter().map(|k| {
                                         let value = k.kind.clone();
@@ -486,7 +624,7 @@ pub(crate) fn DeliveryPanel(ctx: crate::frame::FrameCtx) -> impl IntoView {
                             </label>
                             <label class="field">
                                 <span class="field-label">"Account"</span>
-                                <select class="field-input" data-probe="ld-account" disabled=replace
+                                <select class="field-input" data-probe="ld-account" disabled=move || replace || reviewing.get()
                                     on:change={
                                         move |e| {
                                             let id = event_target_value(&e);
@@ -509,12 +647,14 @@ pub(crate) fn DeliveryPanel(ctx: crate::frame::FrameCtx) -> impl IntoView {
                             <label class="field">
                                 <span class="field-label">{move || if form.with(|f| f.kind == "claude-token") { "Token (from claude setup-token)" } else { "API key" }}</span>
                                 <input class="field-input mono-in" type="password" autocomplete="off" autocapitalize="off" spellcheck="false"
-                                    data-probe="ld-secret" prop:value=move || form.with(|f| f.secret.clone())
+                                    data-probe="ld-secret" disabled=move || reviewing.get() || !transport_secure.get()
+                                    prop:value=move || form.with(|f| f.secret.clone())
                                     on:input=move |e| { let v = event_target_value(&e); form.update(|f| f.secret = v); }/>
                             </label>
                             <label class="field">
                                 <span class="field-label">"Ends on (optional, YYYY-MM-DD)"</span>
-                                <input class="field-input" type="text" inputmode="numeric" placeholder="YYYY-MM-DD" maxlength="10" autocomplete="off" data-probe="ld-ends" prop:value=move || form.with(|f| f.expires_on.clone())
+                                <input class="field-input" type="text" inputmode="numeric" placeholder="YYYY-MM-DD" maxlength="10" autocomplete="off" data-probe="ld-ends" disabled=move || reviewing.get()
+                                    prop:value=move || form.with(|f| f.expires_on.clone())
                                     on:input=move |e| { let v = event_target_value(&e); form.update(|f| f.expires_on = v); }/>
                             </label>
                             <fieldset class="ld-comps">
@@ -529,7 +669,7 @@ pub(crate) fn DeliveryPanel(ctx: crate::frame::FrameCtx) -> impl IntoView {
                                     let note = reason.map(|r| format!(" ({r})")).unwrap_or_default();
                                     view! {
                                         <label class="check ld-comp" class:off=!open_box>
-                                            <input type="checkbox" data-probe=format!("ld-comp:{}", c.id) disabled=!open_box
+                                            <input type="checkbox" data-probe=format!("ld-comp:{}", c.id) disabled=move || !open_box || reviewing.get()
                                                 prop:checked=move || form.with(|f| f.computers.contains(&id))
                                                 on:change=move |e| {
                                                     let on = event_target_checked(&e);
@@ -544,8 +684,12 @@ pub(crate) fn DeliveryPanel(ctx: crate::frame::FrameCtx) -> impl IntoView {
                             <div class="ld-acts">
                                 <button type="button" class="btn sm" on:click=move |_| { form.set(Form::default()); open.set(false); pending.set(None); }>"Cancel"</button>
                                 <button type="button" class="btn sm primary" data-probe="ld-review"
-                                    aria-disabled=move || if form.with(Form::ready) { "false" } else { "true" }
-                                    on:click=move |_| if form.with_untracked(Form::ready) { pending.set(Some(Pending::Deliver)) }>
+                                    aria-disabled=move || if form.with(Form::ready) && transport_secure.get() && !reviewing.get() { "false" } else { "true" }
+                                    on:click=move |_| if form.with_untracked(Form::ready) && transport_secure.get() && !reviewing.get() {
+                                        let reviewed = form.with_untracked(|f| f.clone());
+                                        let text = deliver_text(&reviewed, &labels.get_untracked());
+                                        pending.set(Some(Pending::Deliver(reviewed, text)));
+                                    }>
                                     {if replace { "Review the replace" } else { "Review" }}
                                 </button>
                             </div>
@@ -555,25 +699,7 @@ pub(crate) fn DeliveryPanel(ctx: crate::frame::FrameCtx) -> impl IntoView {
             </Show>
             {move || pending.get().map(|p| {
                 let (text, label, act) = match &p {
-                    Pending::Deliver => {
-                        let n = form.with_untracked(|f| f.computers.len());
-                        let replace = form.with_untracked(|f| f.login_id.is_some());
-                        let named = form.with_untracked(|f| {
-                            f.expects()
-                                .iter()
-                                .map(|(c, e)| {
-                                    let name = labels.get_untracked().iter().find(|(id, _)| id == c).map_or(c.clone(), |(_, l)| l.clone());
-                                    if e == "absent" { format!("{name} (none there)") } else { format!("{name} (replaces {})", short(e)) }
-                                })
-                                .collect::<Vec<_>>()
-                                .join(", ")
-                        });
-                        let text = match replace {
-                            true => format!("Replace this login on {named}. A computer holding anything else is left alone."),
-                            false => format!("Write this {} to {n} computer{}. It is sent once and never shown again.", kind_label(&form.with_untracked(|f| f.kind.clone())), if n == 1 { "" } else { "s" }),
-                        };
-                        (text, "Deliver", "put")
-                    }
+                    Pending::Deliver(_, text) => (text.clone(), "Deliver", "put"),
                     Pending::Copy(_, text) => (text.clone(), "Copy", "copy"),
                     Pending::Remove(_, text) => (text.clone(), "Remove", "remove"),
                     Pending::Trust(_, text) => (text.clone(), "Trust it", "trust"),
@@ -585,11 +711,20 @@ pub(crate) fn DeliveryPanel(ctx: crate::frame::FrameCtx) -> impl IntoView {
                         <div class="ld-acts">
                             <button type="button" class="btn sm" on:click=move |_| pending.set(None)>"Back"</button>
                             <button type="button" class=if act == "remove" { "btn sm danger-solid" } else { "btn sm primary" } data-probe="ld-confirm-go"
-                                on:click=move |e| match &p2 {
-                                    Pending::Deliver => confirm_deliver(e),
-                                    Pending::Copy(body, _) => run("copy", body.clone()),
-                                    Pending::Remove(body, _) => run("remove", body.clone()),
-                                    Pending::Trust(body, _) => run("trust", body.clone()),
+                                aria-disabled=move || if act == "put" && !transport_secure.get() { "true" } else { "false" }
+                                on:click=move |_| if act != "put" || transport_secure.get() {
+                                    match &p2 {
+                                        Pending::Deliver(reviewed, _) => {
+                                            // The secret leaves the page here: the body takes it out of the reviewed snapshot.
+                                            let mut reviewed = reviewed.clone();
+                                            let body = reviewed.take_body();
+                                            open.set(false);
+                                            run("put", body);
+                                        }
+                                        Pending::Copy(body, _) => run("copy", body.clone()),
+                                        Pending::Remove(body, _) => run("remove", body.clone()),
+                                        Pending::Trust(body, _) => run("trust", body.clone()),
+                                    }
                                 }>{label}</button>
                         </div>
                     </div>
@@ -705,6 +840,65 @@ mod tests {
         assert!(form.secret.is_empty());
         assert!(!format!("{form:?}").contains("TESTONLY"));
         assert!(!form.ready());
+    }
+
+    /// L2 H1: transport capability fails closed and names the secure address to use.
+    #[test]
+    fn l2_h1_transport_capability_fails_closed_and_names_the_secure_address() {
+        let secure = parse_transport(
+            r#"{"secureTransport":true,"secureOrigin":"https://aac-secure.example"}"#,
+        )
+        .expect("test value");
+        assert!(secure.secure);
+        assert_eq!(secure.secure_origin, "https://aac-secure.example");
+        assert!(transport_lock_note(Some(&Ok(secure)), "http://127.0.0.1:4884").is_none());
+
+        let insecure = parse_transport(
+            r#"{"secureTransport":false,"secureOrigin":"https://aac-secure.example"}"#,
+        )
+        .expect("test value");
+        let note =
+            transport_lock_note(Some(&Ok(insecure)), "http://127.0.0.1:4884").expect("test value");
+        assert!(note.contains("https://aac-secure.example"));
+        assert!(note.contains("nothing is sent over plain HTTP"));
+
+        let missing = parse_transport(r#"{"authenticated":true}"#).expect("test value");
+        assert!(!missing.secure, "a missing secureTransport is not secure");
+        let unknown = transport_lock_note(None, "http://127.0.0.1:4884").expect("test value");
+        assert!(unknown.contains("http://127.0.0.1:4884"));
+        assert!(parse_transport("garbage").is_err());
+    }
+
+    /// L2 M1: the confirmation belongs to the reviewed form, not a later edit.
+    #[test]
+    fn l2_m1_the_reviewed_delivery_is_an_immutable_snapshot() {
+        let labels = vec![
+            ("ubuntu".to_owned(), "Ubuntu".to_owned()),
+            ("mac".to_owned(), "Mac".to_owned()),
+        ];
+        let mut form = Form {
+            kind: "claude-token".into(),
+            provider: "claude".into(),
+            account: "claude:me".into(),
+            secret: SECRET.into(),
+            computers: vec!["ubuntu".into()],
+            ..Default::default()
+        };
+        let reviewed = form.clone();
+        let text = deliver_text(&reviewed, &labels);
+        form.computers = vec!["mac".into()];
+        form.secret = "sk-ant-oat01-TESTONLY-edited-token-000000".into();
+
+        assert!(text.contains("Write this Claude token to 1 computer"));
+        let mut sending = reviewed.clone();
+        let body: serde_json::Value =
+            serde_json::from_str(&sending.take_body()).expect("test value");
+        assert_eq!(body["secret"], SECRET);
+        assert_eq!(
+            body["targets"],
+            json!([{"computer":"ubuntu","expect":"absent"}])
+        );
+        assert!(!format!("{reviewed:?}").contains("TESTONLY"));
     }
 
     /// A replace names, per computer, the value the page showed there.
