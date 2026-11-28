@@ -72,6 +72,7 @@ export const tests = {
 		const state = await eventually(t, () => frameState(t), (s) => s.signedIn === false && s.form, 5000);
 		await t.check('the frame signs out and shows its sign-in, with the reason', state.signedIn === false && state.form && /^Your session ended|^Signed out after/.test(state.banner), JSON.stringify(state));
 		await t.noConsoleErrors('console: only the refused read', { allow: [/status of 401/] });
+		await t.app.provokedRequests([/\/api\/scoreboard$/], 'the refused Scoreboard read (401)');
 	},
 
 	async 'frame: Sign out while the dashboard is still loading ends the session'(t) {
@@ -131,6 +132,7 @@ export const tests = {
 		const state = await eventually(t, () => frameState(t), (s) => s.form && !!s.banner, 10000);
 		await t.check('the frame says how long sessions last, as the dashboard found', state.form && /^Signed out after /.test(state.banner), JSON.stringify(state));
 		await t.noConsoleErrors('console: only the refused reads', { allow: [/status of 401/] });
+		await t.app.provokedRequests([/\/api\/views\/home\?/], "the ended session's Home read (401)");
 	},
 
 	// Fix round 2 (recheck of 36a0b2cf): a mutation is never sent twice. With no dashboard page there is no restart to

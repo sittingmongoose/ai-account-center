@@ -107,6 +107,7 @@ export const tests = {
 		const plain = await post('x', 'text/plain');
 		await t.check('a write needs JSON', plain.status === 415, plain.status);
 		await t.noConsoleErrors('console: only the two refused writes', { allow: [/status of (403|415|422) .*delivery\/put/] });
+		await t.app.provokedRequests([/\/api\/accounts\/logins\/delivery\/put$/], 'the malformed and wrong-type puts (422, 415)');
 	},
 
 	async 'login delivery: panel on a desktop and a phone, the secret sent once and gone'(t) {

@@ -241,6 +241,7 @@ export const tests = {
 		} finally {
 			release();
 		}
+		await t.app.provokedRequests([/\/api\/accounts\/visibility$/], 'the sign-out aborts the queued save');
 	},
 
 	// Sol max L1 (post-landing fix): a layout callback the Accounts page queued for its next frame must do nothing when the
@@ -275,6 +276,7 @@ export const tests = {
 		}
 		await t.page.waitForTimeout(500);
 		await t.equal('no uncaught error from a callback of the page that went', errors, []);
+		await t.app.provokedRequests([/\/api\/(accounts\/(preferences|registry|visibility)|app-updates\/status|auth\/(devices|network|session))(\?|$)/], "the sign-out aborts the page's reads in flight");
 	},
 
 	async 'accounts: every card is drawn natively, no Slint dashboard is loaded'(t) {
@@ -550,6 +552,7 @@ export const tests = {
 		await t.snap('accounts-rename-saved-402x874');
 		// nothing runs past either edge of the phone page while the field is open or after the save
 		await t.check('the phone page never scrolls sideways', await t.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), await t.page.evaluate(() => `${document.documentElement.scrollWidth} vs ${innerWidth}`));
+		await t.app.provokedRequests([/\/api\/accounts\/codex%3Atwo$/], 'the stubbed rename conflict (409)');
 	},
 
 	async 'accounts: a name is the heading over its email, and a key without one takes an email beside its name'(t) {

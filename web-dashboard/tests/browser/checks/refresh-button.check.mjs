@@ -347,5 +347,6 @@ export const tests = {
 			await t.check(`${page}: the page says the refresh failed`, /answered 500|Synthetic failure|could not|Refresh failed/i.test(said.value), said.value);
 			await t.noConsoleErrors(`${page}: console: only the failed read`, { allow: [/status of 500/] });
 		}
+		await t.app.provokedRequests([/\/api\/status$/, /\/api\/accounts\/dashboard\?.*refresh=true/], 'the stubbed refresh failures (500)');
 	},
 };

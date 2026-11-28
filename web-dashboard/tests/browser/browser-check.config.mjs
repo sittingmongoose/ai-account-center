@@ -124,11 +124,18 @@ export default (ctx) => {
 		viewport: { width: 1920, height: 1080 },
 		// Signed out on an empty CCS_HOME, the update status call answers 401 by design
 		consoleErrors: { fail: true, allow: [/status of 401 .*\/api\/app-updates\/status/] },
-		// A video with preload="metadata" stops its own request once it has the metadata (net::ERR_ABORTED).
-		failedRequests: { fail: false, allow: [/\/api\/status\/files\/.*\.(mp4|webm)\b/] },
+		// A failed request fails the check, except these known-benign ones:
+		// - a video with preload="metadata" stops its own request once it has the metadata (net::ERR_ABORTED).
+		failedRequests: { fail: true, allow: [/\/api\/status\/files\/.*\.(mp4|webm)\b/] },
 		// Each test starts with no API stubs: accounts-clicks' synthetic accounts must not reach smoke's empty Home, even after a test that threw
 		async beforeEach(t) { await t.page.unrouteAll({ behavior: 'ignoreErrors' }); homeStubs.delete(t.page); },
 		helpers: {
+			// A test that provokes failed requests on purpose (a stubbed 500, a refused read, a sign-out that aborts reads
+			// in flight) names them here, matched by URL, with why. Every other failed request in the test still fails
+			// its end-of-test requests check (failedRequests.fail above).
+			async provokedRequests(t, allow, why) {
+				return t.noFailedRequests(`requests the test provokes: ${why}`, { allow });
+			},
 			// Sign in for real: on an unconfigured home, loopback setup turns dashboard sign-in on and starts a session
 			// (POST /api/auth/setup); afterwards the same credentials sign in. Cookies land in this page's context.
 			async signIn(t, { username = 'labadmin', password = 'Lab-Correct-Horse-Battery-9' } = {}) {

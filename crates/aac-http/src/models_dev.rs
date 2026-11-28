@@ -28,7 +28,7 @@ impl ModelsDevRefresh {
     /// `startModelsDevRegistryRefresh` against the live registry: one fetch per coalesced batch,
     /// a fresh cache short-circuits unless `force`, and any failure keeps the stale cache.
     pub fn refresh(&self, force: bool, now_ms: f64) -> Option<Map<String, Value>> {
-        self.refresh_from(aac_views::pricing::MODELS_DEV_API_URL, force, now_ms)
+        self.refresh_from(&registry_url(), force, now_ms)
     }
 
     /// The same refresh against an explicit URL (tests point it at a recorded local server).
@@ -39,15 +39,35 @@ impl ModelsDevRefresh {
     /// The same coalesced refresh for a caller that drops the answer (the Analytics activity
     /// pass): it keeps the cache fresh without re-reading the whole file into a payload.
     pub fn ensure(&self, force: bool, now_ms: f64) -> bool {
-        self.refresh.ensure(force, now_ms, || {
-            fetch(aac_views::pricing::MODELS_DEV_API_URL)
-        })
+        self.refresh
+            .ensure(force, now_ms, || fetch(&registry_url()))
     }
 
     /// The bound cache, for a `Resolver` over the same file.
     pub fn cache(&self) -> &std::sync::Mutex<aac_views::pricing::RegistryCache> {
         self.refresh.cache()
     }
+}
+
+/// The registry address: models.dev, unless `AAC_MODELS_DEV_URL` names a loopback stand-in
+/// (the memory budget's realistic stage serves a live-sized registry that way). Any other
+/// value is ignored, so the override can never send the fetch to another remote host.
+fn registry_url() -> String {
+    std::env::var("AAC_MODELS_DEV_URL")
+        .ok()
+        .filter(|url| loopback_http(url))
+        .unwrap_or_else(|| aac_views::pricing::MODELS_DEV_API_URL.to_owned())
+}
+
+fn loopback_http(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("http://") else {
+        return false;
+    };
+    let authority = rest.split('/').next().unwrap_or("");
+    let host = authority
+        .rsplit_once(':')
+        .map_or(authority, |(host, _)| host);
+    matches!(host, "127.0.0.1" | "localhost" | "[::1]")
 }
 
 /// The live fetch. `Err` is any transport failure (timeout included); the refresh flow discards
@@ -96,6 +116,27 @@ mod tests {
             request
         });
         format!("http://{address}/api.json")
+    }
+
+    #[test]
+    fn the_registry_override_accepts_only_loopback_http() {
+        for url in [
+            "http://127.0.0.1:4100/api.json",
+            "http://localhost:9/api.json",
+            "http://[::1]:80/api.json",
+        ] {
+            assert!(loopback_http(url), "{url}");
+        }
+        for url in [
+            "https://127.0.0.1:4100/api.json",
+            "http://example.com/api.json",
+            "http://127.0.0.1.example.com/api.json",
+            "http://user@example.com:80/api.json",
+            "models.dev",
+            "",
+        ] {
+            assert!(!loopback_http(url), "{url}");
+        }
     }
 
     #[test]

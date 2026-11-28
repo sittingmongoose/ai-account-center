@@ -35,7 +35,10 @@ describe('push ci workflow', () => {
     expect(workflow).toContain("cmd: 'cargo run --locked -p aac-xtask -- check inventory'");
     // Every job installs straight from the lockfile: there is no dependency wrapper script.
     expect(workflow).not.toContain('scripts/ensure-deps.sh');
-    expect(workflow.split('run: bun install --frozen-lockfile').length - 1).toBe(3);
+    expect(workflow.split('run: bun install --frozen-lockfile').length - 1).toBe(4);
+    // The whole Rust workspace is tested on every push, from the lockfile.
+    expect(workflow).toContain('name: rust-tests');
+    expect(workflow).toContain('run: cargo test --workspace --locked');
     expect(workflow).toContain('run: bun run build:all');
     expect(workflow).toContain("FAST_TEST_BUDGET_SECONDS: '90'");
     expect(workflow).toContain('name: Test fast bucket with perf budget');

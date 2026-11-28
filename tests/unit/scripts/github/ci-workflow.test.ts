@@ -21,9 +21,12 @@ describe('pr ci workflow', () => {
     // Unrestricted target branches keep validation available when the product
     // default branch changes, including the current feat/activate-in-place.
     expect(workflow).not.toMatch(/^\s+branches:/m);
-    // Every source-executing job is gated: validate (matrix), build and test.
-    expect(workflow.split(trustedAuthorGate).length - 1).toBe(3);
-    expect(workflow).toContain('needs: [validate, build, test]');
+    // Every source-executing job is gated: validate (matrix), build, test and rust-tests.
+    expect(workflow.split(trustedAuthorGate).length - 1).toBe(4);
+    expect(workflow).toContain('needs: [validate, build, test, rust-tests]');
+    expect(workflow).toContain('for result in "$VALIDATE" "$BUILD" "$TEST" "$RUST_TESTS"; do');
+    // The whole Rust workspace is tested, from the lockfile.
+    expect(workflow).toContain('run: cargo test --workspace --locked');
     expect(workflow).toContain('group: ci-${{ github.ref }}');
     expect(workflow).toContain('cancel-in-progress: true');
     expect(workflow).toContain('fail-fast: false');
@@ -37,7 +40,7 @@ describe('pr ci workflow', () => {
     expect(workflow).toContain("cmd: 'cargo run --locked -p aac-xtask -- check inventory'");
     // Every job installs straight from the lockfile: there is no dependency wrapper script.
     expect(workflow).not.toContain('scripts/ensure-deps.sh');
-    expect(workflow.split('run: bun install --frozen-lockfile').length - 1).toBe(3);
+    expect(workflow.split('run: bun install --frozen-lockfile').length - 1).toBe(4);
     expect(workflow).toContain(
       "key: ${{ runner.os }}-bun-cache-v3-${{ hashFiles('bun.lock', 'web-dashboard/Cargo.lock') }}"
     );

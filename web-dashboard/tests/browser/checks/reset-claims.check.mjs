@@ -296,6 +296,7 @@ export const tests = {
 		await t.until('Check again settles it', (words) => document.querySelector('.details [data-probe="reset-result"]')?.innerText.includes(words), PARTIAL, { timeout: 5000 });
 		await t.check('Check again sent only a check, never a claim', claims(server).length === before
 			&& resetRequests(server).some((q) => q.path.endsWith('/check') && q.body.attemptKey === KEY('9')));
+		await t.app.provokedRequests([/\/api\/accounts\/claude%3Aone\/reset-claims$/], 'the blocked second claim (409)');
 	},
 
 	async 'resets: Open it again reads after the confirmation token expired'(t) {
@@ -462,6 +463,7 @@ export const tests = {
 		await t.check('A stays busy while its first read is held', aDisabled, `disabled=${aDisabled} text=${aText}`);
 		await t.check('A never has two check reads in flight', oneChecks === 1, `claude:one checks in flight=${oneChecks}; ${JSON.stringify(resetRequests(server).map((q) => q.path))}`);
 		await t.noConsoleErrors('console: only the fixture\'s aborted check for B', { allow: [/net::ERR_FAILED/] });
+		await t.app.provokedRequests([/\/api\/accounts\/claude%3Atwo\/reset-claims\/check$/], 'the check the test aborts');
 	},
 
 	async 'resets: an answer landing while another account is shown still ends its own busy state'(t) {
@@ -496,5 +498,6 @@ export const tests = {
 		await t.check('A is not stuck Checking after its answer landed on B', !stuck, `count=${n} text=${n ? await a.textContent() : ''}`);
 		await t.noConsoleErrors('console: only the fixture\'s refused 503', { allow: [/status of 503/] });
 		await t.shot('resets-check-retired-offpage', 'A\'s Check again after its refused read landed while B was shown');
+		await t.app.provokedRequests([/\/api\/accounts\/claude%3Aone\/reset-claims\/check$/], 'the stubbed unavailable check (503)');
 	},
 };

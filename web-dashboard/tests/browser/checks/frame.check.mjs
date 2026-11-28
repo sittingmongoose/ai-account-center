@@ -332,6 +332,7 @@ export const tests = {
 			await t.page.click('.chrome .select-btn[aria-label="Account"]');
 			await t.check('the account menu offers no classic app', await t.page.evaluate(() => ![...document.querySelectorAll('.acct-menu .menu-item')].some((b) => /Classic/.test(b.textContent))));
 		});
+		await t.app.provokedRequests([/\/app\/MartianMono\.ttf$/], 'the font load each redirect cancels');
 	},
 
 	async 'frame: the installed app opens offline from the service worker'(t) {
@@ -355,5 +356,6 @@ export const tests = {
 		}
 		// Offline, the sign-in check's two calls fail: that is the offline page's cue, so only those are allowed.
 		await t.noConsoleErrors('offline: no console errors but the two offline calls', { allow: [/ERR_INTERNET_DISCONNECTED/] });
+		await t.app.provokedRequests([/\/api\/auth\/(setup|check)$/], 'the sign-in reads made while offline');
 	},
 };

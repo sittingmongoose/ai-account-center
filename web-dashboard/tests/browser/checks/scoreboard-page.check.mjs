@@ -1,83 +1,79 @@
 // The Model Scoreboard page (Leptos, /app/scoreboard): verdicts by model and effort. The real server reads the kit's
-// fixture runs and catalog (scripts/scoreboard-fixture.mjs) in its temporary home; the `byModel` view comes from the
-// golden fixture until the server sends it. Synthetic data only.
+// fixture runs and catalog (scripts/scoreboard-fixture.mjs) in its temporary home; most layout checks render the golden
+// fixture view, and the source-health checks damage a run file in the server's fixture and render the live server's
+// own `/api/scoreboard` answer. Synthetic data only.
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import { createRequire } from 'node:module';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const LEPTOS = path.resolve(HERE, '../../../leptos');
-const ROOT = path.resolve(HERE, '../../../..');
-const require = createRequire(import.meta.url);
 const fixture = (name) => JSON.parse(fs.readFileSync(path.join(LEPTOS, 'fixtures', name), 'utf8'));
 
+/** The live server's Scoreboard view, read fresh from this page (signed in). */
+const serverView = (t) => t.page.evaluate(async () => {
+	const response = await fetch('/api/scoreboard', { credentials: 'same-origin', cache: 'reload' });
+	return response.ok ? response.json() : null;
+});
+
+/** The newest copy (highest seq) of run `id` in the kit server's reports folder (scripts/scoreboard-fixture.mjs). */
+function newestRunFile(reports, id) {
+	const writers = path.join(reports, 'v1', 'writers');
+	const copies = [];
+	for (const writer of fs.readdirSync(writers)) {
+		const runs = path.join(writers, writer, 'runs');
+		if (!fs.existsSync(runs)) continue;
+		for (const day of fs.readdirSync(runs)) {
+			const file = path.join(runs, day, `${id}.json`);
+			if (fs.existsSync(file)) copies.push({ file, seq: JSON.parse(fs.readFileSync(file, 'utf8')).seq ?? 0 });
+		}
+	}
+	if (!copies.length) throw new Error(`expected ${id} in the kit's scoreboard fixture`);
+	return copies.sort((a, b) => b.seq - a.seq)[0].file;
+}
+
 /**
- * Builds a real server `/api/scoreboard` JSON payload where one previously-read run file
- * (`corruptId`) becomes unreadable 5 minutes before the latest scan, while
- * `vm.scoreboard-lead--damaged.json` was never readable. Uses the real RunsReader,
- * CatalogReader, buildScoreboardView and native aac-status composer with zero client-side
- * mutation of row states.
+ * Against the built server (no page stubs): once the server has read the fixture runs, run `corruptId`'s file is
+ * damaged in place (NUL bytes, as a Mac SMB append leaves it), while `vm.scoreboard-lead--damaged.json` was never
+ * readable. Once the live `/api/scoreboard` shows the failure on the Opus 5.5 xhigh row, `use(view, failedAt)` runs
+ * the page checks against the same live server. The file is restored afterwards, so later checks see the fixture.
  */
-async function buildUnreadableView(corruptId) {
-	const { writeScoreboardFixture } = await import(pathToFileURL(path.join(ROOT, 'scripts', 'scoreboard-fixture.mjs')).href);
-	const { CatalogReader } = require(path.join(ROOT, 'dist', 'web-server', 'scoreboard', 'catalog.js'));
-	const { RunsReader } = require(path.join(ROOT, 'dist', 'web-server', 'scoreboard', 'runs-reader.js'));
-	const { buildScoreboardView } = require(path.join(ROOT, 'dist', 'web-server', 'scoreboard', 'scoreboard-view.js'));
-	const { openStatusHandle } = require(path.join(ROOT, 'dist', 'status-native', 'pinned.js'));
-	const { composeByModel } = require(path.join(ROOT, 'dist', 'web-server', 'scoreboard', 'by-model.js'));
-	const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'aac-sb-row22-'));
+async function withUnreadableRun(t, corruptId, use) {
+	await t.app.signIn();
+	// t.until runs its predicate in the page, so it reads the server itself.
+	await t.until('the server has read the fixture runs', async () => {
+		const response = await fetch('/api/scoreboard', { credentials: 'same-origin', cache: 'reload' });
+		if (!response.ok) return false;
+		const view = await response.json();
+		return Array.isArray(view.uses) && view.uses.length > 0 && (view.history?.runs ?? 0) > 0 && !!view.byModel;
+	}, null, { timeout: 60000, hard: true });
+	const file = newestRunFile(t.state.reports, corruptId);
+	const original = fs.readFileSync(file);
+	const failedAt = Date.now();
+	fs.writeFileSync(file, Buffer.from('{"schema":\0\0\0'));
 	try {
-		const failAt = Date.parse('2026-11-06T16:25:00.000Z');
-		const viewNow = failAt + 300_000; // 5m later: folder scan is fresh (0s), failure is 5m old
-		let clock = failAt;
-		writeScoreboardFixture(tmp, { now: failAt });
-		const opts = { root: () => tmp, now: () => clock };
-		const catalog = new CatalogReader(opts);
-		const runs = new RunsReader(opts);
-		await Promise.all([catalog.scan(), runs.scan()]);
-		const wn1 = runs.snapshot().runs.find((r) => r.doc.id === corruptId);
-		if (!wn1) throw new Error(`expected ${corruptId} in scoreboard fixture`);
-		const wn1Abs = path.join(tmp, 'v1', wn1.file);
-		fs.writeFileSync(wn1Abs, Buffer.from('{"schema":\0\0\0'));
-		const bump = new Date(failAt + 2000);
-		fs.utimesSync(wn1Abs, bump, bump);
-		await runs.scan();
-		clock = viewNow;
-		await Promise.all([catalog.scan(), runs.scan()]);
-		const base = buildScoreboardView({
-			now: clock,
-			timeZone: 'UTC',
-			root: tmp,
-			catalog: catalog.snapshot(),
-			runs: runs.snapshot(),
-		});
-		const mod = path.join(ROOT, 'dist', 'native', `aac-status.${process.platform}-${process.arch}.node`);
-		const handle = openStatusHandle({ file: mod });
-		if ('unavailable' in handle) throw new Error(handle.unavailable);
-		const byModel = await composeByModel(base, { handle });
-		if (!byModel) throw new Error('composeByModel returned null on real scoreboard view');
-		return {
-			...base,
-			byModel,
-			cached: true,
-			cacheAgeSeconds: 0,
-			refreshing: false,
-		};
+		// Read the live server until a settled answer (not a refreshing older view) carries the failure; the page then
+		// renders exactly that answer. The owned run ingest rescans the share every 2 minutes (PASS_MS in
+		// crates/aac-http/src/scoreboard_owned.rs), so allow more than two passes.
+		let view = null;
+		const seen = [];
+		const deadline = Date.now() + 300_000;
+		while (Date.now() < deadline && !view) {
+			const read = await serverView(t);
+			seen.push(read ? `${read.refreshing ? 'R' : '-'}${opusXhigh(read)?.sourceState ?? 'ok'}/${read.sources?.[0]?.state}/${Math.round(read.cacheAgeSeconds ?? -1)}` : 'null');
+			if (read && read.refreshing !== true && opusXhigh(read)?.sourceState === 'unreadable') view = read;
+			else await t.page.waitForTimeout(1000);
+		}
+		await t.check(`the live server reports ${corruptId} unreadable on ${OPUS_XHIGH}`, !!view, `no settled view with the failure within 300 s: ${seen.slice(0, 6).join(' ')} ... ${seen.slice(-6).join(' ')}`, { hard: true });
+		await use(view, failedAt);
 	} finally {
-		fs.rmSync(tmp, { recursive: true, force: true });
+		fs.writeFileSync(file, original);
 	}
 }
-/** The WorkNode build run's own file failed: the model heading and that job both carry it. */
-const buildTracedUnreadableView = () => buildUnreadableView('vm.scoreboard-lead--WN-1');
-/**
- * The kept Scout 1.0 benchmark file (an older process version of the same Opus 5.5 xhigh row)
- * failed: the model-wide health is unreadable while every displayed job's own evidence is
- * healthy, so only the model heading may carry the chip (review M4's aggregate-only case).
- */
-const buildScoutAggregateOnlyView = () =>
-	buildUnreadableView('windows.scoreboard-bench--bench-opus-v1-1');
+const OPUS_XHIGH = 'anthropic/claude-opus-5-5|claude-code|xhigh';
+const opusXhigh = (view) => view?.byModel?.views?.[0]?.models?.find((m) => m.key === OPUS_XHIGH);
+/** The live chip text: the failure is seconds old, so "just now" or a few minutes. */
+const CACHED_CHIP = /^Cached · (just now|\d+m ago)$/;
 const PHONE = { viewport: { width: 402, height: 874 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 };
 const FORMATS = [
 	{ name: 'desktop', w: 1440, h: 900, safe: '0,0,0,0', mobile: false },
@@ -584,147 +580,153 @@ export const tests = {
 	},
 
 	async 'scoreboard row source-health chip traces only the failing run file using server output'(t) {
-		const view = await buildTracedUnreadableView();
-		await t.equal('runs source shows fresh scan age while unreadable', view.sources[0].state, 'unreadable');
-		await t.equal('runs source age is the scan age (0s)', view.sources[0].ageSeconds, 0);
-		const pipelineModels = view.byModel.views[0].models;
-		const taggedModels = pipelineModels.filter((m) => m.sourceState !== undefined);
-		await t.equal('server output tags only the single traced model row', taggedModels.map((m) => m.key), ['anthropic/claude-opus-5-5|claude-code|xhigh']);
-		await t.equal('traced row carries failure age (5m), not scan age (0s)', taggedModels[0].ageSeconds, 300);
+		// The WorkNode build run's own file fails on the live server: the model heading and that job carry it.
+		await withUnreadableRun(t, 'vm.scoreboard-lead--WN-1', async (view, failedAt) => {
+			await t.equal('runs source is unreadable', view.sources[0].state, 'unreadable');
+			const pipelineModels = view.byModel.views[0].models;
+			const taggedModels = pipelineModels.filter((m) => m.sourceState !== undefined);
+			await t.equal('server output tags only the single traced model row', taggedModels.map((m) => m.key), [OPUS_XHIGH]);
+			await t.check('traced row carries the failure time, not the fixture scan', Date.parse(taggedModels[0].asOf) >= failedAt - 2000 && taggedModels[0].ageSeconds >= 0, JSON.stringify({ asOf: taggedModels[0].asOf, ageSeconds: taggedModels[0].ageSeconds, failedAt: new Date(failedAt).toISOString() }));
 
-		const serveReal = async () => {
-			await t.app.signIn();
-			await t.page.evaluate(() => {
-				try {
-					localStorage.removeItem('aac.scoreboard.sort.v1');
-					localStorage.removeItem('aac.scoreboard.group.v1');
-				} catch {}
-			});
-			await t.page.route((u) => new URL(u).pathname === '/api/scoreboard', (r) => r.fulfill({ json: view }));
-		};
+			const serveReal = async () => {
+				await t.app.signIn();
+				await t.page.evaluate(() => {
+					try {
+						localStorage.removeItem('aac.scoreboard.sort.v1');
+						localStorage.removeItem('aac.scoreboard.group.v1');
+					} catch {}
+				});
+				// The page renders the live server's own answer captured above (it carries the failure).
+				await t.page.route((u) => new URL(u).pathname === '/api/scoreboard', (r) => r.fulfill({ json: view }));
+			};
 
-		await t.viewport(1440, 900);
-		await serveReal();
-		await t.goto('/app/scoreboard', { settleMs: 300 });
-		await t.page.waitForSelector('.picks');
-		await t.page.click('.seg button >> nth=0');
-		await t.page.waitForSelector('.seg button[aria-selected="true"]:has-text("Our pipeline")');
-		await t.equal('page is not marked stale when the fetch succeeded', await t.page.locator('.page').getAttribute('data-stale'), null);
-		await t.count('.sb-matrix .sb-src-state', 1);
-		const opusRow = t.page.locator('.sb-matrix tbody tr[data-row]').filter({ hasText: 'Opus 5.5' }).filter({ hasText: 'xhigh' }).first();
-		await t.text(opusRow.locator('.v-rec').first(), 'Recommended');
-		await t.equal('desktop shows the tag once per traced row, not in every job column', await opusRow.locator('.sb-src-state').count(), 1);
-		await t.text(opusRow.locator('.sb-src-state').first(), /^Cached · 5m ago$/);
-		await t.equal('row chip carries the source state', await opusRow.locator('.sb-src-state').first().getAttribute('data-source-state'), 'unreadable');
-		const opusHighRow = t.page.locator('.sb-matrix tbody tr[data-row]').filter({ hasText: 'Opus 5.5' }).filter({ hasText: '· high' }).first();
-		await t.equal('sibling effort of the same model renders no source chip', await opusHighRow.locator('.sb-src-state').count(), 0);
-		const solRow = t.page.locator('.sb-matrix tbody tr[data-row]').filter({ hasText: 'Sol 6.1' }).first();
-		await t.equal('unrelated model row renders no source chip', await solRow.locator('.sb-src-state').count(), 0);
-		const glmRow = t.page.locator('.sb-matrix tbody tr[data-row]').filter({ hasText: 'GLM 5.3' }).first();
-		await t.equal('second unrelated row renders no source chip', await glmRow.locator('.sb-src-state').count(), 0);
-		await t.equal('the model heading carries the aggregate chip', await t.page.locator('.plate-head .sb-src-state').count(), 1);
-		await t.text('.plate-head .sb-src-state', /^Cached · 5m ago$/);
-		await t.count('.detail-grid .sb-src-state', 1);
-		await t.text('.detail-grid .job h3:has-text("WorkNode build") .sb-src-state', /^Cached · 5m ago$/);
-		await t.audit('scoreboard row source health 1440');
-		await t.shot('scoreboard-traced-row-desktop', 'Scoreboard at 1440 px from server output: only the traced Opus 5.5 xhigh row carries Cached · 5m ago');
-
-		for (const f of FORMATS.filter((x) => ['iphone', 'duo-folded', 'duo-open-upright'].includes(x.name))) {
-			await t.newContext({ viewport: { width: f.w, height: f.h }, isMobile: true, hasTouch: true, deviceScaleFactor: 1 });
+			await t.viewport(1440, 900);
 			await serveReal();
-			await t.goto(`/app/scoreboard?safe=${f.safe}`, { settleMs: 300 });
+			await t.goto('/app/scoreboard', { settleMs: 300 });
 			await t.page.waitForSelector('.picks');
 			await t.page.click('.seg button >> nth=0');
 			await t.page.waitForSelector('.seg button[aria-selected="true"]:has-text("Our pipeline")');
-			await t.equal(`${f.name}: the card heading and the failing job carry one chip each`, await t.page.locator('.sb-models .sb-src-state').count(), 2);
-			const opusCard = t.page.locator('.sb-models .sbm').filter({ hasText: 'Opus 5.5' }).filter({ hasText: 'xhigh' }).first();
-			await t.text(opusCard.locator('.v-rec').first(), 'Recommended');
-			await t.text(opusCard.locator('.sbm-head .sb-src-state'), /^Cached · 5m ago$/);
-			await t.equal(`${f.name}: the card heading carries the model-wide chip`, await opusCard.locator('.sbm-head .sb-src-state').count(), 1);
-			await t.equal(`${f.name}: the failing job carries its own chip`, await opusCard.locator('.sbm-jobs .sb-src-state').count(), 1);
-			await t.text(opusCard.locator('.sbm-job:has-text("WorkNode build") .sb-src-state'), /^Cached · 5m ago$/);
-			const solCard = t.page.locator('.sb-models .sbm').filter({ hasText: 'Sol 6.1' }).first();
-			await t.equal(`${f.name}: healthy card renders no source chip`, await solCard.locator('.sb-src-state').count(), 0);
-			await t.check(`${f.name}: source chip stays single-line and unclipped`, await t.page.evaluate(() => {
-				const chips = [...document.querySelectorAll('.sb-models .sb-src-state')];
-				return chips.length === 2 && chips.every((el) => {
-					const r = el.getBoundingClientRect();
-					return el.getClientRects().length === 1 && r.height < 24 && r.right <= innerWidth + 1 && el.scrollWidth <= el.clientWidth + 1;
-				});
-			}));
-			await t.check(`${f.name}: no sideways scroll`, await t.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
-			await t.audit(`scoreboard row source health ${f.name}`);
-			if (f.name === 'iphone') {
-				await t.shot('scoreboard-traced-row-iphone', 'Scoreboard on 402 px iPhone from server output: only Opus 5.5 xhigh WorkNode build carries Cached · 5m ago');
-				await opusCard.click();
-				await t.page.waitForSelector('.sheet .job');
-				await t.count('.sheet .sb-src-state', 2);
-				await t.text('.sheet .sheet-title .sb-src-state', /^Cached · 5m ago$/);
-				await t.equal('the sheet title carries the model-wide chip', await t.page.locator('.sheet .sheet-title .sb-src-state').count(), 1);
-				await t.text('.sheet .job h3:has-text("WorkNode build") .sb-src-state', /^Cached · 5m ago$/);
-				await t.check('phone sheet source chip stays single-line and inside the sheet', await t.page.evaluate(() => {
-					const sheet = document.querySelector('.sheet').getBoundingClientRect();
-					const chips = [...document.querySelectorAll('.sheet .sb-src-state')];
+			await t.equal('page is not marked stale when the fetch succeeded', await t.page.locator('.page').getAttribute('data-stale'), null);
+			await t.count('.sb-matrix .sb-src-state', 1);
+			const opusRow = t.page.locator('.sb-matrix tbody tr[data-row]').filter({ hasText: 'Opus 5.5' }).filter({ hasText: 'xhigh' }).first();
+			await t.text(opusRow.locator('.v-rec').first(), 'Recommended');
+			await t.equal('desktop shows the tag once per traced row, not in every job column', await opusRow.locator('.sb-src-state').count(), 1);
+			await t.text(opusRow.locator('.sb-src-state').first(), CACHED_CHIP);
+			await t.equal('row chip carries the source state', await opusRow.locator('.sb-src-state').first().getAttribute('data-source-state'), 'unreadable');
+			const opusHighRow = t.page.locator('.sb-matrix tbody tr[data-row]').filter({ hasText: 'Opus 5.5' }).filter({ hasText: '· high' }).first();
+			await t.equal('sibling effort of the same model renders no source chip', await opusHighRow.locator('.sb-src-state').count(), 0);
+			const solRow = t.page.locator('.sb-matrix tbody tr[data-row]').filter({ hasText: 'Sol 6.1' }).first();
+			await t.equal('unrelated model row renders no source chip', await solRow.locator('.sb-src-state').count(), 0);
+			const glmRow = t.page.locator('.sb-matrix tbody tr[data-row]').filter({ hasText: 'GLM 5.3' }).first();
+			await t.equal('second unrelated row renders no source chip', await glmRow.locator('.sb-src-state').count(), 0);
+			await t.equal('the model heading carries the aggregate chip', await t.page.locator('.plate-head .sb-src-state').count(), 1);
+			await t.text('.plate-head .sb-src-state', CACHED_CHIP);
+			await t.count('.detail-grid .sb-src-state', 1);
+			await t.text('.detail-grid .job h3:has-text("WorkNode build") .sb-src-state', CACHED_CHIP);
+			await t.audit('scoreboard row source health 1440');
+			await t.shot('scoreboard-traced-row-desktop', 'Scoreboard at 1440 px from server output: only the traced Opus 5.5 xhigh row carries the Cached chip');
+
+			for (const f of FORMATS.filter((x) => ['iphone', 'duo-folded', 'duo-open-upright'].includes(x.name))) {
+				await t.newContext({ viewport: { width: f.w, height: f.h }, isMobile: true, hasTouch: true, deviceScaleFactor: 1 });
+				await serveReal();
+				await t.goto(`/app/scoreboard?safe=${f.safe}`, { settleMs: 300 });
+				await t.page.waitForSelector('.picks');
+				await t.page.click('.seg button >> nth=0');
+				await t.page.waitForSelector('.seg button[aria-selected="true"]:has-text("Our pipeline")');
+				await t.equal(`${f.name}: the card heading and the failing job carry one chip each`, await t.page.locator('.sb-models .sb-src-state').count(), 2);
+				const opusCard = t.page.locator('.sb-models .sbm').filter({ hasText: 'Opus 5.5' }).filter({ hasText: 'xhigh' }).first();
+				await t.text(opusCard.locator('.v-rec').first(), 'Recommended');
+				await t.text(opusCard.locator('.sbm-head .sb-src-state'), CACHED_CHIP);
+				await t.equal(`${f.name}: the card heading carries the model-wide chip`, await opusCard.locator('.sbm-head .sb-src-state').count(), 1);
+				await t.equal(`${f.name}: the failing job carries its own chip`, await opusCard.locator('.sbm-jobs .sb-src-state').count(), 1);
+				await t.text(opusCard.locator('.sbm-job:has-text("WorkNode build") .sb-src-state'), CACHED_CHIP);
+				const solCard = t.page.locator('.sb-models .sbm').filter({ hasText: 'Sol 6.1' }).first();
+				await t.equal(`${f.name}: healthy card renders no source chip`, await solCard.locator('.sb-src-state').count(), 0);
+				await t.check(`${f.name}: source chip stays single-line and unclipped`, await t.page.evaluate(() => {
+					const chips = [...document.querySelectorAll('.sb-models .sb-src-state')];
 					return chips.length === 2 && chips.every((el) => {
 						const r = el.getBoundingClientRect();
-						return el.getClientRects().length === 1 && r.height < 24 && r.right <= sheet.right + 1 && el.scrollWidth <= el.clientWidth + 1;
+						return el.getClientRects().length === 1 && r.height < 24 && r.right <= innerWidth + 1 && el.scrollWidth <= el.clientWidth + 1;
 					});
 				}));
-				await t.page.click('.sheet-close');
+				await t.check(`${f.name}: no sideways scroll`, await t.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+				await t.audit(`scoreboard row source health ${f.name}`);
+				if (f.name === 'iphone') {
+					await t.shot('scoreboard-traced-row-iphone', 'Scoreboard on 402 px iPhone from server output: only Opus 5.5 xhigh WorkNode build carries the Cached chip');
+					await opusCard.click();
+					await t.page.waitForSelector('.sheet .job');
+					await t.count('.sheet .sb-src-state', 2);
+					await t.text('.sheet .sheet-title .sb-src-state', CACHED_CHIP);
+					await t.equal('the sheet title carries the model-wide chip', await t.page.locator('.sheet .sheet-title .sb-src-state').count(), 1);
+					await t.text('.sheet .job h3:has-text("WorkNode build") .sb-src-state', CACHED_CHIP);
+					await t.check('phone sheet source chip stays single-line and inside the sheet', await t.page.evaluate(() => {
+						const sheet = document.querySelector('.sheet').getBoundingClientRect();
+						const chips = [...document.querySelectorAll('.sheet .sb-src-state')];
+						return chips.length === 2 && chips.every((el) => {
+							const r = el.getBoundingClientRect();
+							return el.getClientRects().length === 1 && r.height < 24 && r.right <= sheet.right + 1 && el.scrollWidth <= el.clientWidth + 1;
+						});
+					}));
+					await t.page.click('.sheet-close');
+				}
 			}
-		}
+		});
 	},
 
 	// Review M4's aggregate-only case (2026-11-23): the kept Scout 1.0 benchmark file failed, so the
 	// model is unhealthy while every displayed job's own evidence is healthy. Only the model heading
 	// may carry the chip; the old first-cell fallback put it beside a healthy WorkNode build.
 	async 'scoreboard aggregate health stays in the model heading above healthy jobs'(t) {
-		const view = await buildScoutAggregateOnlyView();
-		const opus = view.byModel.views[0].models.find((m) => m.key === 'anthropic/claude-opus-5-5|claude-code|xhigh');
-		await t.equal('the aggregate failure is on the model row', opus.sourceState, 'unreadable');
-		await t.equal('its age is the failure age (5m)', opus.ageSeconds, 300);
-		const taggedCells = Object.values(opus.cells).filter((c) => c && c.sourceState !== undefined);
-		await t.equal('no displayed job cell carries the aggregate chip', taggedCells.length, 0);
-		const taggedReports = opus.report.filter((r) => r.sourceState !== undefined);
-		await t.equal('no job report carries it either', taggedReports.length, 0);
-		const serve = async () => {
-			await t.app.signIn();
-			await t.page.evaluate(() => {
-				try {
-					localStorage.removeItem('aac.scoreboard.sort.v1');
-					localStorage.removeItem('aac.scoreboard.group.v1');
-				} catch {}
-			});
-			await t.page.route((u) => new URL(u).pathname === '/api/scoreboard', (r) => r.fulfill({ json: view }));
-		};
-		await t.viewport(1440, 900);
-		await serve();
-		await t.goto('/app/scoreboard', { settleMs: 300 });
-		await t.page.waitForSelector('.picks');
-		await t.page.click('.seg button >> nth=0');
-		await t.page.waitForSelector('.seg button[aria-selected="true"]:has-text("Our pipeline")');
-		const opusRow = t.page.locator('.sb-matrix tbody tr[data-row]').filter({ hasText: 'Opus 5.5' }).filter({ hasText: 'xhigh' }).first();
-		await t.text(opusRow.locator('.sb-src-state').first(), /^Cached · 5m ago$/);
-		await t.equal('the model row name carries the aggregate chip', await opusRow.locator('.sb-src-state').count(), 1);
-		await t.equal('the desktop detail jobs stay clear', await t.page.locator('.detail-grid .sb-src-state').count(), 0);
-		await t.text('.plate-head .sb-src-state', /^Cached · 5m ago$/);
-		await t.audit('scoreboard aggregate-only health 1440');
+		// The kept Scout 1.0 benchmark file (an older process version of the same Opus 5.5 xhigh row) fails on the
+		// live server: the model-wide health is unreadable while every displayed job's own evidence is healthy.
+		await withUnreadableRun(t, 'windows.scoreboard-bench--bench-opus-v1-1', async (view, failedAt) => {
+			const opus = opusXhigh(view);
+			await t.equal('the aggregate failure is on the model row', opus.sourceState, 'unreadable');
+			await t.check('its time is the failure time', Date.parse(opus.asOf) >= failedAt - 2000 && opus.ageSeconds >= 0, JSON.stringify({ asOf: opus.asOf, ageSeconds: opus.ageSeconds }));
+			const taggedCells = Object.values(opus.cells).filter((c) => c && c.sourceState !== undefined);
+			await t.equal('no displayed job cell carries the aggregate chip', taggedCells.length, 0);
+			const taggedReports = opus.report.filter((r) => r.sourceState !== undefined);
+			await t.equal('no job report carries it either', taggedReports.length, 0);
+			const serve = async () => {
+				await t.app.signIn();
+				await t.page.evaluate(() => {
+					try {
+						localStorage.removeItem('aac.scoreboard.sort.v1');
+						localStorage.removeItem('aac.scoreboard.group.v1');
+					} catch {}
+				});
+				// The page renders the live server's own answer captured above (it carries the failure).
+				await t.page.route((u) => new URL(u).pathname === '/api/scoreboard', (r) => r.fulfill({ json: view }));
+			};
+			await t.viewport(1440, 900);
+			await serve();
+			await t.goto('/app/scoreboard', { settleMs: 300 });
+			await t.page.waitForSelector('.picks');
+			await t.page.click('.seg button >> nth=0');
+			await t.page.waitForSelector('.seg button[aria-selected="true"]:has-text("Our pipeline")');
+			const opusRow = t.page.locator('.sb-matrix tbody tr[data-row]').filter({ hasText: 'Opus 5.5' }).filter({ hasText: 'xhigh' }).first();
+			await t.text(opusRow.locator('.sb-src-state').first(), CACHED_CHIP);
+			await t.equal('the model row name carries the aggregate chip', await opusRow.locator('.sb-src-state').count(), 1);
+			await t.equal('the desktop detail jobs stay clear', await t.page.locator('.detail-grid .sb-src-state').count(), 0);
+			await t.text('.plate-head .sb-src-state', CACHED_CHIP);
+			await t.audit('scoreboard aggregate-only health 1440');
 
-		await t.newContext({ viewport: { width: 402, height: 812 }, isMobile: true, hasTouch: true, deviceScaleFactor: 1 });
-		await serve();
-		await t.goto('/app/scoreboard?safe=0,0,34,0', { settleMs: 300 });
-		await t.page.waitForSelector('.picks');
-		await t.page.click('.seg button >> nth=0');
-		await t.page.waitForSelector('.seg button[aria-selected="true"]:has-text("Our pipeline")');
-		const card = t.page.locator('.sb-models .sbm').filter({ hasText: 'Opus 5.5' }).filter({ hasText: 'xhigh' }).first();
-		await t.text(card.locator('.sbm-head .sb-src-state'), /^Cached · 5m ago$/);
-		await t.equal('the card heading carries the aggregate chip', await card.locator('.sbm-head .sb-src-state').count(), 1);
-		await t.equal('no card job carries it', await card.locator('.sbm-jobs .sb-src-state').count(), 0);
-		await card.click();
-		await t.page.waitForSelector('.sheet .job');
-		await t.text('.sheet .sheet-title .sb-src-state', /^Cached · 5m ago$/);
-		await t.equal('the sheet title carries it', await t.page.locator('.sheet .sheet-title .sb-src-state').count(), 1);
-		await t.equal('no sheet job carries it', await t.page.locator('.sheet .job h3 .sb-src-state').count(), 0);
-		await t.page.click('.sheet-close');
+			await t.newContext({ viewport: { width: 402, height: 812 }, isMobile: true, hasTouch: true, deviceScaleFactor: 1 });
+			await serve();
+			await t.goto('/app/scoreboard?safe=0,0,34,0', { settleMs: 300 });
+			await t.page.waitForSelector('.picks');
+			await t.page.click('.seg button >> nth=0');
+			await t.page.waitForSelector('.seg button[aria-selected="true"]:has-text("Our pipeline")');
+			const card = t.page.locator('.sb-models .sbm').filter({ hasText: 'Opus 5.5' }).filter({ hasText: 'xhigh' }).first();
+			await t.text(card.locator('.sbm-head .sb-src-state'), CACHED_CHIP);
+			await t.equal('the card heading carries the aggregate chip', await card.locator('.sbm-head .sb-src-state').count(), 1);
+			await t.equal('no card job carries it', await card.locator('.sbm-jobs .sb-src-state').count(), 0);
+			await card.click();
+			await t.page.waitForSelector('.sheet .job');
+			await t.text('.sheet .sheet-title .sb-src-state', CACHED_CHIP);
+			await t.equal('the sheet title carries it', await t.page.locator('.sheet .sheet-title .sb-src-state').count(), 1);
+			await t.equal('no sheet job carries it', await t.page.locator('.sheet .job h3 .sb-src-state').count(), 0);
+			await t.page.click('.sheet-close');
+		});
 	},
 };

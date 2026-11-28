@@ -688,16 +688,23 @@ async fn visibility_put_patch_four_combinations_ws_event_and_corrupt_repair() {
     assert_eq!(v["hiddenAccountIds"], json!([acct_a, acct_c]));
     assert_eq!(v["trayHiddenAccountIds"], json!([acct_b, acct_c]));
 
-    // Verify accounts-changed event reached the open browser socket.
-    let frame = tokio::time::timeout(Duration::from_secs(5), ws.next())
-        .await
-        .expect("ws event timeout")
-        .unwrap()
-        .unwrap();
-    let msg: Value = match frame {
-        Message::Text(text) => serde_json::from_str(&text).unwrap(),
-        other => panic!("expected text frame, got {other:?}"),
-    };
+    // Verify accounts-changed event reached the open browser socket. Other dashboard events
+    // (a Status reader's `status-changed` at boot) can arrive first on a loaded machine; they
+    // are skipped, and only the accounts event is required.
+    let msg: Value = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let frame = ws.next().await.unwrap().unwrap();
+            let msg: Value = match frame {
+                Message::Text(text) => serde_json::from_str(&text).unwrap(),
+                other => panic!("expected text frame, got {other:?}"),
+            };
+            if msg["type"] == "accounts-changed" {
+                break msg;
+            }
+        }
+    })
+    .await
+    .expect("ws event timeout");
     assert_eq!(msg["type"], "accounts-changed");
 
     // PATCH updates one list delta without touching the other three lists.

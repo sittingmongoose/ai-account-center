@@ -1,26 +1,65 @@
 {
   "schemaVersion": 1,
-  "description": "Phase 4 dashboard server memory budget limits on the real-sized synthetic fixture (max of 3 calibration runs + 10%). Lower as each phase-4 optimization lands.",
-  "calibratedAt": "2026-11-25T18:12:15Z",
+  "description": "Dashboard server memory budget on the real-sized synthetic fixture: the highest of 3 measure-only runs + about 10%, per stage. Lower as optimizations land; the goal is 250 MiB for the dashboard and its helpers together.",
+  "calibratedAt": "2026-11-29T02:05:00Z",
   "calibratedHost": "ubuntu-agent-nas1",
-  "calibratedCommit": "c3893f00f",
+  "calibratedCommit": "e1a2a81c6 + audit-gates",
   "seed": 20261125,
   "durationSec": 300,
   "steadyAfterSec": 120,
   "baselineMeasured": {
     "runs": 3,
-    "steadyMedianRssMiB": 290.62,
-    "steadyMedianRssRangeMiB": [249.96, 290.62],
-    "steadyMedianPssMiB": 288.34,
-    "peakRssMiB": 591.53,
-    "peakRssRangeMiB": [513.89, 591.53],
-    "peakPssMiB": 589.26,
+    "steadyMedianRssMiB": 86.2,
+    "steadyMedianRssRangeMiB": [
+      85.2,
+      86.2
+    ],
+    "steadyMedianPssMiB": 82.08,
+    "peakRssMiB": 304.2,
+    "peakRssRangeMiB": [
+      230.3,
+      304.2
+    ],
+    "peakPssMiB": 285.54,
     "childrenPeakRssMiB": 0,
     "childrenPeakPssMiB": 0
   },
   "limits": {
-    "steadyRssMiB": 320,
-    "peakRssMiB": 651,
-    "childrenPeakRssMiB": 16
+    "steadyRssMiB": 95,
+    "peakRssMiB": 335,
+    "childrenPeakRssMiB": 16,
+    "totalSteadyRssMiB": 95,
+    "totalPeakRssMiB": 335
+  },
+  "stages": {
+    "realistic": {
+      "description": "Agent transport and verbs, Cursor billing, the Status doorbell and the models.dev refresh on, against loopback stand-ins only (aac-xtask perf memory-budget --stage realistic). Any other outbound request is refused locally and listed in the summary.",
+      "measured": {
+        "runs": 3,
+        "steadyMedianRssMiB": 88.0,
+        "steadyMedianRssRangeMiB": [
+          83.9,
+          88.0
+        ],
+        "steadyMedianPssMiB": 69.09,
+        "peakRssMiB": 309.0,
+        "peakRssRangeMiB": [
+          292.7,
+          309.0
+        ],
+        "peakPssMiB": 290.17,
+        "childrenPeakRssMiB": 0,
+        "childrenPeakPssMiB": 0,
+        "modelsDevFetches": 1,
+        "refusedOutbound": 0
+      },
+      "limits": {
+        "steadyRssMiB": 97,
+        "peakRssMiB": 340,
+        "childrenPeakRssMiB": 16,
+        "totalSteadyRssMiB": 97,
+        "totalPeakRssMiB": 340
+      }
+    }
   }
 }

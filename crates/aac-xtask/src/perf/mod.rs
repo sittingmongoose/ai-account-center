@@ -23,7 +23,7 @@ pub fn run(root: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
         Some("memory-budget" | "budget") => budget::run_cli(root, &args[1..]),
         Some("-h" | "--help" | "help") => {
             println!(
-                "Usage:\n  aac-xtask perf [memory-budget] [--duration 300] [--steady-after 120] [--sample-interval 2] [--seed 20261125] [--config config/memory-budget.json] [--out <file.json>] [--fixture-dir <dir>] [--keep] [--no-check] [--json]\n  aac-xtask perf memory-fixture <out-dir> [--seed 20261125] [--now <epochMs>] [--runs 7500] [--writers 2000] [--registry 4500] [--days 60] [--accounts 19] [--skip-store]"
+                "Usage:\n  aac-xtask perf [memory-budget] [--duration 300] [--steady-after 120] [--sample-interval 2] [--seed 20261125] [--config config/memory-budget.json] [--out <file.json>] [--fixture-dir <dir>] [--stage baseline|realistic] [--keep] [--no-check] [--json]\n  aac-xtask perf memory-fixture <out-dir> [--seed 20261125] [--now <epochMs>] [--runs 7500] [--writers 2000] [--registry 4500] [--days 60] [--accounts 19] [--skip-store]"
             );
             Ok(())
         }

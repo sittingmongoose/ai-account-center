@@ -349,6 +349,41 @@ pub struct RunOptions {
     pub poll_plan: Option<Vec<PollRoute>>,
     /// Optional test hook: SIGKILL child after this many milliseconds post-sign-in.
     pub kill_after_ms: Option<u64>,
+    /// Which workload runs: the quiet baseline or the live-like realistic stage.
+    pub stage: Stage,
+}
+
+/// The workload a memory budget run measures.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Stage {
+    /// Collection features off: the dashboard serves the fixture and nothing else.
+    #[default]
+    Baseline,
+    /// Live-like: agent transport and verbs, Cursor billing, the Status doorbell and the
+    /// models.dev refresh are on, against loopback stand-ins only. Every other outbound
+    /// HTTP(S) request goes to a local trap that refuses it and is listed in the summary.
+    Realistic,
+}
+
+impl Stage {
+    /// The stage name used on the command line, in the config and in the summary.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Stage::Baseline => "baseline",
+            Stage::Realistic => "realistic",
+        }
+    }
+
+    /// Parse a `--stage` value.
+    pub fn parse(raw: &str) -> Result<Self, Box<dyn Error>> {
+        match raw {
+            "baseline" => Ok(Stage::Baseline),
+            "realistic" => Ok(Stage::Realistic),
+            other => {
+                Err(format!("Unknown stage: {other} (expected baseline or realistic).").into())
+            }
+        }
+    }
 }
 
 impl RunOptions {
@@ -369,6 +404,7 @@ impl RunOptions {
             launcher_args: None,
             poll_plan: None,
             kill_after_ms: None,
+            stage: Stage::Baseline,
         }
     }
 }
@@ -473,9 +509,25 @@ pub struct BudgetSummary {
     pub sample_failures: Vec<String>,
     /// Threshold evaluation result (if check mode).
     pub threshold: Option<ThresholdResult>,
+    /// The stage this run measured (`baseline` or `realistic`).
+    pub stage: String,
+    /// What the realistic stage's loopback stand-ins saw (absent for the baseline).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub upstream: Option<UpstreamSummary>,
     /// Retained run root when `--keep` is set.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub run_root: Option<PathBuf>,
+}
+
+/// Requests the realistic stage's loopback stand-ins answered.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpstreamSummary {
+    /// models.dev registry fetches served from the live-sized stand-in.
+    pub models_dev_fetches: u64,
+    /// Outbound requests the trap refused (`CONNECT host:port` or `METHOD url`), so no
+    /// provider or other remote host was ever reached.
+    pub refused_outbound: Vec<String>,
 }
 
 /// Child exit status details.
@@ -772,7 +824,43 @@ pub fn validate_threshold_config(
         }
     }
 
+    // Per-stage ceilings: the top-level `limits` are the baseline's; `stages.realistic` holds
+    // the live-like stage's own, validated with the same rules.
+    if require_schema_version && let Some(stages) = obj.get("stages") {
+        let Some(stages) = stages.as_object() else {
+            return Err(format!("Invalid {source}: \"stages\" must be an object.").into());
+        };
+        for (name, stage) in stages {
+            if Stage::parse(name)? == Stage::Baseline {
+                return Err(format!(
+                    "Invalid {source}: the baseline's limits are the top-level \"limits\", not stages.baseline."
+                )
+                .into());
+            }
+            validate_threshold_config(stage, false, &format!("{source} stages.{name}"))?;
+        }
+    }
+
     Ok(())
+}
+
+/// The threshold config one stage is checked against: the top-level `limits` for the baseline,
+/// `stages.realistic` for the realistic stage (which must exist).
+pub fn stage_thresholds(config: &Json, stage: Stage) -> Result<Json, Box<dyn Error>> {
+    match stage {
+        Stage::Baseline => Ok(config.clone()),
+        Stage::Realistic => config
+            .get("stages")
+            .and_then(|stages| stages.get(stage.as_str()))
+            .cloned()
+            .ok_or_else(|| {
+                format!(
+                    "The threshold config has no stages.{} limits.",
+                    stage.as_str()
+                )
+                .into()
+            }),
+    }
 }
 
 /// Read and validate `config/memory-budget.json` before generating the fixture.
@@ -1212,6 +1300,167 @@ pub fn build_isolated_env(
     env
 }
 
+/// Turn the isolated baseline environment into the realistic stage's: agent transport and
+/// verbs, Cursor billing and the Status doorbell on, the models.dev refresh pointed at the
+/// loopback stand-in, and every HTTP(S) proxy variable pointed at the loopback trap so any
+/// other outbound request is refused locally instead of reaching a provider. The share backup
+/// stays off: it would write outside the fixture.
+pub fn apply_realistic_env(env: &mut BTreeMap<String, String>, upstream_port: u16) {
+    for key in [
+        "AAC_STATUS_DOORBELL",
+        "AAC_AGENT_VERBS",
+        "AAC_CURSOR_API_BASE",
+    ] {
+        env.remove(key);
+    }
+    env.insert("AAC_AGENT_TRANSPORT".into(), "on".into());
+    env.insert("AAC_CURSOR_BILLING_ENABLED".into(), "1".into());
+    let trap = format!("http://127.0.0.1:{upstream_port}");
+    for key in [
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "all_proxy",
+    ] {
+        env.insert(key.into(), trap.clone());
+    }
+    for key in ["NO_PROXY", "no_proxy"] {
+        env.insert(key.into(), "127.0.0.1,localhost,::1".into());
+    }
+    env.insert("AAC_MODELS_DEV_URL".into(), format!("{trap}/api.json"));
+}
+
+/// The realistic stage's loopback stand-ins on one port: `GET /api.json` answers the fixture's
+/// live-sized models.dev registry; a proxied request (`CONNECT host:port` or an absolute URL)
+/// is refused with 403 and recorded.
+pub struct Upstream {
+    /// The loopback port both stand-ins listen on.
+    pub port: u16,
+    seen: Arc<Mutex<(u64, std::collections::BTreeSet<String>)>>,
+    stop: Arc<AtomicBool>,
+    handle: Option<thread::JoinHandle<()>>,
+}
+
+const UPSTREAM_REFUSED_CAP: usize = 200;
+
+impl Upstream {
+    /// Start serving `models_dev_body` at `/api.json`.
+    pub fn start(models_dev_body: Vec<u8>) -> Result<Self, Box<dyn Error>> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        listener.set_nonblocking(true)?;
+        let port = listener.local_addr()?.port();
+        let seen = Arc::new(Mutex::new((0, std::collections::BTreeSet::new())));
+        let stop = Arc::new(AtomicBool::new(false));
+        let body = Arc::new(models_dev_body);
+        let (t_seen, t_stop) = (Arc::clone(&seen), Arc::clone(&stop));
+        let handle = thread::spawn(move || {
+            while !t_stop.load(Ordering::Acquire) {
+                match listener.accept() {
+                    Ok((socket, _)) => {
+                        let (seen, body) = (Arc::clone(&t_seen), Arc::clone(&body));
+                        thread::spawn(move || serve_upstream(socket, &body, &seen));
+                    }
+                    Err(_) => thread::sleep(Duration::from_millis(20)),
+                }
+            }
+        });
+        Ok(Upstream {
+            port,
+            seen,
+            stop,
+            handle: Some(handle),
+        })
+    }
+
+    /// What the stand-ins answered so far.
+    pub fn summary(&self) -> UpstreamSummary {
+        let seen = self.seen.lock().unwrap_or_else(|p| p.into_inner());
+        UpstreamSummary {
+            models_dev_fetches: seen.0,
+            refused_outbound: seen.1.iter().cloned().collect(),
+        }
+    }
+}
+
+impl Drop for Upstream {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+fn serve_upstream(
+    mut socket: std::net::TcpStream,
+    body: &[u8],
+    seen: &Mutex<(u64, std::collections::BTreeSet<String>)>,
+) {
+    use std::io::{Read, Write};
+    let _ = socket.set_nonblocking(false);
+    let _ = socket.set_read_timeout(Some(Duration::from_secs(5)));
+    let mut head = Vec::new();
+    let mut buf = [0u8; 4096];
+    while !head.windows(4).any(|w| w == b"\r\n\r\n") && head.len() < 64 * 1024 {
+        match socket.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => head.extend_from_slice(&buf[..n]),
+        }
+    }
+    let text = String::from_utf8_lossy(&head);
+    let mut parts = text.lines().next().unwrap_or("").split_whitespace();
+    let (method, target) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+    let reply: Vec<u8> = if target.starts_with('/') {
+        if method == "GET" && target.split('?').next() == Some("/api.json") {
+            seen.lock().unwrap_or_else(|p| p.into_inner()).0 += 1;
+            let mut out = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            )
+            .into_bytes();
+            out.extend_from_slice(body);
+            out
+        } else {
+            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()
+        }
+    } else {
+        let mut guard = seen.lock().unwrap_or_else(|p| p.into_inner());
+        if guard.1.len() < UPSTREAM_REFUSED_CAP {
+            // Only the destination is kept: never a header, a body or a query string.
+            let destination = target.split('?').next().unwrap_or("");
+            guard.1.insert(format!("{method} {destination}"));
+        }
+        b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()
+    };
+    let _ = socket.write_all(&reply);
+    let _ = socket.flush();
+}
+
+/// Prepare the fixture's models.dev cache for the realistic stage: return the registry body
+/// the stand-in serves (the cache's own provider map, so its size stays live-like) and age the
+/// cache past its 24-hour TTL, so the first Analytics pass really fetches, parses and rewrites
+/// it. A fixture without a cache serves an empty registry.
+pub fn prepare_realistic_models_dev(
+    ccs_dir: &Path,
+    now_ms: i64,
+) -> Result<Vec<u8>, Box<dyn Error>> {
+    let cache = ccs_dir.join("models-dev-registry-cache.json");
+    if !cache.is_file() {
+        return Ok(b"{}".to_vec());
+    }
+    let mut payload: Json = serde_json::from_str(&fs::read_to_string(&cache)?)?;
+    let providers = payload
+        .get("providers")
+        .cloned()
+        .unwrap_or_else(|| serde_json::json!({}));
+    let aged = now_ms - 25 * 60 * 60 * 1000;
+    payload["fetchedAt"] = serde_json::json!(aged);
+    fs::write(&cache, serde_json::to_vec(&payload)?)?;
+    Ok(serde_json::to_vec(&providers)?)
+}
+
 fn write_stubs(stubs_dir: &Path) -> Result<(), Box<dyn Error>> {
     fs::create_dir_all(stubs_dir)?;
     for name in ["ssh", "simlock", "browser-check", "pm-mail"] {
@@ -1600,7 +1849,10 @@ pub fn run_memory_budget_with_abort(
     validate_run_options(opts, &poll_plan)?;
 
     let threshold_config = if opts.check {
-        Some(load_threshold_config(&opts.config_path)?)
+        Some(stage_thresholds(
+            &load_threshold_config(&opts.config_path)?,
+            opts.stage,
+        )?)
     } else {
         None
     };
@@ -1727,7 +1979,7 @@ pub fn run_memory_budget_with_abort(
     fs::create_dir_all(&logs_dir)?;
 
     let port = get_free_port()?;
-    let env = build_isolated_env(
+    let mut env = build_isolated_env(
         &fixture.home,
         &fixture.ccs_dir,
         &fixture.reports_dir,
@@ -1735,6 +1987,19 @@ pub fn run_memory_budget_with_abort(
         &stubs_dir,
         &xdg_runtime_dir,
     );
+    let upstream = match opts.stage {
+        Stage::Baseline => None,
+        Stage::Realistic => {
+            let now_ms = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_millis() as i64)
+                .unwrap_or(0);
+            let body = prepare_realistic_models_dev(&fixture.ccs_dir, now_ms)?;
+            let upstream = Upstream::start(body)?;
+            apply_realistic_env(&mut env, upstream.port);
+            Some(upstream)
+        }
+    };
 
     let stdout_file = File::create(logs_dir.join("server-stdout.log"))?;
     let stderr_file = File::create(logs_dir.join("server-stderr.log"))?;
@@ -1987,6 +2252,19 @@ pub fn run_memory_budget_with_abort(
             Some(cfg) => Some(evaluate_thresholds(&memory, cfg)?),
             None => None,
         };
+        let upstream_summary = upstream.as_ref().map(Upstream::summary);
+        // The realistic stage only counts if its live-like work really ran: at least one
+        // models.dev refresh must have been served from the stand-in.
+        let mut sample_failures = sample_failures;
+        if opts.check
+            && upstream_summary
+                .as_ref()
+                .is_some_and(|u| u.models_dev_fetches == 0)
+        {
+            sample_failures.push(
+                "The realistic stage never fetched the models.dev stand-in, so the Analytics refresh did not run.".into(),
+            );
+        }
         let ok = route_failures.is_empty()
             && sample_failures.is_empty()
             && threshold.as_ref().is_none_or(|t| t.ok);
@@ -2017,6 +2295,8 @@ pub fn run_memory_budget_with_abort(
             route_failures,
             sample_failures,
             threshold,
+            stage: opts.stage.as_str().into(),
+            upstream: upstream_summary,
             run_root: if opts.keep {
                 Some(run_root.clone())
             } else {
@@ -2091,6 +2371,20 @@ pub fn format_human_summary(summary: &BudgetSummary) -> String {
         ),
         format!("    {}", m.sampling_note),
     ];
+    if let Some(upstream) = &summary.upstream {
+        lines.insert(
+            1,
+            format!(
+                "    stage: {} (models.dev stand-in fetches={}, refused outbound={})",
+                summary.stage,
+                upstream.models_dev_fetches,
+                upstream.refused_outbound.len()
+            ),
+        );
+        for destination in &upstream.refused_outbound {
+            lines.push(format!("    refused outbound: {destination}"));
+        }
+    }
 
     for (name, row) in &summary.routes {
         lines.push(format!(
@@ -2182,6 +2476,7 @@ pub fn parse_cli(repo_root: &Path, args: &[String]) -> Result<(RunOptions, bool)
             "--fixture-dir" => opts.fixture_dir = Some(resolve(next(&mut i, arg)?)),
             "--keep" => opts.keep = true,
             "--no-check" | "--measure-only" => opts.check = false,
+            "--stage" => opts.stage = Stage::parse(next(&mut i, arg)?)?,
             "--json" => opts.json = true,
             "-h" | "--help" => help = true,
             other => return Err(format!("Unknown argument: {other}").into()),
@@ -2196,7 +2491,7 @@ pub fn run_cli(repo_root: &Path, args: &[String]) -> Result<(), Box<dyn Error>> 
     let (opts, help) = parse_cli(repo_root, args)?;
     if help {
         println!(
-            "Usage: aac-xtask perf [memory-budget] [--duration 300] [--steady-after 120] [--sample-interval 2] [--seed 20261125] [--config config/memory-budget.json] [--out <file.json>] [--fixture-dir <dir>] [--keep] [--no-check] [--json]"
+            "Usage: aac-xtask perf [memory-budget] [--duration 300] [--steady-after 120] [--sample-interval 2] [--seed 20261125] [--config config/memory-budget.json] [--out <file.json>] [--fixture-dir <dir>] [--stage baseline|realistic] [--keep] [--no-check] [--json]"
         );
         return Ok(());
     }

@@ -56,38 +56,30 @@ fi
 node scripts/personal-detail-guard.js
 
 
-# Rust never compiles on the VM (ubuntuserver): the Rust/wasm steps belong to the Nas1/1070ti
-# landing gate. On that host they are skipped by name and the bun checks stay. Nested builds
-# the bun checks may trigger refuse Rust through AAC_NO_LOCAL_RUST_BUILD=1, the same opt-in
-# the build scripts honor.
-RUST_STEPS=on
-if [[ "$(hostname)" == "ubuntuserver" ]]; then
-  RUST_STEPS=off
-  export AAC_NO_LOCAL_RUST_BUILD=1
-  echo "[!] VM host (ubuntuserver): skipping the Rust/wasm steps (ui:build, the native dashboard, store/status cargo)."
-  echo "    They run on the Nas1/1070ti landing gate; a push from the VM never compiles Rust."
+# Rust never compiles on the VM (ubuntuserver), nor on any machine that sets
+# AAC_NO_LOCAL_RUST_BUILD=1. Every later step runs cargo there: build:server and
+# perf:memory through `cargo run -p aac-xtask`, ui:validate through cargo fmt, and the
+# test buckets through the build they need. So such a push stops here, after the source
+# guards above, with a clear note instead of a cargo build (or a forced --no-verify).
+# The full gate runs on the Nas1/1070ti landing host, and Push CI runs it plus
+# `cargo test --workspace` on every push.
+if [[ "$(hostname)" == "ubuntuserver" || "${AAC_NO_LOCAL_RUST_BUILD:-}" == "1" ]]; then
+  echo "[!] No local Rust builds on this machine ($(hostname)): the build, cargo and test steps are NOT CHECKED here."
+  echo "    Checked: branch ancestry, plans/ and the personal-detail guard."
+  echo "    Run the full gate on the landing host (bun run validate:ci-parity on Nas1 or the 1070ti);"
+  echo "    Push CI also runs it and cargo test --workspace after this push."
+  echo "[OK] CI parity gate: source guards passed; the build and test steps belong to the landing gate."
+  exit 0
 fi
 echo "[i] Running CI-parity local checks..."
 # `set -euo pipefail` above makes every step fail fast. Keep these commands
 # explicit so parity drift is visible when CI changes.
-if [[ "$RUST_STEPS" == "off" ]]; then
-  # Packaging only; build-dashboard-native copies existing artifacts and never cargos.
-  bun run build:server
-  if [[ -f dist/ui/app/index.html ]]; then
-    bun run ui:validate
-  else
-    echo "[!] No built dist/ui on the VM: ui:validate is NOT CHECKED here (the landing gate validates it)."
-  fi
-else
-  bun run build:all
-  bun run ui:validate
-fi
+bun run build:all
+bun run ui:validate
 # The history store's Rust crate (docs/store.md 9.4): format, lints, the crash-cut and
 # corruption suites, then this computer's module into dist/native. AAC_STORE_RUST=off skips it
 # on a machine that may not run Rust builds; the dashboard then builds without the module.
-if [[ "$RUST_STEPS" == "off" ]]; then
-  echo "[!] VM host: skipping the history store's Rust checks (the landing gate runs them)."
-elif [[ "${AAC_STORE_RUST:-on}" == "off" ]]; then
+if [[ "${AAC_STORE_RUST:-on}" == "off" ]]; then
   echo "[!] AAC_STORE_RUST=off: skipping the history store's Rust checks."
 elif command -v cargo >/dev/null 2>&1; then
   bun run store:check
@@ -99,9 +91,7 @@ fi
 # The status readers' Rust crate (crates/aac-status): format, lints, the reader suites,
 # then this computer's module into dist/native. AAC_STATUS_RUST=off skips it on a machine
 # that may not run Rust builds; the dashboard then builds without the module.
-if [[ "$RUST_STEPS" == "off" ]]; then
-  echo "[!] VM host: skipping the status readers' Rust checks (the landing gate runs them)."
-elif [[ "${AAC_STATUS_RUST:-on}" == "off" ]]; then
+if [[ "${AAC_STATUS_RUST:-on}" == "off" ]]; then
   echo "[!] AAC_STATUS_RUST=off: skipping the status readers' Rust checks."
 elif command -v cargo >/dev/null 2>&1; then
   bun run status:check
@@ -113,9 +103,7 @@ fi
 # The Leptos dashboard crate (web-dashboard/leptos): clippy -D warnings on the
 # pinned toolchain in that folder. AAC_LEPTOS_RUST=off skips it on a machine
 # that may not run Rust builds.
-if [[ "$RUST_STEPS" == "off" ]]; then
-  echo "[!] VM host: skipping the Leptos clippy check (the landing gate runs it)."
-elif [[ "${AAC_LEPTOS_RUST:-on}" == "off" ]]; then
+if [[ "${AAC_LEPTOS_RUST:-on}" == "off" ]]; then
   echo "[!] AAC_LEPTOS_RUST=off: skipping the Leptos clippy check."
 elif command -v cargo >/dev/null 2>&1; then
   (cd web-dashboard/leptos && cargo clippy --all-targets --locked -- -D warnings)
@@ -127,9 +115,7 @@ fi
 # crate's pinned toolchain. ui:validate checks the crate's formatting and the node tests only, so
 # without this step a stale Leptos expectation lands green. AAC_LEPTOS_RUST=off skips it on a machine
 # that may not run Rust builds; the dashboard still builds from dist/ui.
-if [[ "$RUST_STEPS" == "off" ]]; then
-  echo "[!] VM host: skipping the dashboard's Leptos Rust tests (the landing gate runs them)."
-elif [[ "${AAC_LEPTOS_RUST:-on}" == "off" ]]; then
+if [[ "${AAC_LEPTOS_RUST:-on}" == "off" ]]; then
   echo "[!] AAC_LEPTOS_RUST=off: skipping the dashboard's Leptos Rust tests."
 elif command -v cargo >/dev/null 2>&1; then
   ( cd web-dashboard/leptos && cargo test --lib --locked )
@@ -148,7 +134,6 @@ run_fixture_check() {
     CCS_HOME="$TEST_FIXTURE_ROOT" XDG_CONFIG_HOME="$TEST_FIXTURE_ROOT/.config" \
     XDG_CACHE_HOME="$TEST_FIXTURE_ROOT/.cache" XDG_STATE_HOME="$TEST_FIXTURE_ROOT/.state" \
     TMPDIR="${TMPDIR:-/tmp}" LANG="${LANG:-C.UTF-8}" TZ=UTC NODE_ENV=test \
-    AAC_NO_LOCAL_RUST_BUILD="${AAC_NO_LOCAL_RUST_BUILD:-}" \
     PYTHONDONTWRITEBYTECODE=1 "$@"
 }
 run_fixture_check bun run test:fast
@@ -162,12 +147,11 @@ esac
 
 # Optional memory budget check (Phase 4, step 1): opt-in with AAC_PERF_MEMORY=on
 # on the Nas1 landing gate (5-minute poll exceeds the Push CI 5-minute add-on limit).
+# Both stages: the quiet baseline and the realistic stage (collection features on against
+# loopback stand-ins; config/memory-budget.json stages.realistic).
 if [[ "${AAC_PERF_MEMORY:-off}" == "on" ]]; then
-  if [[ "$RUST_STEPS" == "off" ]]; then
-    echo "[!] VM host: skipping perf:memory (run on Nas1 with a full dist/ build)."
-  else
-    bun run perf:memory
-  fi
+  bun run perf:memory
+  bun run perf:memory --stage realistic
 fi
 
 echo "[OK] CI parity gate passed."

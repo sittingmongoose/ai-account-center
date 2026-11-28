@@ -343,6 +343,7 @@ export const tests = {
 		await t.noConsoleErrors('only the intentional 409 workspace picker response reached the console', {
 			allow: [/status of 409 \(Conflict\)/],
 		});
+		await t.app.provokedRequests([/\/api\/accounts\/web-session\/opencode-wallet$/], 'the stubbed wallet conflict (409)');
 	},
 
 	async 'web-session write-only paste flow fits cleanly on a 390px phone'(t) {

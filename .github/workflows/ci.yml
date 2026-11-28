@@ -201,6 +201,62 @@ jobs:
             TMPDIR="${TMPDIR:-/tmp}" LANG="${LANG:-C.UTF-8}" TZ=UTC NODE_ENV=test \
             PYTHONDONTWRITEBYTECODE=1 python3 tests/unit/account-usage/plan_usage_test.py
 
+  # The whole Rust workspace's tests (every crate under crates/), so a red Rust test can no
+  # longer sit on main behind a green Push CI. Debug info is off to keep the cached target small
+  # and the build quick; the cache key follows the lockfile and the pinned toolchain.
+  rust-tests:
+    if: >-
+      contains(fromJSON('["COLLABORATOR","MEMBER","OWNER"]'), github.event.pull_request.author_association)
+    runs-on: ubuntu-latest
+    name: rust-tests
+    env:
+      BUN_INSTALL_CACHE_DIR: ${{ github.workspace }}/.bun/install/cache
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.4'
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '26'
+
+      - name: Restore bun package cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ env.BUN_INSTALL_CACHE_DIR }}
+          key: ${{ runner.os }}-bun-cache-v3-${{ hashFiles('bun.lock', 'web-dashboard/Cargo.lock') }}
+
+      # Some crate tests compare against the retained Node oracles under scripts/.
+      - name: Ensure dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Setup pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de
+        with:
+          toolchain: '1.99.1'
+
+      - name: Restore Rust workspace test cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: ${{ runner.os }}-rust-tests-v1-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+
+      - name: Test the Rust workspace
+        run: cargo test --workspace --locked
+
   # Single always-reporting status that branch protection requires.
   #
   # The validate/build/test jobs are gated to trusted author associations so
@@ -216,7 +272,7 @@ jobs:
   # third-party code.
   ci-gate:
     if: always()
-    needs: [validate, build, test]
+    needs: [validate, build, test, rust-tests]
     runs-on: ubuntu-latest
     name: CI Gate
     steps:
@@ -225,9 +281,10 @@ jobs:
           VALIDATE: ${{ needs.validate.result }}
           BUILD: ${{ needs.build.result }}
           TEST: ${{ needs.test.result }}
+          RUST_TESTS: ${{ needs.rust-tests.result }}
         run: |
-          echo "validate=$VALIDATE build=$BUILD test=$TEST"
-          for result in "$VALIDATE" "$BUILD" "$TEST"; do
+          echo "validate=$VALIDATE build=$BUILD test=$TEST rust-tests=$RUST_TESTS"
+          for result in "$VALIDATE" "$BUILD" "$TEST" "$RUST_TESTS"; do
             if [ "$result" = "failure" ] || [ "$result" = "cancelled" ]; then
               echo "[X] A required CI job did not pass (result: $result)"
               exit 1

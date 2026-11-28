@@ -1512,6 +1512,7 @@ export const tests = {
     await t.noConsoleErrors('console (only the stubbed 500 on /api/status/answers)', {
       allow: [/status of 500 .*\/api\/status\/answers/],
     });
+    await t.app.provokedRequests([/\/api\/status\/answers$/], 'the stubbed failed send (500)');
   },
 
   // With dashboard sign-in off the server refuses both tabs in its own words (403 signin_required): the page says that
@@ -1561,6 +1562,7 @@ export const tests = {
     await t.page.waitForTimeout(35000);
     await t.check(`no re-read while refused (${reads - settled} more)`, reads - settled <= 1);
     await t.noConsoleErrors('console (only the refused reads)', { allow: [/status of 403/] });
+    await t.app.provokedRequests([/\/api\/(status|scoreboard)$/], 'the stubbed refusals (403)');
   },
 
   // Delivery warnings on both surfaces that render DeliveryWarnings (open card notes and answered rows): failed

@@ -333,6 +333,22 @@ fn exists(path: &Path) -> Result<bool, RemoveError> {
     read::entry_exists(path).map_err(|_| RemoveError::Failed)
 }
 
+// Tests pin the home `guard` checks on their own thread, so a real Antigravity sign-in on the
+// computer running them can never change the outcome (or be read at all).
+#[cfg(test)]
+thread_local! {
+    static TEST_HOME: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The home whose native Antigravity sign-in `guard` compares with the profile being removed.
+fn signed_in_home() -> Option<PathBuf> {
+    #[cfg(test)]
+    if let Some(home) = TEST_HOME.with(|pinned| pinned.borrow().clone()) {
+        return Some(home);
+    }
+    std::env::home_dir()
+}
+
 fn guard(
     native: &NativeOwners,
     _document: &Value,
@@ -343,8 +359,8 @@ fn guard(
         return Err(RemoveError::Active);
     }
     let profile = state.profile(name).ok_or(RemoveError::Missing)?;
-    let home = std::env::home_dir().ok_or(RemoveError::Failed)?;
-    if exists(&home.join(".gemini/antigravity-cli/antigravity-oauth-token"))? {
+    let home = signed_in_home().ok_or(RemoveError::Failed)?;
+    if exists(&home.join(CREDENTIAL))? {
         let host = native
             .usage
             .as_ref()
@@ -478,6 +494,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = fs::canonicalize(dir.path()).unwrap();
         set_mode(&root, 0o700);
+        // A private, signed-out home: the host user's real sign-in must not decide the guard.
+        let home = root.join("home");
+        fs::create_dir(&home).unwrap();
+        TEST_HOME.with(|pinned| *pinned.borrow_mut() = Some(home.clone()));
         let cred_a = b"fixture-credential-a";
         let cred_b = b"fixture-credential-b";
         let fp_a = runtime::sha256_hex(cred_a);
@@ -572,6 +592,13 @@ mod tests {
         set_mode(&lock, 0o700);
         assert!(matches!(review(&native, "beta"), Err(RemoveError::Busy)));
         fs::remove_dir(&lock).unwrap();
+
+        // The guard reads the pinned home: a native sign-in there that no usage host can
+        // compare refuses, and removing it lets the review through again.
+        let native_token = home.join(CREDENTIAL);
+        write_private(&native_token, b"{}");
+        assert!(matches!(review(&native, "beta"), Err(RemoveError::Failed)));
+        fs::remove_file(&native_token).unwrap();
 
         // Legacy stuck transaction does not block review/remove and is cleared to null on publish.
         let reviewed =

@@ -22,5 +22,8 @@ if [[ -n "$STDIN_CONTENT" ]]; then
   fi
 fi
 
+# On the VM (ubuntuserver) or any machine with AAC_NO_LOCAL_RUST_BUILD=1, the gate runs
+# only the cargo-free source guards and says so, so a push from there never needs
+# --no-verify; Nas1, the 1070ti and the PCs run the whole gate.
 echo "[i] Running AI Account Center source checks before push..."
 bun run validate:ci-parity

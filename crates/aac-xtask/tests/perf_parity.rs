@@ -3,11 +3,12 @@
 #![cfg_attr(not(target_os = "linux"), allow(dead_code, unused_imports))]
 
 use aac_xtask::perf::budget::{
-    PollRoute, RouteRecord, RunOptions, assert_no_symlinks, assert_resolved_inside,
-    build_isolated_env, check_built_artifacts, default_poll_plan, evaluate_route_failures,
-    evaluate_sample_failures, evaluate_thresholds, exit_status_info, format_human_summary,
-    load_threshold_config, run_memory_budget, summarize_routes, summarize_samples,
-    validate_run_options, validate_threshold_config,
+    PollRoute, RouteRecord, RunOptions, Stage, Upstream, apply_realistic_env, assert_no_symlinks,
+    assert_resolved_inside, build_isolated_env, check_built_artifacts, default_poll_plan,
+    evaluate_route_failures, evaluate_sample_failures, evaluate_thresholds, exit_status_info,
+    format_human_summary, load_threshold_config, prepare_realistic_models_dev, run_memory_budget,
+    stage_thresholds, summarize_routes, summarize_samples, validate_run_options,
+    validate_threshold_config,
 };
 use aac_xtask::perf::fixture::{
     FixtureOptions, Rng, build_legacy_source_accounts, build_synthetic_accounts,
@@ -690,14 +691,20 @@ fn rejects_misspelled_missing_non_finite_and_unknown_limit_keys() {
 
 #[test]
 fn compares_unrounded_values_so_4_kib_over_fails_while_exact_passes() {
-    let config =
+    let committed =
         load_threshold_config(&repo_root().join("config/memory-budget.json")).expect("cfg");
-    assert_eq!(config["schemaVersion"].as_u64(), Some(1));
-    assert!(config["limits"]["steadyRssMiB"].as_f64().unwrap_or(0.0) > 0.0);
+    assert_eq!(committed["schemaVersion"].as_u64(), Some(1));
+    assert!(committed["limits"]["steadyRssMiB"].as_f64().unwrap_or(0.0) > 0.0);
     assert!(
-        config["limits"]["peakRssMiB"].as_f64().unwrap_or(0.0)
-            >= config["limits"]["steadyRssMiB"].as_f64().unwrap_or(0.0)
+        committed["limits"]["peakRssMiB"].as_f64().unwrap_or(0.0)
+            >= committed["limits"]["steadyRssMiB"].as_f64().unwrap_or(0.0)
     );
+    // The rounding rule is checked against fixed limits, so tightening the committed budget
+    // never changes what this test proves.
+    let config = json!({
+        "schemaVersion": 1,
+        "limits": { "steadyRssMiB": 320, "peakRssMiB": 651, "childrenPeakRssMiB": 16 }
+    });
 
     let exact = summarize_samples(
         &[
@@ -1426,4 +1433,188 @@ fn cli_memory_fixture_generates_and_validates_flags() {
     assert!(stdout.contains("writers=16 runs=110 registry=15"));
     assert!(stdout.contains("store: skipped (--skip-store)"));
     assert!(out_dir.join("fixture-manifest.json").is_file());
+}
+
+fn isolated_env_for_tests() -> BTreeMap<String, String> {
+    build_isolated_env(
+        Path::new("/tmp/aac-test-home"),
+        Path::new("/tmp/aac-test-home/.ccs"),
+        Path::new("/tmp/aac-test-reports"),
+        Path::new("/tmp/aac-test-reports/pm-mail-registry"),
+        Path::new("/tmp/aac-test-stubs"),
+        Path::new("/tmp/aac-test-xdg"),
+    )
+}
+
+#[test]
+fn realistic_stage_turns_collection_on_and_routes_every_outbound_request_to_the_trap() {
+    let baseline = isolated_env_for_tests();
+    for key in [
+        "AAC_STATUS_DOORBELL",
+        "AAC_AGENT_TRANSPORT",
+        "AAC_AGENT_VERBS",
+        "AAC_STORE_SHARE_BACKUP_DIR",
+    ] {
+        assert_eq!(baseline.get(key).map(String::as_str), Some("off"), "{key}");
+    }
+    assert_eq!(baseline["AAC_CURSOR_BILLING_ENABLED"], "0");
+
+    let mut env = baseline.clone();
+    apply_realistic_env(&mut env, 41_234);
+    assert_eq!(env["AAC_AGENT_TRANSPORT"], "on");
+    assert_eq!(env["AAC_CURSOR_BILLING_ENABLED"], "1");
+    assert!(!env.contains_key("AAC_AGENT_VERBS"));
+    assert!(!env.contains_key("AAC_STATUS_DOORBELL"));
+    // The share backup would write outside the fixture: it stays off in every stage.
+    assert_eq!(env["AAC_STORE_SHARE_BACKUP_DIR"], "off");
+    for key in [
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "all_proxy",
+    ] {
+        assert_eq!(env[key], "http://127.0.0.1:41234", "{key}");
+    }
+    assert_eq!(env["NO_PROXY"], "127.0.0.1,localhost,::1");
+    assert_eq!(env["AAC_MODELS_DEV_URL"], "http://127.0.0.1:41234/api.json");
+    for key in ["HOME", "CCS_HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR"] {
+        assert_eq!(env[key], baseline[key], "{key}");
+    }
+}
+
+#[test]
+fn stage_limits_come_from_the_top_level_or_stages_realistic() {
+    let config = json!({
+        "schemaVersion": 1,
+        "limits": { "steadyRssMiB": 100, "peakRssMiB": 200, "childrenPeakRssMiB": 10 },
+        "stages": { "realistic": {
+            "limits": { "steadyRssMiB": 150, "peakRssMiB": 250, "childrenPeakRssMiB": 40 }
+        } }
+    });
+    validate_threshold_config(&config, true, "test").expect("valid");
+    assert_eq!(
+        stage_thresholds(&config, Stage::Baseline).expect("test value"),
+        config
+    );
+    assert_eq!(
+        stage_thresholds(&config, Stage::Realistic).expect("test value")["limits"]["peakRssMiB"],
+        json!(250)
+    );
+    let mut no_stage = config.clone();
+    no_stage
+        .as_object_mut()
+        .expect("test value")
+        .remove("stages");
+    assert!(
+        stage_thresholds(&no_stage, Stage::Realistic)
+            .expect_err("missing stage")
+            .to_string()
+            .contains("stages.realistic")
+    );
+    for bad in [
+        json!({"baseline": {"limits": {"steadyRssMiB": 1, "peakRssMiB": 1, "childrenPeakRssMiB": 1}}}),
+        json!({"nightly": {"limits": {"steadyRssMiB": 1, "peakRssMiB": 1, "childrenPeakRssMiB": 1}}}),
+        json!({"realistic": {"limits": {"steadyRssMiB": 1, "peakRssMiB": 1}}}),
+        json!({"realistic": {"limits": {"steadyRssMiB": -1, "peakRssMiB": 1, "childrenPeakRssMiB": 1}}}),
+        json!([]),
+    ] {
+        let mut broken = config.clone();
+        broken["stages"] = bad.clone();
+        assert!(
+            validate_threshold_config(&broken, true, "test").is_err(),
+            "{bad}"
+        );
+    }
+    assert_eq!(
+        Stage::parse("realistic").expect("test value"),
+        Stage::Realistic
+    );
+    assert!(Stage::parse("live").is_err());
+
+    // The committed budget carries both stages, and the realistic stage bounds the whole
+    // process tree (dashboard plus helpers), not only the dashboard.
+    let committed =
+        load_threshold_config(&repo_root().join("config/memory-budget.json")).expect("cfg");
+    let realistic = stage_thresholds(&committed, Stage::Realistic).expect("realistic");
+    for key in [
+        "steadyRssMiB",
+        "peakRssMiB",
+        "childrenPeakRssMiB",
+        "totalPeakRssMiB",
+    ] {
+        assert!(realistic["limits"][key].is_number(), "{key}");
+    }
+}
+
+fn http_exchange(port: u16, request: &str) -> String {
+    let mut socket = std::net::TcpStream::connect(("127.0.0.1", port)).expect("connect");
+    socket.write_all(request.as_bytes()).expect("write");
+    let mut reply = String::new();
+    socket.read_to_string(&mut reply).expect("read");
+    reply
+}
+
+#[test]
+fn upstream_serves_the_registry_and_refuses_and_lists_outbound_requests() {
+    let upstream =
+        Upstream::start(br#"{"openai":{"id":"openai","models":{}}}"#.to_vec()).expect("upstream");
+    let reply = http_exchange(
+        upstream.port,
+        "GET /api.json HTTP/1.1\r\nHost: 127.0.0.1\r\nAccept: application/json\r\n\r\n",
+    );
+    assert!(reply.starts_with("HTTP/1.1 200 OK"), "{reply}");
+    assert!(reply.ends_with(r#"{"openai":{"id":"openai","models":{}}}"#));
+
+    let refused = http_exchange(
+        upstream.port,
+        "CONNECT api.example.invalid:443 HTTP/1.1\r\nHost: api.example.invalid:443\r\n\r\n",
+    );
+    assert!(refused.starts_with("HTTP/1.1 403"), "{refused}");
+    let proxied = http_exchange(
+        upstream.port,
+        "GET http://usage.example.invalid/v1/usage?token=secret HTTP/1.1\r\nHost: usage.example.invalid\r\n\r\n",
+    );
+    assert!(proxied.starts_with("HTTP/1.1 403"), "{proxied}");
+    let missing = http_exchange(upstream.port, "GET /other HTTP/1.1\r\n\r\n");
+    assert!(missing.starts_with("HTTP/1.1 404"), "{missing}");
+
+    let summary = upstream.summary();
+    assert_eq!(summary.models_dev_fetches, 1);
+    // Destinations only: the query string (which could carry a secret) is never kept.
+    assert_eq!(
+        summary.refused_outbound,
+        vec![
+            "CONNECT api.example.invalid:443".to_owned(),
+            "GET http://usage.example.invalid/v1/usage".to_owned(),
+        ]
+    );
+}
+
+#[test]
+fn realistic_models_dev_cache_is_aged_past_its_ttl_and_served_live_sized() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    assert_eq!(
+        prepare_realistic_models_dev(dir.path(), 1_800_000_000_000).expect("test value"),
+        b"{}".to_vec()
+    );
+    let cache = dir.path().join("models-dev-registry-cache.json");
+    fs::write(
+        &cache,
+        r#"{"version":1,"fetchedAt":1800000000000,"providers":{"openai":{"id":"openai","models":{}}}}"#,
+    )
+    .expect("test value");
+    let body = prepare_realistic_models_dev(dir.path(), 1_800_000_000_000).expect("test value");
+    assert_eq!(
+        serde_json::from_slice::<Json>(&body).expect("test value"),
+        json!({"openai":{"id":"openai","models":{}}})
+    );
+    let aged: Json =
+        serde_json::from_str(&fs::read_to_string(&cache).expect("test value")).expect("test value");
+    assert_eq!(
+        aged["fetchedAt"],
+        json!(1_800_000_000_000_i64 - 25 * 60 * 60 * 1000)
+    );
+    assert_eq!(aged["providers"]["openai"]["id"], "openai");
 }

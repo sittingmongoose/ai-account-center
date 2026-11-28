@@ -376,7 +376,11 @@ describe('memory budget sampler and threshold evaluator', () => {
   });
 
   it('compares unrounded values so 4 KiB over a limit fails while exact limit passes', () => {
-    const committedConfig = loadThresholdConfig(DEFAULT_CONFIG_PATH);
+    // Fixed limits: the rounding rule must not depend on the committed (tightening) budget.
+    const committedConfig = {
+      schemaVersion: 1,
+      limits: { steadyRssMiB: 320, peakRssMiB: 651, childrenPeakRssMiB: 16 },
+    };
 
     const exactSamples = [
       makeSample(0, 200 * 1024, 0),
