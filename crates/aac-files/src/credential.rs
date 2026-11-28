@@ -32,8 +32,12 @@ pub const FOLDER: &str = "logins";
 pub const PREVIOUS: &str = "previous";
 /// A record's byte cap (the row's `maxBytes`).
 pub const MAX_BYTES: usize = 8192;
-/// The most files one listing reads.
+/// The most credential files one listing reads.
 pub const MAX_FILES: usize = 256;
+/// The most directory entries one listing traverses while finding those credentials. Lease,
+/// staging and backup names are not credentials and do not spend [`MAX_FILES`]; this separate
+/// budget only bounds the scan itself (16 entries of headroom per credential slot).
+const MAX_SCAN_ENTRIES: usize = MAX_FILES * 16;
 
 /// The kind of a login, by name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -458,7 +462,7 @@ pub type Listed = (String, Result<Summary, Failure>);
 /// cannot be read safely is listed as an error, never skipped silently or repaired.
 pub fn list(root: &Path) -> Result<Vec<Listed>, Failure> {
     let folder = root.join(FOLDER);
-    let entries = match read::entries(&folder, MAX_FILES + 64) {
+    let entries = match read::entries(&folder, MAX_SCAN_ENTRIES) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
         Err(error) => return Err(error.into()),
@@ -742,6 +746,63 @@ mod tests {
         std::fs::hard_link(&path, root.join("logins/extra")).unwrap();
         assert!(file.read().is_err());
         assert!(list(&root).unwrap()[0].1.is_err());
+    }
+
+    /// L2 M2 (agent closure): retained lease files are not credentials. The review's exact layout —
+    /// 64 retired ids, then 128 active ids — is 321 raw entries with the backup folder, over the old
+    /// raw scan cap of 320, yet inventory still lists the 128 credentials and removal still works.
+    #[cfg(unix)]
+    #[test]
+    fn l2_m2_retired_lock_files_do_not_spend_the_credential_inventory() {
+        let (_dir, root) = root();
+        let write = |login_id: &str| {
+            let secret = format!("sk-ant-oat01-TESTONLY-inventory-{login_id}");
+            let mut summary = summary(&secret);
+            summary.login_id = login_id.into();
+            let record = Record::new(summary, secret).unwrap();
+            let file = CredentialFile::claim_as_agent(&root, "claude", login_id).unwrap();
+            file.replace(&record, |_| Ok(())).unwrap();
+            file
+        };
+        for i in 0x00..0x40 {
+            let login_id = format!("{i:08x}");
+            let file = write(&login_id);
+            assert!(file.remove(|_| Ok(())).unwrap());
+        }
+        for i in 0x40..0xc0 {
+            let login_id = format!("{i:08x}");
+            write(&login_id);
+        }
+        let folder = root.join("logins");
+        let raw_entries = std::fs::read_dir(&folder).unwrap().count();
+        assert_eq!(raw_entries, 321);
+        assert!(
+            raw_entries > MAX_FILES + 64,
+            "the regression must exceed the old raw cap"
+        );
+        assert!(folder.join("claude-00000000.json.lock").exists());
+        assert!(folder.join("claude-000000bf.json.lock").exists());
+
+        let listed = list(&root).unwrap();
+        assert_eq!(listed.len(), 128);
+        assert!(listed.iter().all(|(_, read)| read.is_ok()));
+        assert!(
+            listed
+                .iter()
+                .any(|(name, _)| name == "claude-00000040.json")
+        );
+        assert!(!listed.iter().any(|(name, _)| name.ends_with(".lock")));
+
+        let file = CredentialFile::claim_as_agent(&root, "claude", "00000040").unwrap();
+        assert!(
+            file.remove(|record| {
+                assert_eq!(record.summary.login_id, "00000040");
+                Ok(())
+            })
+            .unwrap()
+        );
+        assert_eq!(list(&root).unwrap().len(), 127);
+        assert!(folder.join("claude-00000040.json.lock").exists());
     }
 
     /// Red/green (review M3): repeating an unchanged delivery keeps the previous generation.
