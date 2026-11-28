@@ -472,6 +472,10 @@ pub(crate) async fn run_public_at(
     })?;
     let address = listener.local_addr()?;
     let log = Arc::new(aac_log::Log::new(root.clone()));
+    // G21: this process's `tracing` events (the embedded service, owners, writers) become
+    // `rust-service` entries of this root's log. The first install wins: `aac-http --public`
+    // has already set its stderr subscriber, and a second boot keeps the first.
+    aac_log::install(Arc::clone(&log), "rust-service");
     let ui_root = std::env::var_os("AAC_RUST_UI_DIR").map(PathBuf::from);
     let interactive = std::io::stdout().is_terminal()
         || (!cut && std::env::var("AAC_RUST_COMPOSE_STDOUT_TTY").as_deref() == Ok("1"));
