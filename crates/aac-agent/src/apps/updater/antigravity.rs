@@ -19,7 +19,7 @@ use std::{
     collections::HashSet,
     path::{Path, PathBuf},
     sync::LazyLock,
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio::time::Instant;
 
@@ -45,6 +45,14 @@ const READY_SECONDS: Duration = Duration::from_secs(180);
 /// T3 reports success once its operation ends; its pointer is re-read a few times.
 const VERIFY_ATTEMPTS: u32 = 3;
 const VERIFY_PAUSE: Duration = Duration::from_millis(500);
+/// After a successful install T3 itself re-checks every enabled Antigravity instance
+/// without a custom executable, one at a time (T3
+/// `ProviderInstallation.checkManagedRuntimeInstances`). AAC follows that pass instead
+/// of refreshing at the same moment: two runtimes renewing the one Google sign-in both
+/// Mac instances share in the login keychain signed the second one out on 2026-11-28.
+/// T3 bounds one instance's model refresh at 90 seconds; a longer pass is not awaited.
+const T3_PASS: Duration = Duration::from_secs(90);
+const T3_PASS_POLL: Duration = Duration::from_secs(1);
 /// Python `update_antigravity_acp`: the install's own bound.
 const INSTALL_SECONDS: u64 = 900;
 const SETTINGS_LIMIT: u64 = 4 * 1024 * 1024;
@@ -504,6 +512,96 @@ async fn refresh_models(
     }
 }
 
+/// Unix milliseconds now (the moment T3's operation is seen to succeed).
+fn now_millis() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
+        })
+}
+
+/// Whether T3's `checkedAt` (RFC 3339) is at or after `since` (Unix milliseconds);
+/// `None` when it is missing or unreadable, so this T3 cannot be followed.
+fn checked_after(value: &Value, since: i64) -> Option<bool> {
+    let moment = chrono::DateTime::parse_from_rfc3339(value.as_str()?.trim()).ok()?;
+    Some(moment.timestamp_millis() >= since)
+}
+
+/// T3's provider snapshots for the `instances` its own post-install pass re-checked
+/// after `since`. Polls `server.getConfig` (read only) until every one is re-checked or
+/// the bounded wait ends. A snapshot without a readable `checkedAt` (a T3 without the
+/// pass), or an unreadable answer, ends the wait at once.
+async fn follow_t3_pass(
+    client: &mut dyn T3Session,
+    instances: &[String],
+    since: i64,
+    deadline: Instant,
+) -> Vec<(String, Value)> {
+    let end = deadline.min(Instant::now() + T3_PASS);
+    let mut seen: Vec<(String, Value)> = Vec::new();
+    while seen.len() < instances.len() {
+        let Ok(config) = client.call("server.getConfig", json!({})).await else {
+            break;
+        };
+        let listed = config.get("providers").and_then(Value::as_array);
+        for instance in instances {
+            if seen.iter().any(|(id, _)| id == instance) {
+                continue;
+            }
+            let Some(snapshot) = listed
+                .into_iter()
+                .flatten()
+                .find(|provider| provider.is_object() && provider["instanceId"] == *instance)
+            else {
+                continue;
+            };
+            match checked_after(&snapshot["checkedAt"], since) {
+                None => return seen,
+                Some(true) => seen.push((instance.clone(), snapshot.clone())),
+                Some(false) => {}
+            }
+        }
+        let now = Instant::now();
+        if seen.len() == instances.len() || now >= end {
+            break;
+        }
+        tokio::time::sleep(T3_PASS_POLL.min(end - now)).await;
+    }
+    seen
+}
+
+/// After a successful install: read T3's own pass for the enabled instances it covers
+/// (`covered`), then refresh, one at a time and only after the pass, the enabled
+/// instances it did not re-check. The same answer as `refresh_models`.
+async fn settle_models(
+    client: &mut dyn T3Session,
+    enabled: &[String],
+    covered: &[String],
+    since: i64,
+    deadline: Instant,
+) -> (&'static str, Option<&'static str>) {
+    let followed: Vec<String> = enabled
+        .iter()
+        .filter(|id| covered.contains(id))
+        .cloned()
+        .collect();
+    let seen = follow_t3_pass(client, &followed, since, deadline).await;
+    let rest: Vec<String> = enabled
+        .iter()
+        .filter(|id| !seen.iter().any(|(seen, _)| seen == *id))
+        .cloned()
+        .collect();
+    let (outcome, reason) = refresh_models(client, &rest).await;
+    let signed_out = seen.iter().any(|(_, snapshot)| {
+        snapshot["auth"].is_object() && snapshot["auth"]["status"] == "unauthenticated"
+    });
+    if outcome != "signin" && signed_out {
+        return ("signin", Some("unauthenticated"));
+    }
+    (outcome, reason)
+}
+
 /// Python `restart_pending`: whether T3 changed in this run without its new
 /// server running yet (the Linux deferred restart).
 fn restart_pending(t3_row: Option<&Value>) -> bool {
@@ -690,7 +788,7 @@ async fn offer_and_install(
         Some(_) => return Err(protocol()),
     };
     let mut installable: Vec<&Value> = Vec::new();
-    // T3 refreshes models after an install only for the instance it ran on, and only when enabled.
+    // Every enabled instance is re-checked after an install (by T3's own pass or by AAC).
     let mut enabled: Vec<String> = Vec::new();
     for provider in items {
         if !provider.is_object() || provider["driver"] != "antigravity" {
@@ -738,6 +836,12 @@ async fn offer_and_install(
     let Some(instance) = instance else {
         return Err(unavailable("no_managed_instance"));
     };
+    // The enabled instances T3's own post-install pass re-checks (no custom executable).
+    let covered: Vec<String> = enabled
+        .iter()
+        .filter(|id| !custom.contains(id.as_str()))
+        .cloned()
+        .collect();
     let offer = read_offer(client, instance).await?;
     let offered = offer
         .as_ref()
@@ -892,6 +996,7 @@ async fn offer_and_install(
         };
         state
     };
+    let succeeded_at = now_millis();
     if state["phase"] != "succeeded" {
         // Server messages can contain local paths or credentials.
         // Emit only a fixed reason, never arbitrary diagnostic text.
@@ -906,7 +1011,7 @@ async fn offer_and_install(
     let Some(found) = verified_release(cx, target, &current_version).await else {
         // T3 said it finished: have it re-read its runtime anyway, so its own provider
         // status shows what is on disk instead of the version before the install.
-        refresh_models(client, &enabled).await;
+        settle_models(client, &enabled, &covered, succeeded_at, deadline).await;
         return Err(UpdateFailure::new("t3_install_failed:verification"));
     };
     cx.record(|record| {
@@ -938,7 +1043,7 @@ async fn offer_and_install(
         ));
     }
     cx.phase("refresh_models");
-    let (outcome, reason) = refresh_models(client, &enabled).await;
+    let (outcome, reason) = settle_models(client, &enabled, &covered, succeeded_at, deadline).await;
     let before = install.version.as_deref();
     match outcome {
         "signin" => {
@@ -2448,6 +2553,280 @@ mod tests {
         );
         assert_eq!(t3.started(), 0);
         assert_eq!(active(root.path(), Platform::Ubuntu), before);
+    }
+
+    // --- T3's own post-install pass (Mac, 2026-11-28) ---------------------------------------------
+    // T3 re-checks every enabled Antigravity instance without a custom executable, one at a time,
+    // once an install succeeds. AAC's own refresh started 5 ms later ran a second runtime renewing
+    // the same keychain sign-in, and the Mac's other instance lost it. AAC now reads T3's pass.
+
+    const FRESH: &str = "2099-01-01T00:00:00.000Z";
+    const STALE: &str = "2000-01-01T00:00:00.000Z";
+
+    /// T3's provider snapshots: every instance re-checked at `checked`, `signed_out` unauthenticated.
+    fn snapshots(checked: &str, signed_out: Option<&str>) -> Value {
+        let mut providers = json!([
+            {"driver": "antigravity", "instanceId": "antigravity", "enabled": false, "setup": {"canInstall": true}},
+            {"driver": "antigravity", "instanceId": "agy-custom-id", "enabled": true, "setup": {"canInstall": true}},
+            {"driver": "antigravity", "instanceId": "agy-second-id", "enabled": true, "setup": {"canInstall": true}},
+        ]);
+        for provider in providers.as_array_mut().into_iter().flatten() {
+            let status = if provider["instanceId"].as_str() == signed_out {
+                "unauthenticated"
+            } else {
+                "authenticated"
+            };
+            provider["checkedAt"] = json!(checked);
+            provider["auth"] = json!({ "status": status });
+        }
+        providers
+    }
+
+    fn mac_pass(root: &Path, providers: Value) -> T3 {
+        runtime(root, Platform::Mac, "1.5.18", true, None);
+        T3::new(
+            root,
+            Platform::Mac,
+            "1.5.18",
+            Script {
+                providers,
+                offer: Some("1.5.19"),
+                installed: "1.5.19",
+                ..Script::default()
+            },
+        )
+    }
+
+    #[tokio::test]
+    async fn after_success_aac_reads_t3s_own_pass_and_never_starts_a_second_refresh() {
+        let root = tempfile::tempdir().expect("root");
+        let t3 = mac_pass(root.path(), snapshots(FRESH, None));
+        let cx = context(&root, Platform::Mac, Fixture::new(None), false);
+        let row = run(&cx, &t3).await;
+        assert_eq!(
+            outcome(&row),
+            (
+                Some("updated"),
+                Some("antigravity_acp_updated"),
+                Some("1.5.18"),
+                Some("1.5.19"),
+                true
+            )
+        );
+        assert!(t3.asked("server.refreshProviders").is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_instance_t3s_pass_reads_signed_out_is_sign_in_needed() {
+        let root = tempfile::tempdir().expect("root");
+        let t3 = mac_pass(root.path(), snapshots(FRESH, Some("agy-second-id")));
+        let cx = context(&root, Platform::Mac, Fixture::new(None), false);
+        let row = run(&cx, &t3).await;
+        assert_eq!(
+            outcome(&row),
+            (
+                Some("action_required"),
+                Some("antigravity_acp_signin_needed"),
+                Some("1.5.18"),
+                Some("1.5.19"),
+                true
+            )
+        );
+        assert_eq!(at(&row, &["diagnostics", "cause"]), Some("signin_needed"));
+        assert_eq!(
+            at(&row, &["diagnostics", "reason"]),
+            Some("unauthenticated")
+        );
+        assert!(t3.asked("server.refreshProviders").is_empty());
+    }
+
+    #[tokio::test]
+    async fn aac_refreshes_only_what_t3s_pass_skips_and_only_after_it() {
+        // A custom executable is skipped by T3's pass: AAC refreshes it, after the pass.
+        let root = tempfile::tempdir().expect("root");
+        runtime(root.path(), Platform::Ubuntu, "1.5.18", true, None);
+        settings(
+            root.path(),
+            json!({"agy-custom-id": {"config": {"binaryPath": "/w/antigravity"}}}),
+        );
+        let t3 = T3::new(
+            root.path(),
+            Platform::Ubuntu,
+            "1.5.18",
+            Script {
+                providers: snapshots(FRESH, None),
+                install_on: "agy-second-id",
+                offer: Some("1.5.19"),
+                installed: "1.5.19",
+                ..Script::default()
+            },
+        );
+        let cx = context(&root, Platform::Ubuntu, Fixture::new(None), false);
+        let row = run(&cx, &t3).await;
+        assert_eq!(
+            (at(&row, &["status"]), at(&row, &["messageCode"])),
+            (Some("updated"), Some("antigravity_acp_updated"))
+        );
+        assert_eq!(t3.asked("server.refreshProviders"), ["agy-custom-id"]);
+        let calls = t3.calls();
+        let last_read = calls
+            .iter()
+            .rposition(|(method, _)| method == "server.getConfig")
+            .expect("read");
+        let refresh = calls
+            .iter()
+            .position(|(method, _)| method == "server.refreshProviders")
+            .expect("refresh");
+        assert!(last_read < refresh);
+    }
+
+    /// A T3 session that answers `server.getConfig` from `answers` in turn (the last one
+    /// repeats) and every model refresh with an empty provider list.
+    struct Pass {
+        answers: Vec<Value>,
+        calls: Vec<(String, Option<String>)>,
+    }
+
+    impl Pass {
+        fn new(answers: Vec<Value>) -> Self {
+            Self {
+                answers,
+                calls: Vec::new(),
+            }
+        }
+
+        fn refreshed(&self) -> Vec<&str> {
+            self.calls
+                .iter()
+                .filter(|(method, _)| method == "server.refreshProviders")
+                .filter_map(|(_, instance)| instance.as_deref())
+                .collect()
+        }
+
+        fn reads(&self) -> usize {
+            self.calls
+                .iter()
+                .filter(|(method, _)| method == "server.getConfig")
+                .count()
+        }
+    }
+
+    impl T3Session for Pass {
+        fn call<'a>(
+            &'a mut self,
+            method: &'a str,
+            payload: Value,
+        ) -> BoxFuture<'a, Result<Value, UpdateFailure>> {
+            Box::pin(async move {
+                self.calls.push((
+                    method.to_owned(),
+                    payload["instanceId"].as_str().map(str::to_owned),
+                ));
+                if method == "server.getConfig" {
+                    let index = (self.reads() - 1).min(self.answers.len() - 1);
+                    Ok(json!({ "providers": self.answers[index] }))
+                } else {
+                    Ok(json!({ "providers": [] }))
+                }
+            })
+        }
+
+        fn states<'a>(
+            &'a mut self,
+            _instance: &'a str,
+            _take: &'a mut (dyn FnMut(Value) -> Result<bool, UpdateFailure> + Send),
+        ) -> BoxFuture<'a, Result<(), UpdateFailure>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn offer<'a>(
+            &'a mut self,
+            _instance: &'a str,
+            _settle: Duration,
+            _take: &'a mut (dyn FnMut(Value) -> Result<bool, UpdateFailure> + Send),
+        ) -> BoxFuture<'a, Result<(), UpdateFailure>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn close<'a>(self: Box<Self>) -> BoxFuture<'a, Result<(), UpdateFailure>>
+        where
+            Self: 'a,
+        {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    fn both() -> Vec<String> {
+        vec!["agy-custom-id".to_owned(), "agy-second-id".to_owned()]
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_pass_is_followed_one_poll_at_a_time_until_every_instance_is_rechecked() {
+        // The Mac's order: T3 re-checks the first instance, then the second.
+        let mut first = snapshots(STALE, None);
+        first[1]["checkedAt"] = json!(FRESH);
+        let mut pass = Pass::new(vec![snapshots(STALE, None), first, snapshots(FRESH, None)]);
+        let start = Instant::now();
+        let answer = settle_models(
+            &mut pass,
+            &both(),
+            &both(),
+            now_millis(),
+            start + Duration::from_secs(600),
+        )
+        .await;
+        assert_eq!(answer, ("ok", None));
+        assert_eq!(pass.reads(), 3);
+        assert!(pass.refreshed().is_empty());
+        assert_eq!(Instant::now() - start, T3_PASS_POLL * 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_instance_t3_never_rechecks_is_refreshed_by_aac_once_the_wait_ends() {
+        let mut answer = snapshots(STALE, None);
+        answer[1]["checkedAt"] = json!(FRESH);
+        let mut pass = Pass::new(vec![answer]);
+        let start = Instant::now();
+        let outcome = settle_models(
+            &mut pass,
+            &both(),
+            &both(),
+            now_millis(),
+            start + Duration::from_secs(600),
+        )
+        .await;
+        assert_eq!(outcome, ("ok", None));
+        assert_eq!(pass.refreshed(), ["agy-second-id"]);
+        assert!(Instant::now() - start >= T3_PASS);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_t3_without_checked_times_is_refreshed_at_once_as_before() {
+        let mut pass = Pass::new(vec![json!([
+            {"driver": "antigravity", "instanceId": "agy-custom-id", "enabled": true},
+        ])]);
+        let start = Instant::now();
+        let instances = vec!["agy-custom-id".to_owned()];
+        let outcome = settle_models(
+            &mut pass,
+            &instances,
+            &instances,
+            now_millis(),
+            start + Duration::from_secs(600),
+        )
+        .await;
+        assert_eq!(outcome, ("ok", None));
+        assert_eq!(
+            pass.calls,
+            [
+                ("server.getConfig".to_owned(), None),
+                (
+                    "server.refreshProviders".to_owned(),
+                    Some("agy-custom-id".to_owned())
+                ),
+            ]
+        );
+        assert_eq!(Instant::now(), start);
     }
 
     #[tokio::test]
