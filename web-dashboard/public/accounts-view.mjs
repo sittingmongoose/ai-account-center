@@ -224,6 +224,8 @@ function removeControl(provider, account, reg, entry, extra = {}) {
   // Removing the OpenCode Go discover entry deletes no key: it stops reading every stored key no account names (N2).
   if (provider === 'opencode-go' && reg.credential?.kind === 'discover')
     return action({ ...fields, enabled: true, tip: 'Remove stops reading every stored key no account names. No stored key is deleted.' });
+  if (provider === 'opencode-go' && reg.credential?.kind === 'stored-key')
+    return action({ ...fields, enabled: true, tip: 'Remove hides this discovered key in AI Account Center. The other app keeps its key.' });
   return action({ ...fields, enabled: true, tip: REMOVE_TIP[ACCOUNT_KINDS[provider].kind] || 'Remove' });
 }
 const REMOVE_TIP = {
@@ -305,12 +307,21 @@ function rowActions(provider, account, homeRow, ctx) {
           ? (Array.isArray(ctx.data?.accounts) ? ctx.data.accounts : [])
             .filter(other => storedKeyEntry(other, ctx) === keyEntry).length
           : 1;
-        const check = { act: 'recheck', value: account.id, label: 'Re-check', icon: 'refresh', probe: `recheck:${account.id}` };
-        const live = LIVE.recheck && (reg?.credential?.kind === 'stored-key' ? storedKey.actions?.recheck === true : storedKey.actions?.recheck !== false);
-        return [live ? action({ ...check, enabled: true, tip: 'Read this stored key again now.' })
-          : action({ ...check, enabled: false, tip: 'Re-check is not available for this account.' }),
-        ...wallet, action({ kind: 'icon', act: 'remove', value: account.id, icon: 'trash', label: 'Remove', style: 'ghost', probe: `remove:${account.id}`, enabled: false,
-          tip: `Stored on ${host} outside the dashboard (OMP, OpenCode or the environment). Remove it there to stop reading it.${unnamed > 1 ? ' Removing it here would stop reading every stored key no account names.' : ''}` })];
+        const serverRow = reg?.credential?.kind === 'stored-key';
+        if (!serverRow) {
+          const check = { act: 'recheck', value: account.id, label: 'Re-check', icon: 'refresh', probe: `recheck:${account.id}` };
+          const live = LIVE.recheck && storedKey.actions?.recheck !== false;
+          const recheck = live ? action({ ...check, enabled: true, tip: 'Read this stored key again now.' })
+            : action({ ...check, enabled: false, tip: 'Re-check is not available for this account.' });
+          return [recheck, ...wallet, action({ kind: 'icon', act: 'remove', value: account.id, icon: 'trash', label: 'Remove', style: 'ghost', probe: `remove:${account.id}`, enabled: false,
+            tip: `Stored on ${host} outside the dashboard (OMP, OpenCode or the environment). Remove it there to stop reading it.${unnamed > 1 ? ' Removing it here would stop reading every stored key no account names.' : ''}` })];
+        }
+        const g = gate(entry, 'replaceKey', provider);
+        const fields = { act: 'replace-key', value: account.id, label: 'Replace key', icon: 'key', style: 'accent-line', probe: `replace-key:${account.id}` };
+        const replace = !g.live ? gated(fields, g)
+          : storedKey.actions?.replaceKey !== true ? action({ ...fields, enabled: false, tip: 'Replacing this key is not possible now.' })
+            : action({ ...fields, enabled: true, tip: 'Store a new key in AI Account Center for this account; it is checked first, and the key in the other app is never changed.' });
+        return [replace, ...wallet, removeControl(provider, account, reg, entry)];
       }
       // A key the provider's own app or config holds (never AAC-stored): no key action at all, only Re-check.
       if (reg?.credential?.kind && reg.credential.kind !== 'aac-key') {

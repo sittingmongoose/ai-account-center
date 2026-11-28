@@ -155,7 +155,9 @@ pub(super) async fn handle(native: &NativeOwners, op: Action, id: &str, request:
                 return Failure::InvalidAccount.reply();
             };
             let root = native.agents.root().to_owned();
-            if !sources::is_additional_account_id(&id) {
+            if !sources::is_additional_account_id(&id)
+                && producer::recheck::discovered_key_id(&id).is_none()
+            {
                 let known =
                     tokio::task::spawn_blocking(move || recheck::other_account_exists(&root, &id))
                         .await
@@ -167,11 +169,24 @@ pub(super) async fn handle(native: &NativeOwners, op: Action, id: &str, request:
                 }
                 .reply();
             }
-            let source = match producer::recheck::lookup(root, &id).await {
+            let discovered = producer::recheck::discovered_key_id(&id).is_some();
+            let resolved = match &native.usage {
+                Some(usage) => usage.producer.lookup_recheck(&id).await,
+                None => producer::recheck::lookup(root.clone(), &id).await,
+            };
+            let (source, adopt_from) = match resolved {
                 Ok(Some(resolved))
                     if matches!(resolved.source.credential, Credential::AacKey { .. }) =>
                 {
-                    resolved.source
+                    (resolved.source, None)
+                }
+                Ok(Some(resolved))
+                    if discovered && matches!(resolved.source.credential, Credential::Discover) =>
+                {
+                    match adoption_source(&root, &id) {
+                        Ok(source) => (source, Some(id.clone())),
+                        Err(error) => return error.reply(),
+                    }
                 }
                 Ok(Some(_)) => return Failure::NotOwned.reply(),
                 Ok(None) => return Failure::UnknownAccount.reply(),
@@ -193,7 +208,8 @@ pub(super) async fn handle(native: &NativeOwners, op: Action, id: &str, request:
                 native
                     .queues
                     .run(&format!("key:{}", source.provider), async {
-                        let receipt = replace(&native, &source, &secret).await?;
+                        let receipt =
+                            replace(&native, &source, &secret, adopt_from.as_deref()).await?;
                         native.changed();
                         Ok::<_, Failure>(receipt)
                     })
@@ -381,7 +397,7 @@ impl KeyStore<'_> {
     pub(super) fn configured(source: &Source) -> bool {
         matches!(
             (source.platform.as_str(), source.ssh_host.as_deref()),
-            ("ubuntu", None) | ("mac" | "windows", Some(_))
+            ("ubuntu", None) | ("ubuntu" | "mac" | "windows", Some(_))
         )
     }
 
@@ -542,6 +558,7 @@ async fn add(
         },
         created_at: Some(second_stamp()?),
         created_by: Some("dashboard".into()),
+        discovered_key: None,
     };
     let store = KeyStore {
         native,
@@ -601,10 +618,116 @@ async fn add(
     Ok(json!({"account":account,"check":checked_status(&reading)}))
 }
 
-async fn replace(native: &NativeOwners, source: &Source, secret: &str) -> Result<Value, Failure> {
+/// Build the in-memory target slot a discovered-key replacement will adopt into AAC's own key
+/// store on the dashboard computer (`platform: "ubuntu", ssh_host: None`), without modifying the
+/// registry until the replacement key passes validation and probe. A normal or hidden entry for
+/// the same key slot means the discovered row is stale.
+fn adoption_source(root: &Path, row_id: &str) -> Result<Source, Failure> {
+    let parent_id = producer::recheck::discovered_key_id(row_id).ok_or(Failure::InvalidAccount)?;
+    let digest = row_id
+        .rsplit_once(':')
+        .map(|(_, digest)| digest)
+        .ok_or(Failure::InvalidAccount)?;
+    let metadata_id = format!("opencode-go:acct:{digest}");
+    let entries = registry_entries(root)?;
+    if !entries.iter().any(|entry| {
+        entry.id == parent_id
+            && entry.provider == "opencode-go"
+            && matches!(entry.credential, Credential::Discover)
+    }) {
+        return Err(Failure::UnknownAccount);
+    }
+    if let Some(entry) = entries.iter().find(|entry| entry.id == metadata_id) {
+        if sources::discovered_key_metadata(entry).is_none() {
+            return Err(Failure::UnknownAccount);
+        }
+        return Ok(Source {
+            platform: "ubuntu".into(),
+            ssh_host: None,
+            ..entry.clone()
+        });
+    }
+    if entries.len() >= 64
+        || entries
+            .iter()
+            .filter(|entry| entry.provider == "opencode-go")
+            .count()
+            >= 16
+    {
+        return Err(Failure::TooMany);
+    }
+    Ok(Source {
+        id: metadata_id,
+        provider: "opencode-go".into(),
+        platform: "ubuntu".into(),
+        ssh_host: None,
+        label: None,
+        email: None,
+        credential: Credential::AacKey {
+            key_id: digest.to_owned(),
+        },
+        created_at: None,
+        created_by: None,
+        discovered_key: Some("metadata".into()),
+    })
+}
+
+/// Move any pasted OpenCode wallet session bound to the discovered row id onto the newly adopted
+/// account id so Replace key never drops the owner's wallet balance.
+fn migrate_wallet_session(native: &NativeOwners, from_account: &str, to_account: &str) {
+    use aac_files::web_session::{
+        Surface, delete_for_account_with_owners, load_for_account, save_with_owners,
+    };
+    let root = native.agents.root();
+    let Ok(Some(mut session)) = load_for_account(root, Surface::OpencodeWallet, from_account)
+    else {
+        return;
+    };
+    session.meta.account_id = Some(to_account.to_owned());
+    if save_with_owners(&native.owners, root, Surface::OpencodeWallet, &session).is_err() {
+        tracing::warn!(
+            from_account,
+            to_account,
+            "The adopted account's wallet session could not be moved"
+        );
+        return;
+    }
+    let _ =
+        delete_for_account_with_owners(&native.owners, root, Surface::OpencodeWallet, from_account);
+    if let Some(usage) = &native.usage {
+        usage
+            .producer
+            .clear_web_session_cache(Surface::OpencodeWallet, Some(from_account));
+        usage
+            .producer
+            .clear_web_session_cache(Surface::OpencodeWallet, Some(to_account));
+    }
+}
+
+async fn replace(
+    native: &NativeOwners,
+    source: &Source,
+    secret: &str,
+    adopt_from: Option<&str>,
+) -> Result<Value, Failure> {
+    let adopt = adopt_from.is_some();
     let root = native.agents.root();
     let existing = registry_entries(root)?;
-    if !existing.iter().any(|entry| key_binding(entry, source)) {
+    if adopt {
+        if let Some(entry) = existing.iter().find(|entry| entry.id == source.id) {
+            if sources::discovered_key_metadata(entry).is_none() {
+                return Err(Failure::UnknownAccount);
+            }
+        } else if existing.len() >= 64
+            || existing
+                .iter()
+                .filter(|entry| entry.provider == source.provider)
+                .count()
+                >= 16
+        {
+            return Err(Failure::TooMany);
+        }
+    } else if !existing.iter().any(|entry| key_binding(entry, source)) {
         return Err(Failure::UnknownAccount);
     }
     let id = key_id(source).ok_or(Failure::NotOwned)?;
@@ -626,6 +749,7 @@ async fn replace(native: &NativeOwners, source: &Source, secret: &str) -> Result
         credential: Credential::AacKey {
             key_id: slot.clone(),
         },
+        discovered_key: None,
         ..source.clone()
     };
     let reading = std::sync::Mutex::new(Value::Null);
@@ -641,12 +765,50 @@ async fn replace(native: &NativeOwners, source: &Source, secret: &str) -> Result
                     return Ok(accepted);
                 }
                 Effect::Publish => {
-                    let (_writer, entries) =
-                        claim_registry(root, &native.owners).map_err(|_| Failure::Write)?;
-                    if !entries.iter().any(|entry| key_binding(entry, source)) {
-                        return Err(Failure::UnknownAccount);
+                    let (writer, mut entries) = claim_registry_async(root, &native.owners)
+                        .await
+                        .map_err(|_| Failure::Write)?;
+                    if adopt {
+                        let stamp = second_stamp()?;
+                        if let Some(position) =
+                            entries.iter().position(|entry| entry.id == source.id)
+                        {
+                            if sources::discovered_key_metadata(&entries[position]).is_none() {
+                                return Err(Failure::UnknownAccount);
+                            }
+                            store.put(id, secret).await?;
+                            entries[position].platform = "ubuntu".into();
+                            entries[position].ssh_host = None;
+                            entries[position].discovered_key = None;
+                            entries[position].created_at = Some(stamp);
+                            entries[position].created_by = Some("dashboard".into());
+                        } else {
+                            if entries.len() >= 64
+                                || entries
+                                    .iter()
+                                    .filter(|entry| entry.provider == source.provider)
+                                    .count()
+                                    >= 16
+                            {
+                                return Err(Failure::TooMany);
+                            }
+                            store.put(id, secret).await?;
+                            entries.push(Source {
+                                platform: "ubuntu".into(),
+                                ssh_host: None,
+                                discovered_key: None,
+                                created_at: Some(stamp),
+                                created_by: Some("dashboard".into()),
+                                ..source.clone()
+                            });
+                        }
+                        save_registry(&writer, &entries).map_err(|_| Failure::Write)?;
+                    } else {
+                        if !entries.iter().any(|entry| key_binding(entry, source)) {
+                            return Err(Failure::UnknownAccount);
+                        }
+                        store.put(id, secret).await?;
                     }
-                    store.put(id, secret).await?;
                 }
                 Effect::Discard => store.delete(slot).await?,
                 Effect::Unpublish => return Err(Failure::Write),
@@ -658,9 +820,20 @@ async fn replace(native: &NativeOwners, source: &Source, secret: &str) -> Result
     if !accepted {
         return Err(Failure::Rejected);
     }
+    if let Some(old_row_id) = adopt_from {
+        migrate_wallet_session(native, old_row_id, &source.id);
+    }
     let reading = reading.into_inner().map_err(|_| Failure::Write)?;
     let info = key_receipt(secret, &source.platform);
-    let account = entry_view(source, Some(info), true, None).ok_or(Failure::Write)?;
+    let response_source = if adopt {
+        registry_entries(root)?
+            .into_iter()
+            .find(|entry| key_binding(entry, source))
+            .ok_or(Failure::UnknownAccount)?
+    } else {
+        source.clone()
+    };
+    let account = entry_view(&response_source, Some(info), true, None).ok_or(Failure::Write)?;
     Ok(json!({"account":account,"check":checked_status(&reading)}))
 }
 
@@ -713,7 +886,7 @@ mod tests {
             add(&native, provider, old, None).await,
             Err(Failure::Duplicate)
         ));
-        let replaced = replace(&native, source, new).await.unwrap();
+        let replaced = replace(&native, source, new, None).await.unwrap();
         assert_eq!(replaced["account"]["id"], source.id);
         assert_eq!(
             replaced["account"]["credential"]["fingerprint"],
@@ -737,6 +910,169 @@ mod tests {
             .filter(|file| file.path().extension().is_some_and(|ext| ext == "json"))
             .count();
         assert_eq!(files, 1);
+        jobs.stop().await;
+    }
+    /// Replacing a key discovered in another app's store adopts its digest slot in AAC's own
+    /// registry and key store. The probe writes the trial slot only; publish writes the digest
+    /// slot and turns the metadata-only entry into the ordinary stored-key account.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn replacing_a_discovered_opencode_key_adopts_its_key_slot_without_echoing_it() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().canonicalize().unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let (native, jobs) = {
+            use crate::public_auth::{DashboardEvents, HubCache};
+            NativeOwners::start(
+                root.clone(),
+                super::super::Groups {
+                    writes: true,
+                    lifecycle: true,
+                    ..Default::default()
+                },
+                HubCache::default(),
+                DashboardEvents(tokio::sync::broadcast::channel(4).0),
+                Default::default(),
+                std::sync::Arc::new(crate::agent_transport::Agents::with_default(
+                    root.clone(),
+                    true,
+                )),
+            )
+            .unwrap()
+        };
+        let entry = |id: &str,
+                     credential: Credential,
+                     label: Option<&str>,
+                     discovered_key: Option<&str>| Source {
+            id: id.into(),
+            provider: "opencode-go".into(),
+            platform: "ubuntu".into(),
+            ssh_host: None,
+            label: label.map(str::to_owned),
+            email: None,
+            credential,
+            created_at: None,
+            created_by: None,
+            discovered_key: discovered_key.map(str::to_owned),
+        };
+        let mut parent = entry(
+            "opencode-go:usage",
+            Credential::Discover,
+            Some("OpenCode Go"),
+            None,
+        );
+        parent.ssh_host = Some("ubuntu-vm".into());
+        let mut metadata = entry(
+            "opencode-go:acct:cccccccc",
+            Credential::AacKey {
+                key_id: "cccccccc".into(),
+            },
+            Some("Minae"),
+            Some("metadata"),
+        );
+        metadata.email = Some("minae@example.test".into());
+        let (writer, _) = claim_registry_async(&root, &native.owners).await.unwrap();
+        save_registry(&writer, &[parent, metadata]).unwrap();
+        drop(writer);
+
+        // Save a wallet session on the discovered row id to confirm adoption migrates it.
+        let mut wallet = aac_files::web_session::parse_pasted(
+            aac_files::web_session::Surface::OpencodeWallet,
+            "auth=fixture-wallet-cookie",
+            &aac_files::web_session::PasteOptions {
+                workspace_id: Some("wrk_fixture123".into()),
+                ..Default::default()
+            },
+            "2026-11-28T12:00:00Z",
+        )
+        .unwrap();
+        wallet.meta.account_id = Some("opencode-go:usage:cccccccc".into());
+        aac_files::web_session::save_with_owners(
+            &native.owners,
+            &root,
+            aac_files::web_session::Surface::OpencodeWallet,
+            &wallet,
+        )
+        .unwrap();
+
+        let adopted = adoption_source(&root, "opencode-go:usage:cccccccc").unwrap();
+        assert_eq!(adopted.ssh_host, None, "adopted AAC key lives locally");
+        let secret = "fixture-replacement-key";
+        let receipt = replace(
+            &native,
+            &adopted,
+            secret,
+            Some("opencode-go:usage:cccccccc"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(receipt["account"]["id"], "opencode-go:acct:cccccccc");
+        assert!(!receipt.to_string().contains(secret));
+
+        let entries = registry_entries(&root).unwrap();
+        let stored = entries
+            .iter()
+            .find(|entry| entry.id == "opencode-go:acct:cccccccc")
+            .unwrap();
+        assert_eq!(stored.label.as_deref(), Some("Minae"));
+        assert_eq!(stored.email.as_deref(), Some("minae@example.test"));
+        assert_eq!(stored.ssh_host, None);
+        assert_eq!(stored.discovered_key, None);
+        assert_eq!(stored.created_by.as_deref(), Some("dashboard"));
+        assert!(stored.created_at.is_some());
+        let key_file = root.join("account-usage/keys/opencode-go-cccccccc.json");
+        let key: Value = serde_json::from_slice(&std::fs::read(key_file).unwrap()).unwrap();
+        assert_eq!(key["provider"], "opencode-go");
+        assert_eq!(key["keyId"], "cccccccc");
+        assert_eq!(key["last4"], &secret[secret.len() - 4..]);
+        assert!(key["secret"].as_str().is_some_and(|value| value.len() >= 8));
+        assert!(
+            aac_files::web_session::load_for_account(
+                &root,
+                aac_files::web_session::Surface::OpencodeWallet,
+                "opencode-go:usage:cccccccc"
+            )
+            .unwrap()
+            .is_none()
+        );
+        assert!(
+            aac_files::web_session::load_for_account(
+                &root,
+                aac_files::web_session::Surface::OpencodeWallet,
+                "opencode-go:acct:cccccccc"
+            )
+            .unwrap()
+            .is_some()
+        );
+
+        // Adopting a never-renamed discovered key adds its registry entry only on publish.
+        let second = adoption_source(&root, "opencode-go:usage:dddddddd").unwrap();
+        assert!(
+            !registry_entries(&root)
+                .unwrap()
+                .iter()
+                .any(|e| e.id == "opencode-go:acct:dddddddd"),
+            "adoption_source must not mutate the registry before publish"
+        );
+        let receipt2 = replace(
+            &native,
+            &second,
+            "fixture-replacement-key-two",
+            Some("opencode-go:usage:dddddddd"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(receipt2["account"]["id"], "opencode-go:acct:dddddddd");
+        assert!(
+            registry_entries(&root)
+                .unwrap()
+                .iter()
+                .any(|e| e.id == "opencode-go:acct:dddddddd" && e.discovered_key.is_none())
+        );
+
         jobs.stop().await;
     }
 }

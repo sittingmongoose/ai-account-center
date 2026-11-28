@@ -167,7 +167,7 @@ fn listing(
                     && matches!(source.credential, sources::Credential::Discover)
             })
         {
-            return json!({"kind":"stored-key","row":row});
+            return json!({"kind":"stored-key","row":row,"running":running});
         }
         json!({"kind":"other","row":row,"running":running})
     }).collect::<Vec<_>>();
@@ -440,8 +440,8 @@ mod tests {
             unnamed["actions"],
             json!({
                 "signInAgain": false,
-                "replaceKey": false,
-                "remove": false,
+                "replaceKey": true,
+                "remove": true,
                 "open": [],
                 "recheck": true,
             })
@@ -511,12 +511,12 @@ mod tests {
         assert_eq!(
             acts,
             [
-                ("recheck", "opencode-go:usage:cccccccc", true),
+                ("replace-key", "opencode-go:usage:cccccccc", true),
                 // An unnamed stored key binds its own wallet by its pinned id:
                 // pasting one console session for it is non-destructive. Its wallet
                 // actions come before the key's Remove (r45 order: one trash, last).
                 ("paste-session", "opencode-go:usage:cccccccc", true),
-                ("remove", "opencode-go:usage:cccccccc", false),
+                ("remove", "opencode-go:usage:cccccccc", true),
             ]
         );
         assert!(
@@ -524,16 +524,6 @@ mod tests {
                 .as_str()
                 .unwrap_or("")
                 .contains("other stored keys")
-        );
-        assert!(
-            !per_key["actions"]
-                .as_array()
-                .expect("actions")
-                .iter()
-                .any(|a| {
-                    a["enabled"] == true && a["act"] != "recheck" && a["act"] != "paste-session"
-                }),
-            "no destructive action enabled on unnamed stored key"
         );
         let acct2 = rows
             .iter()

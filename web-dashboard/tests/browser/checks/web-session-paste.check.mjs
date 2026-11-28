@@ -127,6 +127,31 @@ const FIXTURE = {
 			lifecycle: { state: 'ready', jobId: null },
 		},
 		{
+			id: 'opencode-go:usage:cccccccc',
+			provider: 'opencode-go',
+			providerLabel: 'OpenCode Go',
+			label: 'Minae',
+			email: null,
+			ownerEmail: 'minae@example.invalid',
+			plan: 'Go',
+			platform: 'ubuntu',
+			host: 'ubuntu',
+			source: 'Account on Ubuntu',
+			status: 'ok',
+			message: null,
+			fetchedAt: at(-3),
+			sampledAt: at(-3),
+			isActive: false,
+			hidden: false,
+			trayHidden: false,
+			windows: [
+				{ key: 'console-fiveHour', label: '5 hours', kind: 'rate_limit', usedPercent: 18, remainingPercent: 82, resetAt: at(100), windowMinutes: 300 },
+				{ key: 'console-week', label: 'Weekly', kind: 'rate_limit', usedPercent: 7, remainingPercent: 93, resetAt: at(60 * 24 * 2), windowMinutes: 10080 },
+			],
+			capabilities: { codexProfile: null, claudeProfileId: null, claudePlatforms: [] },
+			lifecycle: { state: 'ready', jobId: null },
+		},
+		{
 			id: 'muse:usage',
 			provider: 'muse',
 			providerLabel: 'Muse Code',
@@ -164,6 +189,7 @@ const REGISTRY = {
 		{ id: 'qwen:usage', provider: 'qwen', label: 'Qwen Token Plan', email: null, platform: 'ubuntu', credential: { kind: 'discover' }, hidden: false, trayHidden: false, lifecycle: { state: 'ready', jobId: null }, actions: { signInAgain: true, replaceKey: false, remove: true, open: [], recheck: true }, removeRefusal: null },
 		{ id: 'opencode-go:acct:9f2c41d0', provider: 'opencode-go', label: 'Key 9f2c41d0', email: null, platform: 'ubuntu', credential: { kind: 'aac-key', last4: 'x7Qa', storedOn: 'ubuntu' }, hidden: false, trayHidden: false, lifecycle: { state: 'ready', jobId: null }, actions: { signInAgain: false, replaceKey: true, remove: true, open: [], recheck: true }, removeRefusal: null },
 		{ id: 'opencode-go:acct:2e034ec2', provider: 'opencode-go', label: 'Key 2e034ec2', email: null, platform: 'ubuntu', credential: { kind: 'aac-key', last4: 'm3Pz', storedOn: 'ubuntu' }, hidden: false, trayHidden: false, lifecycle: { state: 'ready', jobId: null }, actions: { signInAgain: false, replaceKey: true, remove: true, open: [], recheck: true }, removeRefusal: null },
+		{ id: 'opencode-go:usage:cccccccc', provider: 'opencode-go', label: 'Minae', email: 'minae@example.invalid', platform: 'ubuntu', credential: { kind: 'stored-key' }, hidden: false, trayHidden: false, lifecycle: { state: 'ready', jobId: null }, actions: { signInAgain: false, replaceKey: true, remove: true, open: [], recheck: true }, removeRefusal: null },
 		{ id: 'muse:usage', provider: 'muse', label: 'Muse Code', email: 'dev@example.invalid', platform: 'ubuntu', credential: { kind: 'discover' }, hidden: false, trayHidden: false, lifecycle: { state: 'ready', jobId: null }, actions: { signInAgain: false, replaceKey: false, remove: true, open: [], recheck: true }, removeRefusal: null },
 	],
 	jobs: [],
@@ -176,7 +202,7 @@ async function openStubbedAccounts(t) {
 	await t.app.noResets();
 	await t.app.open({ page: 'accounts' });
 	await t.until(
-		'Accounts renders Qwen, two OpenCode Go key rows, and Muse rows',
+		'Accounts renders Qwen, three OpenCode Go key rows, and Muse rows',
 		() => document.querySelectorAll('.route:not([hidden]) .acc-item[data-row]').length >= 4,
 		null,
 		{ timeout: 45000, hard: true },
@@ -191,6 +217,27 @@ async function openStubbedAccounts(t) {
 		'the key without a session offers no Remove wallet session',
 		await t.page.evaluate(() => document.querySelectorAll('.route:not([hidden]) .acc-item[data-row="opencode-go:acct:2e034ec2"] [data-probe^="remove-wallet:"]').length === 0),
 		'remove-wallet probe present');
+	const discoveredControls = await t.page.evaluate(() => {
+		const controls = (id) => {
+			const row = document.querySelector(`.route:not([hidden]) .acc-item[data-row="${id}"]`);
+			const probe = (name) => !!row?.querySelector(`[data-probe="${name}:${id}"]`);
+			return {
+				rename: probe('rename'), recheck: probe('recheck'), replace: probe('replace-key'), remove: probe('remove'), wallet: probe('paste-session'),
+			};
+		};
+		const row = document.querySelector('.route:not([hidden]) .acc-item[data-row="opencode-go:usage:cccccccc"]');
+		return {
+			discovered: controls('opencode-go:usage:cccccccc'),
+			stored: controls('opencode-go:acct:2e034ec2'),
+			heading: row?.querySelector('.acc-email')?.textContent || '',
+			email: row?.querySelector('.acc-sub-email')?.textContent || '',
+		};
+	});
+	await t.check('the discovered key row carries its owner name and email', discoveredControls.heading === 'Minae' && discoveredControls.email === 'minae@example.invalid', JSON.stringify(discoveredControls));
+	await t.check('the discovered key row has the exact same controls as stored OpenCode Go rows (rename, replace, wallet, remove, no extra recheck)',
+		discoveredControls.discovered.rename && !discoveredControls.discovered.recheck && discoveredControls.discovered.replace && discoveredControls.discovered.remove && discoveredControls.discovered.wallet
+		&& JSON.stringify(discoveredControls.discovered) === JSON.stringify(discoveredControls.stored),
+		JSON.stringify(discoveredControls));
 }
 
 export const tests = {
@@ -358,6 +405,83 @@ export const tests = {
 		await t.until('the paste flow names its key', () => /Paste wallet session for Key 9f2c41d0/.test(document.querySelector('.route:not([hidden]) [data-probe="flow:opencode-go"]')?.textContent || ''), null, { timeout: 10000, hard: true });
 		const cookie = await t.page.evaluate(() => { const el = document.querySelector('.route:not([hidden]) [data-probe="flow-input:opencode-go"]'); return el ? parseFloat(getComputedStyle(el).fontSize) : 0; });
 		await t.check('the Cookie field is 16px on a touch screen, so iOS never zooms', cookie >= 16, String(cookie));
+	},
+
+	async 'accounts: discovered OpenCode Go key matches stored key controls and supports rename, replace and remove at phone 402x874'(t) {
+		await t.newContext({ viewport: { width: 402, height: 874 }, deviceScaleFactor: 1, isMobile: true, hasTouch: true, serviceWorkers: 'block' });
+		const id = 'opencode-go:usage:cccccccc';
+		const calls = [];
+		await t.page.route('**/api/accounts/**', async (route) => {
+			const req = route.request();
+			const url = new URL(req.url());
+			if (req.method() === 'PATCH' && url.pathname === `/api/accounts/${encodeURIComponent(id)}`) {
+				const body = JSON.parse(req.postData() || '{}');
+				calls.push({ method: 'PATCH', path: url.pathname, body });
+				await route.fulfill({
+					status: 200,
+					contentType: 'application/json',
+					headers: { 'cache-control': 'no-store' },
+					body: JSON.stringify({ account: { id, provider: 'opencode-go', label: body.label ?? 'Minae', ownerEmail: body.email ?? null } }),
+				});
+				return;
+			}
+			if (req.method() === 'POST' && url.pathname === `/api/accounts/${encodeURIComponent(id)}/remove`) {
+				const body = JSON.parse(req.postData() || '{}');
+				calls.push({ method: 'POST', path: url.pathname, body });
+				await route.fulfill({
+					status: 200,
+					contentType: 'application/json',
+					headers: { 'cache-control': 'no-store' },
+					body: JSON.stringify({
+						confirmation: {
+							token: 'fixture-remove-token',
+							effects: [
+								'The dashboard hides this discovered key and stops reading it.',
+								'The key saved by the other app on Ubuntu is not changed or deleted.',
+								'Its pasted wallet session, if any, is deleted.',
+							],
+						},
+					}),
+				});
+				return;
+			}
+			await route.continue();
+		});
+		await openStubbedAccounts(t);
+		const rowSel = `.route:not([hidden]) .acc-item[data-row="${id}"]`;
+		await t.page.evaluate((sel) => document.querySelector(sel)?.scrollIntoView({ block: 'center' }), '.route:not([hidden]) .prov[data-provider="opencode-go"]');
+		await t.page.waitForTimeout(200);
+		await t.snap('discovered-keys-rows-402x874');
+		await t.crop('discovered-keys-section-402', '.route:not([hidden]) .prov[data-provider="opencode-go"]', 'phone 402: discovered OpenCode Go row shares the exact same controls as stored OpenCode Go rows');
+		await t.audit('discovered OpenCode Go keys phone 402');
+
+		// Rename + Email on discovered row
+		await t.page.click(`${rowSel} [data-probe="rename:${id}"]`);
+		await t.page.waitForSelector(`${rowSel} [data-probe="rename-email:${id}"]`, { timeout: 10000 });
+		await t.snap('discovered-keys-rename-open-402x874');
+		await t.page.fill(`${rowSel} [data-probe="rename-input:${id}"]`, 'Studio Key');
+		await t.page.fill(`${rowSel} [data-probe="rename-email:${id}"]`, 'studio@example.invalid');
+		await t.page.keyboard.press('Enter');
+		await t.until('discovered key rename toast appears', () => [...document.querySelectorAll('.toast')].some((el) => /Renamed to Studio Key/.test(el.textContent)), null, { timeout: 10000, hard: true });
+		await t.equal('PATCH body carries name and email for discovered key',
+			JSON.stringify(calls.find((c) => c.method === 'PATCH')?.body),
+			JSON.stringify({ label: 'Studio Key', email: 'studio@example.invalid' }));
+
+		// Replace key opens key flow on discovered row
+		await t.page.click(`${rowSel} [data-probe="replace-key:${id}"]`);
+		await t.page.waitForSelector('.route:not([hidden]) [data-probe="flow-input:opencode-go"]', { timeout: 10000 });
+		await t.page.click('.route:not([hidden]) [data-probe="flow:opencode-go"] [data-probe="flow-cancel:opencode-go"]');
+
+		// Remove asks approval with external-app-untouched wording
+		await t.page.click(`${rowSel} [data-probe="remove:${id}"]`);
+		await t.until('discovered key remove confirmation appears',
+			() => /other app on Ubuntu is not changed or deleted/.test(document.querySelector('.route:not([hidden]) .prov[data-provider="opencode-go"]')?.textContent || ''),
+			null,
+			{ timeout: 10000, hard: true });
+		await t.page.evaluate((sel) => document.querySelector(sel)?.scrollIntoView({ block: 'center' }), rowSel);
+		await t.page.waitForTimeout(200);
+		await t.snap('discovered-keys-remove-confirm-402x874');
+		await t.check('no sideways overflow with discovered-key confirmation open', await t.page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1));
 	},
 
 	// The deliverable screenshots (402x874): one OpenCode Go card with its wallet

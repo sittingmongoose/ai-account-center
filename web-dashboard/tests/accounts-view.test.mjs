@@ -2681,7 +2681,7 @@ test('OpenCode Go native registry response enables per-key Re-check without a ba
     reg('opencode-go:usage:cccccccc', 'opencode-go', {
       label: 'Key cccccccc',
       credential: { kind: 'stored-key' },
-      actions: { signInAgain: false, replaceKey: false, remove: false, open: [], recheck: true },
+      actions: { signInAgain: false, replaceKey: true, remove: true, open: [], recheck: true },
       removeRefusal: null,
     }),
     reg('opencode-go:acct:52f3251b', 'opencode-go', {
@@ -2708,18 +2708,19 @@ test('OpenCode Go native registry response enables per-key Re-check without a ba
   const perKey = row(vm, 'opencode-go:usage:cccccccc');
   assert.equal(perKey.src, 'Key stored on this computer');
   assert.deepEqual(perKey.actions.map((a) => [a.act, a.value, a.enabled, a.coming]), [
-    ['recheck', 'opencode-go:usage:cccccccc', true, false],
-    ['remove', 'opencode-go:usage:cccccccc', false, false],
+    ['replace-key', 'opencode-go:usage:cccccccc', true, false],
+    ['remove', 'opencode-go:usage:cccccccc', true, false],
   ]);
-  assert.equal(perKey.actions[0].tip, 'Read this stored key again now.');
-  assert.equal(perKey.actions[1].tip, 'Stored on Ubuntu outside the dashboard (OMP, OpenCode or the environment). Remove it there to stop reading it.');
+  assert.equal(perKey.actions[0].tip, 'Store a new key in AI Account Center for this account; it is checked first, and the key in the other app is never changed.');
+  assert.equal(perKey.actions[1].tip, 'Remove hides this discovered key in AI Account Center. The other app keeps its key.');
+  assert.equal(perKey.canRename, true);
+  assert.equal(perKey.canEmail, true);
   assert.ok(perKey.actions.every((a) => !/Checking/.test(a.tip || '')));
-  assert.ok(!perKey.actions.some((a) => a.enabled && a.act !== 'recheck'), 'no destructive action enabled');
-  // Named accounts keep their own Replace key and Remove controls.
+  // Named accounts have the exact same Replace key and Remove controls as discovered keys.
   assert.deepEqual(row(vm, 'opencode-go:acct:52f3251b').actions.map((a) => [a.act, a.enabled]), [['replace-key', true], ['remove', true]]);
   assert.deepEqual(row(vm, 'opencode-go:acct:2e034ec2').actions.map((a) => [a.act, a.enabled]), [['replace-key', true], ['remove', true]]);
 
-  // When the server disables recheck on a stored-key row, Re-check stays disabled and no stand-in appears if absent.
+  // When the server disables actions on a stored-key row, they stay disabled and no stand-in appears if absent.
   const disabledReg = registry([
     reg('opencode-go:usage:cccccccc', 'opencode-go', {
       label: 'Key cccccccc',
@@ -2730,7 +2731,7 @@ test('OpenCode Go native registry response enables per-key Re-check without a ba
   ]);
   const disabledVm = accountsViewModel(data([accounts[0]], { providers: providers() }), { now, registry: disabledReg });
   assert.deepEqual(row(disabledVm, 'opencode-go:usage:cccccccc').actions.map((a) => [a.act, a.enabled]), [
-    ['recheck', false],
+    ['replace-key', false],
     ['remove', false],
   ]);
   const goneVm = accountsViewModel(data([], { providers: providers() }), { now, registry: disabledReg });

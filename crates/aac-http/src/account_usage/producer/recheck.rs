@@ -62,16 +62,15 @@ pub(crate) async fn lookup(
 ) -> Result<Option<Resolved>, Decline> {
     let id = id.to_owned();
     tokio::task::spawn_blocking(move || match sources::read_registry(&root) {
-        Ok(sources::Sources::V2(rows)) => {
-            Ok(rows
-                .into_iter()
-                .find(|source| source.id == id)
-                .map(|source| Resolved {
-                    source,
-                    legacy: false,
-                    pin: None,
-                }))
-        }
+        Ok(sources::Sources::V2(rows)) => Ok(rows
+            .into_iter()
+            .find(|source| source.id == id)
+            .filter(|source| !sources::is_discovered_key_record(source))
+            .map(|source| Resolved {
+                source,
+                legacy: false,
+                pin: None,
+            })),
         Ok(sources::Sources::Legacy) => {
             let (rows, valid) = sources::legacy(Some(&root));
             if !valid {
@@ -345,6 +344,7 @@ mod tests {
             credential: sources::Credential::Discover,
             created_at: None,
             created_by: None,
+            discovered_key: None,
         };
         let mut relabelled = source.clone();
         relabelled.label = Some("Work".into());

@@ -256,6 +256,7 @@ mod tests {
             credential: crate::account_usage::sources::Credential::Discover,
             created_at: None,
             created_by: None,
+            discovered_key: None,
         };
         let target = additional_target(std::path::Path::new("/fixture"), &source, false);
         assert_eq!(target.account_id, "cursor:acct:00000001");

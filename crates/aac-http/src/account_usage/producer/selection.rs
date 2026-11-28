@@ -1,10 +1,10 @@
 //! Select the installed quota, API key and console readers for each configured source.
 use super::{Producer, source_host};
-use crate::account_usage::coordinator::{Discovered, UsageIdentity};
+use crate::account_usage::coordinator::{Discovered, UsageHost, UsageIdentity};
 use crate::account_usage::{
     cursor::Command,
     provider_caches, rows,
-    sources::{Credential, Source},
+    sources::{self, Credential, Source},
 };
 use serde_json::{Value, json};
 
@@ -18,21 +18,44 @@ struct Keyed {
     row: Value,
 }
 
-/// The `aac-key:<id>` selectors other entries of the provider on the same computer already name.
+/// The `aac-key:<id>` selectors other AAC-owned entries of the provider already name.
+/// Cross-host entries are included so an Unraid container's saved keys deduplicate against
+/// discoveries read from the Ubuntu VM over SSH.
 fn bound_selectors(sources: &[Source], source: &Source) -> Vec<String> {
     sources
         .iter()
-        .filter(|other| {
-            *other != source
-                && other.provider == source.provider
-                && other.platform == source.platform
-                && other.ssh_host == source.ssh_host
-        })
+        .filter(|other| *other != source && other.provider == source.provider)
         .filter_map(|other| match &other.credential {
-            Credential::AacKey { key_id } => Some(format!("aac-key:{key_id}")),
+            Credential::AacKey { key_id } if !sources::is_discovered_key_record(other) => {
+                Some(format!("aac-key:{key_id}"))
+            }
             _ => None,
         })
         .collect()
+}
+
+/// The distinct hosts that hold AAC-owned key entries of the same provider.
+fn bound_hosts(sources: &[Source], source: &Source) -> Vec<UsageHost> {
+    let mut hosts: Vec<UsageHost> = Vec::new();
+    for other in sources {
+        if *other == *source
+            || other.provider != source.provider
+            || !matches!(other.credential, Credential::AacKey { .. })
+            || sources::is_discovered_key_record(other)
+        {
+            continue;
+        }
+        let (host, _) = source_host(&other.platform, other.ssh_host.as_deref());
+        let entry = UsageHost {
+            host,
+            platform: other.platform.clone(),
+            ssh_host: other.ssh_host.clone(),
+        };
+        if !hosts.iter().any(|seen| seen.key() == entry.key()) {
+            hosts.push(entry);
+        }
+    }
+    hosts
 }
 
 /// The stored identities once the named entries whose key files could not be read are settled:
@@ -56,30 +79,62 @@ fn settle_unread(
 
 /// A discover entry's rows from the stored identities: one per identity no other entry names,
 /// with the id `<entry id>:<digest>` and the label `Key <digest>` (the identity's digest, never
-/// the key). None (unreadable) or an
-/// empty store keeps the entry as it was; only named identities means no row.
+/// the key). A `"metadata"` registry entry of the same key id lends its owner label and email
+/// without becoming a row itself; a `"hidden"` entry suppresses the discovered row in AAC without
+/// touching the other app; once adopted by Replace key, it is a normal account and the discovered
+/// identity adds no second row. None (unreadable) or an empty store keeps the entry as it was;
+/// only named identities means no row.
 fn pinned_sources(
     source: &Source,
     found: Option<Vec<(UsageIdentity, bool)>>,
+    hosts: &[UsageHost],
+    entries: &[Source],
 ) -> Vec<(Source, Option<UsageIdentity>)> {
     let Some(found) = found.filter(|found| !found.is_empty()) else {
         return vec![(source.clone(), None)];
     };
+    let key_entry = |digest: &str| {
+        entries.iter().find(|entry| {
+            entry.provider == source.provider
+                && matches!(&entry.credential, Credential::AacKey { key_id } if key_id == digest)
+        })
+    };
     found
         .into_iter()
-        .filter(|(_, bound)| !bound)
-        .map(|(identity, _)| {
+        .enumerate()
+        .filter(|(_, (_, bound))| !bound)
+        .filter_map(|(index, (identity, _))| {
             let digest = identity.key.get(..8).unwrap_or(&identity.key).to_owned();
+            let entry = key_entry(&digest);
+            if entry.is_some_and(|entry| {
+                !sources::is_discovered_key_record(entry)
+                    || sources::discovered_key_hidden(entry).is_some()
+            }) {
+                return None;
+            }
             let mut pinned = source.clone();
             pinned.id = format!("{}:{digest}", source.id);
             pinned.label = Some(format!("Key {digest}"));
-            // The discover entry's display email belongs to no single stored key.
+            // The discover entry's display email belongs to no single stored key. A metadata
+            // entry for this one key carries the owner's name and email instead.
             pinned.email = None;
-            (pinned, Some(identity))
+            if let Some(host) = hosts.get(index) {
+                pinned.platform = host.platform.clone();
+                pinned.ssh_host = host.ssh_host.clone();
+            }
+            if let Some(metadata) =
+                entry.and_then(|entry| sources::discovered_key_metadata(entry).map(|_| entry))
+            {
+                pinned.label = metadata
+                    .label
+                    .clone()
+                    .or_else(|| Some(format!("Key {digest}")));
+                pinned.email = metadata.email.clone();
+            }
+            Some((pinned, Some(identity)))
         })
         .collect()
 }
-
 /// Two registry entries whose readings came from the same credential identity are one account:
 /// show it once (never two rows of the same account). The row bound to its own credential stays
 /// over a `discover` row, then the first in list order. Rows without a known identity are never
@@ -201,6 +256,9 @@ impl Producer {
     ) -> Vec<(Source, Option<UsageIdentity>)> {
         let mut out = Vec::with_capacity(sources.len());
         for source in &sources {
+            if sources::is_discovered_key_record(source) {
+                continue;
+            }
             if source.provider != "opencode-go"
                 || !matches!(source.credential, Credential::Discover)
             {
@@ -209,12 +267,16 @@ impl Producer {
             }
             let target = super::failover::additional_target(&self.root, source, legacy);
             let failover = self.failover();
-            let found = match failover
-                .discovered_identities(&target, &bound_selectors(&sources, source))
+            let (found, hosts) = match failover
+                .discovered_identities_with_hosts(
+                    &target,
+                    &bound_selectors(&sources, source),
+                    &bound_hosts(&sources, source),
+                )
                 .await
             {
-                None => None,
-                Some(discovered) => {
+                None => (None, Vec::new()),
+                Some((discovered, hosts)) => {
                     // A named entry whose key file could not be read stands in with its last known
                     // identity; with none known the entry adds no row and no read this time.
                     let known = |selector: &str| {
@@ -223,6 +285,7 @@ impl Producer {
                             .find(|other| {
                                 *other != source
                                     && other.provider == source.provider
+                                    && !sources::is_discovered_key_record(other)
                                     && matches!(&other.credential, Credential::AacKey { key_id } if format!("aac-key:{key_id}") == selector)
                             })
                             .and_then(|other| {
@@ -232,12 +295,12 @@ impl Producer {
                             })
                     };
                     match settle_unread(discovered, known) {
-                        Some(found) => Some(found),
+                        Some(found) => (Some(found), hosts),
                         None => continue,
                     }
                 }
             };
-            out.extend(pinned_sources(source, found));
+            out.extend(pinned_sources(source, found, &hosts, &sources));
         }
         out
     }
@@ -470,6 +533,7 @@ mod tests {
             credential,
             created_at: None,
             created_by: None,
+            discovered_key: None,
         }
     }
 
@@ -505,6 +569,8 @@ mod tests {
                 (identity("b"), true),
                 (identity("c"), false),
             ]),
+            &[],
+            &sources,
         );
         assert_eq!(pinned.len(), 1);
         assert_eq!(pinned[0].0.id, "opencode-go:usage:cccccccc");
@@ -545,6 +611,8 @@ mod tests {
                 (identity("b"), false),
                 (identity("c"), false),
             ]),
+            &[],
+            std::slice::from_ref(&alone),
         );
         let ids: Vec<&str> = pinned.iter().map(|(s, _)| s.id.as_str()).collect();
         assert_eq!(
@@ -560,9 +628,17 @@ mod tests {
     #[test]
     fn named_keys_add_no_row_and_an_unreadable_store_keeps_the_entry() {
         let entry = source("opencode-go:usage", Credential::Discover);
-        assert!(pinned_sources(&entry, Some(vec![(identity("a"), true)])).is_empty());
+        assert!(
+            pinned_sources(
+                &entry,
+                Some(vec![(identity("a"), true)]),
+                &[],
+                std::slice::from_ref(&entry)
+            )
+            .is_empty()
+        );
         for found in [None, Some(Vec::new())] {
-            let kept = pinned_sources(&entry, found);
+            let kept = pinned_sources(&entry, found, &[], std::slice::from_ref(&entry));
             assert_eq!(kept.len(), 1);
             assert_eq!(kept[0].0, entry);
             assert_eq!(kept[0].1, None);
@@ -636,11 +712,206 @@ mod tests {
         })
         .expect("known identity");
         let entry = source("opencode-go:usage", Credential::Discover);
-        let ids: Vec<String> = pinned_sources(&entry, Some(settled))
-            .into_iter()
-            .map(|(s, _)| s.id)
-            .collect();
+        let ids: Vec<String> =
+            pinned_sources(&entry, Some(settled), &[], std::slice::from_ref(&entry))
+                .into_iter()
+                .map(|(s, _)| s.id)
+                .collect();
         assert_eq!(ids, ["opencode-go:usage:cccccccc"]);
         assert_eq!(settle_unread(discovered(), |_| None), None);
+    }
+
+    #[test]
+    fn metadata_names_hidden_suppresses_and_adopted_replaces_a_discovered_key() {
+        let parent = source("opencode-go:usage", Credential::Discover);
+        let mut metadata = source("opencode-go:acct:aaaaaaaa", key("aaaaaaaa"));
+        metadata.label = Some("Minae".to_owned());
+        metadata.email = Some("minae@example.test".to_owned());
+        metadata.discovered_key = Some("metadata".to_owned());
+        let mut hidden = source("opencode-go:acct:cccccccc", key("cccccccc"));
+        hidden.discovered_key = Some("hidden".to_owned());
+        let entries = [parent.clone(), metadata.clone(), hidden];
+        let pinned = pinned_sources(
+            &parent,
+            Some(vec![
+                (identity("a"), false),
+                (identity("b"), false),
+                (identity("c"), false),
+            ]),
+            &[],
+            &entries,
+        );
+        assert_eq!(pinned.len(), 2);
+        assert_eq!(pinned[0].0.id, "opencode-go:usage:aaaaaaaa");
+        assert_eq!(pinned[0].0.label.as_deref(), Some("Minae"));
+        assert_eq!(pinned[0].0.email.as_deref(), Some("minae@example.test"));
+        assert_eq!(pinned[1].0.id, "opencode-go:usage:bbbbbbbb");
+        assert_eq!(pinned[1].0.label.as_deref(), Some("Key bbbbbbbb"));
+
+        let mut adopted = metadata;
+        adopted.discovered_key = None;
+        adopted.created_at = Some("2026-11-28T00:00:00Z".to_owned());
+        adopted.created_by = Some("dashboard".to_owned());
+        let entries = [parent.clone(), adopted];
+        let pinned = pinned_sources(
+            &parent,
+            Some(vec![(identity("a"), false), (identity("b"), false)]),
+            &[],
+            &entries,
+        );
+        assert_eq!(pinned.len(), 1);
+        assert_eq!(pinned[0].0.id, "opencode-go:usage:bbbbbbbb");
+    }
+
+    /// Unraid (`AAC_DASHBOARD_COMPUTER=none`): the container's local store holds AAC-owned keys
+    /// (`sshHost: null`), while the Ubuntu VM reached over SSH (`ubuntu-vm`) holds omp's
+    /// discovered key. Discovery finds the VM key over SSH, pins its row to `ubuntu-vm`,
+    /// deduplicates container-owned keys even if mirrored on the VM, and collects over SSH.
+    #[tokio::test]
+    async fn unraid_discovers_and_reads_vm_ssh_opencode_go_key_beside_local_keys() {
+        use super::{Producer, UsageHost};
+        use crate::account_usage::coordinator::{FailoverCoordinator, FailoverDeps};
+        use aac_files::registry::Owners;
+        use std::sync::{Arc, Mutex};
+
+        struct UnraidAndVm {
+            now: std::sync::atomic::AtomicI64,
+            collected_hosts: Mutex<Vec<Option<String>>>,
+        }
+
+        impl FailoverDeps for UnraidAndVm {
+            fn transport<'a>(
+                &'a self,
+                host: &'a UsageHost,
+                request: &'a serde_json::Value,
+            ) -> std::pin::Pin<
+                Box<dyn std::future::Future<Output = Result<serde_json::Value, ()>> + Send + 'a>,
+            > {
+                Box::pin(async move {
+                    let stored = |locator: &str, selectors: &[&str], letter: &str| {
+                        json!({
+                            "locator": locator.repeat(64),
+                            "selectors": selectors,
+                            "revision": "2".repeat(64),
+                            "identity": {"kind": "opencode-go-credential", "key": letter.repeat(64)}
+                        })
+                    };
+                    if request["action"] == "inventory" {
+                        if host.ssh_host.as_deref() == Some("ubuntu-vm") {
+                            return Ok(json!({
+                                "version": 1, "action": "inventory",
+                                "candidates": [
+                                    stored("1", &["discover"], "a"),
+                                    stored("2", &["discover"], "c"),
+                                ]
+                            }));
+                        }
+                        // Container local store: holds Account 2 (`aac-key:52f3251b`), not omp's key.
+                        return Ok(json!({
+                            "version": 1, "action": "inventory",
+                            "candidates": [
+                                stored("9", &["discover", "aac-key:52f3251b"], "a"),
+                            ]
+                        }));
+                    }
+                    self.collected_hosts
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .push(host.ssh_host.clone());
+                    let at = aac_num::ecma::to_iso_string(
+                        self.now.load(std::sync::atomic::Ordering::Relaxed),
+                    )
+                    .unwrap_or_else(|| "2026-11-28T21:06:40.000Z".into());
+                    Ok(json!({
+                        "version": 1, "action": "collect", "candidate": request["candidate"],
+                        "failureCode": null,
+                        "sample": {
+                            "status": "ok",
+                            "sampledAt": at,
+                            "fetchedAt": at,
+                            "windows": [{"key": "weekly", "label": "Weekly", "usedPercent": 19}]
+                        }
+                    }))
+                })
+            }
+
+            fn hosts<'a>(
+                &'a self,
+            ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Vec<UsageHost>> + Send + 'a>>
+            {
+                Box::pin(async {
+                    vec![UsageHost {
+                        host: "ubuntu".into(),
+                        platform: "ubuntu".into(),
+                        ssh_host: Some("ubuntu-vm".into()),
+                    }]
+                })
+            }
+
+            fn now(&self) -> f64 {
+                self.now.load(std::sync::atomic::Ordering::Relaxed) as f64
+            }
+        }
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().canonicalize().expect("canonical");
+        let owners = Owners::defaults(aac_files::registry::rows().expect("registry"));
+        let deps = Arc::new(UnraidAndVm {
+            now: std::sync::atomic::AtomicI64::new(1_795_900_000_000),
+            collected_hosts: Mutex::default(),
+        });
+        let mut producer = Producer::new(root, owners.clone());
+        producer.failover = Arc::new(FailoverCoordinator::new(deps.clone(), owners));
+
+        let mut meta = source("opencode-go:acct:cccccccc", key("cccccccc"));
+        meta.label = Some("Minae".into());
+        meta.email = Some("minae@example.test".into());
+        meta.discovered_key = Some("metadata".into());
+
+        // Works both with default `sshHost: null` and with explicit `sshHost: "ubuntu-vm"`.
+        for discover_ssh in [None, Some("ubuntu-vm")] {
+            let now = deps
+                .now
+                .fetch_add(120_000, std::sync::atomic::Ordering::Relaxed)
+                + 120_000;
+            let mut discover = source("opencode-go:usage", Credential::Discover);
+            discover.ssh_host = discover_ssh.map(str::to_owned);
+            let acct2 = source("opencode-go:acct:52f3251b", key("52f3251b"));
+            let expanded = producer
+                .expand_discovery(vec![discover, acct2, meta.clone()], false)
+                .await;
+            let discovered = expanded
+                .iter()
+                .find(|(s, _)| s.id == "opencode-go:usage:cccccccc")
+                .expect("VM key discovered over SSH");
+            assert_eq!(discovered.0.ssh_host.as_deref(), Some("ubuntu-vm"));
+            assert_eq!(discovered.0.label.as_deref(), Some("Minae"));
+            assert_eq!(discovered.0.email.as_deref(), Some("minae@example.test"));
+            assert!(
+                !expanded
+                    .iter()
+                    .any(|(s, _)| s.id == "opencode-go:usage:aaaaaaaa"),
+                "bound container key must not duplicate as a discovered row"
+            );
+
+            deps.collected_hosts
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clear();
+            let row = producer
+                .pinned_row(&discovered.0, discovered.1.as_ref(), false, now, true)
+                .await;
+            assert_eq!(row["id"], "opencode-go:usage:cccccccc");
+            assert_eq!(row["status"], "ok");
+            assert_eq!(row["label"], "Minae");
+            assert_eq!(row["ownerEmail"], "minae@example.test");
+            assert_eq!(
+                *deps
+                    .collected_hosts
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()),
+                [Some("ubuntu-vm".to_owned())]
+            );
+        }
     }
 }

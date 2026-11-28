@@ -34,6 +34,11 @@ fn account_segment(id: &str) -> bool {
     id.contains(':')
 }
 
+/// Additional registry entries and the synthetic rows one OpenCode Go discover entry expands to.
+fn additional_routed_id(id: &str) -> bool {
+    sources::is_additional_account_id(id) || producer::recheck::discovered_key_id(id).is_some()
+}
+
 pub(super) async fn handle(
     native: &NativeOwners,
     id: &str,
@@ -141,7 +146,7 @@ pub(super) async fn handle(
             _ => error(500, "write_failed", "The change could not be saved safely."),
         };
     }
-    if !sources::is_additional_account_id(id) {
+    if !additional_routed_id(id) {
         let id = id.to_owned();
         let known = tokio::task::spawn_blocking(move || recheck::other_account_exists(&root, &id))
             .await
@@ -156,7 +161,11 @@ pub(super) async fn handle(
             unknown_account()
         };
     }
-    match producer::recheck::lookup(root.clone(), id).await {
+    let resolved = match &native.usage {
+        Some(usage) => usage.producer.lookup_recheck(id).await,
+        None => producer::recheck::lookup(root.clone(), id).await,
+    };
+    match resolved {
         Ok(Some(_)) => {}
         Ok(None) => return unknown_account(),
         Err(_) => {
@@ -170,9 +179,22 @@ pub(super) async fn handle(
     let native = native.clone();
     let id = id.to_owned();
     let saved = tokio::task::spawn_blocking(move || {
-        let source = commit(&root, &native.owners, &id, &change)?;
+        let source = if producer::recheck::discovered_key_id(&id).is_some() {
+            commit_discovered(&root, &native.owners, &id, &change)?
+        } else {
+            commit(&root, &native.owners, &id, &change)?
+        };
         native.changed();
-        account_view(&root, &source, secure).ok_or(SaveError::Write)
+        if producer::recheck::discovered_key_id(&id).is_some() {
+            Ok(json!({
+                "id": source.id,
+                "provider": source.provider,
+                "label": source.label,
+                "ownerEmail": source.email,
+            }))
+        } else {
+            account_view(&root, &source, secure).ok_or(SaveError::Write)
+        }
     })
     .await;
     match saved {
@@ -253,6 +275,86 @@ fn unknown_account() -> Reply {
 pub(super) enum SaveError {
     Missing,
     Write,
+}
+
+/// Persist one discovered OpenCode Go key's display-only metadata. The row id stays the
+/// synthetic `<discover entry>:<identity digest>` id; the registry entry is keyed by the
+/// provider and first eight identity digits (`<provider>:acct:<digest>`), the same key slot
+/// Replace key later adopts. `discoveredKey = "metadata"` marks it as display-only until then,
+/// and clearing both fields removes the metadata-only record cleanly.
+fn commit_discovered(
+    root: &Path,
+    owners: &Owners,
+    id: &str,
+    change: &Change,
+) -> Result<sources::Source, SaveError> {
+    let parent_id = producer::recheck::discovered_key_id(id).ok_or(SaveError::Write)?;
+    let digest = id
+        .rsplit_once(':')
+        .map(|(_, digest)| digest)
+        .ok_or(SaveError::Write)?;
+    let metadata_id = format!("opencode-go:acct:{digest}");
+    let (writer, mut entries) = claim_registry(root, owners)?;
+    let parent = entries
+        .iter()
+        .find(|entry| {
+            entry.id == parent_id
+                && entry.provider == "opencode-go"
+                && matches!(entry.credential, sources::Credential::Discover)
+        })
+        .cloned()
+        .ok_or(SaveError::Missing)?;
+    let position = entries.iter().position(|entry| entry.id == metadata_id);
+    if let Some(position) = position {
+        if sources::discovered_key_metadata(&entries[position]).is_none() {
+            return Err(SaveError::Missing);
+        }
+    } else {
+        if entries.len() >= 64
+            || entries
+                .iter()
+                .filter(|entry| entry.provider == "opencode-go")
+                .count()
+                >= 16
+        {
+            return Err(SaveError::Write);
+        }
+        entries.push(sources::Source {
+            id: metadata_id.clone(),
+            provider: "opencode-go".into(),
+            platform: "ubuntu".into(),
+            ssh_host: None,
+            label: None,
+            email: None,
+            credential: sources::Credential::AacKey {
+                key_id: digest.to_owned(),
+            },
+            created_at: None,
+            created_by: None,
+            discovered_key: Some("metadata".into()),
+        });
+    }
+    let position = entries
+        .iter()
+        .position(|entry| entry.id == metadata_id)
+        .ok_or(SaveError::Write)?;
+    if let Some(label) = &change.label {
+        entries[position].label = label.clone();
+    }
+    if let Some(email) = &change.email {
+        entries[position].email = email.clone();
+    }
+    let next_label = entries[position].label.clone();
+    let next_email = entries[position].email.clone();
+    if next_label.is_none() && next_email.is_none() {
+        entries.remove(position);
+    }
+    save_registry(&writer, &entries)?;
+    let mut pinned = parent;
+    pinned.id = id.to_owned();
+    pinned.label = next_label.or_else(|| Some(format!("Key {digest}")));
+    pinned.email = next_email;
+    Ok(pinned)
 }
 
 fn commit(
@@ -1250,5 +1352,220 @@ mod tests {
         .await;
         assert_eq!(status, 401);
         assert!(stored("zai:usage").get("email").is_none());
+    }
+    /// The display metadata of one discovered key is keyed by provider and key-id digest in
+    /// the account registry. The synthetic row id does not change, the parent discover entry
+    /// keeps its own email, and the metadata entry stays metadata-only until Replace key adopts it.
+    #[test]
+    fn discovered_key_metadata_round_trips_in_the_account_registry() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let owners = owners();
+        let parent = sources::Source {
+            id: "opencode-go:usage".into(),
+            provider: "opencode-go".into(),
+            platform: "ubuntu".into(),
+            ssh_host: None,
+            label: Some("OpenCode Go".into()),
+            email: Some("not-one-key@example.test".into()),
+            credential: sources::Credential::Discover,
+            created_at: Some("2026-11-20T00:00:00Z".into()),
+            created_by: Some("migration".into()),
+            discovered_key: None,
+        };
+        let (writer, _) = claim_registry(&root, &owners).unwrap();
+        save_registry(&writer, std::slice::from_ref(&parent)).unwrap();
+        drop(writer);
+
+        let change = Change {
+            label: Some(Some("Minae".into())),
+            email: Some(Some("minae@example.test".into())),
+        };
+        let row = commit_discovered(&root, &owners, "opencode-go:usage:cccccccc", &change).unwrap();
+        assert_eq!(row.id, "opencode-go:usage:cccccccc");
+        assert_eq!(row.label.as_deref(), Some("Minae"));
+        assert_eq!(row.email.as_deref(), Some("minae@example.test"));
+
+        let sources::Sources::V2(entries) = sources::read_registry(&root).unwrap() else {
+            panic!("v2 registry");
+        };
+        let metadata = entries
+            .iter()
+            .find(|entry| entry.id == "opencode-go:acct:cccccccc")
+            .unwrap();
+        assert_eq!(sources::discovered_key_metadata(metadata), Some("cccccccc"));
+        assert_eq!(metadata.label.as_deref(), Some("Minae"));
+        assert_eq!(metadata.email.as_deref(), Some("minae@example.test"));
+        assert!(metadata.created_at.is_none());
+        assert!(metadata.created_by.is_none());
+        let parent = entries
+            .iter()
+            .find(|entry| entry.id == "opencode-go:usage")
+            .unwrap();
+        assert_eq!(parent.email.as_deref(), Some("not-one-key@example.test"));
+
+        let clear = Change {
+            label: Some(None),
+            email: Some(None),
+        };
+        let row = commit_discovered(&root, &owners, "opencode-go:usage:cccccccc", &clear).unwrap();
+        assert_eq!(row.label.as_deref(), Some("Key cccccccc"));
+        assert_eq!(row.email, None);
+        let sources::Sources::V2(entries) = sources::read_registry(&root).unwrap() else {
+            panic!("v2 registry");
+        };
+        assert!(
+            !entries
+                .iter()
+                .any(|entry| entry.id == "opencode-go:acct:cccccccc"),
+            "clearing both fields drops the empty metadata entry"
+        );
+    }
+
+    /// End-to-end HTTP route test for PATCH /api/accounts/opencode-go:usage:<digest>:
+    /// renames and stores owner email on a live discovered key, rejects bad emails,
+    /// honors origin/auth guards, and returns 404 for unknown or hidden digests.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn patch_route_renames_and_sets_owner_email_for_discovered_opencode_go_key() {
+        use crate::account_usage::coordinator::{FailoverCoordinator, FailoverDeps, UsageHost};
+        use crate::account_usage::producer::Producer;
+        use crate::public_auth::{DashboardEvents, HubCache};
+        use std::sync::Arc;
+
+        struct OneDiscoveredKey;
+        impl FailoverDeps for OneDiscoveredKey {
+            fn transport<'a>(
+                &'a self,
+                _host: &'a UsageHost,
+                request: &'a Value,
+            ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, ()>> + Send + 'a>>
+            {
+                Box::pin(async move {
+                    if request["action"] == "inventory" && request["provider"] == "opencode-go" {
+                        return Ok(json!({
+                            "version": 1, "action": "inventory",
+                            "candidates": [{
+                                "locator": "5".repeat(64),
+                                "selectors": ["discover"],
+                                "revision": "2".repeat(64),
+                                "identity": {"kind": "opencode-go-credential", "key": "c".repeat(64)}
+                            }]
+                        }));
+                    }
+                    Ok(json!({"version": 1, "action": "inventory", "candidates": []}))
+                })
+            }
+
+            fn hosts<'a>(
+                &'a self,
+            ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Vec<UsageHost>> + Send + 'a>>
+            {
+                Box::pin(async { Vec::new() })
+            }
+
+            fn now(&self) -> f64 {
+                1_795_900_000_000.0
+            }
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let (native, jobs) = NativeOwners::start(
+            root.clone(),
+            super::super::Groups {
+                writes: true,
+                lifecycle: true,
+                ..Default::default()
+            },
+            HubCache::default(),
+            DashboardEvents(tokio::sync::broadcast::channel(4).0),
+            Default::default(),
+            Arc::new(crate::agent_transport::Agents::with_default(
+                root.clone(),
+                true,
+            )),
+        )
+        .unwrap();
+        let producer = Producer::new(root.clone(), native.owners.clone()).with_failover(Arc::new(
+            FailoverCoordinator::new(Arc::new(OneDiscoveredKey), native.owners.clone()),
+        ));
+        let native = native.with_test_producer(Arc::new(producer));
+
+        let parent = sources::Source {
+            id: "opencode-go:usage".into(),
+            provider: "opencode-go".into(),
+            platform: "ubuntu".into(),
+            ssh_host: None,
+            label: Some("OpenCode Go".into()),
+            email: None,
+            credential: sources::Credential::Discover,
+            created_at: Some("2026-11-20T00:00:00Z".into()),
+            created_by: Some("migration".into()),
+            discovered_key: None,
+        };
+        let (writer, _) = claim_registry(&root, &native.owners).unwrap();
+        save_registry(&writer, std::slice::from_ref(&parent)).unwrap();
+        drop(writer);
+
+        let browser = DashboardPrincipal::Browser {
+            username: "fixture".into(),
+        };
+
+        let id = "opencode-go:usage:cccccccc";
+        let (status, body) = answer(
+            &native,
+            id,
+            r#"{"label":"Minae","email":"minae@example.test"}"#,
+        )
+        .await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body["account"]["id"], id);
+        assert_eq!(body["account"]["label"], "Minae");
+        assert_eq!(body["account"]["ownerEmail"], "minae@example.test");
+
+        // Unknown discovered digest returns 404.
+        let (status, _) = answer(
+            &native,
+            "opencode-go:usage:dddddddd",
+            r#"{"label":"Ghost"}"#,
+        )
+        .await;
+        assert_eq!(status, 404);
+
+        // Origin & auth guards remain enforced.
+        let (status, _) = reply_json(
+            handle(
+                &native,
+                id,
+                patch(id, r#"{"label":"Evil"}"#, browser.clone(), false),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(status, 403);
+        let (status, _) = reply_json(
+            handle(
+                &native,
+                id,
+                patch(
+                    id,
+                    r#"{"label":"Anon"}"#,
+                    DashboardPrincipal::Anonymous,
+                    true,
+                ),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(status, 401);
+
+        jobs.stop().await;
     }
 }

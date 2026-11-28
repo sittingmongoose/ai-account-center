@@ -70,6 +70,16 @@ fn remove_effects(source: &Source, computer: &str) -> Vec<String> {
         }
         return effects;
     }
+    if source.provider == "opencode-go"
+        && matches!(source.credential, Credential::Discover)
+        && producer::recheck::discovered_key_id(&source.id).is_some()
+    {
+        return vec![
+            "The dashboard hides this discovered key and stops reading it.".to_owned(),
+            format!("The key saved by the other app on {computer} is not changed or deleted."),
+            "Its pasted wallet session, if any, is deleted.".to_owned(),
+        ];
+    }
     if source.provider == "opencode-go" && matches!(source.credential, Credential::Discover) {
         return vec![
             "It stops reading every stored key no account names.".to_owned(),
@@ -143,10 +153,16 @@ pub(super) async fn handle(native: &NativeOwners, raw_id: &str, request: Request
     {
         return remove_saved(native, &id, profile, &session, offered).await;
     }
-    if !sources::is_additional_account_id(&id) {
+    if !sources::is_additional_account_id(&id)
+        && producer::recheck::discovered_key_id(&id).is_none()
+    {
         return missing(offered);
     }
-    let source = match producer::recheck::lookup(root, &id).await {
+    let resolved = match &native.usage {
+        Some(usage) => usage.producer.lookup_recheck(&id).await,
+        None => producer::recheck::lookup(root, &id).await,
+    };
+    let source = match resolved {
         Ok(Some(row)) => row.source,
         Ok(None) => return missing(offered),
         Err(_) => {
@@ -388,6 +404,67 @@ async fn remove(native: &NativeOwners, source: &Source) -> Result<(), Refusal> {
     if key.is_some() && !KeyStore::configured(source) {
         return Err(Refusal::Failed);
     }
+    if source.provider == "opencode-go"
+        && matches!(source.credential, Credential::Discover)
+        && let Some(parent_id) = producer::recheck::discovered_key_id(&source.id)
+    {
+        // omp owns the key itself. AAC's removal records a durable `"hidden"` discovered-key
+        // entry in `account-usage-accounts.json` (independent of `hiddenAccountIds`, which is
+        // the Show on Dashboard toggle); the approval still guards it, and no byte of omp's
+        // database is written.
+        let digest = source
+            .id
+            .rsplit_once(':')
+            .map(|(_, digest)| digest)
+            .ok_or(Refusal::Failed)?;
+        let slot_id = format!("opencode-go:acct:{digest}");
+        let root = native.agents.root();
+        let (writer, mut entries) = claim_registry_async(root, &native.owners)
+            .await
+            .map_err(|_| Refusal::Failed)?;
+        if !entries.iter().any(|entry| {
+            entry.id == parent_id
+                && entry.provider == "opencode-go"
+                && matches!(entry.credential, Credential::Discover)
+        }) {
+            return Err(Refusal::Stale);
+        }
+        if let Some(position) = entries.iter().position(|entry| entry.id == slot_id) {
+            if sources::discovered_key_metadata(&entries[position]).is_none() {
+                return Err(Refusal::Stale);
+            }
+            entries[position].label = None;
+            entries[position].email = None;
+            entries[position].discovered_key = Some("hidden".into());
+        } else {
+            if entries.len() >= 64
+                || entries
+                    .iter()
+                    .filter(|entry| entry.provider == "opencode-go")
+                    .count()
+                    >= 16
+            {
+                return Err(Refusal::Failed);
+            }
+            entries.push(Source {
+                id: slot_id,
+                provider: "opencode-go".into(),
+                platform: "ubuntu".into(),
+                ssh_host: None,
+                label: None,
+                email: None,
+                credential: Credential::AacKey {
+                    key_id: digest.to_owned(),
+                },
+                created_at: None,
+                created_by: None,
+                discovered_key: Some("hidden".into()),
+            });
+        }
+        save_registry(&writer, &entries).map_err(|_| Refusal::Failed)?;
+        forget_wallet_session(native, &source.id);
+        return Ok(());
+    }
     let store = KeyStore { native, source };
     let root = native.agents.root();
     // Keep the same registry lease for the mutation and its compensation.
@@ -493,6 +570,7 @@ mod tests {
             },
             created_at: Some("2026-11-20T00:00:00.000Z".to_owned()),
             created_by: Some("dashboard".to_owned()),
+            discovered_key: None,
         }
     }
 
@@ -589,6 +667,7 @@ mod tests {
             credential,
             created_at: None,
             created_by: None,
+            discovered_key: None,
         }
     }
 
@@ -627,5 +706,47 @@ mod tests {
                 "Its sign-in on Ubuntu is not changed.",
             ]
         );
+    }
+    /// A discovered per-key removal hides only that synthetic row in AAC via a `"hidden"`
+    /// registry record (leaving `account-visibility.json` untouched for Show on Dashboard),
+    /// touches no external app store, and deletes its account-scoped wallet session.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_discovered_key_removal_hides_its_row_and_deletes_only_its_wallet_session() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let (native, jobs) = start_native(&root).await;
+        let parent = source("opencode-go", Credential::Discover);
+        let (writer, _) = super::claim_registry_async(&root, &native.owners)
+            .await
+            .unwrap();
+        super::save_registry(&writer, std::slice::from_ref(&parent)).unwrap();
+        drop(writer);
+        let account = "opencode-go:usage:cccccccc";
+        let mut discovered = source("opencode-go", Credential::Discover);
+        discovered.id = account.to_owned();
+        save_wallet(&native, &root, account);
+
+        remove(&native, &discovered).await.unwrap();
+
+        let sources::Sources::V2(entries) = sources::read_registry(&root).unwrap() else {
+            panic!("v2 registry");
+        };
+        let hidden = entries
+            .iter()
+            .find(|entry| entry.id == "opencode-go:acct:cccccccc")
+            .unwrap();
+        assert_eq!(sources::discovered_key_hidden(hidden), Some("cccccccc"));
+        assert!(!root.join("account-visibility.json").exists());
+        assert!(!wallet_kept(&root, account));
+        assert!(matches!(
+            remove(&native, &discovered).await,
+            Err(Refusal::Stale)
+        ));
+        jobs.stop().await;
     }
 }

@@ -117,6 +117,15 @@ impl Producer {
         self.web_sessions.clear(surface, account);
     }
 
+    #[cfg(test)]
+    pub(crate) fn with_failover(
+        mut self,
+        failover: Arc<crate::account_usage::coordinator::FailoverCoordinator>,
+    ) -> Self {
+        self.failover = failover;
+        self
+    }
+
     /// Point the renewal snapshot's homes at a fixture root (tests only).
     #[cfg(test)]
     pub(crate) fn with_home(mut self, home: Option<PathBuf>) -> Self {

@@ -63,6 +63,11 @@ pub struct Source {
     pub created_at: Option<String>,
     /// Origin of the registry entry.
     pub created_by: Option<String>,
+    /// Display/hide state for one externally discovered OpenCode Go key before Replace key
+    /// adopts it: `"metadata"` holds its owner name/email, `"hidden"` suppresses it in AAC
+    /// without touching the other app's store. Absent on normal accounts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discovered_key: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -111,6 +116,36 @@ pub(crate) fn is_additional_account_id(id: &str) -> bool {
     };
     additional(provider).is_some()
         && (selector == "usage" || selector.strip_prefix("acct:").is_some_and(hex8))
+}
+
+/// The registry entry that carries only display metadata for one discovered OpenCode Go key.
+/// Marked explicitly with `discoveredKey = "metadata"` so existing AAC-owned key entries with
+/// empty creation fields are never misclassified. Once Replace key adopts the row, `discoveredKey`
+/// is cleared and the entry becomes the normal stored-key account.
+pub(crate) fn discovered_key_metadata(source: &Source) -> Option<&str> {
+    discovered_key_state(source, "metadata")
+}
+
+/// The registry entry that durably hides one discovered OpenCode Go key inside AAC (after
+/// Remove) without touching the other app's credential store or `account-visibility.json`.
+pub(crate) fn discovered_key_hidden(source: &Source) -> Option<&str> {
+    discovered_key_state(source, "hidden")
+}
+
+/// Whether a registry entry is a metadata-only or hidden record for an externally discovered
+/// key rather than an AAC-owned account row itself.
+pub(crate) fn is_discovered_key_record(source: &Source) -> bool {
+    source.discovered_key.is_some()
+}
+
+fn discovered_key_state<'a>(source: &'a Source, state: &str) -> Option<&'a str> {
+    if source.provider != "opencode-go" || source.discovered_key.as_deref() != Some(state) {
+        return None;
+    }
+    let Credential::AacKey { key_id } = &source.credential else {
+        return None;
+    };
+    (source.id == format!("opencode-go:acct:{key_id}")).then_some(key_id.as_str())
 }
 
 pub(crate) fn valid_label(label: &str) -> bool {
@@ -175,6 +210,16 @@ impl Source {
                     .is_none())
         {
             return Err(Decline::Date);
+        }
+        if let Some(state) = self.discovered_key.as_deref() {
+            let valid = provider == ProviderId::OpencodeGo
+                && matches!(state, "metadata" | "hidden")
+                && self.created_at.is_none()
+                && self.created_by.is_none()
+                && matches!(&self.credential, Credential::AacKey { key_id } if self.id == format!("opencode-go:acct:{key_id}"));
+            if !valid {
+                return Err(Decline::Shape);
+            }
         }
         match &self.credential {
             Credential::Discover
@@ -314,6 +359,7 @@ pub(crate) fn legacy(root: Option<&Path>) -> (Vec<Source>, bool) {
                 credential: Credential::Discover,
                 created_at: None,
                 created_by: None,
+                discovered_key: None,
             }
         })
         .collect();
@@ -379,5 +425,47 @@ mod tests {
         }
         assert!(valid_owner_email("first.last+tag@sub.example.co"));
         assert!(!valid_owner_email("me@example.com\u{200b}"));
+    }
+
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn discovered_key_state_is_optional_and_validated() {
+        let bytes =
+            |rows| serde_json::to_vec(&json!({"version":2,"accounts":rows})).expect("fixture");
+        let base = json!({
+            "id":"opencode-go:acct:0123abcd","provider":"opencode-go","platform":"ubuntu",
+            "label":"Minae","email":"minae@example.test",
+            "credential":{"kind":"aac-key","keyId":"0123abcd"}
+        });
+        let plain = parse_registry(&bytes(vec![base.clone()])).expect("normal key");
+        assert!(!is_discovered_key_record(&plain[0]));
+        assert!(
+            serde_json::to_value(&plain[0])
+                .unwrap()
+                .get("discoveredKey")
+                .is_none()
+        );
+
+        let mut meta = base.clone();
+        meta["discoveredKey"] = json!("metadata");
+        let parsed = parse_registry(&bytes(vec![meta])).expect("metadata");
+        assert_eq!(discovered_key_metadata(&parsed[0]), Some("0123abcd"));
+        assert_eq!(discovered_key_hidden(&parsed[0]), None);
+        assert!(is_discovered_key_record(&parsed[0]));
+
+        let mut hidden = base.clone();
+        hidden["discoveredKey"] = json!("hidden");
+        let parsed = parse_registry(&bytes(vec![hidden])).expect("hidden");
+        assert_eq!(discovered_key_hidden(&parsed[0]), Some("0123abcd"));
+        assert_eq!(discovered_key_metadata(&parsed[0]), None);
+
+        for invalid in [
+            json!({"id":"opencode-go:acct:0123abcd","provider":"opencode-go","platform":"ubuntu","credential":{"kind":"aac-key","keyId":"0123abcd"},"discoveredKey":"bogus"}),
+            json!({"id":"opencode-go:acct:0123abcd","provider":"opencode-go","platform":"ubuntu","credential":{"kind":"aac-key","keyId":"0123abcd"},"createdBy":"dashboard","discoveredKey":"metadata"}),
+            json!({"id":"zai:acct:0123abcd","provider":"zai","platform":"ubuntu","credential":{"kind":"aac-key","keyId":"0123abcd"},"discoveredKey":"metadata"}),
+            json!({"id":"opencode-go:usage","provider":"opencode-go","platform":"ubuntu","credential":{"kind":"discover"},"discoveredKey":"hidden"}),
+        ] {
+            assert_eq!(parse_registry(&bytes(vec![invalid])), Err(Decline::Shape));
+        }
     }
 }

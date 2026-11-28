@@ -38,7 +38,7 @@ impl UsageHost {
     pub fn value(&self) -> Value {
         json!({"host": self.host, "platform": self.platform, "sshHost": self.ssh_host.clone().map(Value::String).unwrap_or(Value::Null)})
     }
-    fn key(&self) -> String {
+    pub(crate) fn key(&self) -> String {
         json_text(&json!([self.platform, self.ssh_host]))
     }
 }
@@ -986,47 +986,129 @@ impl FailoverCoordinator {
         target: &UsageFailoverTarget,
         bound: &[String],
     ) -> Option<Discovered> {
+        self.discovered_identities_with_hosts(target, bound, &[])
+            .await
+            .map(|(discovered, _)| discovered)
+    }
+
+    /// Same discovery inventory as [`Self::discovered_identities`], also returning the host where
+    /// each discovered identity lives. When the dashboard runs off the target computer (such as
+    /// Unraid with `AAC_DASHBOARD_COMPUTER=none`), any configured usage host sharing the target's
+    /// computer id (`ubuntu` over SSH `ubuntu-vm`) is inventoried beside the local container store,
+    /// and `bound_hosts` supplies the hosts of AAC-owned key entries so bound keys are deduplicated
+    /// across container and VM stores.
+    pub(crate) async fn discovered_identities_with_hosts(
+        &self,
+        target: &UsageFailoverTarget,
+        bound: &[String],
+        bound_hosts: &[UsageHost],
+    ) -> Option<(Discovered, Vec<UsageHost>)> {
         let source = target.primary_sources.first()?;
-        let candidates = self.inventory(target, &source.host).await?;
-        let gaps = self
-            .unread_selectors
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&self.inventory_key(target, &source.host))
-            .cloned()
-            .unwrap_or_default();
-        if gaps.iter().any(|gap| gap == "*" || *gap == source.selector) {
-            return None;
+        let mut discover_hosts = vec![source.host.clone()];
+        for host in self.deps.hosts().await {
+            if host.host == source.host.host
+                && !discover_hosts.iter().any(|seen| seen.key() == host.key())
+            {
+                discover_hosts.push(host);
+            }
         }
-        let unread = bound
-            .iter()
-            .filter(|selector| {
+        let mut extra_bound_hosts = Vec::new();
+        if !bound.is_empty() {
+            for host in bound_hosts {
+                if !discover_hosts.iter().any(|seen| seen.key() == host.key())
+                    && !extra_bound_hosts
+                        .iter()
+                        .any(|seen: &UsageHost| seen.key() == host.key())
+                {
+                    extra_bound_hosts.push(host.clone());
+                }
+            }
+        }
+        let mut unread: Vec<String> = Vec::new();
+        let mut taken: Vec<UsageIdentity> = Vec::new();
+        let mut raw_found: Vec<(UsageIdentity, UsageHost)> = Vec::new();
+        let collect_unread = |gaps: &[String], unread: &mut Vec<String>| {
+            for selector in bound {
                 let family = selector
                     .split_once(':')
                     .map(|(head, _)| format!("{head}:*"));
-                gaps.iter()
-                    .any(|gap| gap == *selector || Some(gap) == family.as_ref())
-            })
-            .cloned()
-            .collect();
-        let taken: Vec<&UsageIdentity> = candidates
-            .iter()
-            .filter(|candidate| candidate.selectors.iter().any(|s| bound.contains(s)))
-            .map(|candidate| &candidate.identity)
-            .collect();
-        let mut found: Vec<(UsageIdentity, bool)> = Vec::new();
-        for candidate in &candidates {
-            if !candidate.selectors.contains(&source.selector)
-                || found
+                if gaps
                     .iter()
-                    .any(|(identity, _)| *identity == candidate.identity)
-            {
+                    .any(|gap| gap == selector || Some(gap) == family.as_ref())
+                    && !unread.contains(selector)
+                {
+                    unread.push(selector.clone());
+                }
+            }
+        };
+        for host in &discover_hosts {
+            let candidates = self.inventory(target, host).await?;
+            let gaps = self
+                .unread_selectors
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(&self.inventory_key(target, host))
+                .cloned()
+                .unwrap_or_default();
+            if gaps.iter().any(|gap| gap == "*" || *gap == source.selector) {
+                return None;
+            }
+            collect_unread(&gaps, &mut unread);
+            for candidate in &candidates {
+                if candidate.selectors.iter().any(|s| bound.contains(s))
+                    && !taken.contains(&candidate.identity)
+                {
+                    taken.push(candidate.identity.clone());
+                }
+                if candidate.selectors.contains(&source.selector) {
+                    raw_found.push((candidate.identity.clone(), host.clone()));
+                }
+            }
+        }
+        for host in &extra_bound_hosts {
+            let Some(candidates) = self.inventory(target, host).await else {
+                for selector in bound {
+                    if !unread.contains(selector) {
+                        unread.push(selector.clone());
+                    }
+                }
+                continue;
+            };
+            let gaps = self
+                .unread_selectors
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(&self.inventory_key(target, host))
+                .cloned()
+                .unwrap_or_default();
+            if gaps.iter().any(|gap| gap == "*") {
+                for selector in bound {
+                    if !unread.contains(selector) {
+                        unread.push(selector.clone());
+                    }
+                }
+            } else {
+                collect_unread(&gaps, &mut unread);
+            }
+            for candidate in &candidates {
+                if candidate.selectors.iter().any(|s| bound.contains(s))
+                    && !taken.contains(&candidate.identity)
+                {
+                    taken.push(candidate.identity.clone());
+                }
+            }
+        }
+        let mut found: Vec<(UsageIdentity, bool)> = Vec::new();
+        let mut hosts: Vec<UsageHost> = Vec::new();
+        for (identity, host) in raw_found {
+            if found.iter().any(|(seen, _)| *seen == identity) {
                 continue;
             }
-            let is_bound = taken.contains(&&candidate.identity);
-            found.push((candidate.identity.clone(), is_bound));
+            let is_bound = taken.contains(&identity);
+            found.push((identity, is_bound));
+            hosts.push(host);
         }
-        Some(Discovered { found, unread })
+        Some((Discovered { found, unread }, hosts))
     }
 
     /// The credential identity the target's shown reading came from, or None before it has one

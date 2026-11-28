@@ -732,6 +732,7 @@ mod tests {
             credential: Credential::Discover,
             created_at: None,
             created_by: None,
+            discovered_key: None,
         }
     }
 
@@ -875,6 +876,7 @@ mod tests {
             credential: Credential::Discover,
             created_at: None,
             created_by: None,
+            discovered_key: None,
         };
 
         // 0: $12.50. 1: $3.25. 2: $0. 3: another workspace. 4: session expired.
@@ -1045,6 +1047,7 @@ mod tests {
             credential: Credential::Discover,
             created_at: None,
             created_by: None,
+            discovered_key: None,
         };
 
         // 0: upstream 500. 1: session expired. 2: rate limited. 3: other workspace.

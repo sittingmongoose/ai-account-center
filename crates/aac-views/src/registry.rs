@@ -257,12 +257,29 @@ fn row_view(fact: &Value, providers: &[Value]) -> Admit<Value> {
             )
         }
         "entry" => entry_view(fact, row_object, providers)?,
-        "stored-key" => account_view(
-            row,
-            json!({ "kind": "stored-key" }),
-            actions(false, false, false, none(), true),
-            Some(Value::Null),
-        ),
+        "stored-key" => {
+            // A key discovered in another app's store is still a key row: AAC may re-check it,
+            // hide that synthetic row, or adopt the key slot through Replace key. It never gets
+            // Sign in again because AAC did not create the credential. Keep `remove: true` with
+            // `removeRefusal: "signin_running"` when running, matching `entry_view`.
+            let running = boolean(fact, "running")?;
+            account_view(
+                row,
+                json!({ "kind": "stored-key" }),
+                actions(
+                    false,
+                    can_replace(providers, row.get("provider"))?,
+                    true,
+                    none(),
+                    true,
+                ),
+                Some(if running {
+                    json!("signin_running")
+                } else {
+                    Value::Null
+                }),
+            )
+        }
         "other" => {
             let _id = req(row.get("id").and_then(Value::as_str))?;
             let _running = boolean(fact, "running")?;
@@ -315,7 +332,8 @@ mod tests {
                     "hidden": false,
                     "trayHidden": true,
                     "lifecycle": {"state": "ready", "jobId": null}
-                }
+                },
+                "running": false
             }],
             "jobs": [],
             "trash": []
@@ -335,8 +353,8 @@ mod tests {
                 "lifecycle": {"state": "ready", "jobId": null},
                 "actions": {
                     "signInAgain": false,
-                    "replaceKey": false,
-                    "remove": false,
+                    "replaceKey": true,
+                    "remove": true,
                     "open": [],
                     "recheck": true
                 },

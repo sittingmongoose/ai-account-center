@@ -456,6 +456,24 @@ impl NativeOwners {
         ))
     }
 
+    #[cfg(test)]
+    pub(super) fn with_test_producer(mut self, producer: Arc<Producer>) -> Self {
+        self.usage = Some(Arc::new(Usage {
+            root: self.agents.root().to_owned(),
+            producer,
+            cache: AccountUsageCache::default(),
+            publication: Publication::Public(HubCache::default()),
+            events: self.events.clone(),
+            jobs: self.lifecycle_jobs.clone(),
+            recheck_limit: Mutex::default(),
+            antigravity: None,
+            owners: self.owners.clone(),
+            agents: self.agents.clone(),
+            signin_cache: Mutex::default(),
+        }));
+        self
+    }
+
     pub(crate) fn owns_lifecycle(method: &Method, path: &str) -> bool {
         let path = path.trim_end_matches('/');
         super::lifecycle::Route::of(method, path).is_some()

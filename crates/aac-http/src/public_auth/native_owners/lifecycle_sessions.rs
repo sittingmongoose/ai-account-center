@@ -766,6 +766,7 @@ mod tests {
                 credential: sources::Credential::Discover,
                 created_at: None,
                 created_by: None,
+                discovered_key: None,
             }],
         )
         .unwrap();
