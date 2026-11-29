@@ -1611,4 +1611,162 @@ export const tests = {
       ['Could not tell the agent.', summaryWarning]
     );
   },
+
+  // cl-test-coverage-L2 / wave4-Astra-L4: exercise the live event-listener wiring on Status and
+  // Scoreboard after a 403 refusal (`visibilitychange`, `online`, `aac-shown`), plus the healthy
+  // control after manual refresh.
+  async 'status and scoreboard refused event listeners stay quiet'(t) {
+    await t.viewport(1440, 900);
+    await t.app.signIn();
+    const refusal = {
+      error: 'signin_required',
+      message: 'These tabs need dashboard sign-in turned on.',
+    };
+    const statusOk = fixture('status-view.json');
+    const boardOk = fixture('scoreboard-view.json');
+    let refused = true;
+    let statusReads = 0;
+    let boardReads = 0;
+    await t.page.route(
+      (u) => new URL(u).pathname === '/api/status',
+      (r) => {
+        statusReads += 1;
+        return refused ? r.fulfill({ status: 403, json: refusal }) : r.fulfill({ json: statusOk });
+      }
+    );
+    await t.page.route(
+      (u) => new URL(u).pathname === '/api/scoreboard',
+      (r) => {
+        boardReads += 1;
+        return refused ? r.fulfill({ status: 403, json: refusal }) : r.fulfill({ json: boardOk });
+      }
+    );
+    await stubMedia(t);
+
+    await t.goto('/app/status', { settleMs: 300 });
+    await t.until(
+      'Status shows the refusal sentence',
+      () =>
+        /These tabs need dashboard sign-in turned on\./.test(
+          document.querySelector('.route:not([hidden]) .banner')?.textContent || ''
+        ),
+      null,
+      { timeout: 15000 }
+    );
+    const statusSettled = statusReads;
+    await t.page.evaluate(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+      window.dispatchEvent(new Event('online'));
+      window.dispatchEvent(new Event('aac-shown'));
+    });
+    await t.page.waitForTimeout(500);
+    await t.equal(
+      'Status event listeners do not re-read while refused',
+      statusReads - statusSettled,
+      0
+    );
+
+    await t.goto('/app/scoreboard', { settleMs: 300 });
+    await t.until(
+      'Scoreboard shows the refusal sentence',
+      () =>
+        /These tabs need dashboard sign-in turned on\./.test(
+          document.querySelector('.route:not([hidden]) .banner')?.textContent || ''
+        ),
+      null,
+      { timeout: 15000 }
+    );
+    const boardSettled = boardReads;
+    await t.page.evaluate(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+      window.dispatchEvent(new Event('online'));
+      window.dispatchEvent(new Event('aac-shown'));
+    });
+    await t.page.waitForTimeout(500);
+    await t.equal(
+      'Scoreboard event listeners do not re-read while refused',
+      boardReads - boardSettled,
+      0
+    );
+
+    // Control: once the refusal clears via manual Refresh, `online` resumes reading.
+    refused = false;
+    await t.page.click('.chrome .refresh-btn');
+    await t.until(
+      'Scoreboard clears the refusal banner after manual refresh',
+      () => !document.querySelector('.route:not([hidden]) .banner'),
+      null,
+      { timeout: 15000 }
+    );
+    const afterRefresh = boardReads;
+    await t.page.evaluate(() => window.dispatchEvent(new Event('online')));
+    await t.page.waitForTimeout(500);
+    await t.check(
+      `Scoreboard online listener reads once healthy (${boardReads - afterRefresh} read(s))`,
+      boardReads > afterRefresh
+    );
+    await t.noConsoleErrors('console (only the refused reads)', { allow: [/status of 403/] });
+    await t.app.provokedRequests([/\/api\/(status|scoreboard)$/], 'the stubbed refusals (403)');
+  },
+
+  // cl-test-coverage-L2 / wave4-Astra-L4: UnsentClosed's real Copy words click must hand the exact
+  // untrimmed stored note to `navigator.clipboard.writeText`.
+  async 'status unsent closed card Copy words sends exact stored note to clipboard'(t) {
+    await t.viewport(1440, 900);
+    await t.app.signIn();
+    const full = fixture('status-view.json');
+    let current = full;
+    await t.page.route(
+      (u) => new URL(u).pathname === '/api/status',
+      (r) => r.fulfill({ json: current })
+    );
+    await stubMedia(t);
+    await t.goto('/app/status', { settleMs: 300 });
+    await t.page.waitForSelector(`${CARD} textarea.note`);
+
+    const exactNote = '  first line\nsecond line\n  ';
+    await t.page.fill(`${CARD} textarea.note`, exactNote);
+    await t.page.waitForTimeout(200);
+
+    await t.page.evaluate(() => {
+      window.__aacCopiedWords = [];
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: {
+          writeText(text) {
+            window.__aacCopiedWords.push(text);
+            return Promise.resolve();
+          },
+        },
+      });
+    });
+
+    // Close all open cards with `complete: true` so UnsentClosed proves the draft's card closed.
+    current = {
+      ...full,
+      cards: {
+        ...full.cards,
+        complete: true,
+        open: [],
+        batches: [],
+      },
+    };
+    await t.page.evaluate(() => window.dispatchEvent(new Event('online')));
+    await t.page.waitForSelector('.q-unsent .q-unsent-actions button');
+    await t.page.click('.q-unsent .q-unsent-actions button');
+    await t.until(
+      'Copy words button confirms Copied',
+      () =>
+        (document.querySelector('.q-unsent .q-unsent-actions button')?.textContent || '').trim() ===
+        'Copied',
+      null,
+      { timeout: 10000 }
+    );
+    const copied = await t.page.evaluate(() => window.__aacCopiedWords);
+    await t.equal(
+      'navigator.clipboard.writeText receives the exact untrimmed stored note',
+      copied,
+      [exactNote]
+    );
+  },
 };

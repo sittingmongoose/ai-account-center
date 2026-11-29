@@ -582,18 +582,42 @@ pub fn TipLayer(children: Children) -> impl IntoView {
         at.set((rect.left() + rect.width() / 2.0, y, below));
         text.set(tip);
     };
+    let pending_frame = StoredValue::new_local(None::<(i32, Closure<dyn FnMut()>)>);
+    let cancel_frame = move || {
+        if let Some(Some((id, _cb))) = pending_frame.try_update_value(|slot| slot.take()) {
+            let _ = window().cancel_animation_frame(id);
+        }
+    };
     // The card is placed once it has rendered its words: its measured width keeps the whole box between the content
-    // bounds, so a wide tip at the content edge never draws under the rail.
+    // bounds, so a wide tip at the content edge never draws under the rail. Measure on the animation frame after the
+    // view's RenderEffects clear `hidden` and write the new words (before paint), so `offset_width()` never reads 0
+    // or a previous tip's width.
     Effect::new(move |_| {
-        place_tip_if_worded(at, text, pos, || {
-            let vw = window()
-                .inner_width()
-                .ok()
-                .and_then(|v| v.as_f64())
-                .unwrap_or(1024.0);
-            let w = card.get().map(|c| c.offset_width() as f64).unwrap_or(0.0);
-            (w, page_bounds(vw))
+        at.track();
+        cancel_frame();
+        if text.with(|t| t.is_empty()) {
+            return;
+        }
+        let cb = Closure::once(move || {
+            if text.try_with_untracked(|t| t.is_empty()).unwrap_or(true) {
+                return;
+            }
+            place_tip_if_worded(at, text, pos, || {
+                let vw = window()
+                    .inner_width()
+                    .ok()
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(1024.0);
+                let w = card
+                    .get_untracked()
+                    .map(|c| c.offset_width() as f64)
+                    .unwrap_or(0.0);
+                (w, page_bounds(vw))
+            });
         });
+        if let Ok(id) = window().request_animation_frame(cb.as_ref().unchecked_ref()) {
+            let _ = pending_frame.try_set_value(Some((id, cb)));
+        }
     });
     let over = move |e: web_sys::PointerEvent| {
         if e.pointer_type() != "mouse" {
@@ -669,6 +693,7 @@ pub fn TipLayer(children: Children) -> impl IntoView {
     );
     let layout = StoredValue::new_local(Some(layout));
     on_cleanup(move || {
+        cancel_frame();
         hide.remove();
         if let Some(Some(o)) = observer.try_update_value(|o| o.take()) {
             o.disconnect();

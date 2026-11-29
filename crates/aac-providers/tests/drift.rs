@@ -4,7 +4,11 @@
 //! A one-sided edit of either side fails here.
 use aac_providers::*;
 use serde_json::Value;
-use std::{fs, path::Path, path::PathBuf};
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    fs,
+    path::{Component, Path, PathBuf},
+};
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -256,33 +260,220 @@ fn list_literals(text: &str, words: &[&str]) -> Vec<String> {
     found
 }
 
-/// `text` without its `#[cfg(test)]` items. A test fixture may name table words: the guard
-/// holds production code to the tables, and a fixture that spells a provider out is data, not a
-/// copy of a table a consumer reads. Nothing else is exempt.
-fn production_source(text: &str) -> String {
-    let marker = "#[cfg(test)]";
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(at) = rest.find(marker) {
-        out.push_str(&rest[..at]);
-        // The marker decorates one item: a `mod`/`fn`/`impl` block, or a field, a struct-literal
-        // field or a statement, which ends at `,`, `;` or the enclosing `}`. Skip only that item;
-        // the production block after it is still scanned.
-        let item = skip_decorations(&rest[at + marker.len()..]);
-        match item_end(item) {
-            Some((open, true)) => match block_end(item, open) {
-                Some(end) => rest = &item[end..],
-                None => break,
-            },
-            Some((end, false)) => rest = &item[end + 1..],
-            None => break,
+/// Whether a `cfg(...)` predicate requires `test` (e.g. `test`, `all(test, unix)`,
+/// `all(unix, test)`), excluding `not(test)` and `any(test, ...)` which can compile in production.
+fn is_test_only_cfg(predicate: &str) -> bool {
+    let trimmed = predicate.trim();
+    if trimmed == "test" {
+        return true;
+    }
+    let Some(inner) = trimmed
+        .strip_prefix("all")
+        .map(str::trim_start)
+        .and_then(|s| s.strip_prefix('('))
+        .and_then(|s| s.strip_suffix(')'))
+    else {
+        return false;
+    };
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut escaped = false;
+    let mut start = 0usize;
+    for (i, ch) in inner.char_indices() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_string = true,
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                if is_test_only_cfg(&inner[start..i]) {
+                    return true;
+                }
+                start = i + 1;
+            }
+            _ => {}
         }
     }
-    out.push_str(rest);
+    is_test_only_cfg(&inner[start..])
+}
+
+/// Whether a full `#[...]` or `#![...]` attribute is a test-only `cfg(...)`.
+fn cfg_attr_is_test_only(attr: &str) -> bool {
+    let inner = attr
+        .strip_prefix("#![")
+        .or_else(|| attr.strip_prefix("#["))
+        .and_then(|s| s.strip_suffix(']'))
+        .map(str::trim);
+    let Some(inner) = inner else {
+        return false;
+    };
+    let Some(predicate) = inner
+        .strip_prefix("cfg")
+        .map(str::trim_start)
+        .and_then(|s| s.strip_prefix('('))
+        .and_then(|s| s.strip_suffix(')'))
+    else {
+        return false;
+    };
+    is_test_only_cfg(predicate)
+}
+
+/// Parse a `#[path = "..."]` attribute, returning the string literal value.
+fn parse_path_attr(attr: &str) -> Option<String> {
+    let inner = attr.strip_prefix("#[")?.strip_suffix(']')?.trim();
+    let rest = inner.strip_prefix("path")?.trim_start();
+    let rest = rest.strip_prefix('=')?.trim();
+    let quoted = rest.strip_prefix('"')?.strip_suffix('"')?;
+    if quoted.contains('"') || quoted.contains('\\') {
+        return None;
+    }
+    Some(quoted.to_owned())
+}
+
+/// Index just past a nested Rust block comment (`/* ... */`) starting at `at`.
+fn block_comment_end(text: &str, at: usize) -> usize {
+    let bytes = text.as_bytes();
+    let mut i = at;
+    let mut nested = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
+            nested += 1;
+            i += 2;
+        } else if bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'/') {
+            nested -= 1;
+            i += 2;
+            if nested == 0 {
+                return i;
+            }
+        } else {
+            i += 1;
+        }
+    }
+    bytes.len()
+}
+
+/// Whether `text` begins with a file-level `#![cfg(test)]` (or `#![cfg(all(..., test, ...))]`)
+/// inner attribute (after optional leading whitespace, comments, and other inner attributes).
+fn has_inner_cfg_test(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if bytes.get(i) == Some(&b'/') && bytes.get(i + 1) == Some(&b'/') {
+            i = text[i..].find('\n').map_or(bytes.len(), |end| i + end + 1);
+            continue;
+        }
+        if bytes.get(i) == Some(&b'/') && bytes.get(i + 1) == Some(&b'*') {
+            i = block_comment_end(text, i);
+            continue;
+        }
+        if text[i..].starts_with("#![") {
+            let Some(len) = attribute_end(&text[i..]) else {
+                break;
+            };
+            if cfg_attr_is_test_only(&text[i..i + len]) {
+                return true;
+            }
+            i += len;
+            continue;
+        }
+        break;
+    }
+    false
+}
+
+/// `text` without its `#[cfg(test)]` / `#[cfg(all(..., test, ...))]` items (or empty if the whole
+/// file starts with `#![cfg(test)]`). A test fixture may name table words: the guard holds
+/// production code to the tables, and a fixture that spells a provider out is data, not a copy of
+/// a table a consumer reads. Comments and string literals are never mistaken for `#[cfg(test)]`.
+fn production_source(text: &str) -> String {
+    if has_inner_cfg_test(text) {
+        return String::new();
+    }
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'/') {
+            let end = text[i..].find('\n').map_or(bytes.len(), |n| i + n + 1);
+            out.push_str(&text[i..end]);
+            i = end;
+            continue;
+        }
+        if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
+            let end = block_comment_end(text, i);
+            out.push_str(&text[i..end]);
+            i = end;
+            continue;
+        }
+        if bytes[i] == b'"' {
+            let end = string_end(text, i);
+            out.push_str(&text[i..end]);
+            i = end;
+            continue;
+        }
+        if bytes[i] == b'\'' {
+            let end = char_or_lifetime_end(text, i);
+            out.push_str(&text[i..end]);
+            i = end;
+            continue;
+        }
+        if (bytes[i] == b'r' || bytes[i] == b'b')
+            && let Some(end) = raw_string_end(text, i)
+        {
+            out.push_str(&text[i..end]);
+            i = end;
+            continue;
+        }
+        if bytes[i] == b'#'
+            && bytes.get(i + 1) == Some(&b'[')
+            && let Some(len) = attribute_end(&text[i..])
+        {
+            if cfg_attr_is_test_only(&text[i..i + len]) {
+                // The attribute decorates one item: a `mod`/`fn`/`impl` block, or a field, a
+                // struct-literal field or a statement, which ends at `,`, `;` or the enclosing `}`.
+                // Skip only that item; the production code after it is still scanned.
+                let after_attr = &text[i + len..];
+                let item = skip_decorations(after_attr);
+                let item_offset = text.len() - item.len();
+                match item_end(item) {
+                    Some((open, true)) => match block_end(item, open) {
+                        Some(end) => {
+                            i = item_offset + end;
+                            continue;
+                        }
+                        None => break,
+                    },
+                    Some((end, false)) => {
+                        i = item_offset + end + 1;
+                        continue;
+                    }
+                    None => break,
+                }
+            }
+            out.push_str(&text[i..i + len]);
+            i += len;
+            continue;
+        }
+        let ch = text[i..].chars().next().expect("valid utf-8");
+        out.push(ch);
+        i += ch.len_utf8();
+    }
     out
 }
 
-/// `text` after its leading whitespace, line comments and `#[...]` attributes: the item a
+/// `text` after its leading whitespace, comments and `#[...]` attributes: the item a
 /// `#[cfg(test)]` decorates.
 fn skip_decorations(mut text: &str) -> &str {
     loop {
@@ -294,17 +485,19 @@ fn skip_decorations(mut text: &str) -> &str {
             }
         } else if rest.starts_with("//") {
             text = rest.find('\n').map_or("", |end| &rest[end..]);
+        } else if rest.starts_with("/*") {
+            text = &rest[block_comment_end(rest, 0)..];
         } else {
             return rest;
         }
     }
 }
 
-/// The index just past the `]` that closes the `#[` at the start of `attribute`.
+/// The index just past the `]` that closes the `#[` or `#![` at the start of `attribute`.
 fn attribute_end(attribute: &str) -> Option<usize> {
     let bytes = attribute.as_bytes();
     let mut depth = 0usize;
-    let mut i = 2;
+    let mut i = if attribute.starts_with("#![") { 3 } else { 2 };
     while i < bytes.len() {
         match bytes[i] {
             b'[' => {
@@ -320,6 +513,7 @@ fn attribute_end(attribute: &str) -> Option<usize> {
             }
             b'"' => i = string_end(attribute, i),
             b'\'' => i = char_or_lifetime_end(attribute, i),
+            b'r' | b'b' => i = raw_string_end(attribute, i).unwrap_or(i + 1),
             _ => i += 1,
         }
     }
@@ -466,26 +660,373 @@ fn raw_string_end(text: &str, at: usize) -> Option<usize> {
 fn char_or_lifetime_end(text: &str, at: usize) -> usize {
     let bytes = text.as_bytes();
     if bytes.get(at + 1) == Some(&b'\\') {
-        let mut i = at + 2;
+        let mut i = (at + 3).min(bytes.len());
         while i < bytes.len() && bytes[i] != b'\'' {
             i += 1;
         }
         return (i + 1).min(bytes.len());
     }
-    if bytes.get(at + 2) == Some(&b'\'') {
-        return at + 3;
+    if let Some(ch) = text[at + 1..].chars().next()
+        && bytes.get(at + 1 + ch.len_utf8()) == Some(&b'\'')
+    {
+        return at + 2 + ch.len_utf8();
     }
     at + 1
+}
+
+/// Normalize a relative path inside a crate's `src/` directory without touching the filesystem.
+fn clean_rel(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::Normal(part) => out.push(part),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Whether `rel` (relative to `src/`) is a crate root or `mod.rs`, where child modules resolve as
+/// siblings in the same directory rather than inside a `<stem>/` subdirectory.
+fn is_root_like_module(rel: &Path) -> bool {
+    let name = rel.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    if matches!(name, "lib.rs" | "main.rs" | "mod.rs") {
+        return true;
+    }
+    // `src/bin/<name>.rs` binary roots resolve submodules in `src/bin/`.
+    rel.parent() == Some(Path::new("bin"))
+}
+
+struct InlineModScope {
+    dir: PathBuf,
+    is_test: bool,
+    brace_depth: usize,
+}
+
+/// Resolve every out-of-line `mod <name>;` declaration in `rel` (with optional `#[path = "..."]`
+/// and `#[cfg(test)]` / `#[cfg(all(..., test, ...))]`), returning `(resolved_rel, is_test_only)`.
+fn extract_mod_decls(
+    rel: &Path,
+    text: &str,
+    known_files: &BTreeSet<PathBuf>,
+) -> Vec<(PathBuf, bool)> {
+    let bytes = text.as_bytes();
+    let parent_dir = rel.parent().unwrap_or_else(|| Path::new(""));
+    let default_subdir = if is_root_like_module(rel) {
+        parent_dir.to_path_buf()
+    } else {
+        parent_dir.join(rel.file_stem().unwrap_or_default())
+    };
+
+    let mut decls = Vec::new();
+    let mut scopes: Vec<InlineModScope> = Vec::new();
+    let mut brace_depth = 0usize;
+    let mut pending_test = false;
+    let mut pending_path: Option<String> = None;
+    let mut i = 0usize;
+
+    let skip_ws_comments = |mut pos: usize| -> usize {
+        while pos < bytes.len() {
+            if bytes[pos].is_ascii_whitespace() {
+                pos += 1;
+            } else if bytes[pos] == b'/' && bytes.get(pos + 1) == Some(&b'/') {
+                pos = text[pos..].find('\n').map_or(bytes.len(), |n| pos + n + 1);
+            } else if bytes[pos] == b'/' && bytes.get(pos + 1) == Some(&b'*') {
+                pos = block_comment_end(text, pos);
+            } else {
+                break;
+            }
+        }
+        pos
+    };
+
+    while i < bytes.len() {
+        if bytes[i].is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'/') {
+            i = text[i..].find('\n').map_or(bytes.len(), |n| i + n + 1);
+            continue;
+        }
+        if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
+            i = block_comment_end(text, i);
+            continue;
+        }
+        if bytes[i] == b'"' {
+            i = string_end(text, i);
+            pending_test = false;
+            pending_path = None;
+            continue;
+        }
+        if bytes[i] == b'\'' {
+            i = char_or_lifetime_end(text, i);
+            continue;
+        }
+        if (bytes[i] == b'r' || bytes[i] == b'b')
+            && let Some(end) = raw_string_end(text, i)
+        {
+            i = end;
+            pending_test = false;
+            pending_path = None;
+            continue;
+        }
+        if bytes[i] == b'#'
+            && (bytes.get(i + 1) == Some(&b'[')
+                || (bytes.get(i + 1) == Some(&b'!') && bytes.get(i + 2) == Some(&b'[')))
+            && let Some(len) = attribute_end(&text[i..])
+        {
+            let attr = &text[i..i + len];
+            if attr.starts_with("#[") {
+                if cfg_attr_is_test_only(attr) {
+                    pending_test = true;
+                }
+                if let Some(p) = parse_path_attr(attr) {
+                    pending_path = Some(p);
+                }
+            }
+            i += len;
+            continue;
+        }
+        if bytes[i] == b'{' {
+            brace_depth += 1;
+            pending_test = false;
+            pending_path = None;
+            i += 1;
+            continue;
+        }
+        if bytes[i] == b'}' {
+            brace_depth = brace_depth.saturating_sub(1);
+            while scopes
+                .last()
+                .is_some_and(|scope| brace_depth <= scope.brace_depth)
+            {
+                scopes.pop();
+            }
+            pending_test = false;
+            pending_path = None;
+            i += 1;
+            continue;
+        }
+        if bytes[i] == b';' {
+            pending_test = false;
+            pending_path = None;
+            i += 1;
+            continue;
+        }
+        if bytes[i].is_ascii_alphabetic() || bytes[i] == b'_' {
+            let start = i;
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            let word = &text[start..i];
+            if word == "pub" {
+                // Skip optional visibility scope `pub(...)` without clearing attributes on `mod`.
+                let next = skip_ws_comments(i);
+                if bytes.get(next) == Some(&b'(') {
+                    let mut pdepth = 0usize;
+                    let mut p = next;
+                    while p < bytes.len() {
+                        match bytes[p] {
+                            b'(' => pdepth += 1,
+                            b')' => {
+                                pdepth = pdepth.saturating_sub(1);
+                                if pdepth == 0 {
+                                    p += 1;
+                                    break;
+                                }
+                            }
+                            _ => {}
+                        }
+                        p += 1;
+                    }
+                    i = p;
+                }
+                continue;
+            }
+            if word == "mod" && !(start >= 2 && &bytes[start - 2..start] == b"r#") {
+                let name_start = skip_ws_comments(i);
+                let mut name_end = name_start;
+                while name_end < bytes.len()
+                    && (bytes[name_end].is_ascii_alphanumeric() || bytes[name_end] == b'_')
+                {
+                    name_end += 1;
+                }
+                if name_end > name_start {
+                    let mod_name = &text[name_start..name_end];
+                    let after_name = skip_ws_comments(name_end);
+                    let inherited_test = scopes.iter().any(|s| s.is_test);
+                    let is_test = inherited_test || pending_test;
+                    let explicit_path = pending_path.take();
+                    pending_test = false;
+
+                    let current_base = || -> PathBuf {
+                        if scopes.is_empty() {
+                            default_subdir.clone()
+                        } else {
+                            let mut base = default_subdir.clone();
+                            for scope in &scopes {
+                                base.push(&scope.dir);
+                            }
+                            base
+                        }
+                    };
+
+                    if bytes.get(after_name) == Some(&b';') {
+                        let resolved = if let Some(explicit) = explicit_path {
+                            let base = if scopes.is_empty() {
+                                parent_dir.to_path_buf()
+                            } else {
+                                current_base()
+                            };
+                            clean_rel(&base.join(explicit))
+                        } else {
+                            let base = current_base();
+                            let direct = clean_rel(&base.join(format!("{mod_name}.rs")));
+                            let nested = clean_rel(&base.join(mod_name).join("mod.rs"));
+                            if known_files.contains(&direct) {
+                                direct
+                            } else {
+                                nested
+                            }
+                        };
+                        decls.push((resolved, is_test));
+                        i = after_name + 1;
+                        continue;
+                    }
+                    if bytes.get(after_name) == Some(&b'{') {
+                        let dir = explicit_path
+                            .map(PathBuf::from)
+                            .unwrap_or_else(|| PathBuf::from(mod_name));
+                        scopes.push(InlineModScope {
+                            dir,
+                            is_test,
+                            brace_depth,
+                        });
+                        brace_depth += 1;
+                        i = after_name + 1;
+                        continue;
+                    }
+                }
+            }
+            pending_test = false;
+            pending_path = None;
+            continue;
+        }
+        i += 1;
+    }
+    decls
+}
+
+/// Files under one crate's `src/` that exist only under `#[cfg(test)]` (or `#[cfg(all(..., test, ...))]`)
+/// or `#![cfg(test)]` or `*_tests.rs`, and are NOT also declared from any non-test production root.
+fn test_only_files(sources: &BTreeMap<PathBuf, String>) -> BTreeSet<PathBuf> {
+    let known: BTreeSet<PathBuf> = sources.keys().cloned().collect();
+    let mut intrinsic_test = BTreeSet::new();
+    let mut edges: BTreeMap<PathBuf, Vec<(PathBuf, bool)>> = BTreeMap::new();
+
+    for (rel, text) in sources {
+        let is_suffix_test = rel
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().ends_with("_tests.rs"));
+        if is_suffix_test || has_inner_cfg_test(text) {
+            intrinsic_test.insert(rel.clone());
+        }
+        edges.insert(rel.clone(), extract_mod_decls(rel, text, &known));
+    }
+
+    // BFS from all production crate entry points (`lib.rs`, `main.rs`, `bin/*.rs`, `bin/*/main.rs`)
+    // following only non-test edges.
+    let mut production_reachable = BTreeSet::new();
+    let mut queue = VecDeque::new();
+    for rel in &known {
+        let is_entry = rel == Path::new("lib.rs")
+            || rel == Path::new("main.rs")
+            || rel.parent() == Some(Path::new("bin"))
+            || (rel.file_name() == Some(std::ffi::OsStr::new("main.rs"))
+                && rel.parent().and_then(Path::parent) == Some(Path::new("bin")));
+        if is_entry && !intrinsic_test.contains(rel) && production_reachable.insert(rel.clone()) {
+            queue.push_back(rel.clone());
+        }
+    }
+    while let Some(file) = queue.pop_front() {
+        if let Some(list) = edges.get(&file) {
+            for (target, is_test) in list {
+                if !*is_test
+                    && known.contains(target)
+                    && !intrinsic_test.contains(target)
+                    && production_reachable.insert(target.clone())
+                {
+                    queue.push_back(target.clone());
+                }
+            }
+        }
+    }
+
+    // Collect every file declared under a test-only `mod`, plus anything transitively declared by
+    // a test-only file. Files also reached from a production root are never exempt.
+    let mut test_only = intrinsic_test;
+    let mut test_queue: VecDeque<PathBuf> = test_only.iter().cloned().collect();
+    for list in edges.values() {
+        for (target, is_test) in list {
+            if *is_test
+                && known.contains(target)
+                && !production_reachable.contains(target)
+                && test_only.insert(target.clone())
+            {
+                test_queue.push_back(target.clone());
+            }
+        }
+    }
+    while let Some(file) = test_queue.pop_front() {
+        if let Some(list) = edges.get(&file) {
+            for (target, _) in list {
+                if known.contains(target)
+                    && !production_reachable.contains(target)
+                    && test_only.insert(target.clone())
+                {
+                    test_queue.push_back(target.clone());
+                }
+            }
+        }
+    }
+
+    test_only
+}
+
+/// Scan one crate's `src/` file map, skipping test-only module files and `#[cfg(test)]` items.
+fn scan_crate_sources(
+    crate_label: &str,
+    sources: &BTreeMap<PathBuf, String>,
+    words: &[&str],
+) -> Vec<String> {
+    let skip = test_only_files(sources);
+    let mut offenders = Vec::new();
+    for (rel, raw) in sources {
+        if skip.contains(rel) {
+            continue;
+        }
+        let text = production_source(raw);
+        for list in list_literals(&text, words) {
+            offenders.push(format!("{crate_label}/{}: {list}", rel.display()));
+        }
+    }
+    offenders
 }
 
 #[test]
 fn workspace_crates_hold_no_table_list_literals() {
     let words = table_words();
-    let mut files = Vec::new();
     // aac-store and aac-status joined the workspace in R3 as the NAPI crates they were in
     // native/; their hand lists stay checked for equality instead (secret.rs below, the
     // Status corpora), as Leptos's are. Deriving them from this crate is later L4 work.
     const CHECKED_NOT_SCANNED: [&str; 3] = ["aac-providers", "aac-store", "aac-status"];
+    let mut scanned_files = 0usize;
+    let mut offenders = Vec::new();
     for entry in fs::read_dir(root().join("crates")).expect("crates") {
         let path = entry.expect("crate").path();
         if path
@@ -493,25 +1034,23 @@ fn workspace_crates_hold_no_table_list_literals() {
             .is_some_and(|n| !CHECKED_NOT_SCANNED.iter().any(|skip| n == *skip))
             && path.join("src").is_dir()
         {
-            rust_files(&path.join("src"), &mut files);
+            let src_dir = path.join("src");
+            let mut files = Vec::new();
+            rust_files(&src_dir, &mut files);
+            scanned_files += files.len();
+            let mut sources = BTreeMap::new();
+            for file in files {
+                let rel = file.strip_prefix(&src_dir).expect("relative").to_path_buf();
+                sources.insert(rel, fs::read_to_string(&file).expect("source"));
+            }
+            offenders.extend(scan_crate_sources(
+                &src_dir.display().to_string(),
+                &sources,
+                &words,
+            ));
         }
     }
-    assert!(files.len() > 20, "found {} files", files.len());
-    let mut offenders = Vec::new();
-    for file in files {
-        // `*_tests.rs` files are fixtures, like the `#[cfg(test)]` items `production_source`
-        // removes: a fixture may name providers and tools, a consumer may not.
-        if file
-            .file_name()
-            .is_some_and(|name| name.to_string_lossy().ends_with("_tests.rs"))
-        {
-            continue;
-        }
-        let text = production_source(&fs::read_to_string(&file).expect("source"));
-        for list in list_literals(&text, &words) {
-            offenders.push(format!("{}: {list}", file.display()));
-        }
-    }
+    assert!(scanned_files > 20, "found {scanned_files} files");
     assert!(
         offenders.is_empty(),
         "derive these from aac-providers instead:\n{}",
@@ -545,6 +1084,76 @@ fn the_scan_skips_test_fixtures_and_still_catches_production_literals() {
     assert_eq!(
         list_literals(&production_source(annotated), &words).len(),
         1
+    );
+}
+
+#[test]
+fn the_scan_skips_cfg_all_test_and_inner_cfg_test_without_exempting_production() {
+    let words = table_words();
+    let cfg_all = "#[cfg(all(test, target_os = \"linux\"))]\nmod linux_tests {\n    const P: [&str; 3] = [\"claude\", \"codex\", \"cursor\"];\n}\n#[cfg(all(unix, test))]\nmod unix_tests {\n    const Q: [&str; 3] = [\"kimi-code\", \"zai\", \"opencode-go\"];\n}\n";
+    assert!(list_literals(&production_source(cfg_all), &words).is_empty());
+
+    let inner_cfg = "// file comment\n#![cfg(test)]\nconst P: [&str; 3] = [\"claude\", \"codex\", \"cursor\"];\n";
+    assert!(list_literals(&production_source(inner_cfg), &words).is_empty());
+
+    // `cfg(not(test))` and `cfg(any(test, ...))` compile in production and stay guarded.
+    let cfg_not = "#[cfg(not(test))]\nconst P: [&str; 3] = [\"claude\", \"codex\", \"cursor\"];\n";
+    assert_eq!(list_literals(&production_source(cfg_not), &words).len(), 1);
+    let cfg_any = "#[cfg(any(test, feature = \"extra\"))]\nconst P: [&str; 3] = [\"claude\", \"codex\", \"cursor\"];\n";
+    assert_eq!(list_literals(&production_source(cfg_any), &words).len(), 1);
+
+    // A comment mentioning `#[cfg(test)]` must not eat the production code after it.
+    let commented = "// note about #[cfg(test)] items\nconst P: [&str; 3] = [\"claude\", \"codex\", \"cursor\"];\n";
+    assert_eq!(
+        list_literals(&production_source(commented), &words).len(),
+        1
+    );
+}
+
+#[test]
+fn the_scan_skips_out_of_line_cfg_test_modules_and_still_catches_production_files() {
+    let words = table_words();
+    let literal = "fn fixture() { let _ = vec![\"claude\", \"codex\", \"cursor\"]; }\n";
+    let mut sources = BTreeMap::new();
+    sources.insert(
+        PathBuf::from("lib.rs"),
+        concat!(
+            "mod prod;\n",
+            "mod dual;\n",
+            "#[cfg(test)]\nmod direct_test_mod;\n",
+            "#[cfg(all(unix, test))]\nmod all_test_mod;\n",
+            "#[cfg(test)]\n#[path = \"custom_oracle.rs\"]\nmod oracle;\n",
+            "#[cfg(test)]\nmod nested_root;\n",
+            "#[cfg(test)]\n#[path = \"dual.rs\"]\nmod dual_test_alias;\n",
+        )
+        .to_owned(),
+    );
+    sources.insert(
+        PathBuf::from("prod.rs"),
+        "#[cfg(test)]\n#[path = \"prod_oracle.rs\"]\nmod oracle;\n".to_owned(),
+    );
+    sources.insert(PathBuf::from("direct_test_mod.rs"), literal.to_owned());
+    sources.insert(PathBuf::from("all_test_mod.rs"), literal.to_owned());
+    sources.insert(PathBuf::from("custom_oracle.rs"), literal.to_owned());
+    sources.insert(PathBuf::from("prod_oracle.rs"), literal.to_owned());
+    sources.insert(
+        PathBuf::from("nested_root/mod.rs"),
+        "mod child_helper;\n".to_owned(),
+    );
+    sources.insert(
+        PathBuf::from("nested_root/child_helper.rs"),
+        literal.to_owned(),
+    );
+    sources.insert(PathBuf::from("dual.rs"), literal.to_owned());
+    sources.insert(PathBuf::from("orphan.rs"), literal.to_owned());
+
+    let offenders = scan_crate_sources("fixture", &sources, &words);
+    assert_eq!(
+        offenders,
+        vec![
+            "fixture/dual.rs: claude,codex,cursor".to_owned(),
+            "fixture/orphan.rs: claude,codex,cursor".to_owned(),
+        ]
     );
 }
 

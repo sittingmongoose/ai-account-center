@@ -1724,7 +1724,7 @@ body { min-height: 100dvh; }
 
 /* the hover tip and popovers */
 .tip-scope { display: block; min-width: 0; }
-.tip-card { position: fixed; z-index: 70; transform: translate(-50%, -100%); max-width: min(340px, calc(100vw - 24px)); padding: 6px 9px; border-radius: 8px;
+.tip-card { position: fixed; z-index: 70; transform: translate(-50%, -100%); width: max-content; max-width: min(340px, calc(100vw - 24px)); padding: 6px 9px; border-radius: 8px;
   background: var(--tip-bg); color: var(--tip-fg); font-size: 12px; line-height: 1.4; pointer-events: none; box-shadow: var(--shadow-2); }
 .tip-card.below { transform: translate(-50%, 0); }
 .tip-card[hidden] { display: none; }

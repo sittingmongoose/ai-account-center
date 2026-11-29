@@ -11,17 +11,23 @@ fn now() -> i64 {
 struct Native;
 impl Adapter for Native {
     fn inventory(&mut self, c: &Context) -> Result<Value, ()> {
-        if c.claude_profile.is_some() {
+        if !cfg!(target_os = "linux") || c.claude_profile.is_some() {
             return Err(());
         }
-        let result = proof::scope(
-            || json!({"candidates":super::core_candidates(&c.provider,&c.home,&c.ccs)}),
-        );
-        if result == proof::fallback() {
-            Err(())
-        } else {
-            Ok(result)
-        }
+        proof::scope_opt(|| {
+            let home = c.home.to_string_lossy();
+            let ccs = c.ccs.to_string_lossy();
+            if !proof::ascii(&home)
+                || !proof::ascii(&ccs)
+                || files::double_root(&home)
+                || files::double_root(&ccs)
+            {
+                proof::reject();
+                return Value::Null;
+            }
+            json!({"candidates":super::core_candidates(&c.provider,&c.home,&c.ccs)})
+        })
+        .ok_or(())
     }
     async fn collect(&mut self, candidate: &Value, c: &Context) -> Value {
         if c.provider != "codex" {
@@ -54,39 +60,10 @@ impl Adapter for Native {
     }
 }
 pub(super) fn run(request: &Value) -> Value {
-    // Claude routes to its own adapter before this point (failover::claude); providers
-    // without a native collector here keep their existing route.
+    // Claude routes to its own adapter before this point (failover::claude); Codex stays
+    // native here and returns the honest unavailable/failed state on unproven stores.
     if request["provider"] != "codex" {
-        return proof::fallback();
-    }
-    if request["version"].as_u64() != Some(1)
-        || request.as_object().is_none_or(|o| {
-            o.keys().any(|k| {
-                ![
-                    "version",
-                    "action",
-                    "provider",
-                    "candidate",
-                    "homeDir",
-                    "ccsDir",
-                    "claudeProfile",
-                ]
-                .contains(&k.as_str())
-            })
-        })
-        || request.get("claudeProfile").is_some()
-        || dispatch::candidate(&request["candidate"], "codex", true).is_none()
-    {
-        return dispatch::failure("invalid_response", &Value::Null, &Value::Null);
-    }
-    let mut inventory = request.clone();
-    let Some(obj) = inventory.as_object_mut() else {
-        return proof::fallback();
-    };
-    obj.remove("candidate");
-    obj.insert("action".into(), json!("inventory"));
-    if super::run(&inventory).ok() == Some(proof::fallback()) {
-        return proof::fallback();
+        return super::unavailable(request);
     }
     super::run_with_adapter(request, Native)
 }

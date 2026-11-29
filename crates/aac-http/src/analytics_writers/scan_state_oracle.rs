@@ -401,13 +401,12 @@ mod parity {
     }
 
     #[test]
-    // One push per kind keeps each table id on its own line for the provider drift guard.
-    #[allow(clippy::vec_init_then_push)]
     fn typed_scanner_state_applies_and_requests_as_the_json_oracle() {
-        let mut kinds = Vec::new();
-        kinds.push(scanner_kind("codex"));
-        kinds.push(scanner_kind("cursor"));
-        kinds.push(scanner_kind("antigravity"));
+        let kinds = vec![
+            scanner_kind("codex"),
+            scanner_kind("cursor"),
+            scanner_kind("antigravity"),
+        ];
         let mut rng = Rng(0x5eed_1234_abcd_0001);
         for case in 0..400 {
             let mut oracle = Oracle::default();

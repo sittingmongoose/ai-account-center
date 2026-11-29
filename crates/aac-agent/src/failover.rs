@@ -1,5 +1,5 @@
 //! Read-only failover discovery. Only six reconstructed public fields leave this module.
-//! Unproved stores, grammar and IO outcomes delegate the entire inventory to Python.
+//! Unproved stores, grammar and IO outcomes return the honest unavailable state, never Python.
 mod claude;
 mod console;
 mod core;
@@ -17,33 +17,9 @@ use std::{
 };
 
 const CORE_CAP: usize = 1_048_576;
-const DESKTOP_CAP: usize = 65_536;
 
 fn matches(pattern: &str, value: &str) -> bool {
     regex::Regex::new(pattern).is_ok_and(|re| re.is_match(value))
-}
-/// Python's `_scope`: an absent value is the default, which passes the same rule as an explicit
-/// one (Python's `Path.home()` and `os.path.abspath` normalize both); `None` delegates.
-fn scope(value: Option<&Value>, default: &str) -> Option<PathBuf> {
-    let s = match value {
-        None | Some(Value::Null) => default,
-        Some(Value::String(s)) => s.as_str(),
-        _ => {
-            proof::reject();
-            return None;
-        }
-    };
-    if !s.is_empty()
-        && s.len() <= 4096
-        && s.bytes().all(|c| (0x20..=0x7e).contains(&c))
-        && !files::double_root(s)
-        && Path::new(s).is_absolute()
-    {
-        Some(files::lexical(Path::new(s)))
-    } else {
-        proof::reject();
-        None
-    }
 }
 fn missing(e: &std::io::Error) -> bool {
     matches!(
@@ -70,9 +46,6 @@ fn metadata(path: &Path) -> Option<fs::Metadata> {
 /// The root this path starts from ("/" on Unix), so a link anywhere on it is seen.
 fn root_of(path: &Path) -> &Path {
     path.ancestors().last().unwrap_or(path)
-}
-fn exists(path: &Path) -> bool {
-    metadata(path).is_some()
 }
 // Restrict input to serde's canonical string/number spellings plus ordinary JSON
 // whitespace. Comparing a compact raw document also detects duplicate keys at every
@@ -252,10 +225,6 @@ fn canonical(value: &Value) -> Value {
 fn digest(value: &Value) -> String {
     aac_core::sha256_hex(serde_json::to_vec(&canonical(value)).unwrap_or_default())
 }
-fn additional_hash(kind: &str, value: &Value) -> String {
-    let packed = serde_json::to_string(&canonical(value)).unwrap_or_default();
-    aac_core::sha256_hex(format!("aac-failover-v1:{kind}:{packed}"))
-}
 fn desktop_text(value: &Value, cap: usize) -> Option<String> {
     let raw = value.as_str()?;
     if raw.len() > cap {
@@ -342,11 +311,13 @@ fn jwt(value: &Value) -> Value {
     let mut decoded = Vec::new();
     for part in &parts[..2] {
         let Ok(bytes) = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(part) else {
-            // Python also accepts noncanonical pad bits; that grammar is delegated.
+            // Noncanonical base64 pad bits are rejected so damaged JWTs report unavailable.
             proof::reject();
             return json!({});
         };
-        let Some(value) = proof::json(&bytes, CORE_CAP, false) else {
+        // Codex JWT claims may carry floats or non-ASCII display names; callers prove only the
+        // specific identity fields they read, while non-JSON payloads still reject.
+        let Some(value) = proof::lenient_json(&bytes, CORE_CAP, false) else {
             return json!({});
         };
         if !value.is_object() {
@@ -754,410 +725,25 @@ fn py_truth(v: &Value) -> bool {
         Value::Object(o) => !o.is_empty(),
     }
 }
-fn additional_candidate(
-    provider: &str,
-    locator: &str,
-    selectors: &[String],
-    access: &str,
-    address: Option<String>,
-) -> Value {
-    let kind = if provider == "muse" {
-        "muse-native-credential".into()
+/// Honest unavailable reply for an unsupported or unprovable failover request, never Python.
+pub(super) fn unavailable(args: &Value) -> Value {
+    if args["action"] == "collect" {
+        dispatch::failure("unavailable", &Value::Null, &Value::Null)
     } else {
-        format!("{provider}-credential")
-    };
-    json!({"locator":additional_hash(&format!("{provider}:locator"), &json!(locator)), "selectors":selectors,
-        "identity":{"kind":kind,"key":additional_hash(&kind, &json!(access))}, "revision":additional_hash(&format!("{provider}:revision"), &json!(access)), "email":address, "plan":null})
-}
-// Qwen binds the two cookie sessions, not an inference key beside them.
-fn plan_candidate(provider: &str, locator: &str, access: &str) -> Option<Value> {
-    if provider != "qwen" {
-        return Some(additional_candidate(
-            provider,
-            locator,
-            &["discover".into()],
-            access,
-            None,
-        ));
-    }
-    let packed = proof::json(access.as_bytes(), 32768, false)?;
-    let cookie = packed["cookie"].as_str()?;
-    if proof::strip(cookie).is_empty()
-        || cookie.len() > 32768
-        || cookie.bytes().any(|b| matches!(b, 0 | 10 | 13))
-    {
-        return None;
-    }
-    let base = packed.get("baseUrl").unwrap_or(&Value::Null);
-    let base = if packed.get("baseUrl").is_none() {
-        "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1"
-    } else {
-        base.as_str()?
-    };
-    let region = match base.trim_end_matches('/') {
-        "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1" => "intl",
-        "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1" => "cn",
-        _ => return None,
-    };
-    let gateway = match packed.get("gatewayCookie") {
-        Some(v) => v.as_str()?,
-        None => cookie,
-    };
-    if gateway.len() > 32768 || gateway.bytes().any(|b| matches!(b, 0 | 10 | 13)) {
-        return None;
-    }
-    fn pairs(raw: &str) -> Option<Vec<(String, String)>> {
-        if raw.is_empty() || raw.len() > 32768 {
-            return None;
-        }
-        let mut pairs = BTreeMap::new();
-        for fragment in raw.split(';') {
-            let (name, content) = proof::strip(fragment).split_once('=')?;
-            if name.is_empty()
-                || name
-                    .bytes()
-                    .chain(content.bytes())
-                    .any(|b| b < 32 || b == 127)
-                || pairs.insert(name.into(), content.into()).is_some()
-            {
-                return None;
-            }
-        }
-        Some(pairs.into_iter().collect())
-    }
-    let material = json!([region, pairs(cookie)?, pairs(gateway)?]);
-    Some(
-        json!({"locator":additional_hash("qwen:locator", &json!(locator)), "selectors":["discover"],
-        "identity":{"kind":"qwen-session", "key":additional_hash("qwen-session", &material)},
-        "revision":additional_hash("qwen:revision", &material), "email":null,"plan":null}),
-    )
-}
-fn keys(provider: &str, ccs: &Path) -> Vec<Value> {
-    let directory = ccs.join("account-usage/keys");
-    let entries = children(&directory, false, 512);
-    // Python's `_slots`: the sorted listing's matching non-link names, cut to 128 before the
-    // json/dpapi twins collapse into one slot each.
-    let mut slots: Vec<String> = entries
-        .iter()
-        .filter_map(|p| {
-            let name = p.file_name()?.to_str()?;
-            let rest = name.strip_prefix(&format!("{provider}-"))?;
-            let id = rest
-                .strip_suffix(".json")
-                .or_else(|| rest.strip_suffix(".dpapi"))?;
-            if !matches(r"\A[a-f0-9]{8}\z", id) {
-                return None;
-            }
-            match fs::symlink_metadata(p) {
-                Ok(m) if m.file_type().is_symlink() => None,
-                Ok(_) => Some(id.into()),
-                Err(_) => {
-                    proof::reject();
-                    None
-                }
-            }
-        })
-        .collect();
-    slots.truncate(128);
-    slots.sort();
-    slots.dedup();
-    let mut found = Vec::new();
-    for slot in slots {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            if metadata(&directory).is_none_or(|m| m.mode() & 0o077 != 0) {
-                proof::reject();
-                continue;
-            }
-        }
-        let path = directory.join(format!("{provider}-{slot}.json"));
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            if metadata(&path).is_some_and(|m| m.mode() & 0o077 != 0) {
-                proof::reject();
-                continue;
-            }
-        }
-        let Some(record) = read_with_policy(&path, 4096, false, true) else {
-            if exists(&directory.join(format!("{provider}-{slot}.dpapi"))) {
-                proof::reject();
-            }
-            continue;
-        };
-        let Some(access) = record["secret"]
-            .as_str()
-            .filter(|s| (8..=512).contains(&s.len()) && s.bytes().all(|c| (33..=126).contains(&c)))
-        else {
-            proof::reject();
-            continue;
-        };
-        if record["version"] != 1
-            || record["provider"] != provider
-            || record["keyId"] != slot
-            || record.as_object().is_none_or(|o| {
-                o.keys().any(|k| {
-                    ![
-                        "version",
-                        "provider",
-                        "keyId",
-                        "secret",
-                        "fingerprint",
-                        "last4",
-                        "createdAt",
-                    ]
-                    .contains(&k.as_str())
-                })
-            })
-            || record.get("fingerprint").is_some_and(|v| {
-                v != &json!(format!("sha256:{}", &aac_core::sha256_hex(access)[..16]))
-            })
-        {
-            proof::reject();
-            continue;
-        }
-        let locator = format!("aac-key:{slot}");
-        found.push(additional_candidate(
-            provider,
-            &locator,
-            std::slice::from_ref(&locator),
-            access,
-            None,
-        ));
-    }
-    found
-}
-fn additional(provider: &str, home: &Path, ccs: &Path) -> Vec<Value> {
-    if exists(&home.join(".omp/agent/agent.db")) {
-        return proof_rejected();
-    }
-    if provider == "cursor" {
-        return proof_rejected();
-    }
-    if provider == "muse" {
-        if exists(&ccs.join("account-usage/muse-console-session.json")) {
-            return proof_rejected();
-        }
-        let config = std::env::var_os("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute())
-            .unwrap_or_else(|| home.join(".config"));
-        if !proof::ascii(&config.to_string_lossy()) {
-            return vec![];
-        }
-        let mut paths = vec![(
-            config.join("muse/auth.json"),
-            "native:muse".into(),
-            vec!["discover".into()],
-        )];
-        for slot in children(&ccs.join("muse-homes"), false, 512) {
-            let name = slot.file_name().unwrap_or_default().to_string_lossy();
-            if matches(r"\A[a-f0-9]{8}\z", &name) {
-                let locator = format!("config-home:{name}");
-                paths.push((slot.join("muse/auth.json"), locator.clone(), vec![locator]));
-            }
-        }
-        let mut result = Vec::new();
-        for (path, locator, selectors) in paths.into_iter().take(129) {
-            let raw = foreign(&path, DESKTOP_CAP).unwrap_or(Value::Null);
-            let meta = &raw["providers"]["meta"];
-            if let Some(access) = secret(&meta["access_token"]).filter(|s| s.starts_with("dca:")) {
-                result.push(additional_candidate(
-                    provider,
-                    &locator,
-                    &selectors,
-                    access,
-                    email(&meta["user_email"], false),
-                ));
-            }
-        }
-        result.truncate(128);
-        return result;
-    }
-    if provider == "qwen" {
-        // Python reads Safari's cookie store for Qwen on every platform; that parser is not
-        // ported, so any Safari cookie file (or an unreadable path to it) falls back.
-        let safari = home
-            .join("Library/Containers/com.apple.Safari/Data/Library")
-            .join("Cookies/Cookies.binarycookies");
-        match std::fs::symlink_metadata(&safari) {
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-                ) => {}
-            _ => return proof_rejected(),
-        }
-        // Native browser extraction and private capsules have their own policy/format.
-        for path in children(&ccs.join("account-usage"), false, 512) {
-            if path.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
-                n == "qwen-console-session.json"
-                    || matches(r"\Aqwen-console-session-[a-f0-9]{8}\.json\z", n)
-            }) {
-                return proof_rejected();
-            }
-        }
-    }
-    let aliases: &[&str] = match provider {
-        "kimi-code" => &["kimi-for-coding", "kimi-code"],
-        "zai" => &["zai", "zai-coding-plan"],
-        "qwen" => &["alibaba-token-plan"],
-        "opencode-go" => &["opencode-go"],
-        // A table row with no reader here (DESIGN-M3-COMPLETE 2.4): decline, never another's.
-        _ => return proof_rejected(),
-    };
-    let auth = read(
-        &home.join(".local/share/opencode/auth.json"),
-        DESKTOP_CAP,
-        true,
-    )
-    .unwrap_or(Value::Null);
-    let mut result = Vec::new();
-    for alias in aliases {
-        let item = &auth[alias];
-        if item["type"] == "api"
-            && let Some(access) = item["key"]
-                .as_str()
-                .filter(|s| !s.is_empty() && s.len() <= 32768 && !s.contains('\0'))
-            && let Some(candidate) = plan_candidate(provider, &format!("opencode:{alias}"), access)
-        {
-            result.push(candidate);
-        }
-    }
-    {
-        let names: &[&str] = match provider {
-            "kimi-code" => &["KIMI_CODE_API_KEY", "KIMI_API_KEY"],
-            "zai" => &["ZAI_API_KEY", "ZHIPU_API_KEY"],
-            "qwen" => &["BAILIAN_TOKEN_PLAN_API_KEY"],
-            _ => &["OPENCODE_GO_API_KEY", "OPENCODE_API_KEY"],
-        };
-        for name in names {
-            if let Ok(access) = std::env::var(name)
-                && !access.is_empty()
-                && access.len() <= 32768
-                && !access.contains('\0')
-            {
-                if !proof::ascii(&access) {
-                    continue;
-                }
-                if let Some(candidate) =
-                    plan_candidate(provider, &format!("environment:{name}"), &access)
-                {
-                    result.push(candidate);
-                }
-            } else if std::env::var_os(name).is_some_and(|v| v.to_str().is_none()) {
-                proof::reject();
-            }
-        }
-    }
-    if provider != "qwen" {
-        result.extend(keys(provider, ccs));
-    }
-    result.truncate(128);
-    result
-}
-fn proof_rejected() -> Vec<Value> {
-    proof::reject();
-    vec![]
-}
-fn public_candidate(value: Value) -> Option<Value> {
-    let provider = match value["identity"]["kind"].as_str()? {
-        "codex-principal-v1" => "codex",
-        "claude-account-org-v1" => "claude",
-        kind => kind,
-    };
-    // Existing additional inventories have provider-specific identity kinds.
-    let provider = provider.strip_suffix("-credential").unwrap_or(provider);
-    dispatch::candidate(
-        &value,
-        if provider == "qwen-session" {
-            "qwen"
-        } else if provider == "muse-native" {
-            "muse"
-        } else {
-            provider
-        },
-        false,
-    )
-}
-
-fn collect(args: &Value) -> Value {
-    let Some(obj) = args.as_object().filter(|o| {
-        o.keys().all(|k| {
-            [
-                "version",
-                "action",
-                "provider",
-                "homeDir",
-                "ccsDir",
-                "claudeProfile",
-            ]
-            .contains(&k.as_str())
-        })
-    }) else {
-        return proof::fallback();
-    };
-    if !proof::proven(args) || args["version"] != 1 || args["action"] != "inventory" {
-        return proof::fallback();
-    }
-    // Every provider row has a failover inventory (config/tables/providers.json); an id the
-    // table does not list delegates, and so does a row with no reader below.
-    let Some(provider) = args["provider"]
-        .as_str()
-        .filter(|p| aac_providers::provider(p).is_some())
-    else {
-        return proof::fallback();
-    };
-    // No native keychain/DPAPI/platform-variant store has been qualified here.
-    if !cfg!(target_os = "linux") || obj.contains_key("claudeProfile") {
-        return proof::fallback();
-    }
-    // The production request omits homeDir: the environment's home passes the explicit rule.
-    let default = std::env::var_os("HOME").unwrap_or_default();
-    let Some(default) = default.to_str() else {
-        return proof::fallback();
-    };
-    let Some(home) = scope(obj.get("homeDir"), default).filter(|p| p.is_absolute()) else {
-        return proof::fallback();
-    };
-    let ccs_default = home.join(".ccs");
-    let Some(ccs) = scope(obj.get("ccsDir"), &ccs_default.to_string_lossy()) else {
-        return proof::fallback();
-    };
-    if !proof::ascii(&home.to_string_lossy()) || !proof::ascii(&ccs.to_string_lossy()) {
-        return proof::fallback();
-    }
-    let values = if ["codex", "claude"].contains(&provider) {
-        core_candidates(provider, &home, &ccs)
-    } else if ["antigravity", "opencode-wallet"].contains(&provider) {
-        return proof::fallback();
-    } else {
-        additional(provider, &home, &ccs)
-    };
-    let candidates: Vec<_> = values
-        .into_iter()
-        .take(128)
-        .filter_map(public_candidate)
-        .collect();
-    let result = json!({"version":1,"action":"inventory","candidates":candidates});
-    if serde_json::to_vec(&result).is_ok_and(|b| b.len() <= 512 * 1024) {
-        result
-    } else {
-        proof::fallback()
+        json!({"version":1,"action":"inventory","candidates":[],"failed":true})
     }
 }
 /// Integration hook for U1's Claude and U3's provider adapters. Called on the agent's
 /// blocking worker; credentials remain in the adapter's private inventory rows.
 pub(crate) fn run_with_adapter(args: &Value, mut adapter: impl Adapter) -> Value {
     let Ok(clock) = aac_core::UtcMs::now() else {
-        return dispatch::failure("unavailable", &Value::Null, &Value::Null);
+        return unavailable(args);
     };
     let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
     else {
-        return dispatch::failure("unavailable", &Value::Null, &Value::Null);
+        return unavailable(args);
     };
     runtime.block_on(dispatch::execute(args, &mut adapter, clock.get() as i64))
 }
@@ -1171,22 +757,18 @@ pub(crate) fn run(args: &Value) -> Result<Value, Failure> {
     }
     let provider = args["provider"].as_str().unwrap_or("");
     if provider == "codex" {
-        return Ok(if args["action"] == "collect" {
-            core::run(args)
-        } else {
-            proof::scope(|| collect(args))
-        });
+        return Ok(core::run(args));
     }
     if crate::failover_additional::handles(provider) || crate::failover_special::handles(provider) {
         return Ok(run_with_adapter(args, console::Console::new()));
     }
-    Ok(proof::fallback())
+    Ok(unavailable(args))
 }
 
 #[cfg(test)]
 mod table_tests {
-    //! Failover's providers are the shared table's rows. A row with no reader here declines to
-    //! Python: it never falls through to another provider's credentials (DESIGN-M3-COMPLETE 2.4).
+    //! Failover's providers are the shared table's rows. A row with no reader here returns
+    //! unavailable: it never falls through to another provider's credentials (DESIGN-M3-COMPLETE 2.4).
     use super::*;
 
     fn inventory(provider: &str, home: &Path) -> Value {
@@ -1229,11 +811,12 @@ mod table_tests {
                 .is_some_and(|c| !c.is_empty()),
             "the fixture holds an OpenCode Go key: {control}"
         );
-        assert_eq!(inventory("zz-synthetic", home.path()), proof::fallback());
-        assert_eq!(
-            inventory("retired-provider", home.path()),
-            proof::fallback()
-        );
+        for unsupported in ["zz-synthetic", "retired-provider"] {
+            let answer = inventory(unsupported, home.path());
+            assert_ne!(answer, proof::fallback(), "{unsupported}: {answer}");
+            assert_eq!(answer["failed"], true, "{unsupported}: {answer}");
+            assert_eq!(answer["candidates"], json!([]), "{unsupported}: {answer}");
+        }
     }
 }
 
@@ -1418,14 +1001,149 @@ mod inventory_parity_tests {
         );
         assert!(!native.to_string().contains("private-fixture-access"));
     }
+
+    /// Audit item 4: Codex JWTs carrying float timestamps or non-ASCII display names stay native
+    /// through `proof::lenient_json` instead of rejecting the inventory.
+    #[test]
+    fn codex_jwt_with_floats_and_non_ascii_claims_stays_native() {
+        let home = tempfile::tempdir().expect("synthetic home");
+        let encode = |value: &Value| {
+            base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .encode(serde_json::to_vec(value).expect("JWT"))
+        };
+        let id_claims = json!({
+            "email": "native@example.test",
+            "name": "Jos\u{e9} \u{2014} Team",
+            "auth_time_ms": 1700000000.5,
+            "https://api.openai.com/auth": {
+                "chatgpt_account_id": "fixture-account",
+                "chatgpt_user_id": "fixture-user",
+                "chatgpt_plan_type": "plus"
+            },
+            "sub": "fixture-subject",
+            "iss": "fixture-issuer"
+        });
+        let access_claims = json!({
+            "name": "Jos\u{e9}",
+            "score": 0.25,
+            "https://api.openai.com/auth": {
+                "chatgpt_account_id": "fixture-account",
+                "chatgpt_user_id": "fixture-user"
+            },
+            "sub": "fixture-subject",
+            "iss": "fixture-issuer"
+        });
+        let id_token = format!(
+            "{}.{}.c2ln",
+            encode(&json!({"alg":"none","ver":1.5})),
+            encode(&id_claims)
+        );
+        let access_token = format!(
+            "{}.{}.c2ln",
+            encode(&json!({"alg":"none"})),
+            encode(&access_claims)
+        );
+        let auth = json!({
+            "tokens": {
+                "id_token": id_token,
+                "access_token": access_token,
+                "account_id": "fixture-account"
+            }
+        });
+        fs::create_dir_all(home.path().join(".codex")).expect("root");
+        fs::write(
+            home.path().join(".codex/auth.json"),
+            serde_json::to_vec(&auth).expect("auth"),
+        )
+        .expect("write");
+        let request = json!({
+            "version": 1,
+            "action": "inventory",
+            "provider": "codex",
+            "homeDir": home.path(),
+            "ccsDir": home.path().join(".ccs")
+        });
+        let native = run(&request).expect("native");
+        assert_ne!(native, proof::fallback(), "{native}");
+        assert!(native.get("failed").is_none(), "{native}");
+        let rows = native["candidates"].as_array().expect("candidates");
+        assert_eq!(rows.len(), 1, "{native}");
+        assert_eq!(rows[0]["email"], "native@example.test");
+        assert_eq!(rows[0]["plan"], "plus");
+    }
+
+    /// Audit item 4: damaged Codex auth.json or damaged JWT payloads return the honest
+    /// unavailable/failed state on both inventory and collect, never `{"fallback":"python"}`.
+    #[test]
+    fn damaged_codex_auth_or_jwt_reports_unavailable_never_python_fallback() {
+        let candidate = json!({
+            "locator": "a".repeat(64),
+            "identity": {"kind": "codex-principal-v1", "key": "b".repeat(64)},
+            "revision": "c".repeat(64),
+            "email": null,
+            "plan": null,
+            "selectors": ["discover"]
+        });
+        let bad_jwt_payload = format!(
+            "{}.{}.c2ln",
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(br#"{"alg":"none"}"#),
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b"not-json")
+        );
+        let cases: [(&str, Vec<u8>); 2] = [
+            ("corrupt-auth-json", b"{not valid json".to_vec()),
+            (
+                "corrupt-jwt-json",
+                serde_json::to_vec(&json!({
+                    "tokens": {
+                        "id_token": bad_jwt_payload,
+                        "access_token": "fixture-access",
+                        "account_id": "fixture-account"
+                    }
+                }))
+                .expect("auth"),
+            ),
+        ];
+        for (label, bytes) in cases {
+            let home = tempfile::tempdir().expect("synthetic home");
+            fs::create_dir_all(home.path().join(".codex")).expect("root");
+            fs::write(home.path().join(".codex/auth.json"), &bytes).expect("write");
+
+            let inv_req = json!({
+                "version": 1,
+                "action": "inventory",
+                "provider": "codex",
+                "homeDir": home.path(),
+                "ccsDir": home.path().join(".ccs")
+            });
+            let inv = run(&inv_req).expect("inventory");
+            assert_ne!(inv, proof::fallback(), "{label} inventory: {inv}");
+            assert_eq!(inv["action"], "inventory", "{label}: {inv}");
+            assert_eq!(inv["failed"], true, "{label}: {inv}");
+            assert_eq!(inv["candidates"], json!([]), "{label}: {inv}");
+
+            let col_req = json!({
+                "version": 1,
+                "action": "collect",
+                "provider": "codex",
+                "homeDir": home.path(),
+                "ccsDir": home.path().join(".ccs"),
+                "candidate": candidate
+            });
+            let col = run(&col_req).expect("collect");
+            assert_ne!(col, proof::fallback(), "{label} collect: {col}");
+            assert_eq!(col["action"], "collect", "{label}: {col}");
+            assert_eq!(col["failureCode"], "unavailable", "{label}: {col}");
+            assert!(col["sample"].is_null(), "{label}: {col}");
+        }
+    }
 }
 
 #[cfg(test)]
 mod console_port_tests {
     use super::*;
 
-    // Inventory honors XDG_CONFIG_HOME independently of an explicit homeDir. Run these
-    // entrypoint tests in children with every supported home selector set to fixture roots.
+    // Inventory honors XDG_CONFIG_HOME and provider env vars independently of an explicit homeDir.
+    // Run these entrypoint tests in children with isolated fixture roots and scrubbed env.
     fn isolated(test: &str) -> bool {
         if std::env::var("AAC_U4_ISOLATED_TEST").as_deref() == Ok(test) {
             return false;
@@ -1437,10 +1155,64 @@ mod console_port_tests {
             .env("HOME", home.path())
             .env("CCS_HOME", home.path().join(".ccs"))
             .env("XDG_CONFIG_HOME", home.path().join(".config"))
+            .env("XDG_DATA_HOME", home.path().join(".local/share"))
+            .env_remove("BAILIAN_TOKEN_PLAN_API_KEY")
             .status()
             .expect("isolated entrypoint test");
         assert!(status.success(), "{test}");
         true
+    }
+    /// Audit item 4: Qwen session JSON with float/non-ASCII metadata stays native and damaged
+    /// session JSON never falls back to Python or panics.
+    #[test]
+    fn qwen_session_json_with_floats_non_ascii_and_damaged_input() {
+        if isolated(
+            "failover::console_port_tests::qwen_session_json_with_floats_non_ascii_and_damaged_input",
+        ) {
+            return;
+        }
+        let home = tempfile::tempdir().expect("synthetic home");
+        let store = home.path().join(".local/share/opencode");
+        fs::create_dir_all(&store).expect("store");
+        fs::create_dir_all(home.path().join(".ccs")).expect("ccs");
+        let packed = json!({
+            "cookie": "sid=fixture-one; region=intl",
+            "displayName": "Jos\u{e9} \u{2014} Qwen",
+            "ratio": 0.75
+        })
+        .to_string();
+        fs::write(
+            store.join("auth.json"),
+            serde_json::to_vec(&json!({
+                "alibaba-token-plan": { "type": "api", "key": packed }
+            }))
+            .expect("auth"),
+        )
+        .expect("write");
+        let request = json!({
+            "version": 1,
+            "action": "inventory",
+            "provider": "qwen",
+            "homeDir": home.path(),
+            "ccsDir": home.path().join(".ccs")
+        });
+        let valid = run(&request).expect("qwen inventory");
+        assert_ne!(valid, proof::fallback(), "{valid}");
+        let rows = valid["candidates"].as_array().expect("candidates");
+        assert_eq!(rows.len(), 1, "{valid}");
+        assert_eq!(rows[0]["identity"]["kind"], "qwen-session");
+
+        fs::write(
+            store.join("auth.json"),
+            serde_json::to_vec(&json!({
+                "alibaba-token-plan": { "type": "api", "key": "{broken json" }
+            }))
+            .expect("damaged auth"),
+        )
+        .expect("write damaged");
+        let damaged = run(&request).expect("qwen damaged inventory");
+        assert_ne!(damaged, proof::fallback(), "{damaged}");
+        assert_eq!(damaged["candidates"], json!([]), "{damaged}");
     }
     #[test]
     fn muse_native_inventory_uses_dispatcher_and_strips_private_material() {

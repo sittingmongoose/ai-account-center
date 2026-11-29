@@ -616,4 +616,80 @@ export const tests = {
 			});
 		}
 	},
+
+	// cl-test-coverage-L2 / wave4-Astra-L4: TipLayer's Effect must measure the rendered `.tip-card`
+	// width and clamp it inside the viewport and rail bounds on both left and right edges.
+	async 'analytics: tip-card stays inside content and rail bounds at edges'(t) {
+		for (const f of [
+			{ name: 'duo-landscape', width: 951, height: 669, safe: '0,84,34,0', mobile: true },
+			{ name: 'desktop-1024', width: 1024, height: 800, safe: '0,0,0,0', mobile: false },
+		]) {
+			await t.step(f.name, async () => {
+				await t.newContext({
+					viewport: { width: f.width, height: f.height },
+					isMobile: f.mobile,
+					hasTouch: f.mobile,
+					deviceScaleFactor: 1,
+					serviceWorkers: 'block',
+				});
+				await t.app.signIn();
+				await stubData(t);
+				await openAnalytics(t, f.safe);
+
+				const targets = await t.page.evaluate(() => {
+					const items = [...document.querySelectorAll('.ax-page [data-tip]')]
+						.map((el, index) => {
+							const r = el.getBoundingClientRect();
+							const tip = el.getAttribute('data-tip') || '';
+							return { index, tip, left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height };
+						})
+						.filter((x) => x.tip.length >= 20 && x.width > 0 && x.height > 0 && x.top >= 0 && x.bottom <= window.innerHeight);
+					if (items.length === 0) return null;
+					const leftmost = items.reduce((a, b) => (a.left < b.left ? a : b));
+					const rightmost = items.reduce((a, b) => (a.right > b.right ? a : b));
+					return { leftmost, rightmost };
+				});
+				await t.check(`${f.name}: found edge [data-tip] elements`, !!targets);
+
+				for (const [edge, target] of [['left', targets.leftmost], ['right', targets.rightmost]]) {
+					await t.page.mouse.move(0, 0);
+					await t.page.mouse.move(target.left + target.width / 2, target.top + target.height / 2);
+					await t.page.waitForSelector('.route:not([hidden]) .tip-card:not([hidden])', { timeout: 5000 });
+					await t.page.waitForTimeout(100);
+					const box = await t.page.evaluate(() => {
+						const card = document.querySelector('.route:not([hidden]) .tip-card:not([hidden])');
+						const r = card.getBoundingClientRect();
+						const root = document.documentElement;
+						const st = getComputedStyle(root);
+						const px = (name) => parseFloat(st.getPropertyValue(name)) || 0;
+						const chrome = root.getAttribute('data-chrome') || '';
+						const side = root.getAttribute('data-rail-side') || '';
+						const railW = px('--rail-w');
+						const vw = window.innerWidth;
+						let lo = 0;
+						let hi = vw;
+						if (chrome === 'rail') {
+							if (side === 'left') lo = railW;
+							else hi = vw - railW;
+						}
+						lo = Math.max(lo, px('--safe-left'));
+						hi = Math.min(hi, vw - px('--safe-right'));
+						return { left: r.left, right: r.right, width: r.width, lo, hi, vw, chrome };
+					});
+					if (f.name === 'duo-landscape') {
+						await t.equal(`${f.name} ${edge}: rail chrome is active`, box.chrome, 'rail');
+						await t.check(`${f.name} ${edge}: rail reduces content right bound`, box.hi < box.vw);
+					}
+					await t.check(
+						`${f.name} ${edge} edge tip-card has positive width (${box.width.toFixed(1)}px)`,
+						box.width > 40
+					);
+					await t.check(
+						`${f.name} ${edge} edge tip-card [${box.left.toFixed(1)}, ${box.right.toFixed(1)}] stays inside content [${box.lo.toFixed(1)}, ${box.hi.toFixed(1)}]`,
+						box.left >= box.lo - 0.5 && box.right <= box.hi + 0.5
+					);
+				}
+			});
+		}
+	},
 };

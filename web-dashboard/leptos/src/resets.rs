@@ -1177,8 +1177,9 @@ impl ResetCtx {
     /// Sign-out or frame disposal cleans up the owner and disposes these signals,
     /// but a `spawn_local` completion outlives it. A late answer is dropped:
     /// nothing may read or write a disposed value.
+    /// Reads `account` rather than `states` so liveness stays true while `states` is write-locked.
     fn owner_alive(&self) -> bool {
-        self.states.try_with_value(|_| ()).is_some()
+        self.account.try_with_untracked(|_| ()).is_some()
     }
     pub fn show(&self, account: &str, provider: &str, fetch: bool) {
         if self.account.get_untracked() == account {
@@ -1254,11 +1255,14 @@ impl ResetCtx {
         self.state_of(account)
             .current(&self.provider.get_untracked())
     }
-    fn update_state<R>(&self, account: &str, change: impl FnOnce(&mut AccountState) -> R) -> R {
+    fn update_state<R: Default>(
+        &self,
+        account: &str,
+        change: impl FnOnce(&mut AccountState) -> R,
+    ) -> R {
         if !self.owner_alive() {
-            // Disposed owner: the change runs on a throwaway state so the caller's
-            // result stays defined; nothing is stored or projected.
-            return change(&mut AccountState::default());
+            // Disposed owner: skip `change` completely so nothing runs, stores or projects.
+            return R::default();
         }
         let key = self.lock_key(account);
         let mut state = self.state_of(&key);

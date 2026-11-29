@@ -877,3 +877,88 @@ fn another_accounts_check_leaves_a_live_check_on_the_first_busy() {
         assert!(!rc.check_busy());
     });
 }
+
+/// cl-owner-liveness-L (L3): checking liveness via `states` misreported dead while `states` was
+/// write-locked; checking `account` keeps `owner_alive()` accurate inside a `states` mutation and
+/// false once the owner is disposed.
+#[test]
+fn owner_alive_stays_true_while_states_is_write_locked() {
+    let t = trace(false);
+    let rc = Owner::new().with(|| {
+        let (rc, _canonical) = start(&t);
+        let mut alive_during_write = false;
+        rc.states.update_value(|_| {
+            alive_during_write = rc.owner_alive();
+        });
+        assert!(
+            alive_during_write,
+            "write-locking states must not make owner_alive report dead"
+        );
+        rc
+    });
+    assert!(
+        !rc.owner_alive(),
+        "a disposed owner must report owner_alive == false"
+    );
+}
+
+/// cl-owner-liveness-L (L1): pin the `owner_alive` early returns on `update_state`, `receive`,
+/// and `refused` (with and without evidence). Dropping any guard turns these assertions red even
+/// though `try_with_value` prevents panics.
+#[test]
+fn owner_alive_early_returns_reject_disposed_refusals_receipts_and_state_updates() {
+    let t = trace(false);
+    let (rc, canonical, send) = started_then_disposed(&t);
+
+    // `update_state` must not run the closure at all once the owner is disposed.
+    let mut ran = false;
+    let updated = rc.update_state(&canonical, |_| {
+        ran = true;
+        true
+    });
+    assert!(!ran, "update_state must skip change on a disposed owner");
+    assert!(!updated);
+
+    // `receive` with a valid, matching-evidence receipt must return false on a disposed owner.
+    assert!(
+        !rc.receive(&canonical, &retry_result(&t), Some(send)),
+        "receive must return false on a disposed owner"
+    );
+
+    // `refused` with and without evidence must return false on a disposed owner.
+    let with_evidence = refusal(&t);
+    assert!(with_evidence.evidence.is_some());
+    assert!(
+        !rc.refused(&canonical, &with_evidence, Some(send), 104.),
+        "refused(with evidence) must return false on a disposed owner"
+    );
+    let mut without_evidence = refusal(&t);
+    without_evidence.evidence = None;
+    assert!(
+        !rc.refused(&canonical, &without_evidence, Some(send), 104.),
+        "refused(without evidence) must return false on a disposed owner"
+    );
+}
+
+/// cl-owner-liveness-L (L2): verify mismatched-evidence rejection on a live owner (where
+/// `owner_alive()` is true), proving the evidence guard itself rejects foreign receipts and leaves
+/// the active send lock intact.
+#[test]
+fn mismatched_evidence_receipt_is_rejected_on_a_live_owner() {
+    let t = trace(false);
+    Owner::new().with(|| {
+        let (rc, canonical) = start(&t);
+        let send = rc.begin_send(&canonical, 102.);
+        assert!(rc.unresolved.get_untracked().blocks());
+        let mut mismatched = retry_result(&t);
+        mismatched.evidence.as_mut().unwrap().canonical_account_key = "another-canonical".into();
+        assert!(
+            !rc.receive(&canonical, &mismatched, Some(send)),
+            "a live owner must reject a receipt naming another canonical account"
+        );
+        assert!(
+            rc.unresolved.get_untracked().blocks(),
+            "a rejected foreign receipt must not release the active lock"
+        );
+    });
+}

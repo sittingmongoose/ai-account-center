@@ -377,3 +377,110 @@ fn dashboard_aliases_and_package_metadata_match_node() {
     fs::create_dir(package.join(".git")).expect("git");
     assert!(build::stage_manifest(&package).is_err());
 }
+
+#[test]
+fn agent_source_hash_ignores_unrelated_lock_edits_and_tracks_closure_changes() {
+    let fixture = tempfile::tempdir().expect("fixture");
+    let r = fixture.path();
+    let write = |rel: &str, content: &str| {
+        let path = r.join(rel);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).expect("dirs");
+        }
+        fs::write(path, content).expect("write");
+    };
+    for rel in ["Cargo.toml", "rust-toolchain.toml", ".cargo/config.toml"] {
+        write(rel, "stub\n");
+    }
+    for crate_dir in [
+        "crates/aac-agent",
+        "crates/aac-core",
+        "crates/aac-files",
+        "crates/aac-num",
+        "crates/aac-protocol",
+        "crates/aac-providers",
+        "crates/aac-status",
+        "native/aac-usage",
+    ] {
+        let name = crate_dir.rsplit('/').next().expect("crate name");
+        write(
+            &format!("{crate_dir}/Cargo.toml"),
+            &format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n"),
+        );
+        write(&format!("{crate_dir}/src/lib.rs"), "// fixture\n");
+    }
+    for rel in [
+        "config/private-files.json",
+        "config/tables/providers.json",
+        "config/tables/tools.json",
+        "config/tables/hosts.json",
+        "config/tables/antigravity-columns.json",
+        "web-dashboard/public/computers.json",
+        "tests/spec/wire-words.json",
+    ] {
+        write(rel, "stub\n");
+    }
+    let node_hash = || {
+        node(
+            "console.log(JSON.stringify(require('./scripts/build-agent.js').sourceHash(process.argv[1])))",
+            &[r.to_str().expect("path")],
+        )
+    };
+
+    let base_lock = concat!(
+        "version = 4\n\n",
+        "[[package]]\nname = \"aac-agent\"\nversion = \"0.1.0\"\ndependencies = [\n \"aac-config\",\n \"aac-core\",\n]\n\n",
+        "[[package]]\nname = \"aac-config\"\nversion = \"0.1.0\"\ndependencies = [\n \"dev-only-yaml\",\n]\n\n",
+        "[[package]]\nname = \"aac-core\"\nversion = \"0.1.0\"\ndependencies = [\n \"shared-dep\",\n]\n\n",
+        "[[package]]\nname = \"aac-http\"\nversion = \"0.1.0\"\ndependencies = [\n \"aac-core\",\n]\n\n",
+        "[[package]]\nname = \"dev-only-yaml\"\nversion = \"0.1.0\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\nchecksum = \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n\n",
+        "[[package]]\nname = \"shared-dep\"\nversion = \"1.0.0\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\nchecksum = \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"\n",
+    );
+    write("Cargo.lock", base_lock);
+    let baseline = build::source_hash(r, Kind::Agent).expect("baseline");
+    assert_eq!(json!(baseline), node_hash());
+
+    // Unrelated lock additions (aac-http -> tikv-jemallocator, aac-config dev-only update, and
+    // aac-views adding shared-dep 0.9.0 which disambiguates aac-core's dependency spelling) with
+    // CRLF line endings must keep the agent source hash unchanged.
+    let unrelated_lock = concat!(
+        "version = 4\r\n\r\n",
+        "[[package]]\r\nname = \"aac-agent\"\r\nversion = \"0.1.0\"\r\ndependencies = [\r\n \"aac-config\",\r\n \"aac-core\",\r\n]\r\n\r\n",
+        "[[package]]\r\nname = \"aac-config\"\r\nversion = \"0.1.0\"\r\ndependencies = [\r\n \"dev-only-yaml\",\r\n \"extra-yaml\",\r\n]\r\n\r\n",
+        "[[package]]\r\nname = \"aac-core\"\r\nversion = \"0.1.0\"\r\ndependencies = [\r\n \"shared-dep 1.0.0\",\r\n]\r\n\r\n",
+        "[[package]]\r\nname = \"aac-http\"\r\nversion = \"0.1.0\"\r\ndependencies = [\r\n \"aac-core\",\r\n \"tikv-jemallocator\",\r\n]\r\n\r\n",
+        "[[package]]\r\nname = \"aac-views\"\r\nversion = \"0.1.0\"\r\ndependencies = [\r\n \"shared-dep 0.9.0\",\r\n]\r\n\r\n",
+        "[[package]]\r\nname = \"dev-only-yaml\"\r\nversion = \"0.2.0\"\r\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\r\nchecksum = \"1111111111111111111111111111111111111111111111111111111111111111\"\r\n\r\n",
+        "[[package]]\r\nname = \"extra-yaml\"\r\nversion = \"0.1.0\"\r\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\r\nchecksum = \"2222222222222222222222222222222222222222222222222222222222222222\"\r\n\r\n",
+        "[[package]]\r\nname = \"shared-dep\"\r\nversion = \"0.9.0\"\r\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\r\nchecksum = \"3333333333333333333333333333333333333333333333333333333333333333\"\r\n\r\n",
+        "[[package]]\r\nname = \"shared-dep\"\r\nversion = \"1.0.0\"\r\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\r\nchecksum = \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"\r\n\r\n",
+        "[[package]]\r\nname = \"tikv-jemallocator\"\r\nversion = \"0.6.0\"\r\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\r\nchecksum = \"4444444444444444444444444444444444444444444444444444444444444444\"\r\n",
+    );
+    write("Cargo.lock", unrelated_lock);
+    let after_unrelated = build::source_hash(r, Kind::Agent).expect("unrelated");
+    assert_eq!(after_unrelated, baseline);
+    assert_eq!(json!(after_unrelated), node_hash());
+
+    // A checksum change in a transitive dependency of the agent closure MUST change the hash.
+    write(
+        "Cargo.lock",
+        &base_lock.replace(
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        ),
+    );
+    let after_dep_change = build::source_hash(r, Kind::Agent).expect("dep change");
+    assert_ne!(after_dep_change, baseline);
+    assert_eq!(json!(after_dep_change), node_hash());
+
+    // Editing a source file inside the agent closure MUST change the hash.
+    write("Cargo.lock", base_lock);
+    assert_eq!(
+        build::source_hash(r, Kind::Agent).expect("restored"),
+        baseline
+    );
+    write("crates/aac-core/src/lib.rs", "// changed\n");
+    let after_source_change = build::source_hash(r, Kind::Agent).expect("source change");
+    assert_ne!(after_source_change, baseline);
+    assert_eq!(json!(after_source_change), node_hash());
+}

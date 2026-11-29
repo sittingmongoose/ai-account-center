@@ -2,6 +2,7 @@
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
     process::Command,
@@ -135,7 +136,201 @@ impl Kind {
         )
     }
 }
+struct LockPackage {
+    name: String,
+    version: String,
+    source: String,
+    checksum: String,
+    dependencies: Vec<String>,
+}
+
+fn parse_cargo_lock_packages(normalized: &str) -> Vec<LockPackage> {
+    let mut packages = Vec::new();
+    let mut in_deps = false;
+    let mut active = false;
+    for raw in normalized.split('\n') {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if line == "[[package]]" {
+            packages.push(LockPackage {
+                name: String::new(),
+                version: String::new(),
+                source: String::new(),
+                checksum: String::new(),
+                dependencies: Vec::new(),
+            });
+            active = true;
+            in_deps = false;
+            continue;
+        }
+        if line.starts_with('[') {
+            active = false;
+            in_deps = false;
+            continue;
+        }
+        if !active {
+            continue;
+        }
+        let Some(current) = packages.last_mut() else {
+            continue;
+        };
+        if in_deps {
+            if line.starts_with(']') {
+                in_deps = false;
+                continue;
+            }
+            if let Some(rest) = line.strip_prefix('"')
+                && let Some(end) = rest.find('"')
+            {
+                current.dependencies.push(rest[..end].to_owned());
+            }
+            continue;
+        }
+        if let Some((key, value)) = line.split_once('=') {
+            let key = key.trim();
+            let value = value.trim();
+            if let Some(quoted) = value.strip_prefix('"').and_then(|v| v.strip_suffix('"'))
+                && !quoted.contains('"')
+            {
+                match key {
+                    "name" => current.name = quoted.to_owned(),
+                    "version" => current.version = quoted.to_owned(),
+                    "source" => current.source = quoted.to_owned(),
+                    "checksum" => current.checksum = quoted.to_owned(),
+                    _ => {}
+                }
+                continue;
+            }
+            if key == "dependencies" && value.starts_with('[') {
+                if value.contains(']') {
+                    let mut rest = value;
+                    while let Some(open) = rest.find('"') {
+                        let tail = &rest[open + 1..];
+                        let Some(close) = tail.find('"') else {
+                            break;
+                        };
+                        current.dependencies.push(tail[..close].to_owned());
+                        rest = &tail[close + 1..];
+                    }
+                } else {
+                    in_deps = true;
+                }
+            }
+        }
+    }
+    packages
+}
+
+/// Canonical dependency subgraph of `aac-agent` extracted from workspace `Cargo.lock`.
+///
+/// Rule (must stay identical to `scripts/build-agent.js::agentLockSubgraph`):
+/// - Normalize CRLF to LF and parse every `[[package]]` entry (`name`, `version`, `source`,
+///   `checksum`, `dependencies`).
+/// - Start from the workspace root package `name = "aac-agent"` (`source = ""`). If absent
+///   (e.g. a synthetic stub lockfile in fixture tests), fail closed by returning the raw
+///   normalized `Cargo.lock`.
+/// - Traverse transitive `dependencies` across all target platforms listed in `Cargo.lock`
+///   (Linux, macOS, Windows), keeping the hash deterministic across machines regardless of host OS.
+/// - Workspace/path packages (`source == ""`) are included only when their name is in `CRATES`
+///   (the agent's production workspace closure), so dev-only workspace crates (`aac-config`,
+///   `aac-transport`) and unrelated workspace crates (`aac-http`, `aac-views`, `aac-xtask`, etc.)
+///   do not invalidate the agent hash.
+/// - Each resolved dependency edge is serialized by its target's canonical `(name, version, source)`
+///   triple rather than its raw `Cargo.lock` spelling (`"foo"` vs `"foo 1.0.0"`), so adding another
+///   version of a shared crate to an unrelated workspace member does not perturb the agent hash.
+pub fn agent_lock_subgraph(lock_text: &str) -> String {
+    let normalized = lock_text.replace("\r\n", "\n");
+    let packages = parse_cargo_lock_packages(&normalized);
+    let mut by_name: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    for (idx, pkg) in packages.iter().enumerate() {
+        by_name.entry(pkg.name.as_str()).or_default().push(idx);
+    }
+    let crate_names: BTreeSet<&str> = CRATES.iter().filter_map(|c| c.rsplit('/').next()).collect();
+    let roots: Vec<usize> = by_name
+        .get("aac-agent")
+        .into_iter()
+        .flatten()
+        .copied()
+        .filter(|&i| packages[i].source.is_empty())
+        .collect();
+    if roots.len() != 1 {
+        return normalized;
+    }
+
+    let pkg_key = |pkg: &LockPackage| format!("{}\0{}\0{}", pkg.name, pkg.version, pkg.source);
+    let resolve_dep = |spec: &str| -> Vec<usize> {
+        let (name, version, source) = match spec.split_once(' ') {
+            None => (spec, None, None),
+            Some((name, rest)) => match rest.split_once(' ') {
+                None => (name, Some(rest), None),
+                Some((ver, src)) => (
+                    name,
+                    Some(ver),
+                    Some(src.trim_start_matches('(').trim_end_matches(')')),
+                ),
+            },
+        };
+        by_name
+            .get(name)
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|&i| {
+                version.is_none_or(|v| packages[i].version == v)
+                    && source.is_none_or(|s| packages[i].source == s)
+            })
+            .collect()
+    };
+
+    let mut visited: BTreeMap<String, (usize, BTreeSet<String>, BTreeSet<String>)> =
+        BTreeMap::new();
+    let mut stack = vec![roots[0]];
+    while let Some(idx) = stack.pop() {
+        let pkg = &packages[idx];
+        let key = pkg_key(pkg);
+        if visited.contains_key(&key) {
+            continue;
+        }
+        let mut deps = BTreeSet::new();
+        let mut unresolved = BTreeSet::new();
+        for spec in &pkg.dependencies {
+            let matches = resolve_dep(spec);
+            if matches.len() != 1 {
+                unresolved.insert(format!("unresolved\t{spec}"));
+                continue;
+            }
+            let target_idx = matches[0];
+            let target = &packages[target_idx];
+            if target.source.is_empty() && !crate_names.contains(target.name.as_str()) {
+                continue;
+            }
+            deps.insert(format!(
+                "dep\t{}\t{}\t{}",
+                target.name, target.version, target.source
+            ));
+            stack.push(target_idx);
+        }
+        visited.insert(key, (idx, deps, unresolved));
+    }
+
+    let mut lines = Vec::new();
+    for (idx, deps, unresolved) in visited.values() {
+        let pkg = &packages[*idx];
+        lines.push(format!(
+            "package\t{}\t{}\t{}\t{}",
+            pkg.name, pkg.version, pkg.source, pkg.checksum
+        ));
+        lines.extend(deps.iter().cloned());
+        lines.extend(unresolved.iter().cloned());
+    }
+    format!("{}\n", lines.join("\n"))
+}
+
 /// Preserve the JavaScript path+NUL+LF-normalized-source+NUL fingerprint algorithm.
+/// For `Kind::Agent`, `Cargo.lock` hashes only `agent_lock_subgraph` so unrelated workspace lock
+/// edits do not invalidate the agent artifacts.
 pub fn source_hash(root: &Path, kind: Kind) -> Result<String> {
     let base = if kind == Kind::Agent {
         root.to_path_buf()
@@ -185,11 +380,14 @@ pub fn source_hash(root: &Path, kind: Kind) -> Result<String> {
         }
         hash.update(rel.as_bytes());
         hash.update([0]);
-        hash.update(
-            String::from_utf8_lossy(&fs::read(path)?)
-                .replace("\r\n", "\n")
-                .as_bytes(),
-        );
+        let bytes = fs::read(path)?;
+        let raw = String::from_utf8_lossy(&bytes);
+        let content = if kind == Kind::Agent && rel == "Cargo.lock" {
+            agent_lock_subgraph(&raw)
+        } else {
+            raw.replace("\r\n", "\n")
+        };
+        hash.update(content.as_bytes());
         hash.update([0]);
     }
     Ok(hex(&hash.finalize()))

@@ -75,7 +75,155 @@ function fileSha(file) {
   return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 }
 
+/** Package names corresponding to `CRATES` (the agent's production workspace closure). */
+const CRATE_NAMES = new Set(CRATES.map((crate) => path.posix.basename(crate)));
+
+function cmpCodepoint(a, b) {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function parseCargoLockPackages(normalizedLock) {
+  const packages = [];
+  let current = null;
+  let inDeps = false;
+  for (const raw of normalizedLock.split('\n')) {
+    const line = raw.trim();
+    if (!line || line.startsWith('#')) continue;
+    if (line === '[[package]]') {
+      current = { name: '', version: '', source: '', checksum: '', dependencies: [] };
+      packages.push(current);
+      inDeps = false;
+      continue;
+    }
+    if (line.startsWith('[')) {
+      current = null;
+      inDeps = false;
+      continue;
+    }
+    if (!current) continue;
+    if (inDeps) {
+      if (line.startsWith(']')) {
+        inDeps = false;
+        continue;
+      }
+      const dep = /^"([^"]+)"/.exec(line);
+      if (dep) current.dependencies.push(dep[1]);
+      continue;
+    }
+    const field = /^(name|version|source|checksum)\s*=\s*"([^"]*)"$/.exec(line);
+    if (field) {
+      current[field[1]] = field[2];
+      continue;
+    }
+    if (/^dependencies\s*=\s*\[/.test(line)) {
+      if (line.includes(']')) {
+        for (const match of line.matchAll(/"([^"]+)"/g)) current.dependencies.push(match[1]);
+      } else {
+        inDeps = true;
+      }
+    }
+  }
+  return packages;
+}
+
+/**
+ * Canonical dependency subgraph of `aac-agent` extracted from workspace `Cargo.lock`.
+ *
+ * Rule (must stay identical to `crates/aac-xtask/src/build.rs::agent_lock_subgraph`):
+ * - Normalize CRLF to LF and parse every `[[package]]` entry (`name`, `version`, `source`,
+ *   `checksum`, `dependencies`).
+ * - Start from the workspace root package `name = "aac-agent"` (`source = ""`). If absent
+ *   (e.g. a synthetic stub lockfile in fixture tests), fail closed by returning the raw
+ *   normalized `Cargo.lock`.
+ * - Traverse transitive `dependencies` across all target platforms listed in `Cargo.lock`
+ *   (Linux, macOS, Windows), keeping the hash deterministic across machines regardless of host OS.
+ * - Workspace/path packages (`source === ""`) are included only when their name is in
+ *   `CRATE_NAMES` (the production `CRATES` closure), so dev-only workspace crates (`aac-config`,
+ *   `aac-transport`) and unrelated workspace crates (`aac-http`, `aac-views`, `aac-xtask`, etc.)
+ *   do not invalidate the agent hash.
+ * - Each resolved dependency edge is serialized by its target's canonical `(name, version, source)`
+ *   triple rather than its raw `Cargo.lock` spelling (`"foo"` vs `"foo 1.0.0"`), so adding another
+ *   version of a shared crate to an unrelated workspace member does not perturb the agent hash.
+ */
+function agentLockSubgraph(lockText) {
+  const normalized = lockText.replace(/\r\n/g, '\n');
+  const packages = parseCargoLockPackages(normalized);
+  const byName = new Map();
+  for (const pkg of packages) {
+    let list = byName.get(pkg.name);
+    if (!list) {
+      list = [];
+      byName.set(pkg.name, list);
+    }
+    list.push(pkg);
+  }
+  const roots = (byName.get('aac-agent') || []).filter((pkg) => !pkg.source);
+  if (roots.length !== 1) return normalized;
+
+  const pkgKey = (pkg) => `${pkg.name}\0${pkg.version}\0${pkg.source}`;
+  const resolveDep = (spec) => {
+    const first = spec.indexOf(' ');
+    const name = first < 0 ? spec : spec.slice(0, first);
+    const rest = first < 0 ? '' : spec.slice(first + 1);
+    let version = null;
+    let source = null;
+    if (rest) {
+      const second = rest.indexOf(' ');
+      if (second < 0) {
+        version = rest;
+      } else {
+        version = rest.slice(0, second);
+        source = rest.slice(second + 1).replace(/^\(|\)$/g, '');
+      }
+    }
+    return (byName.get(name) || []).filter(
+      (pkg) =>
+        (version === null || pkg.version === version) &&
+        (source === null || pkg.source === source)
+    );
+  };
+
+  const visited = new Map();
+  const stack = [roots[0]];
+  while (stack.length) {
+    const pkg = stack.pop();
+    const key = pkgKey(pkg);
+    if (visited.has(key)) continue;
+    const deps = [];
+    const unresolved = [];
+    for (const spec of pkg.dependencies) {
+      const matches = resolveDep(spec);
+      if (matches.length !== 1) {
+        unresolved.push(spec);
+        continue;
+      }
+      const target = matches[0];
+      if (!target.source && !CRATE_NAMES.has(target.name)) continue;
+      deps.push(target);
+      stack.push(target);
+    }
+    visited.set(key, { pkg, deps, unresolved });
+  }
+
+  const ordered = [...visited.entries()].sort(([a], [b]) => cmpCodepoint(a, b));
+  const lines = [];
+  for (const [, { pkg, deps, unresolved }] of ordered) {
+    lines.push(`package\t${pkg.name}\t${pkg.version}\t${pkg.source}\t${pkg.checksum}`);
+    const depLines = [...new Set(deps.map((d) => `dep\t${d.name}\t${d.version}\t${d.source}`))].sort(
+      cmpCodepoint
+    );
+    lines.push(...depLines);
+    const unresolvedLines = [...new Set(unresolved.map((u) => `unresolved\t${u}`))].sort(
+      cmpCodepoint
+    );
+    lines.push(...unresolvedLines);
+  }
+  return `${lines.join('\n')}\n`;
+}
+
 /** SHA-256 over the agent's build inputs in a fixed order, line endings ignored.
+ * `Cargo.lock` contributes only `aac-agent`'s canonical production dependency subgraph
+ * (`agentLockSubgraph`), so unrelated workspace lock changes do not change the agent hash.
  * `root` defaults to the checkout; tests pass a fixture tree. */
 function sourceHash(root = ROOT) {
   const files = ['Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml'];
@@ -101,7 +249,9 @@ function sourceHash(root = ROOT) {
     if (!fs.existsSync(file)) continue;
     hash.update(rel);
     hash.update('\0');
-    hash.update(fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n'));
+    const raw = fs.readFileSync(file, 'utf8');
+    const content = rel === 'Cargo.lock' ? agentLockSubgraph(raw) : raw.replace(/\r\n/g, '\n');
+    hash.update(content);
     hash.update('\0');
   }
   return hash.digest('hex');
@@ -309,4 +459,13 @@ if (require.main === module) {
     });
 }
 
-module.exports = { sourceHash, verifyDist, binaryName, SUPPORTED, TARGETS, CRATES, EMBEDDED };
+module.exports = {
+  sourceHash,
+  agentLockSubgraph,
+  verifyDist,
+  binaryName,
+  SUPPORTED,
+  TARGETS,
+  CRATES,
+  EMBEDDED,
+};
