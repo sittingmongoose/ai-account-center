@@ -194,6 +194,18 @@ final class SignInModel: ObservableObject {
     begin(.password)
   }
 
+  /// Settings › Change address: the address step with the saved address filled in, so the tray can pair at a dashboard
+  /// that moved. The current key keeps working until a new address answers and pairs, and Cancel changes nothing.
+  func beginChangeAddress(connection: BarConnection) {
+    repair = true
+    note = nil
+    disconnectedAt = nil
+    verified = nil
+    address = connection.baseURL.absoluteString
+    username = connection.username
+    begin(.firstRun)
+  }
+
   /// The stored password failed when pairing by itself: the pairing screen with the username filled in.
   func showPasswordNeeded(connection: BarConnection, triesLeft: Int?) {
     repair = false

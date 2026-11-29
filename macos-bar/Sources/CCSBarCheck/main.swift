@@ -1163,6 +1163,33 @@ private func checkTrayPresentation() throws {
     && TrayMotion.fillFraction(42) == 0.42, "Meter fills are capped at the track; text keeps the real value")
 }
 
+// MARK: Bars name each account by its Label, then its email
+
+/// The heading rule (owner, 2026-11-28, AAC-FOLLOWUPS bars-name-heading): the Label leads and the email follows on
+/// the row's second line. Never the address in place of the name the person gave the account, and never the name twice.
+private func checkAccountHeading() throws {
+  func account(_ label: String, _ email: String?) throws -> DashboardAccount {
+    var object: [String: Any] = [
+      "id": "codex:fixture", "provider": "codex", "providerLabel": "Codex", "label": label, "plan": "pro",
+      "platform": "ubuntu", "source": "Fixture", "status": "ok", "isActive": false, "windows": [],
+      "capabilities": ["codexProfile": "fixture", "claudePlatforms": []],
+    ]
+    if let email { object["email"] = email }
+    return try JSONDecoder().decode(DashboardAccount.self, from: JSONSerialization.data(withJSONObject: object))
+  }
+  let named = try account("Jared work", "jared@example.invalid")
+  try expect(named.heading == "Jared work" && named.emailLine == "jared@example.invalid"
+    && named.identity == "jared@example.invalid",
+    "The row heading is the Label; the email keeps its own line and stays the full identity")
+  let nameless = try account("", "only@example.invalid")
+  try expect(nameless.heading == "only@example.invalid" && nameless.emailLine == nil,
+    "A blank Label falls back to the email, exactly once")
+  let same = try account("same@example.invalid", "same@example.invalid")
+  try expect(same.heading == "same@example.invalid" && same.emailLine == nil, "A Label that is the address is not repeated")
+  let key = try account("Key cdae4b3e", nil)
+  try expect(key.heading == "Key cdae4b3e" && key.emailLine == nil, "An OpenCode Go key row keeps its name and shows no email")
+}
+
 // MARK: Antigravity plan display
 
 /// The normalized `antigravityPlan` object and the spec's display rules (ANTIGRAVITY-SPEC 2026-10-07):
@@ -3599,6 +3626,8 @@ do {
   print("PASS retired switching fields ignored, tray order, and tray-hidden providers and accounts")
   try checkTrayPresentation()
   print("PASS Fable on Max only, exact Codex cells, menu-bar reading, two-decimal numbers, and no-overshoot motion")
+  try checkAccountHeading()
+  print("PASS account rows head with the Label and carry the email on their second line")
   try checkAntigravityPlanDisplay()
   print("PASS Antigravity plan decoding, four-column order, muted missing cells, no-quota line, and credits hint")
   try checkAntigravityCLIOnly()

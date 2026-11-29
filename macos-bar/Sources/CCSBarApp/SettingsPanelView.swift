@@ -309,6 +309,13 @@ struct SettingsPanelView: View {
           .trayGlassButton(prominent: true, tint: palette.accent)
       }
       if paired || password {
+        Button("Change address") {
+          confirmingDisconnect = false
+          state.setSettings(false)
+          model.beginChangeAddress()
+        }
+        .trayGlassButton()
+        .accessibilityIdentifier("connection-change-address")
         Button { confirmingDisconnect = true } label: {
           Text("Disconnect").foregroundStyle(palette.critText)
         }

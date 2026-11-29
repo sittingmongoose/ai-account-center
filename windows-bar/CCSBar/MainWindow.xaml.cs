@@ -752,7 +752,8 @@ public partial class MainWindow : Window
         grid.Margin = new Thickness(12, 6, 10, 6); grid.MinHeight = 33;
         var mark = Ui.Mark(provider, 20); grid.Children.Add(mark);
         var identity = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-        var email = Ui.Text(account.Email ?? account.Label, 13, "Ink", FontWeights.Medium, trim: true);
+        var email = Ui.Text(Formatting.AccountHeading(account), 13, "Ink", FontWeights.Medium, trim: true);
+        email.Uid = "account-heading:" + account.Id;
         identity.Children.Add(email);
         identity.Children.Add(RowMeta(account, OpenText(account.Id)));
         identity.ToolTip = Ui.Tip(string.Join(" · ", new[] { account.Email ?? account.Label, Formatting.PlanLabel(account.Plan, account.Provider), Formatting.PlatformName(account.Provenance), account.SampledAt is null ? "" : "sampled " + Formatting.Relative(account.SampledAt ?? account.FetchedAt) }.Where(part => !string.IsNullOrEmpty(part))));
@@ -792,17 +793,31 @@ public partial class MainWindow : Window
     /// <summary>The row's secondary line. A Claude Open in progress takes it, in the same style, until it ends.</summary>
     private static TextBlock RowMeta(DashboardAccount account, string? openText)
     {
-        if (openText is not null) return Ui.Text(openText, 11.5, "Ink3", trim: true);
-        var parts = new[] { Formatting.PlanLabel(account.Plan, account.Provider), Formatting.PlatformName(account.Provenance), Formatting.Relative(account.SampledAt ?? account.FetchedAt) }.Where(part => !string.IsNullOrEmpty(part));
+        if (openText is not null)
+        {
+            var running = Ui.Text(openText, 11.5, "Ink3", trim: true);
+            running.Uid = "account-meta:" + account.Id;
+            return running;
+        }
+        // The heading is the name the person gave this account, so its email takes the second line: an address leaves
+        // the 170 px line no room for this PC, the plan and the reading time; those stay in the tooltip and details.
+        var parts = Formatting.AccountEmailLine(account) is { } email
+            ? new[] { email }
+            : new[] { Formatting.PlatformName(account.Provenance), Formatting.PlanLabel(account.Plan, account.Provider), Formatting.Relative(account.SampledAt ?? account.FetchedAt) }.Where(part => !string.IsNullOrEmpty(part)).ToArray();
         var text = Ui.Text(string.Join(" · ", parts), 11.5, "Ink3", trim: true);
+        text.Uid = "account-meta:" + account.Id;
         if (account.SignInNeededText is { } needed)
         {
-            // Claude: say which computer needs a sign-in before Open; the plan and last reading follow.
+            // Claude: say which computer needs a sign-in before Open; the email follows it.
             text.Text = ""; text.Inlines.Add(new Run(needed) { Foreground = Theme.Brush("WarnText"), FontWeight = FontWeights.SemiBold });
-            var rest = string.Join(" · ", new[] { Formatting.PlanLabel(account.Plan, account.Provider), Formatting.Relative(account.SampledAt ?? account.FetchedAt) }.Where(part => !string.IsNullOrEmpty(part)));
-            if (rest.Length > 0) text.Inlines.Add(new Run(" · " + rest));
+            if (Formatting.AccountEmailLine(account) is { } address) text.Inlines.Add(new Run(" · " + address));
         }
-        else if (account.Status == "needs_sign_in") { text.Text = ""; text.Inlines.Add(new Run("Sign-in needed") { Foreground = Theme.Brush("WarnText"), FontWeight = FontWeights.SemiBold }); text.Inlines.Add(new Run(" · " + Formatting.PlatformName(account.Provenance))); }
+        else if (account.Status == "needs_sign_in")
+        {
+            text.Text = ""; text.Inlines.Add(new Run("Sign-in needed") { Foreground = Theme.Brush("WarnText"), FontWeight = FontWeights.SemiBold });
+            var detail = string.Join(" · ", new[] { Formatting.AccountEmailLine(account), Formatting.PlatformName(account.Provenance) }.Where(part => !string.IsNullOrEmpty(part)));
+            if (detail.Length > 0) text.Inlines.Add(new Run(" · " + detail));
+        }
         if (account.Status is not ("ok" or "cached" or "needs_sign_in")) text.Inlines.Add(new Run(" · " + StatusWord(account)));
         return text;
     }

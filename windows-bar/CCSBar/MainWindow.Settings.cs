@@ -227,9 +227,13 @@ public partial class MainWindow
             // While a pair request's answer is being finished, neither may start: it could undo what that answer did.
             var repair = Ui.Button("Re-pair"); repair.Uid = "settings-repair"; repair.IsEnabled = !pairHeld;
             repair.Click += (_, _) => { if (pairHeld) return; CloseSettings(animate: false); ShowSignIn(SignInState.Password, repair: true); };
+            // A dashboard that moved: the address step with the saved address filled in, the current key kept until a new
+            // address answers and pairs.
+            var change = Ui.Button("Change address"); change.Uid = "settings-change-address"; change.IsEnabled = !pairHeld; change.Margin = new Thickness(8, 0, 0, 0);
+            change.Click += (_, _) => { if (pairHeld) return; CloseSettings(animate: false); ShowSignIn(SignInState.FirstRun, repair: true); };
             var disconnect = Ui.Button("Disconnect"); disconnect.Foreground = Theme.Brush("CritText"); disconnect.Margin = new Thickness(8, 0, 0, 0); disconnect.Uid = "settings-disconnect"; disconnect.IsEnabled = !pairHeld;
             disconnect.Click += (_, _) => { if (!pairHeld) confirm.Child = DisconnectConfirm(confirm); };
-            buttons.Children.Add(repair); buttons.Children.Add(disconnect);
+            buttons.Children.Add(repair); buttons.Children.Add(change); buttons.Children.Add(disconnect);
             note = "This tray signs in with its own device key, not your password, so changing the dashboard password keeps it signed in. Revoking it in the dashboard signs it out.";
         }
         else if (client is not null && connection is not null)
@@ -240,7 +244,10 @@ public partial class MainWindow
             var pair = Ui.Button("Pair", "AtlasPrimaryButton"); pair.Uid = "settings-pair"; pair.IsEnabled = !pairHeld;
             // A version 1 tray pairs from here: the saved password keeps working until pairing finishes (Upgrade).
             pair.Click += (_, _) => { if (pairHeld) return; CloseSettings(animate: false); ShowSignIn(SignInState.Password, repair: true); };
-            buttons.Children.Add(pair);
+            // And it changes the dashboard address the same way a paired tray does: the address step, filled in.
+            var change = Ui.Button("Change address"); change.Uid = "settings-change-address"; change.IsEnabled = !pairHeld; change.Margin = new Thickness(8, 0, 0, 0);
+            change.Click += (_, _) => { if (pairHeld) return; CloseSettings(animate: false); ShowSignIn(SignInState.FirstRun, repair: true); };
+            buttons.Children.Add(pair); buttons.Children.Add(change);
             note = "This tray still signs in with your saved dashboard password, kept with Windows data protection. Pair gives it its own device key and deletes the password.";
         }
         else
@@ -297,7 +304,7 @@ public partial class MainWindow
         var box = new Border { Background = Theme.Brush("CritSoft"), BorderBrush = Theme.Brush("CritLine"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8), Padding = new Thickness(10, 9, 10, 9), Margin = new Thickness(0, 10, 0, 0), Child = line };
         var glyph = Icons.Icon("unplug", 15, Theme.Brush("CritText")); glyph.VerticalAlignment = VerticalAlignment.Center; glyph.HorizontalAlignment = HorizontalAlignment.Left;
         line.Children.Add(glyph);
-        var text = Ui.Text("Disconnect this Windows tray? The dashboard revokes its device key and the tray forgets it. Pairing again needs the dashboard password.", 12, "Ink2", wrap: true);
+        var text = Ui.Text("Disconnect this Windows tray? It forgets its device key and the dashboard revokes it; if the dashboard can't be reached the key is still forgotten here. Pairing again needs the dashboard password.", 12, "Ink2", wrap: true);
         text.VerticalAlignment = VerticalAlignment.Center; text.Uid = "settings-disconnect-text";
         Grid.SetColumn(text, 1); line.Children.Add(text);
         var actions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 0, 0) };

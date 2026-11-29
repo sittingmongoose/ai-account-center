@@ -243,6 +243,14 @@ final class AccountsViewModel: ObservableObject {
     signIn.beginRepair(connection: connection)
   }
 
+  /// Settings › Change address: the address step with the saved address filled in, for a dashboard that moved. The
+  /// current key keeps working until a new address answers and pairs; the tray's own settings are not touched.
+  func beginChangeAddress() {
+    guard let connection = session.connection else { signIn.showFirstRun(); return }
+    signIn.lastSyncedAt = lastSyncedAt
+    signIn.beginChangeAddress(connection: connection)
+  }
+
   /// Settings › Pair, for a tray still on its stored password.
   func pairNow() {
     guard session.connection?.hasPassword == true else { beginRepair(); return }

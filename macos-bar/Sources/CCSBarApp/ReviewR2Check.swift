@@ -9,9 +9,9 @@ enum ReviewR2Check {
     var failures: [String] = []
     func check(_ ok: Bool, _ name: String) { if !ok { failures.append(name) } }
     do {
-      func account(_ id: String, provider: String = "antigravity", hidden: Bool = false) -> [String: Any] {
+      func account(_ id: String, provider: String = "antigravity", hidden: Bool = false, email: Bool = true) -> [String: Any] {
         ["id": id, "provider": provider, "providerLabel": provider, "label": id,
-          "email": "\(id)@example.com", "plan": "pro", "platform": "ubuntu", "host": "nas1",
+          "email": email ? "\(id)@example.com" : NSNull(), "plan": "pro", "platform": "ubuntu", "host": "nas1",
           "source": "Fixture", "status": hidden ? "unavailable" : "ok", "isActive": false,
           "trayHidden": hidden, "sampledAt": "2026-10-15T12:00:00Z",
           "windows": [["key": "cli-gemini-5h", "label": "Gemini", "usedPercent": 20, "poolId": "watched"]],
@@ -21,14 +21,31 @@ enum ReviewR2Check {
         let object: [String: Any] = ["schemaVersion": 1, "updatedAt": "2026-10-15T12:00:00Z", "accounts": accounts]
         return try JSONDecoder().decode(AccountDashboard.self, from: JSONSerialization.data(withJSONObject: object))
       }
-      let sample = try dashboard([account("shown"), account("hidden", hidden: true)])
+      let sample = try dashboard([account("shown"), account("plain", email: false), account("hidden", hidden: true)])
       AlignmentProbe.frames = [:]
       let (host, _, window) = PreviewRenderer.host(sample, options: PreviewRenderer.Options([]))
       defer { window.orderOut(nil) }
       let text = try PreviewRenderer.recognizedText(host).joined(separator: " ")
       check(AlignmentProbe.frames["antigravity-auto|header"] == nil && AlignmentProbe.frames["meter|shown|cli-gemini-5h|notch"] == nil
         && !text.contains("Activate") && !text.contains("Auto-switch"), "no switch control, notch or Activate renders")
-      check(!text.contains("hidden@example.com") && text.lowercased().contains("nas1"), "only shown rows render with host provenance")
+      // A row with an address spends its second line on the address; a row without one keeps the computer, plan and time.
+      check(!text.contains("hidden@example.com") && text.lowercased().contains("nas1") && text.contains("shown@example.com"),
+        "only shown rows render: the address on one row's second line and the computer on the row without one: \(text)")
+
+      // The heading rule (AAC-FOLLOWUPS bars-name-heading): the Label leads the row and the email follows it, drawn.
+      var named = account("named")
+      named["label"] = "Jared work"
+      var same = account("same")
+      same["label"] = same["email"]
+      let namedSample = try dashboard([named, same])
+      AlignmentProbe.frames = [:]
+      let (namedHost, _, namedWindow) = PreviewRenderer.host(namedSample, options: PreviewRenderer.Options([]))
+      defer { namedWindow.orderOut(nil) }
+      let namedText = try PreviewRenderer.recognizedText(namedHost).joined(separator: " ")
+      check(namedText.contains("Jared work") && namedText.contains("named@example.com"),
+        "a row draws the Label as its heading and the email on its second line: \(namedText)")
+      check(namedText.components(separatedBy: "same@example.com").count == 2,
+        "a Label that is the address is drawn once, not twice: \(namedText)")
 
       var pro = account("claude", provider: "claude")
       let proSample = try dashboard([pro])

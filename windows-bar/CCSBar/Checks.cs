@@ -44,6 +44,19 @@ public static partial class Checks
         report.Checks["cached_numeric_usage_is_usable"] = new DashboardAccount { Status = "cached", Windows = new List<QuotaWindow> { new() { UsedPercent = 120 } } }.HasUsableUsage;
         report.Checks["empty_or_invalid_windows_are_not_usable"] = !new DashboardAccount { Status = "cached", Windows = new List<QuotaWindow> { new(), new() { UsedPercent = double.NaN, Remaining = double.PositiveInfinity } } }.HasUsableUsage;
         report.Checks["remaining_quota_converted_to_used"] = new QuotaWindow { RemainingPercent = 20 }.DisplayPercent == 80;
+        // Bars name each account by its Label, then its email (AAC-FOLLOWUPS bars-name-heading).
+        var namedAccount = new DashboardAccount { Id = "codex:named", Provider = "codex", Label = "Jared work", Email = "jared@example.invalid" };
+        var namelessAccount = new DashboardAccount { Id = "codex:nameless", Provider = "codex", Label = "", Email = "only@example.invalid" };
+        var addressLabel = new DashboardAccount { Id = "codex:same", Provider = "codex", Label = "same@example.invalid", Email = "same@example.invalid" };
+        var keyAccount = new DashboardAccount { Id = "opencode-go:usage:cdae4b3e", Provider = "opencode-go", Label = "Key cdae4b3e" };
+        report.Checks["account_heading_is_the_label_and_the_email_follows"] = Formatting.AccountHeading(namedAccount) == "Jared work"
+            && Formatting.AccountEmailLine(namedAccount) == "jared@example.invalid";
+        report.Checks["blank_label_falls_back_to_the_email_once"] = Formatting.AccountHeading(namelessAccount) == "only@example.invalid"
+            && Formatting.AccountEmailLine(namelessAccount) is null;
+        report.Checks["a_label_that_is_the_address_is_not_drawn_twice"] = Formatting.AccountHeading(addressLabel) == "same@example.invalid"
+            && Formatting.AccountEmailLine(addressLabel) is null;
+        report.Checks["an_opencode_key_row_keeps_its_name_without_an_email_line"] = Formatting.AccountHeading(keyAccount) == "Key cdae4b3e"
+            && Formatting.AccountEmailLine(keyAccount) is null;
         report.Checks["unknown_reset_is_not_inferred"] = Formatting.Reset(null) == "Reset time unavailable" && Formatting.ShortReset(null) == "Reset unavailable";
         report.Checks["expired_reset_indicates_wait"] = Formatting.Reset("2026-01-01T00:00:00Z", DateTimeOffset.Parse("2026-01-02T00:00:00Z")).Contains("awaiting update", StringComparison.Ordinal);
         report.Checks["future_reset_has_countdown"] = Formatting.Reset("2026-01-02T02:00:00Z", DateTimeOffset.Parse("2026-01-02T00:00:00Z")).Contains("2h 0m", StringComparison.Ordinal);

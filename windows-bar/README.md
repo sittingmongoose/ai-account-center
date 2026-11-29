@@ -24,6 +24,12 @@ The panel is 760 logical pixels wide (850 tall), clamped to the monitor's work a
 
 Click any row to expand its usage details and available actions. Nested buttons handle their own clicks. Hover tints a row, brightens its tracks and shows a chevron.
 
+Each account row heads with the account's own Label (the name it has in the dashboard, "Jared work") and gives its
+second line to the account's email, which leaves that 170 px line no room for this PC, the plan and the reading time
+(those stay in the row's tooltip and details, and the timestamp stays on rows without an address). A label that is the
+address is drawn once, a blank label falls back to the email, and a provider card (OpenCode Go's own account rows
+included) keeps the name it has.
+
 ## Data rules
 
 The tray is a thin client of `GET /api/accounts/dashboard?platform=windows`. Unknown percentages and reset times stay
@@ -145,9 +151,12 @@ providers hidden in the trays, address) and About (version, third-party notices,
 connection: 192.168.10.31, trusted local network" (or "not trusted"), as the dashboard sees this computer right now
 (`GET /api/auth/check`, read when Settings opens), so you can confirm once that the home VPN counts. **Re-pair** opens
 the password step with Cancel: the current key keeps working until Pair is pressed, and pairing again with the same
-install id revokes the old key. **Disconnect** asks inline, then calls `DELETE /api/auth/devices/me`, forgets the
-key and shows the first-run screen with "Disconnected at ..." and the last address filled in; when the dashboard cannot
-be reached nothing changes. A tray still on a version 1 password says so and offers Pair, whose screen reads "Sign in to
+install id revokes the old key. **Change address** opens the address step with the saved address filled in, for a
+dashboard that moved: the current key keeps working until a new address answers and pairs, and Cancel changes nothing.
+**Disconnect** asks inline, then calls `DELETE /api/auth/devices/me`, forgets the key and shows the first-run screen
+with "Disconnected at ..." and the last address filled in; a dashboard that cannot be reached still loses the key here,
+and the screen says so (so the old dashboard may still list this computer). A tray still on a version 1 password says
+so and offers Pair, whose screen reads "Sign in to
 pair this tray": the saved password keeps working until pairing finishes, and Cancel changes nothing.
 
 The version 1 password sign-in (a dashboard without pairing) verifies before it saves: a temporary client signs in

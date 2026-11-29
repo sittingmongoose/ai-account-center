@@ -189,6 +189,38 @@ public static partial class Checks
                 && MainWindow.ConnectionLine(new AuthCheck { Connection = new AuthConnection { Peer = "192.168.10.31", Trusted = false } }) == "This connection: 192.168.10.31, not trusted"
                 && MainWindow.ConnectionLine(new AuthCheck { SecureTransport = true, Connection = new AuthConnection { Peer = "127.0.0.1" } }) == "This connection: this computer"
                 && MainWindow.ConnectionLine(new AuthCheck()) == "This connection: not reported by this dashboard";
+
+            // ---- Settings › Change address: the address step filled in, the current key kept until a new one works
+            var openClient = first.ClientForCheck;
+            var changeButton = first.SettingsElement("settings-change-address") as System.Windows.Controls.Button;
+            report.Checks["settings_offers_change_address"] = changeButton is { IsEnabled: true };
+            if (changeButton is not null) Press(changeButton);
+            await first.Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.Background);
+            report.Checks["change_address_opens_the_filled_in_address_step"] = !first.SettingsOpen && first.SignInVisible
+                && view.Model.Repair && view.Model.State == SignInState.FirstRun && view.TitleText == "Change the address"
+                && view.Addr.Value == fixture.Origin && view.Model.Verified == fixture.Origin && view.AltVisible
+                && ReferenceEquals(first.ClientForCheck, openClient) && first.SignInStatus == "Re-pairing · the current key still works";
+            Press(view.AltButton);
+            report.Checks["change_address_cancel_keeps_the_current_key"] = !first.SignInVisible && ReferenceEquals(first.ClientForCheck, openClient)
+                && SecureStore.Load(first.ConnectionStorePath) is { IsPaired: true } && first.Dashboard is not null;
+            // A dashboard that does not answer keeps the current connection and says so, as Re-pair does.
+            first.ShowSignIn(SignInState.FirstRun, repair: true);
+            view.Addr.Value = ClosedLoopbackOrigin();
+            await Submit(first);
+            report.Checks["change_address_unreachable_keeps_the_connection"] = view.Model.State == SignInState.Unreachable
+                && view.BannerText.StartsWith("Your current connection is unchanged", StringComparison.Ordinal)
+                && ReferenceEquals(first.ClientForCheck, openClient) && SecureStore.Load(first.ConnectionStorePath) is { IsPaired: true };
+            Press(view.AltButton);
+            // The change itself: the address step, then pairing at the address that answered. The tray stays whole.
+            var changedKey = SecureStore.Load(first.ConnectionStorePath)!.DeviceToken!;
+            first.ShowSignIn(SignInState.FirstRun, repair: true);
+            await Submit(first);
+            view.Pass.Value = "fixture-changed";
+            await Submit(first);
+            var repointed = SecureStore.Load(first.ConnectionStorePath)!;
+            report.Checks["change_address_re_pairs_and_keeps_the_tray_settings"] = !first.SignInVisible
+                && repointed.DeviceToken != changedKey && fixture.Accepts(repointed.DeviceToken!)
+                && Keys(first.ConnectionStorePath).SequenceEqual(expectedV2) && first.Dashboard is not null && !first.IsStale;
             first.CloseSettings(animate: false);
 
             // ---- Re-pair: Cancel keeps the current key; success replaces it with the same installId
@@ -349,16 +381,27 @@ public static partial class Checks
             fixture.ClearLog();
             var gone = await first.DisconnectTray();
             report.Checks["disconnect_revokes_and_forgets_the_key"] = gone is null && fixture.Requests.Contains("DELETE /api/auth/devices/me 204 bearer") && fixture.ActiveKeys == 0
-                && SecureStore.Load(first.ConnectionStorePath) is { IsSignedOut: true, SignedOutReason: "disconnected" } && first.ClientForCheck is null;
+                && SecureStore.Load(first.ConnectionStorePath) is { IsSignedOut: true, SignedOutReason: "disconnected", SignedOutTold: true } && first.ClientForCheck is null;
             report.Checks["disconnect_lands_on_first_run_with_the_address"] = first.SignInVisible && view.Model.State == SignInState.FirstRun && view.BannerText.StartsWith("Disconnected at", StringComparison.Ordinal) && view.Addr.Value == fixture.Origin;
             view.Addr.Value = fixture.Origin;
             await Submit(first);
             view.Pass.Value = "fixture-changed";
             await Submit(first);
             fixture.DisconnectMode = "abort";
-            var refused = await first.DisconnectTray();
-            report.Checks["disconnect_unreachable_keeps_the_pairing"] = refused?.StartsWith("Can't reach the dashboard", StringComparison.Ordinal) == true && first.ClientForCheck is { Paired: true } && SecureStore.Load(first.ConnectionStorePath)!.IsPaired;
+            var unreachable = await first.DisconnectTray();
+            var forgotten = SecureStore.Load(first.ConnectionStorePath);
+            report.Checks["disconnect_unreachable_still_forgets_the_key"] = unreachable is null && first.ClientForCheck is null
+                && forgotten is { IsSignedOut: true, SignedOutReason: "disconnected", SignedOutTold: false }
+                && first.SignInVisible && view.Model.State == SignInState.FirstRun && view.Model.DisconnectedAt is not null
+                && view.BannerText.Contains("The dashboard could not be reached", StringComparison.Ordinal)
+                && view.Addr.Value == fixture.Origin;
             fixture.DisconnectMode = "204";
+            // The screen it left behind pairs again, so the rest of the run has a working tray.
+            await Submit(first);
+            view.Pass.Value = "fixture-changed";
+            await Submit(first);
+            report.Checks["disconnect_unreachable_leaves_a_tray_that_pairs_again"] = !first.SignInVisible && first.ClientForCheck is { Paired: true }
+                && SecureStore.Load(first.ConnectionStorePath) is { IsPaired: true };
 
             // ---- a rotation still out when Disconnect lands never writes the old device's key back (review B5N finding 4)
             fixture.RotateDelayMs = 400;

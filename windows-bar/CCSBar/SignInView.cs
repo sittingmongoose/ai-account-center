@@ -61,6 +61,9 @@ public sealed class SignInModel
     public SignInFlow Flow { get; set; } = SignInFlow.Pair;
     public int Step { get; set; }
     public DateTimeOffset? DisconnectedAt { get; set; }
+    /// <summary>Disconnect: whether the dashboard confirmed the revoke. False means the key was forgotten here but the
+    /// dashboard could not be told, so it may still list this computer.</summary>
+    public bool DisconnectTold { get; set; } = true;
     public DateTimeOffset? SignedOutAt { get; set; }
     public string? RevokedBy { get; set; }
     /// <summary>When usage last updated, for the signed-out note.</summary>
@@ -406,7 +409,9 @@ public sealed class SignInView : Grid
                 sp.Title = Model.HasCurrent ? "Change the address" : "Connect this PC";
                 sp.Lede = () => Lede(new Run("Enter the address of your AI Account Center dashboard. You sign in once; this tray then keeps its own device key."));
                 sp.Banner = Model.DisconnectedAt is DateTimeOffset gone
-                    ? new BannerSpec("signOut", "info", "Disconnected at " + Formatting.Clock(gone), () => new Inline[] { new Run("This tray forgot its device key and the dashboard revoked it. Pair again to see usage.") })
+                    ? new BannerSpec("signOut", "info", "Disconnected at " + Formatting.Clock(gone), () => Model.DisconnectTold
+                        ? new Inline[] { new Run("This tray forgot its device key and the dashboard revoked it. Pair again to see usage.") }
+                        : new Inline[] { new Run("This tray forgot its device key. The dashboard could not be reached, so revoke Windows tray there under Settings › Dashboard sign-in.") })
                     : RepairBanner();
                 sp.Addr = true; sp.AddrHint = true; sp.Primary = new PrimarySpec("Continue", "Checking address", "Done"); sp.Alt = cancel; sp.Foot = firstFoot;
                 break;

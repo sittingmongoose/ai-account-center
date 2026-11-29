@@ -196,6 +196,14 @@ public struct DashboardAccount: Decodable, Identifiable, Sendable {
   }
 
   public var identity: String { email ?? label }
+  /// The row's heading: the account's own name (its Label), or its email when the label is blank. The email keeps its
+  /// own place on the row's second line, so the name a person gave an account leads and its address follows.
+  public var heading: String { label.isEmpty ? identity : label }
+  /// The email the row's second line names, when the account has one the heading does not already show.
+  public var emailLine: String? {
+    guard let email, !email.isEmpty, email != heading else { return nil }
+    return email
+  }
   /// The computers that need a sign-in before Open, in Mac, Windows order, limited to where this profile opens.
   public var signInNeededPlatforms: [String] {
     guard provider == "claude", let listed = signInNeeded?.values else { return [] }

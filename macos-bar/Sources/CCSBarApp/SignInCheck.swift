@@ -176,7 +176,7 @@ enum SignInCheck {
     signIn.password = "check-pass-1"
     signIn.submit()
     let paired = wait(5) { !signIn.active }
-    let saved = try? BarConnection.load(from: file)
+    var saved = try? BarConnection.load(from: file)
     record("3 and 11 pairing ticks through its steps and hands off to the list", paired && saved?.isPaired == true
       && saved?.password == nil && model.connection?.isPaired == true && signIn.password.isEmpty)
     wait(3) { model.dashboard != nil }
@@ -190,6 +190,46 @@ enum SignInCheck {
     signIn.cancel()
     record("Cancel keeps the current key and returns to the list", !signIn.active
       && (try? BarConnection.load(from: file))?.deviceToken == saved?.deviceToken)
+
+    // Settings › Change address: the address step with the saved address filled in, the working key kept, and a re-pair
+    // at the new address that leaves this tray's own settings alone.
+    let prefs = TrayPreferences(defaults: UserDefaults(suiteName: "aac.signin.check") ?? .standard, persist: false)
+    prefs.menuBarProvider = "antigravity"
+    prefs.menuBarMode = .used
+    model.beginChangeAddress()
+    let changing = read(signIn)
+    record("Settings Change address opens the address step with the saved address and keeps the current key",
+      signIn.active && signIn.repair && signIn.state == .firstRun && signIn.address == "http://192.168.10.10:3000"
+        && shows(changing.text, ["Change the address", "192.168.10.10:3000", "Cancel",
+          "Re-pairing replaces this tray's device key", "current key keeps working"])
+        && model.connection?.deviceToken == saved?.deviceToken && model.needsConnection,
+      ["read": changing.text])
+    signIn.address = "refused.local:3000"
+    signIn.submit()
+    wait { !signIn.busy && signIn.state != .firstRun }
+    let unchanged = read(signIn)
+    record("Change address to an address that does not answer keeps the current key and says so",
+      signIn.state == .unreachable && signIn.repair
+        && shows(unchanged.text, ["Your current connection is unchanged", "192.168.10.10:3000"])
+        && model.connection?.deviceToken == saved?.deviceToken && (try? BarConnection.load(from: file))?.deviceToken == saved?.deviceToken,
+      ["read": unchanged.text])
+    signIn.cancel()
+    record("Change address Cancel returns to usage with the current key", !signIn.active
+      && (try? BarConnection.load(from: file))?.deviceToken == saved?.deviceToken && model.needsConnection == false)
+    model.beginChangeAddress()
+    signIn.submit()
+    wait { !signIn.busy && signIn.state != .firstRun }
+    signIn.password = "check-pass-1"
+    signIn.submit()
+    let repointed = wait(5) { !signIn.active }
+    let after = try? BarConnection.load(from: file)
+    record("Change address re-pairs at the address that answered and keeps this tray's settings",
+      repointed && after?.isPaired == true && after?.deviceToken != saved?.deviceToken
+        && prefs.menuBarProvider == "antigravity" && prefs.menuBarMode == .used
+        && model.connection?.isPaired == true, ["read": signIn.state.rawValue])
+    wait(3) { !model.isRefreshing }
+    // The re-pair above replaced the key: the checks that follow compare against the working key from here.
+    saved = try? BarConnection.load(from: file)
 
     // Cancel while the Re-pair call runs: the dashboard has already issued a key; it is revoked, nothing is saved and
     // the working key stays valid (the new key would have had its own install id).

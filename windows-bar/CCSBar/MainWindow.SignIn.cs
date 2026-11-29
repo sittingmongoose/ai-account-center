@@ -125,6 +125,7 @@ public partial class MainWindow
         model.Username = connection?.Username ?? "";
         model.DeviceName = Environment.MachineName;
         model.DisconnectedAt = connection?.SignedOutReason == "disconnected" && DateTimeOffset.TryParse(connection.SignedOutAt, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var gone) ? gone : null;
+        model.DisconnectTold = connection?.SignedOutTold != false;
         model.SignedOutAt = connection?.SignedOutReason is { } reason && reason != "disconnected" && DateTimeOffset.TryParse(connection.SignedOutAt, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var at) ? at : null;
         model.RevokedBy = connection?.RevokedBy;
         model.LastSample = lastGoodSample;
@@ -980,17 +981,17 @@ public partial class MainWindow
     // ------------------------------------------------------------------ Disconnect
 
     /// <summary>Settings › Disconnect: DELETE /api/auth/devices/me, then the key is deleted here and the first-run
-    /// screen shows "Disconnected at ..." with the last address filled in. When the dashboard cannot be reached, nothing
-    /// changes and the tray stays paired. Returns the message to show, or null.</summary>
+    /// screen shows "Disconnected at ..." with the last address filled in. A dashboard that cannot be reached, or does
+    /// not confirm, still loses the key here (a dashboard that moved would otherwise strand this tray on an address it
+    /// can never revoke); the screen then says the dashboard could not be told. Returns the message to show, or null.</summary>
     internal async Task<string?> DisconnectTray()
     {
         if (client is not { Paired: true } paired || connection is not { } current) return "This tray is not paired.";
         if (pairHeld) return "Pairing is finishing. Try again in a moment.";
-        bool revoked;
-        try { revoked = await paired.Disconnect(); }
-        catch (Exception) { return "Can't reach the dashboard, so this tray is still paired. Try again."; }
-        if (!revoked) return "The dashboard did not confirm the sign-out, so this tray is still paired. Try again.";
-        var stub = new ConnectionSettings { Version = 2, BaseURL = current.BaseURL, Username = current.Username, InstallId = current.InstallId, SignedOutReason = "disconnected", SignedOutAt = DateTimeOffset.UtcNow.ToString("O") };
+        bool told;
+        try { told = await paired.Disconnect(); }
+        catch (Exception) { told = false; }
+        var stub = new ConnectionSettings { Version = 2, BaseURL = current.BaseURL, Username = current.Username, InstallId = current.InstallId, SignedOutReason = "disconnected", SignedOutAt = DateTimeOffset.UtcNow.ToString("O"), SignedOutTold = told };
         try { SecureStore.Save(stub, ConnectionStorePath); SecureStore.DeleteRollback(ConnectionStorePath); }
         catch { return "Windows could not forget the device key. Try again."; }
         client = null; connection = stub; dashboard = null; connectionGeneration++; openProgress.Clear();

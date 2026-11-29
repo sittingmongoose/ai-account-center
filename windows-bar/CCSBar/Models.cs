@@ -31,6 +31,10 @@ public sealed class ConnectionSettings
     /// <summary>Why a version 2 file has no key: device_revoked, device_expired, invalid_token or disconnected.</summary>
     public string? SignedOutReason { get; set; }
     public string? SignedOutAt { get; set; }
+    /// <summary>Disconnect only: whether the dashboard confirmed the revoke. False when it could not be told (an
+    /// unreachable or moved dashboard), so the first-run screen says the key may still be listed there. Absent on a
+    /// remote sign-out, where the 401 itself is the dashboard's word.</summary>
+    public bool? SignedOutTold { get; set; }
     /// <summary>Who and when, when the dashboard's 401 says so (a later server); the screen falls back to its own words.</summary>
     public string? RevokedBy { get; set; }
     /// <summary>Any other members the stored connection holds. They are written back exactly as they were.</summary>
@@ -646,6 +650,15 @@ public static class Formatting
         return plan.Length <= 5 ? char.ToUpperInvariant(plan[0]) + plan[1..] : plan;
     }
     public static string PlatformName(string? platform) => platform switch { "mac" => "Mac", "windows" => "Windows", "ubuntu" => "Ubuntu", "linux" => "Linux", null or "" => "", _ => char.ToUpperInvariant(platform[0]) + platform[1..] };
+
+    /// <summary>The row's heading: the account's own name (its Label), or its email when the Label is blank. The email
+    /// keeps its own place on the row's second line, so the name a person gave an account leads and its address follows.</summary>
+    public static string AccountHeading(DashboardAccount account) =>
+        string.IsNullOrWhiteSpace(account.Label) ? account.Email ?? account.Label : account.Label;
+
+    /// <summary>The email the row's second line names, when the account has one the heading does not already show.</summary>
+    public static string? AccountEmailLine(DashboardAccount account) =>
+        string.IsNullOrWhiteSpace(account.Email) || account.Email == AccountHeading(account) ? null : account.Email;
 
     /// <summary>Clock for relative times; fixture renders pin it to the fixture's capture time.</summary>
     public static Func<DateTimeOffset> Now { get; set; } = () => DateTimeOffset.UtcNow;

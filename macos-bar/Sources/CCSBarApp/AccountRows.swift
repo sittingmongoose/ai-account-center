@@ -113,7 +113,7 @@ struct AccountRow: View {
 
   @ViewBuilder private func identity(_ palette: TrayPalette) -> some View {
     VStack(alignment: .leading, spacing: 0) {
-      Text(account.identity).font(.system(size: 13, weight: isActive ? .semibold : .medium))
+      Text(account.heading).font(.system(size: 13, weight: isActive ? .semibold : .medium))
         .foregroundStyle(palette.label).lineLimit(1).truncationMode(.tail)
       meta(palette).font(.system(size: 11.5)).foregroundStyle(palette.label2).lineLimit(1).truncationMode(.tail)
     }
@@ -125,18 +125,26 @@ struct AccountRow: View {
       return Text(verbatim: progress.text)
     }
     if let signIn = account.signInNeededText {
-      // Claude: which computer needs a sign-in before Open; the plan and last reading follow.
+      // Claude: which computer needs a sign-in before Open; the email follows it.
       let needed = Text(verbatim: signIn).foregroundColor(palette.warnText).fontWeight(.semibold)
-      var rest = [TrayFormat.planLabel(account.plan, provider: account.provider)].filter { !$0.isEmpty }
-      if let sampled = AccountFormatting.date(account.sampledAt ?? account.fetchedAt) { rest.append(TrayFormat.relative(sampled)) }
-      return rest.isEmpty ? needed : Text("\(needed) · \(rest.joined(separator: " · "))")
+      guard let email = account.emailLine else { return needed }
+      return Text("\(needed) · \(email)")
     }
     if account.status == "needs_sign_in" {
       let needed = Text(verbatim: "Sign-in needed").foregroundColor(palette.warnText).fontWeight(.semibold)
-      return Text("\(needed) · \(TrayFormat.platformName(account.provenance))")
+      let detail = [account.emailLine ?? "", TrayFormat.platformName(account.provenance)].filter { !$0.isEmpty }
+      return detail.isEmpty ? needed : Text("\(needed) · \(detail.joined(separator: " · "))")
     }
-    var parts = [TrayFormat.planLabel(account.plan, provider: account.provider), TrayFormat.platformName(account.provenance)].filter { !$0.isEmpty }
-    if let sampled = AccountFormatting.date(account.sampledAt ?? account.fetchedAt) { parts.append(TrayFormat.relative(sampled)) }
+    // The heading is the name the person gave this account, so its email takes the second line: an address leaves the
+    // 168 pt line no room for the plan, the computer and the reading time, and those stay in the tooltip and Details.
+    var parts: [String]
+    if let email = account.emailLine {
+      parts = [email]
+    } else {
+      parts = [TrayFormat.planLabel(account.plan, provider: account.provider), TrayFormat.platformName(account.provenance)]
+        .filter { !$0.isEmpty }
+      if let sampled = AccountFormatting.date(account.sampledAt ?? account.fetchedAt) { parts.append(TrayFormat.relative(sampled)) }
+    }
     if account.status == "cached" && AccountFormatting.date(account.sampledAt ?? account.fetchedAt) == nil { parts.append("Cached") }
     if account.status == "error" { parts.append("Refresh failed") }
     if account.status == "unavailable" { parts.append("Usage unavailable") }

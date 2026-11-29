@@ -58,6 +58,7 @@ public static class FixtureRender
             report.Checks[$"{name}_provider_order_today"] = Order(window, new[] { "section:claude", "section:codex", "section:antigravity", "provider:cursor", "provider:muse", "provider:kimi-code", "provider:qwen", "provider:zai", "provider:opencode-go:opencode-go:example-1", "provider:opencode-go:opencode-go:example-2" });
             report.Checks[$"{name}_tabular_instrument_sans_resolves"] = FontResolves();
             report.Checks[$"{name}_section_columns_and_names_aligned"] = Columns(window, measures, name);
+            report.Checks[$"{name}_rows_head_with_the_label_and_follow_with_the_email"] = Headings(window, fixture);
             // Account switching was removed on 2026-11-14: no Activate, auto-switch toggle or threshold anywhere, and the
             // footer's left side stays empty.
             report.Checks[$"{name}_no_switch_controls"] = window.FooterNotePanel.Content is null
@@ -648,6 +649,7 @@ public static class FixtureRender
             report.Notes[$"{name}_settings_paired_who"] = whoText;
             report.Checks[$"{name}_settings_paired_connection_card"] = card is not null && whoText.StartsWith("Paired as Windows tray", StringComparison.Ordinal)
                 && via?.Text == "This connection: 192.168.1.31, trusted local network" && FindUid(window.SettingsPanel, "settings-repair") is Button { IsVisible: true, IsEnabled: true }
+                && FindUid(window.SettingsPanel, "settings-change-address") is Button { IsVisible: true, IsEnabled: true }
                 && FindUid(window.SettingsPanel, "settings-disconnect") is Button { IsVisible: true, IsEnabled: true } && NoClippedText(card!);
             if (FindUid(window.SettingsPanel, "settings-disconnect") is Button disconnect) Click(disconnect);
             await Settle(window);
@@ -775,8 +777,25 @@ public static class FixtureRender
         return names.Max() - names.Min() <= 0.5 && meters.Max() - meters.Min() <= 0.5;
     }
 
-    private static bool Fable(MainWindow window)
+    /// <summary>Bars name each account by its Label, then its email (AAC-FOLLOWUPS bars-name-heading): every drawn
+    /// account row's heading is its Label and its second line carries its address, and a row whose Label is its address
+    /// draws it once.</summary>
+    private static bool Headings(MainWindow window, AccountDashboard fixture)
     {
+        var rows = fixture.Accounts.Where(account => account.Provider is "claude" or "codex" or "antigravity").ToArray();
+        if (rows.Length == 0) return false;
+        foreach (var account in rows)
+        {
+            if (FindUid(window.ContentPanel, "account-heading:" + account.Id) is not TextBlock heading) return false;
+            if (FindUid(window.ContentPanel, "account-meta:" + account.Id) is not TextBlock meta) return false;
+            var line = new System.Windows.Documents.TextRange(meta.ContentStart, meta.ContentEnd).Text;
+            if (heading.Text != account.Label) return false;
+            if (account.Email is { Length: > 0 } email && !line.Contains(email, StringComparison.Ordinal)) return false;
+        }
+        return true;
+    }
+
+    private static bool Fable(MainWindow window)    {
         var max = new[] { "claude:example-1", "claude:example-3", "claude:example-4" };
         var meters = All(window.ContentPanel).OfType<Meter>().ToArray();
         return max.All(id => meters.Any(meter => meter.Key == id + "|fable" && meter.Target == 0))
