@@ -653,15 +653,9 @@ async fn reset_live_codex_any_usage_prepare_wrong_caller_and_claim_over_http() {
 }
 
 /// A T3 instance's own Codex login for `account` (a ChatGPT user id, so its identity does not
-/// carry the email), fresh enough that Codex has no reason to renew it, plus the fake
-/// app-server's state. Returns the folder and the inventory identity key a pin records.
-fn seed_t3_login(
-    home: &Path,
-    name: &str,
-    account: &str,
-    user: &str,
-    state: Value,
-) -> (PathBuf, String) {
+/// carry the email), fresh enough that Codex has no reason to renew it. Returns the folder and
+/// the inventory identity key a pin records.
+fn seed_t3_login(home: &Path, name: &str, account: &str, user: &str) -> (PathBuf, String) {
     let folder = home.join(".codex-t3").join(name);
     fs::create_dir_all(&folder).unwrap();
     fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
@@ -677,19 +671,21 @@ fn seed_t3_login(
     write_private(
         &folder.join("auth.json"),
         &json!({
+            "auth_mode": "chatgpt",
+            "OPENAI_API_KEY": null,
             "tokens": {
                 "id_token": jwt(json!({
                     "email": format!("fixture-{account}@example.invalid"),
                     "https://api.openai.com/auth": {"chatgpt_account_id": account, "chatgpt_user_id": user}
                 })),
                 "access_token": jwt(json!({"exp": now + 86_400})),
+                "refresh_token": "synthetic-t3-refresh-never-copied",
                 "account_id": account
             },
             "last_refresh": renewed
         })
         .to_string(),
     );
-    write_private(&folder.join("fixture-state.json"), &state.to_string());
     let identity = aac_core::sha256_hex(
         serde_json::to_vec(&json!(["codex", [account, user, null, null, null]])).unwrap(),
     );
@@ -697,20 +693,94 @@ fn seed_t3_login(
 }
 
 /// Central Logins step 3 on: the saved copies are retired, and each pinned profile is read and
-/// claimed through its T3 instance's own login with the pinned identity, keeping the ticket,
-/// approval and confirmation flow. A profile with no pin is refused with the step 3 reason; a T3
-/// login that answers as another email than the pin is refused as another account.
+/// claimed through a sanitized private temp `CODEX_HOME` built from its T3 instance's login,
+/// never running Codex in T3's live home. A profile with no pin is refused with the step 3 reason;
+/// a T3 login whose email mismatches the pin is refused as another account before Codex starts;
+/// switching T3 to account B before claim never starts Codex on account B.
 #[tokio::test]
 async fn step3_reset_claims_read_and_claim_through_the_pinned_t3_login() {
+    let state_dir = tempfile::tempdir().unwrap();
+    let state_file = state_dir.path().join("state.json");
+    let launches_file = state_dir.path().join("launches.jsonl");
+    let send_count_file = state_dir.path().join("send-count");
+    let read_count_file = state_dir.path().join("read-count");
+    fs::write(
+        &state_file,
+        json!({"primary": 3, "secondary": 70, "spent": false}).to_string(),
+    )
+    .unwrap();
+
+    // Fake Codex script whose fixture state lives OUTSIDE CODEX_HOME (since step 3 runs Codex
+    // in a fresh private temp CODEX_HOME containing only sanitized auth.json + config.toml).
+    let step3_fake_codex = format!(
+        r#"#!/usr/bin/python3
+import json, os, stat, sys
+home = os.environ['CODEX_HOME']
+auth = json.load(open(os.path.join(home, 'auth.json')))
+tokens = auth['tokens']
+who = tokens['account_id']
+with open({launches:?}, 'a') as f:
+    f.write(json.dumps({{
+        'codex_home': home,
+        'dir_mode': stat.S_IMODE(os.stat(home).st_mode),
+        'auth_mode': auth.get('auth_mode'),
+        'refresh_token': tokens.get('refresh_token'),
+        'account_id': who,
+    }}) + '\n')
+for line in sys.stdin:
+    req = json.loads(line)
+    if 'id' not in req:
+        continue
+    method = req['method']
+    if method == 'initialize':
+        result = {{}}
+    elif method == 'account/read':
+        result = {{'account': {{'type': 'chatgpt', 'email': 'fixture-' + who + '@example.invalid'}}}}
+    elif method == 'account/rateLimits/read':
+        state = json.load(open({state:?}))
+        with open({reads:?}, 'a') as f:
+            f.write(who + '\n')
+        result = {{
+            'accountId': who,
+            'rateLimits': {{
+                'primary': {{'usedPercent': state['primary']}},
+                'secondary': {{'usedPercent': state['secondary']}},
+            }},
+            'rateLimitResetCredits': {{
+                'availableCount': 0 if state.get('spent') else 1,
+                'credits': [{{
+                    'id': 'credit-1',
+                    'resetType': 'codexRateLimits',
+                    'status': 'redeemed' if state.get('spent') else 'available',
+                }}],
+            }},
+        }}
+    elif method == 'account/rateLimitResetCredit/consume':
+        state = json.load(open({state:?}))
+        with open({sends:?}, 'a') as f:
+            f.write(who + '\n')
+        state['primary'] = 0
+        state['secondary'] = 0
+        state['spent'] = True
+        with open({state:?}, 'w') as f:
+            json.dump(state, f)
+        result = {{'outcome': 'reset'}}
+    else:
+        result = {{}}
+    print(json.dumps({{'id': req['id'], 'result': result}}), flush=True)
+"#,
+        launches = launches_file.to_string_lossy(),
+        state = state_file.to_string_lossy(),
+        reads = read_count_file.to_string_lossy(),
+        sends = send_count_file.to_string_lossy(),
+    );
+
     let t3 = std::sync::Mutex::new(None);
-    let srv = ResetServer::start(Some(FAKE_CODEX_SCRIPT), |ccs| {
+    let srv = ResetServer::start(Some(&step3_fake_codex), |ccs| {
         let home = ccs.parent().unwrap();
-        let state = json!({"primary": 3, "secondary": 70, "spent": false});
-        let (claim_folder, claim_key) =
-            seed_t3_login(home, "claimacct", "acct-step3-1", "user-1", state.clone());
-        let (_, mail_key) =
-            seed_t3_login(home, "mailacct", "acct-step3-2", "user-2", state.clone());
-        seed_t3_login(home, "loneacct", "acct-step3-3", "user-3", state);
+        let (claim_folder, claim_key) = seed_t3_login(home, "claimacct", "acct-step3-1", "user-1");
+        let (_, mail_key) = seed_t3_login(home, "mailacct", "acct-step3-2", "user-2");
+        seed_t3_login(home, "loneacct", "acct-step3-3", "user-3");
         let profile = json!({"type":"codex","created":"2026-11-01T00:00:00.000Z","last_used":null});
         write_private(
             &ccs.join("codex-profiles.yaml"),
@@ -732,6 +802,7 @@ async fn step3_reset_claims_read_and_claim_through_the_pinned_t3_login() {
     })
     .await;
     let claim_folder = t3.lock().unwrap().take().unwrap();
+    let claim_auth_before = fs::read(claim_folder.join("auth.json")).unwrap();
     assert!(
         !srv.ccs.join("codex-instances").exists(),
         "no saved copy at all"
@@ -754,33 +825,29 @@ async fn step3_reset_claims_read_and_claim_through_the_pinned_t3_login() {
         }
     };
 
-    // No pin: the honest step 3 refusal, and nothing is read.
+    // No pin: the honest step 3 refusal, and Codex is never started.
     let lone = inventory("loneacct").await;
     assert_eq!(lone["status"], "unavailable", "{lone}");
     assert_eq!(lone["reason"], "step3-reset-unavailable");
-    // The T3 login answers as another email than the pin: refused as another account.
+    // The T3 login's email disagrees with the pin: refused as another account before Codex starts.
     let mail = inventory("mailacct").await;
     assert_eq!(mail["status"], "unavailable", "{mail}");
     assert_eq!(mail["reason"], "identity-changed");
     assert!(
-        !srv.ccs
-            .parent()
-            .unwrap()
-            .join(".codex-t3/loneacct/read-count")
-            .exists(),
-        "an unpinned profile never starts Codex"
+        !launches_file.exists(),
+        "unpinned and mismatched-email profiles must never start Codex"
     );
 
-    // Pinned and signed in: the inventory lists the grant read through the T3 login.
+    // Pinned and signed in: the inventory lists the grant read through the sanitized temp home.
     let inv = inventory("claimacct").await;
     assert_eq!(inv["status"], "ok", "{inv}");
     let grants = inv["grants"].as_array().unwrap();
     assert_eq!(grants.len(), 1);
     assert_eq!(grants[0]["claimable"], true);
     let grant_key = grants[0]["grantKey"].as_str().unwrap().to_owned();
-    assert!(claim_folder.join("read-count").exists());
+    assert!(read_count_file.exists());
 
-    // Prepare and the approved claim: one send, confirmed, through the same T3 login.
+    // Prepare and the approved claim: one send, confirmed, through the sanitized temp home.
     let prep = read_json(
         srv.client
             .post(format!(
@@ -813,13 +880,405 @@ async fn step3_reset_claims_read_and_claim_through_the_pinned_t3_login() {
     assert_eq!(claim_json["outcome"], "claimed", "{claim_json}");
     assert_eq!(claim_json["verification"], "confirmed");
     assert_eq!(
-        fs::read_to_string(claim_folder.join("send-count"))
+        fs::read_to_string(&send_count_file)
             .unwrap()
             .lines()
             .count(),
         1,
         "provider send must happen exactly once"
     );
+    assert_eq!(
+        fs::read(claim_folder.join("auth.json")).unwrap(),
+        claim_auth_before,
+        "T3 live auth.json must remain byte-identical"
+    );
+
+    let launches: Vec<Value> = fs::read_to_string(&launches_file)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let claim_canon = fs::canonicalize(&claim_folder).unwrap();
+    for entry in &launches {
+        let seen = PathBuf::from(entry["codex_home"].as_str().unwrap());
+        assert_ne!(seen, claim_folder, "Codex must never run in T3's live home");
+        assert_ne!(seen, claim_canon);
+        assert_eq!(entry["dir_mode"], 0o700);
+        assert_eq!(entry["auth_mode"], "chatgptAuthTokens");
+        assert_eq!(entry["refresh_token"], "");
+        assert!(!seen.exists(), "temp CODEX_HOME must be deleted");
+    }
+
+    // M1 HTTP check: if T3 switches claimacct's home to account B, a subsequent read refuses
+    // without ever launching Codex on account B.
+    let launches_before_swap = launches.len();
+    let home = srv.ccs.parent().unwrap();
+    seed_t3_login(home, "claimacct", "acct-step3-b", "user-b");
+    let after_swap = inventory("claimacct").await;
+    assert_eq!(after_swap["status"], "unavailable", "{after_swap}");
+    assert_eq!(after_swap["reason"], "step3-reset-unavailable");
+    let launches_after_swap = fs::read_to_string(&launches_file).unwrap().lines().count();
+    assert_eq!(
+        launches_after_swap, launches_before_swap,
+        "Codex must never start on account B after T3 switches accounts"
+    );
+}
+
+/// H1: a fresh T3 access token (1 hour left, last_refresh 1 day ago) rejected by workspace
+/// discovery with HTTP 401 must NEVER trigger an OAuth token refresh or modify T3's auth.json,
+/// on either a reset read or an approved send; the read must fail honestly with
+/// `step3-reset-renewal-due`, and the private temp CODEX_HOME must be deleted on every exit path.
+#[tokio::test]
+async fn step3_reset_claims_401_workspace_discovery_never_refreshes_or_modifies_t3_login() {
+    use std::{
+        io::{Read, Write},
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
+    };
+
+    // Local 127.0.0.1 OAuth endpoint: accepts refresh grants like the real authority,
+    // counting every attempted refresh.
+    let oauth_listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let oauth_port = oauth_listener.local_addr().unwrap().port();
+    let oauth_hits = Arc::new(AtomicUsize::new(0));
+    let oauth_hits_srv = Arc::clone(&oauth_hits);
+    std::thread::spawn(move || {
+        for stream in oauth_listener.incoming().flatten() {
+            let mut stream = stream;
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf);
+            oauth_hits_srv.fetch_add(1, Ordering::SeqCst);
+            let body = r#"{"access_token":"rotated-access","refresh_token":"rotated-refresh"}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = stream.write_all(resp.as_bytes());
+        }
+    });
+
+    let state_dir = tempfile::tempdir().unwrap();
+    let mode_path = state_dir.path().join("mode.json");
+    let log_path = state_dir.path().join("launches.jsonl");
+    let consume_path = state_dir.path().join("consume-count");
+    let launch_count_path = state_dir.path().join("launch-count");
+    fs::write(
+        &mode_path,
+        json!({"fail_all": true, "fail_on_launch": null, "spent": false}).to_string(),
+    )
+    .unwrap();
+
+    // Fake codex reproducing Codex 0.172.0's workspace discovery 401 recovery:
+    // - Managed auth_mode ("chatgpt"/absent): 1st 401 reloads auth.json; 2nd 401 POSTs to
+    //   /oauth/token and rewrites CODEX_HOME/auth.json with rotated tokens and last_refresh.
+    // - External token auth_mode ("chatgptAuthTokens"): never invokes OAuth refresh, fails
+    //   account/read with Codex 0.172.0's exact unauthorized error.
+    let fake_codex = format!(
+        r#"#!/usr/bin/python3
+import json, os, stat, sys, urllib.request
+home = os.environ['CODEX_HOME']
+auth_path = os.path.join(home, 'auth.json')
+auth = json.load(open(auth_path))
+tokens = auth['tokens']
+who = tokens['account_id']
+assert isinstance(tokens.get('id_token'), str) and tokens['id_token']
+assert isinstance(tokens.get('access_token'), str) and tokens['access_token']
+assert isinstance(tokens.get('refresh_token'), str), 'Codex TokenData requires string refresh_token'
+assert isinstance(auth.get('last_refresh'), str) and auth['last_refresh']
+
+launch_num = 1
+if os.path.exists({launch_count:?}):
+    launch_num = int(open({launch_count:?}).read().strip() or '0') + 1
+with open({launch_count:?}, 'w') as f:
+    f.write(str(launch_num))
+
+cfg_path = os.path.join(home, 'config.toml')
+cfg_text = open(cfg_path).read() if os.path.exists(cfg_path) else None
+dir_mode = stat.S_IMODE(os.stat(home).st_mode)
+with open({log_path:?}, 'a') as f:
+    f.write(json.dumps({{
+        'launch': launch_num,
+        'codex_home': home,
+        'dir_mode': dir_mode,
+        'auth_mode': auth.get('auth_mode'),
+        'refresh_token': tokens.get('refresh_token'),
+        'config_toml': cfg_text,
+        'account_id': who,
+    }}) + '\n')
+
+mode = json.load(open({mode_path:?}))
+should_401 = bool(mode.get('fail_all')) or mode.get('fail_on_launch') == launch_num
+
+for line in sys.stdin:
+    req = json.loads(line)
+    if 'id' not in req:
+        continue
+    method = req['method']
+    if method == 'initialize':
+        print(json.dumps({{'id': req['id'], 'result': {{}}}}), flush=True)
+    elif method == 'account/read':
+        if should_401:
+            # 1st 401: reload unchanged auth.json; 2nd 401: managed ChatGPT invokes OAuth refresh.
+            reloaded = json.load(open(auth_path))
+            if reloaded.get('auth_mode') == 'chatgptAuthTokens':
+                print(json.dumps({{
+                    'id': req['id'],
+                    'error': {{'code': -32603, 'message': 'workspace routing discovery unauthorized (401)'}}
+                }}), flush=True)
+                continue
+            rt = reloaded['tokens'].get('refresh_token', '')
+            payload = json.dumps({{'grant_type': 'refresh_token', 'refresh_token': rt}}).encode()
+            http_req = urllib.request.Request(
+                'http://127.0.0.1:{oauth_port}/oauth/token',
+                data=payload,
+                headers={{'Content-Type': 'application/json'}},
+                method='POST',
+            )
+            with urllib.request.urlopen(http_req, timeout=5) as resp:
+                refreshed = json.loads(resp.read().decode())
+            reloaded['tokens']['access_token'] = refreshed['access_token']
+            reloaded['tokens']['refresh_token'] = refreshed['refresh_token']
+            reloaded['last_refresh'] = '2026-11-29T00:00:00.000Z'
+            with open(auth_path, 'w') as f:
+                json.dump(reloaded, f)
+            print(json.dumps({{
+                'id': req['id'],
+                'result': {{'account': {{'type': 'chatgpt', 'email': 'fixture-' + who + '@example.invalid'}}}}
+            }}), flush=True)
+        else:
+            print(json.dumps({{
+                'id': req['id'],
+                'result': {{'account': {{'type': 'chatgpt', 'email': 'fixture-' + who + '@example.invalid'}}}}
+            }}), flush=True)
+    elif method == 'account/rateLimits/read':
+        spent = bool(mode.get('spent'))
+        print(json.dumps({{
+            'id': req['id'],
+            'result': {{
+                'accountId': who,
+                'rateLimits': {{
+                    'primary': {{'usedPercent': 0 if spent else 10}},
+                    'secondary': {{'usedPercent': 0 if spent else 65}},
+                }},
+                'rateLimitResetCredits': {{
+                    'availableCount': 0 if spent else 1,
+                    'credits': [{{
+                        'id': 'credit-h1',
+                        'resetType': 'codexRateLimits',
+                        'status': 'redeemed' if spent else 'available',
+                    }}],
+                }},
+            }},
+        }}), flush=True)
+    elif method == 'account/rateLimitResetCredit/consume':
+        with open({consume_path:?}, 'a') as f:
+            f.write('1\n')
+        print(json.dumps({{'id': req['id'], 'result': {{'outcome': 'reset'}}}}), flush=True)
+    else:
+        print(json.dumps({{'id': req['id'], 'result': {{}}}}), flush=True)
+"#,
+        launch_count = launch_count_path.to_string_lossy(),
+        log_path = log_path.to_string_lossy(),
+        mode_path = mode_path.to_string_lossy(),
+        oauth_port = oauth_port,
+        consume_path = consume_path.to_string_lossy(),
+    );
+
+    let t3_folder_slot = std::sync::Mutex::new(None);
+    let srv = ResetServer::start(Some(&fake_codex), |ccs| {
+        let home = ccs.parent().unwrap();
+        let folder = home.join(".codex-t3/freshacct");
+        fs::create_dir_all(&folder).unwrap();
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+        let encode = |value: Value| URL_SAFE_NO_PAD.encode(value.to_string());
+        let jwt =
+            |claims: Value| format!("{}.{}.c2ln", encode(json!({"alg":"none"})), encode(claims));
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        // Exact H1 input: access JWT has 1 hour left (>15 min guard), last_refresh is 1 day ago (<7 day guard).
+        let renewed = chrono::DateTime::from_timestamp(now - 86_400, 0)
+            .unwrap()
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let account = "acct-h1";
+        let user = "user-h1";
+        write_private(
+            &folder.join("auth.json"),
+            &json!({
+                "auth_mode": "chatgpt",
+                "OPENAI_API_KEY": null,
+                "tokens": {
+                    "id_token": jwt(json!({
+                        "email": format!("fixture-{account}@example.invalid"),
+                        "https://api.openai.com/auth": {"chatgpt_account_id": account, "chatgpt_user_id": user}
+                    })),
+                    "access_token": jwt(json!({"exp": now + 3600})),
+                    "refresh_token": "synthetic-fixture-refresh-secret-do-not-rotate",
+                    "account_id": account
+                },
+                "last_refresh": renewed
+            })
+            .to_string(),
+        );
+        let identity = aac_core::sha256_hex(
+            serde_json::to_vec(&json!(["codex", [account, user, null, null, null]])).unwrap(),
+        );
+        let profile = json!({"type":"codex","created":"2026-11-01T00:00:00.000Z","last_used":null});
+        write_private(
+            &ccs.join("codex-profiles.yaml"),
+            &serde_yaml::to_string(&json!({"profiles": {"freshacct": profile}})).unwrap(),
+        );
+        write_private(
+            &ccs.join("logins-step3.json"),
+            &json!({"version":1,"since":"2026-11-27T18:00:00Z","codex":{
+                "freshacct":{"identity":identity,"email":format!("fixture-{account}@example.invalid")}
+            }})
+            .to_string(),
+        );
+        *t3_folder_slot.lock().unwrap() = Some(folder);
+    })
+    .await;
+
+    let t3_folder = t3_folder_slot.lock().unwrap().take().unwrap();
+    let t3_auth_path = t3_folder.join("auth.json");
+    let before_bytes = fs::read(&t3_auth_path).unwrap();
+
+    // 1. Read path hitting workspace discovery 401: zero OAuth refreshes, byte-identical T3 file,
+    // honest step3-reset-renewal-due refusal, private sanitized temp home deleted afterwards.
+    let inv_resp = srv
+        .client
+        .get(format!(
+            "{}/api/accounts/codex:freshacct/reset-claims",
+            srv.base
+        ))
+        .header(header::COOKIE, &srv.cookie_a)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(inv_resp.status(), StatusCode::OK);
+    let inv = read_json(inv_resp).await;
+    assert_eq!(
+        oauth_hits.load(Ordering::SeqCst),
+        0,
+        "H1: 401 workspace discovery must never invoke OAuth refresh"
+    );
+    assert_eq!(
+        fs::read(&t3_auth_path).unwrap(),
+        before_bytes,
+        "H1: T3 auth.json must remain byte-identical after 401 read"
+    );
+    assert_eq!(inv["status"], "unavailable", "{inv}");
+    assert_eq!(inv["reason"], "step3-reset-renewal-due", "{inv}");
+
+    // 2. Send path hitting 401 after the claim's fresh pre-read:
+    // launch 2 = inventory (200), launch 3 = prepare (200), launch 4 = claim pre-read (200),
+    // launch 5 = send's account/read (401!).
+    fs::write(
+        &mode_path,
+        json!({"fail_all": false, "fail_on_launch": 5, "spent": false}).to_string(),
+    )
+    .unwrap();
+    let inv_ok = read_json(
+        srv.client
+            .get(format!(
+                "{}/api/accounts/codex:freshacct/reset-claims",
+                srv.base
+            ))
+            .header(header::COOKIE, &srv.cookie_a)
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(inv_ok["status"], "ok", "{inv_ok}");
+    let grant_key = inv_ok["grants"][0]["grantKey"].as_str().unwrap().to_owned();
+    let prep = read_json(
+        srv.client
+            .post(format!(
+                "{}/api/accounts/codex:freshacct/reset-claims/prepare",
+                srv.base
+            ))
+            .header(header::COOKIE, &srv.cookie_a)
+            .header(header::ORIGIN, &srv.origin)
+            .json(&json!({"grantKey": grant_key}))
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    let token = prep["confirmationToken"].as_str().unwrap().to_owned();
+    let _claim = srv
+        .client
+        .post(format!(
+            "{}/api/accounts/codex:freshacct/reset-claims",
+            srv.base
+        ))
+        .header(header::COOKIE, &srv.cookie_a)
+        .header(header::ORIGIN, &srv.origin)
+        .json(&json!({"grantKey": grant_key, "confirmationToken": token}))
+        .send()
+        .await
+        .unwrap();
+
+    assert_eq!(
+        oauth_hits.load(Ordering::SeqCst),
+        0,
+        "H1: 401 on approved send must never invoke OAuth refresh"
+    );
+    assert_eq!(
+        fs::read(&t3_auth_path).unwrap(),
+        before_bytes,
+        "H1: T3 auth.json must remain byte-identical after 401 send"
+    );
+    assert!(
+        !consume_path.exists(),
+        "401 on send's account/read must never submit consume"
+    );
+
+    // Inspect every Codex launch: never ran in T3's live home, always private 0700 sanitized temp
+    // home with stripped refresh token, and every temp home was deleted after exit.
+    let launches: Vec<Value> = fs::read_to_string(&log_path)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert!(
+        launches.len() >= 5,
+        "expected read+prepare+claim+send launches: {launches:?}"
+    );
+    let t3_canon = fs::canonicalize(&t3_folder).unwrap();
+    for entry in &launches {
+        let seen = PathBuf::from(entry["codex_home"].as_str().unwrap());
+        assert_ne!(seen, t3_folder, "Codex must never run in T3's live home");
+        assert_ne!(
+            seen, t3_canon,
+            "Codex must never run in T3's canonical live home"
+        );
+        assert_eq!(
+            entry["dir_mode"], 0o700,
+            "temp CODEX_HOME must be 0700: {entry}"
+        );
+        assert_eq!(entry["auth_mode"], "chatgptAuthTokens", "{entry}");
+        assert_eq!(
+            entry["refresh_token"], "",
+            "refresh token must be stripped: {entry}"
+        );
+        assert!(
+            entry["config_toml"]
+                .as_str()
+                .is_some_and(|c| c.contains("cli_auth_credentials_store = \"file\"")),
+            "temp CODEX_HOME must force file credential store: {entry}"
+        );
+        assert!(
+            !seen.exists(),
+            "temp CODEX_HOME {} must be deleted in every exit path",
+            seen.display()
+        );
+    }
 }
 
 #[tokio::test]

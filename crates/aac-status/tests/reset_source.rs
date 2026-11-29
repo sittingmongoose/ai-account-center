@@ -191,3 +191,114 @@ fn codex_saved_login_read_keeps_absence_and_corruption_answers() {
         .expect("a FIFO at the saved login must not block the read");
     assert_eq!(answer, "unsafe-profile");
 }
+
+/// M1: when the login file belongs to account B while an approved write names account A,
+/// the transport must refuse BEFORE launching Codex on account B.
+#[cfg(unix)]
+#[test]
+fn codex_never_starts_on_account_b_when_write_names_account_a() {
+    use base64::Engine;
+    use serde_json::json;
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("t3-home");
+    std::fs::create_dir(&home).unwrap();
+    let claims_b = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(
+        json!({"email":"account-b@example.invalid","https://api.openai.com/auth":{"chatgpt_account_id":"acct-b"}})
+            .to_string(),
+    );
+    std::fs::write(
+        home.join("auth.json"),
+        json!({"tokens":{"account_id":"acct-b","id_token":format!("e30.{claims_b}.fixture")}}).to_string(),
+    )
+    .unwrap();
+
+    let launched = dir.path().join("codex-launched");
+    let binary = dir.path().join("fake-codex-m1");
+    let script = format!(
+        r##"#!/usr/bin/python3
+import sys, json, os
+with open({launched:?}, "a") as f:
+    who = json.load(open(os.path.join(os.environ["CODEX_HOME"], "auth.json")))["tokens"]["account_id"]
+    f.write(who + "\n")
+for line in sys.stdin:
+    r = json.loads(line)
+    if "id" not in r:
+        continue
+    m = r["method"]
+    if m == "initialize":
+        result = {{}}
+    elif m == "account/read":
+        result = {{"account": {{"type": "chatgpt", "email": "account-b@example.invalid"}}}}
+    elif m == "account/rateLimits/read":
+        result = {{
+            "accountId": "acct-b",
+            "rateLimits": {{"primary": {{"usedPercent": 80}}}},
+            "rateLimitResetCredits": {{
+                "availableCount": 1,
+                "credits": [{{"id": "credit-b", "resetType": "codexRateLimits", "status": "available"}}]
+            }}
+        }}
+    else:
+        result = {{}}
+    print(json.dumps({{"id": r["id"], "result": result}}), flush=True)
+"##,
+        launched = launched.to_string_lossy()
+    );
+    std::fs::write(&binary, script).unwrap();
+    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    let write_a = json!({
+        "identity": {
+            "provider": "codex",
+            "account": "acct-a",
+            "organization": "",
+            "profile": "work",
+            "host": "fixture-host"
+        },
+        "sourceBinding": "a".repeat(64),
+        "method": "account/rateLimitResetCredit/consume",
+        "body": {"creditId": "credit-a", "idempotencyKey": "b".repeat(64)}
+    });
+    let err = aac_status::reset_source::codex_with_binary(
+        home.to_str().unwrap(),
+        "work",
+        "fixture-host",
+        Some(&write_a),
+        &binary,
+    )
+    .unwrap_err();
+    assert_eq!(err, "identity-changed");
+    assert!(
+        !launched.exists(),
+        "Codex must never start on account B when write targets account A"
+    );
+
+    // Ticketed read pinned to acct-a also refuses BEFORE launching Codex or binding acct-b.
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let db = dir.path().join("claims.sqlite");
+    let read_err = aac_status::reset_source::codex_read_for_account_with_binary(
+        home.to_str().unwrap(),
+        "acct-a",
+        "work",
+        "fixture-host",
+        &binary,
+        &aac_status::reset_source::ReadContext {
+            db_path: &db,
+            route_account: "codex:work",
+        },
+    )
+    .unwrap_err();
+    assert_eq!(read_err, "identity-changed");
+    assert!(
+        !launched.exists(),
+        "Codex must never start on account B when read expects account A"
+    );
+    let store = aac_status::reset::Store::open(&db).unwrap();
+    let pending = store.pending("codex:work", 1_700_000_000_000).unwrap();
+    assert!(
+        pending["canonicalAccountKey"].is_null(),
+        "refused read must not bind the route to account B: {pending}"
+    );
+}

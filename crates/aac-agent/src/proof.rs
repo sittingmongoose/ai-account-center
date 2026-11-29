@@ -8,14 +8,13 @@ pub(crate) fn reject() {
 pub(crate) fn fallback() -> Value {
     json!({"fallback":"python"})
 }
-pub(crate) fn scope(run: impl FnOnce() -> Value) -> Value {
+pub(crate) fn scope_opt<T>(run: impl FnOnce() -> T) -> Option<T> {
     UNPROVEN.set(false);
     let value = run();
-    if UNPROVEN.replace(false) {
-        fallback()
-    } else {
-        value
-    }
+    (!UNPROVEN.replace(false)).then_some(value)
+}
+pub(crate) fn scope(run: impl FnOnce() -> Value) -> Value {
+    scope_opt(run).unwrap_or_else(fallback)
 }
 pub(crate) fn proven(value: &Value) -> bool {
     match value {

@@ -11,7 +11,7 @@ mod cursor_open;
 pub mod desktop_usage;
 mod failover;
 /// Step 3 reset claims: the tool-owned Codex login with a pinned identity.
-pub use failover::{ToolLogin, codex_tool_login};
+pub use failover::{ToolCodexLogin, ToolLogin, codex_tool_login};
 /// Own-host additional-provider failover discovery and collection.
 pub mod failover_additional;
 /// Own-host special-provider failover discovery and collection.

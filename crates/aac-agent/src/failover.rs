@@ -479,13 +479,24 @@ fn roots(home: &Path, ccs: &Path, provider: &str) -> Vec<(PathBuf, Vec<String>)>
     result
 }
 fn core_candidates(provider: &str, home: &Path, ccs: &Path) -> Vec<Value> {
-    let mut unique: Vec<Value> = vec![];
+    core_candidates_captured(provider, home, ccs)
+        .into_iter()
+        .map(|(item, _)| item)
+        .collect()
+}
+fn core_candidates_captured(
+    provider: &str,
+    home: &Path,
+    ccs: &Path,
+) -> Vec<(Value, Option<ToolCodexLogin>)> {
+    let mut unique: Vec<(Value, Option<ToolCodexLogin>)> = vec![];
     for (root, selectors) in roots(home, ccs, provider) {
         if !root.starts_with(home) && !root.starts_with(ccs) {
             proof::reject();
             continue;
         }
-        let (storage, binding, revision, address, plan, private) = if provider == "codex" {
+        let (storage, binding, revision, address, plan, private, captured) = if provider == "codex"
+        {
             let storage = root.join("auth.json");
             let raw = foreign(&storage, CORE_CAP).unwrap_or(Value::Null);
             let tokens = &raw["tokens"];
@@ -555,17 +566,29 @@ fn core_candidates(provider: &str, home: &Path, ccs: &Path) -> Vec<Value> {
             {
                 continue;
             }
-            if secret(&tokens["access_token"]).is_none() {
+            let Some(access_token) = secret(&tokens["access_token"]) else {
                 continue;
-            }
+            };
+            let Some(id_token) = tokens["id_token"].as_str() else {
+                continue;
+            };
             let plan = desktop_text(&auth["chatgpt_plan_type"], 64);
+            let snapshot = ToolCodexLogin {
+                folder: root.clone(),
+                account: account.to_owned(),
+                email: address.clone(),
+                last_refresh: raw["last_refresh"].as_str().map(str::to_owned),
+                id_token: id_token.to_owned(),
+                access_token: access_token.to_owned(),
+            };
             (
                 storage,
                 binding.clone(),
                 json!([tokens, binding]),
                 address,
                 plan,
-                json!({"_token":secret(&tokens["access_token"]),"_account":account}),
+                json!({"_token":access_token,"_account":account}),
+                Some(snapshot),
             )
         } else {
             let metadata_path = if root == home.join(".claude") {
@@ -597,6 +620,7 @@ fn core_candidates(provider: &str, home: &Path, ccs: &Path) -> Vec<Value> {
                 plan,
                 json!({"_token":secret(&oauth["accessToken"]),"_account":account_id,"_organization":org_id,
                     "_expires":oauth["expiresAt"].as_f64().filter(|n| n.is_finite()).and(oauth.get("expiresAt").cloned())}),
+                None,
             )
         };
         let mut item = json!({"locator":digest(&json!([provider, storage.to_string_lossy().replace('\\', "/")])), "selectors":selectors,
@@ -605,7 +629,10 @@ fn core_candidates(provider: &str, home: &Path, ccs: &Path) -> Vec<Value> {
         item.as_object_mut()
             .expect("candidate")
             .extend(private.as_object().expect("private").clone());
-        if let Some(old) = unique.iter_mut().find(|v| v["locator"] == item["locator"]) {
+        if let Some((old, _)) = unique
+            .iter_mut()
+            .find(|(v, _)| v["locator"] == item["locator"])
+        {
             let mut selectors: Vec<_> = old["selectors"]
                 .as_array()
                 .into_iter()
@@ -618,16 +645,56 @@ fn core_candidates(provider: &str, home: &Path, ccs: &Path) -> Vec<Value> {
             selectors.dedup();
             old["selectors"] = json!(selectors);
         } else if unique.len() < 64 {
-            unique.push(item);
+            unique.push((item, captured));
         }
     }
     unique
 }
+/// One read-once verified snapshot of a tool-owned Codex login, captured without its refresh token
+/// or rotation metadata so a reset read or send can never renew or write to T3's live home.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ToolCodexLogin {
+    /// The tool-owned folder this snapshot came from (never passed as `CODEX_HOME` to Codex).
+    pub folder: PathBuf,
+    /// The workspace `chatgpt_account_id` proved by the same read.
+    pub account: String,
+    /// The `id_token` email proved by the same read.
+    pub email: String,
+    /// The `last_refresh` RFC 3339 stamp from the same read, when present.
+    pub last_refresh: Option<String>,
+    id_token: String,
+    access_token: String,
+}
+
+impl ToolCodexLogin {
+    /// The `id_token` JWT captured in the same verified read.
+    pub fn id_token(&self) -> &str {
+        &self.id_token
+    }
+
+    /// The current `access_token` captured in the same verified read.
+    pub fn access_token(&self) -> &str {
+        &self.access_token
+    }
+}
+
+impl std::fmt::Debug for ToolCodexLogin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ToolCodexLogin")
+            .field("folder", &self.folder)
+            .field("account", &self.account)
+            .field("email", &self.email)
+            .field("last_refresh", &self.last_refresh)
+            .field("tokens", &"[redacted]")
+            .finish()
+    }
+}
+
 /// What [`codex_tool_login`] found.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ToolLogin {
-    /// The login's folder and the workspace account the same read proved.
-    Found(PathBuf, String),
+    /// One read-once verified snapshot of the tool-owned login (refresh token stripped).
+    Found(ToolCodexLogin),
     /// No tool-owned login has the identity.
     Absent,
     /// The logins could not be listed (an unproven file, or a platform without the native
@@ -638,8 +705,9 @@ pub enum ToolLogin {
 /// Central Logins step 3 reset claims: the tool-owned Codex login (a T3 instance's home or the
 /// computer's own `~/.codex`, never an AAC saved copy) whose identity key is `identity`. It is
 /// found with the quota inventory's own discovery and identity rule, and the lowest locator wins
-/// when several match, as the dashboard's quota rows pick. Read-only: nothing is renewed or
-/// written, and no token leaves this function.
+/// when several match, as the dashboard's quota rows pick. Read-only: captures the file once into
+/// memory and strips the refresh token so callers can run Codex only in a private sanitized temp
+/// home without ever touching T3's live login.
 pub fn codex_tool_login(home: &Path, ccs: &Path, identity: &str) -> ToolLogin {
     if !cfg!(target_os = "linux")
         || !home.is_absolute()
@@ -648,10 +716,9 @@ pub fn codex_tool_login(home: &Path, ccs: &Path, identity: &str) -> ToolLogin {
     {
         return ToolLogin::NotListed;
     }
-    let listed = proof::scope(|| json!({"candidates": core_candidates("codex", home, ccs)}));
-    if listed == proof::fallback() {
+    let Some(listed) = proof::scope_opt(|| core_candidates_captured("codex", home, ccs)) else {
         return ToolLogin::NotListed;
-    }
+    };
     let tool_owned = |row: &Value| {
         let selectors: Vec<&str> = row["selectors"]
             .as_array()
@@ -664,36 +731,18 @@ pub fn codex_tool_login(home: &Path, ccs: &Path, identity: &str) -> ToolLogin {
                 .iter()
                 .all(|s| !s.starts_with("codex-profile:") || *s == "codex-profile:default")
     };
-    let Some(chosen) = listed["candidates"]
-        .as_array()
+    let Some((_, Some(snapshot))) = listed
         .into_iter()
-        .flatten()
-        .filter(|row| {
+        .filter(|(row, _)| {
             tool_owned(row)
                 && row["identity"]["kind"] == "codex-principal-v1"
                 && row["identity"]["key"] == identity
         })
-        .min_by(|a, b| a["locator"].as_str().cmp(&b["locator"].as_str()))
+        .min_by(|(a, _), (b, _)| a["locator"].as_str().cmp(&b["locator"].as_str()))
     else {
         return ToolLogin::Absent;
     };
-    let (Some(locator), Some(account)) = (chosen["locator"].as_str(), chosen["_account"].as_str())
-    else {
-        return ToolLogin::Absent;
-    };
-    roots(home, ccs, "codex")
-        .into_iter()
-        .map(|(root, _)| root)
-        .find(|root| {
-            let storage = root.join("auth.json");
-            digest(&json!([
-                "codex",
-                storage.to_string_lossy().replace('\\', "/")
-            ])) == locator
-        })
-        .map_or(ToolLogin::Absent, |root| {
-            ToolLogin::Found(root, account.to_owned())
-        })
+    ToolLogin::Found(snapshot)
 }
 fn py_truth(v: &Value) -> bool {
     match v {
@@ -1258,7 +1307,15 @@ mod inventory_parity_tests {
                 encode(&json!({"alg":"none"})),
                 encode(&claims)
             );
-            let auth = json!({"tokens":{"id_token":id_token,"access_token":"private-fixture-access","account_id":account}});
+            let auth = json!({
+                "tokens":{
+                    "id_token":id_token,
+                    "access_token":"private-fixture-access",
+                    "refresh_token":"private-fixture-refresh-never-exposed",
+                    "account_id":account
+                },
+                "last_refresh":"2026-11-28T00:00:00.000Z"
+            });
             fs::create_dir_all(root).expect("root");
             fs::write(
                 root.join("auth.json"),
@@ -1293,10 +1350,20 @@ mod inventory_parity_tests {
             "acct-work",
             "work@example.test",
         );
+        let ToolLogin::Found(found) = codex_tool_login(home.path(), &ccs, &pinned) else {
+            panic!("expected Found");
+        };
+        assert_eq!(found.folder, home.path().join(".codex-t3/work"));
+        assert_eq!(found.account, "acct-work");
+        assert_eq!(found.email, "work@example.test");
+        assert_eq!(found.access_token(), "private-fixture-access");
         assert_eq!(
-            codex_tool_login(home.path(), &ccs, &pinned),
-            ToolLogin::Found(home.path().join(".codex-t3/work"), "acct-work".to_owned())
+            found.last_refresh.as_deref(),
+            Some("2026-11-28T00:00:00.000Z")
         );
+        let debug_text = format!("{found:?}");
+        assert!(!debug_text.contains("private-fixture-access"));
+        assert!(!debug_text.contains("private-fixture-refresh"));
         assert_eq!(
             codex_tool_login(home.path(), &ccs, &"f".repeat(64)),
             ToolLogin::Absent

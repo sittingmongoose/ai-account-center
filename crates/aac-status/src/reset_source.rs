@@ -33,6 +33,9 @@ impl Rpc {
         let mut child = Command::new(binary)
             .arg("app-server")
             .env("CODEX_HOME", home)
+            .env_remove("OPENAI_API_KEY")
+            .env_remove("CODEX_API_KEY")
+            .env_remove("CODEX_ACCESS_TOKEN")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -69,6 +72,9 @@ impl Rpc {
         input.flush().map_err(|_| "app-server-unavailable")
     }
     fn call(&mut self, method: &str, params: Value) -> Result<Value> {
+        self.call_with_auth_errors(method, params, false)
+    }
+    fn call_with_auth_errors(&mut self, method: &str, params: Value, map_unauthorized: bool) -> Result<Value> {
         self.next += 1;
         let id = self.next;
         self.send(json!({"id":id,"method":method,"params":params}))?;
@@ -86,12 +92,29 @@ impl Rpc {
             let v: Value = serde_json::from_slice(&line).map_err(|_| "app-server-shape")?;
             if v["id"] == id {
                 if !v["error"].is_null() {
+                    if map_unauthorized && is_unauthorized_rpc_error(&v["error"]) {
+                        return Err("signed-out");
+                    }
                     return Err("app-server-error");
                 }
                 return Ok(v["result"].clone());
             }
         }
     }
+}
+/// Fixed-code classification of unauthorized/401 JSON-RPC errors on read RPCs (`account/read` and
+/// `account/rateLimits/read`). Raw error messages never cross the boundary.
+fn is_unauthorized_rpc_error(error: &Value) -> bool {
+    let Some(msg) = error["message"].as_str() else {
+        return false;
+    };
+    let lower = msg.to_ascii_lowercase();
+    lower.contains("unauthorized")
+        || lower.contains("(401)")
+        || lower.contains("status 401")
+        || lower.contains("http 401")
+        || lower.contains("authentication required")
+        || lower.contains("could not be refreshed")
 }
 /// The saved login: a regular file of at most 1 MiB, never a link (L2 one file policy).
 const AUTH_POLICY: ReadPolicy<'static> = ReadPolicy::capped(1024 * 1024);
@@ -135,8 +158,41 @@ fn auth(home: &str) -> Result<(String, String, String)> {
     if v["tokens"]["account_id"].as_str() != Some(account) {
         return Err("identity-changed");
     }
-    let email = claims["email"].as_str().ok_or("signed-out")?;
+    let email = claims["email"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            claims["https://api.openai.com/profile"]["email"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+        })
+        .ok_or("signed-out")?;
     Ok((account.to_owned(), email.to_owned(), hash(&raw)))
+}
+/// Verify that `raw_auth` produces the exact `sourceBinding` committed on `attempt` BEFORE
+/// launching Codex. Returns `Ok(true)` when no attempt row exists yet (caller still enforces
+/// `write["sourceBinding"]` before consume), and `Ok(false)` on any credential mismatch.
+pub fn attempt_matches_auth_bytes(
+    db_path: &Path,
+    account: &str,
+    attempt: &str,
+    raw_auth: &[u8],
+    expected_source_binding: &str,
+) -> Result<bool> {
+    let store = Store::open(db_path)?;
+    let Some(before) = store.attempt_snapshot(account, attempt)? else {
+        return Ok(true);
+    };
+    if before.source_binding != expected_source_binding {
+        return Ok(false);
+    }
+    let binding = hash(raw_auth);
+    let state = hash(
+        serde_json::to_string(&json!([&binding, &before.identity, &before.grants]))
+            .map_err(|_| "shape")?
+            .as_bytes(),
+    );
+    Ok(state == expected_source_binding)
 }
 /// Production caller supplies a manifest-resolved exact local home; never a request path.
 pub fn codex(home: &str, profile: &str, host: &str, write: Option<&Value>) -> Result<Value> {
@@ -160,7 +216,7 @@ fn observed_now() -> Result<i64> {
 /// Offline fixtures supply their own executable; the Node ABI never accepts one.
 /// Unticketed transport reads cannot establish Store inventory authority.
 pub fn codex_with_binary(home: &str, profile: &str, host: &str, write: Option<&Value>, binary: &Path) -> Result<Value> {
-    codex_inner(home, profile, host, write, binary, None)
+    codex_inner(home, None, profile, host, write, binary, None)
 }
 
 /// The production capture boundary also serves fake-process source regressions.
@@ -171,18 +227,39 @@ pub fn codex_read_with_binary(
     binary: &Path,
     context: &ReadContext<'_>,
 ) -> Result<Value> {
-    codex_inner(home, profile, host, None, binary, Some(context))
+    codex_inner(home, None, profile, host, None, binary, Some(context))
+}
+
+/// Ticketed read pinned to `expected_account` BEFORE Codex launches or any route binding commits.
+pub fn codex_read_for_account_with_binary(
+    home: &str,
+    expected_account: &str,
+    profile: &str,
+    host: &str,
+    binary: &Path,
+    context: &ReadContext<'_>,
+) -> Result<Value> {
+    codex_inner(home, Some(expected_account), profile, host, None, binary, Some(context))
 }
 
 fn codex_inner(
     home: &str,
+    expected_account: Option<&str>,
     profile: &str,
     host: &str,
     write: Option<&Value>,
     binary: &Path,
     context: Option<&ReadContext<'_>>,
 ) -> Result<Value> {
-    let capture = || -> Result<_> { Ok((auth(home)?, observed_now()?)) };
+    let capture = || -> Result<_> {
+        let captured = auth(home)?;
+        if let Some(expected) = expected_account
+            && captured.0 != expected
+        {
+            return Err("identity-changed");
+        }
+        Ok((captured, observed_now()?))
+    };
     let ((login_capture, observed_at_ms), read_ticket) = if let Some(context) = context {
         let mut store = Store::open(context.db_path)?;
         let (captured, ticket) = store.capture_identity_read(context.route_account, || {
@@ -201,12 +278,28 @@ fn codex_inner(
         (capture()?, None)
     };
     let (account, email, binding) = login_capture;
+    if let Some(w) = write {
+        let identity = Identity {
+            provider: "codex".into(),
+            account: account.clone(),
+            organization: String::new(),
+            profile: profile.into(),
+            host: host.into(),
+        };
+        if w["identity"] != json!(identity) || w["method"] != "account/rateLimitResetCredit/consume" {
+            return Err("identity-changed");
+        }
+    }
     let mut rpc = Rpc::start(home, binary)?;
-    let login = rpc.call("account/read", json!({"refreshToken":false}))?;
+    let login = rpc.call_with_auth_errors("account/read", json!({"refreshToken":false}), true)?;
     if login["account"]["type"] != "chatgpt" || login["account"]["email"].as_str() != Some(email.as_str()) {
         return Err("identity-changed");
     }
-    let usage = rpc.call("account/rateLimits/read", json!({"excludeResetCreditDetails":false}))?;
+    let usage = rpc.call_with_auth_errors(
+        "account/rateLimits/read",
+        json!({"excludeResetCreditDetails":false}),
+        true,
+    )?;
     if usage["accountId"].as_str() != Some(account.as_str()) {
         return Err("identity-unconfirmed");
     }
@@ -359,9 +452,24 @@ pub fn dispatch(args: &str) -> Result<Value> {
             db_path: Path::new(a.db_path.as_deref().ok_or("source-capture-required")?),
             route_account: a.route_account.as_deref().ok_or("source-capture-required")?,
         };
-        codex_read_with_binary(&a.home, &a.profile, &a.host, Path::new("codex"), &context)?
+        codex_read_for_account_with_binary(
+            &a.home,
+            &a.expected_account,
+            &a.profile,
+            &a.host,
+            Path::new("codex"),
+            &context,
+        )?
     } else {
-        codex(&a.home, &a.profile, &a.host, a.write.as_ref())?
+        codex_inner(
+            &a.home,
+            Some(&a.expected_account),
+            &a.profile,
+            &a.host,
+            a.write.as_ref(),
+            Path::new("codex"),
+            None,
+        )?
     };
     if a.write.is_none() && result["identity"]["account"] != a.expected_account {
         return Err("identity-changed");

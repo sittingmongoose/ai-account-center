@@ -1170,6 +1170,20 @@ impl Store {
         sql(tx.commit())?;
         Ok(response)
     }
+    /// The immutable `before_json` snapshot committed when `begin` reserved `attempt`.
+    pub fn attempt_snapshot(&self, account: &str, attempt: &str) -> Result<Option<Snapshot>> {
+        let before: Option<String> = sql(self
+            .db
+            .query_row(
+                "SELECT before_json FROM attempts WHERE key=? AND account=?",
+                params![attempt, account],
+                |r| r.get(0),
+            )
+            .optional())?;
+        before
+            .map(|s| serde_json::from_str(&s).map_err(|_| "shape"))
+            .transpose()
+    }
     fn history_for(db: &Connection, canonical: &str) -> Result<Value> {
         // Route names can be reused for another login. Audit ownership comes from the
         // immutable target snapshot (prepare/attempt) or reserved attempt (verification).
