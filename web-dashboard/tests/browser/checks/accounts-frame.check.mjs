@@ -628,8 +628,8 @@ export const tests = {
 		await t.noConsoleErrors('the page logged no errors');
 	},
 
-	async 'accounts: desktop density at Jared\'s widths: facts never squeezed, readable rename fields, tray marks clear of their names'(t) {
-		// Jared, 2026-11-29 (a 1760 px window at 90% zoom, 1955 CSS px): the name and email fields were tiny and wrapped,
+	async 'accounts: desktop density at the owner\'s widths: facts never squeezed, readable rename fields, tray marks clear of their names'(t) {
+		// Owner report, 2026-11-29 (a 1760 px window at 90% zoom, 1955 CSS px): the name and email fields were tiny and wrapped,
 		// an OpenCode Go key's facts ran five lines in a narrow column beside its buttons, and the paired trays' marks
 		// touched their names. An OpenCode Go key without an email (Replace key and Paste wallet session) is the widest row.
 		const key = {
@@ -681,7 +681,7 @@ export const tests = {
 			await t.check(`${width}: the Email field shows its whole placeholder (200 px or more, 13 px text)`, f.email.w >= 200 && f.email.size >= 13 && f.email.h >= 30, JSON.stringify(f.email));
 			await t.check(`${width}: Save and Cancel share one line`, f.save.top === f.cancel.top && f.cancel.left > f.save.right, JSON.stringify([f.save, f.cancel]));
 			await t.check(`${width}: the fields stay inside their card`, [f.name, f.email, f.save, f.cancel].every((b) => b.left >= f.card.left && b.right <= f.card.right), JSON.stringify(f));
-			if (width === 1955) await t.crop('density-opencode-rename-1955', '.prov[data-provider="opencode-go"]', 'Jared\'s width: OpenCode Go card with the rename open; facts on one or two lines beside the switches; Name and Email readable; Save and Cancel together');
+			if (width === 1955) await t.crop('density-opencode-rename-1955', '.prov[data-provider="opencode-go"]', 'The owner\'s width: OpenCode Go card with the rename open; facts on one or two lines beside the switches; Name and Email readable; Save and Cancel together');
 			await t.page.keyboard.press('Escape');
 			// the paired trays: each mark is drawn inside its box and clear of the name
 			const marks = await t.page.evaluate(() => [...document.querySelectorAll('.devices .dv-row')].map((r) => {

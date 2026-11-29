@@ -424,8 +424,8 @@ textarea.note::placeholder { color: var(--ink-4); }
 .content { container-type: inline-size; container-name: content; }
 /* Spacing tokens for the parts inside a card (Accounts cards, their rows and settings items, the paired tray apps):
    --sp-x a card's side padding, --sp-y a row's top and bottom, --sp-gap the gap between a row's label, facts and
-   controls. Compact on phones (Jared's dense-mobile rule); from 1280 px they match the plates on Home, Status and the
-   Scoreboard (20 px sides, 12-14 px rows), so a desktop page breathes alike on every tab (Jared 2026-11-29: "the whole
+   controls. Compact on phones (the owner's dense-mobile rule); from 1280 px they match the plates on Home, Status and the
+   Scoreboard (20 px sides, 12-14 px rows), so a desktop page breathes alike on every tab (owner report 2026-11-29: "the whole
    page's text seems cramped and not spaced well"). --fs-name and --fs-meta size an account's name and its fact lines. */
 .page { --gut: 8px; --fs-body: 12.5px; --fs-small: 11.5px; --fs-title: 14.5px; --fs-page: 19px; --fs-tiny: 11px;
   --sp-x: 12px; --sp-y: 8px; --sp-gap: 10px; --fs-name: 13px; --fs-meta: 11.5px;
@@ -1012,7 +1012,7 @@ textarea.note::placeholder { color: var(--ink-4); }
 .acc-name-line .acc-email { flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .acc-rename-btn { width: 26px; height: 26px; flex: none; }
 .acc-rename-btn .ic { width: 13px; height: 13px; }
-/* While renaming, the Name and Email fields get the row's whole first line at the page's body size (Jared 2026-11-29:
+/* While renaming, the Name and Email fields get the row's whole first line at the page's body size (owner report 2026-11-29:
    at about 450 px the fields shrank to "Account 1" and "Em" with Cancel wrapping under Save). Name and Email share a
    line when they fit (Name 160 px and up, Email 220 px and up: a desktop card), each on its own line when not (a phone); Save and Cancel stay
    together at the right. */
@@ -1048,7 +1048,7 @@ textarea.note::placeholder { color: var(--ink-4); }
 @container card (max-width: 379.98px) { .acc-acts .btn > :is(.ic, .glyph) { display: none; } }
 /* Two lines (cards from 440 px): the name with its actions, then the facts with the switches. Each is a flex line of
    its own, so wide actions (OpenCode Go: Replace key and Paste wallet session) no longer squeeze the facts into a
-   column under the name (Jared 2026-11-29: "Go · sampled 1m ago · API key ending 4WSF · stored on Ubuntu" in five
+   column under the name (owner report 2026-11-29: "Go · sampled 1m ago · API key ending 4WSF · stored on Ubuntu" in five
    lines). When the name would get less than about 150 px, the actions drop to their own line at the right. */
 @container card (min-width: 440px) {
   .acc-row { gap: 2px var(--sp-gap); }
@@ -1251,7 +1251,7 @@ button.ut-row:disabled { cursor: default; opacity: 1; }
 .device:first-child { border-top: 0; }
 .device .row-line { margin: 6px 0 0; }
 /* A paired tray app: its system's mark, a clear gap, the name over its facts, Revoke. The mark's drawing is sized to
-   its box (it had no size of its own and spilled 6-8 px into the name; Jared 2026-11-29: "the symbols are close to the
+   its box (it had no size of its own and spilled 6-8 px into the name; owner report 2026-11-29: "the symbols are close to the
    words") and sits level with the name line. */
 .dv-row { display: flex; gap: var(--sp-gap); align-items: flex-start; }
 .dv-row .glyph { display: block; flex: none; width: 18px; height: 18px; margin-top: 1px; color: var(--ink); }

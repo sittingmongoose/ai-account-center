@@ -80,7 +80,7 @@ pub fn choose(
 
 /// How many columns fit: 480 px each on desktop widths, 310 px below (two on the Duo open, one on phones), at most 5.
 /// A desktop card is at least 480 px wide, so its rows keep the name, the facts and the actions on readable lines
-/// (Jared 2026-11-29, at 90% zoom on a 1760 px window: four 450 px columns were cramped; now three).
+/// (owner report 2026-11-29, at 90% zoom on a 1760 px window: four 450 px columns were cramped; now three).
 pub fn column_count(width: f64) -> usize {
     if width <= 0.0 {
         return 1;
@@ -219,7 +219,7 @@ mod tests {
     #[test]
     fn every_pose_gets_its_column_count() {
         // iPhone 17 Pro, Duo folded beside the rail, Duo folded on its side, Duo open upright and on its side,
-        // a 1024 tablet, and desktops at 1280, 1440, 1760, Jared's 1760 window at 90% zoom (1955 CSS px), 1920 and
+        // a 1024 tablet, and desktops at 1280, 1440, 1760, the owner's 1760 window at 90% zoom (1955 CSS px), 1920 and
         // 2560 (the page's inner widths).
         let cases = [
             (386.0, 1),
