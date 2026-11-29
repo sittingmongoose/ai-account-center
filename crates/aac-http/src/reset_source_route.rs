@@ -519,32 +519,22 @@ impl SanitizedCodexHome {
             std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700))
                 .map_err(|_| "unsafe-profile")?;
         }
-        write_private_new(&dir.path().join("auth.json"), auth_bytes)?;
-        write_private_new(
-            &dir.path().join("config.toml"),
-            b"cli_auth_credentials_store = \"file\"\n",
-        )?;
+        let auth_text = std::str::from_utf8(auth_bytes).map_err(|_| "unsafe-profile")?;
+        aac_files::share::write_atomically(dir.path(), "auth.json", auth_text, 0o600)
+            .map_err(|_| "unsafe-profile")?;
+        aac_files::share::write_atomically(
+            dir.path(),
+            "config.toml",
+            "cli_auth_credentials_store = \"file\"\n",
+            0o600,
+        )
+        .map_err(|_| "unsafe-profile")?;
         Ok(Self { dir })
     }
 
     fn path_str(&self) -> Res<&str> {
         self.dir.path().to_str().ok_or("unsafe-profile")
     }
-}
-
-fn write_private_new(path: &Path, bytes: &[u8]) -> Res<()> {
-    use std::io::Write;
-    let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    let mut file = opts.open(path).map_err(|_| "unsafe-profile")?;
-    file.write_all(bytes).map_err(|_| "unsafe-profile")?;
-    file.sync_all().map_err(|_| "unsafe-profile")?;
-    Ok(())
 }
 
 /// `validateCodexProfileRegistryData`: the profiles map of a valid registry, or None.
@@ -2414,7 +2404,7 @@ elif action == 'claim':
         let fixture = Step3::new(None);
         let now = now_ms();
         fixture.t3_login("work", WORK, now + DAY_MS, Some(now));
-        let saved = fixture.ccs().join("codex-instances/work");
+        let saved = fixture.ccs().join("codex-instances").join("work");
         assert_eq!(
             fixture.resolved(),
             Ok((saved.to_str().unwrap().to_owned(), WORK.0.to_owned(), None))

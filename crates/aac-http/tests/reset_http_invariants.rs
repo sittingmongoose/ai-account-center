@@ -75,6 +75,7 @@ async fn read_json(resp: reqwest::Response) -> Value {
 struct ResetServer {
     _dir: Option<tempfile::TempDir>,
     ccs: PathBuf,
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     xdg: PathBuf,
     child: Child,
     base: String,
@@ -686,6 +687,7 @@ async fn reset_live_codex_any_usage_prepare_wrong_caller_and_claim_over_http() {
 /// A T3 instance's own Codex login for `account` (a ChatGPT user id, so its identity does not
 /// carry the email), fresh enough that Codex has no reason to renew it. Returns the folder and
 /// the inventory identity key a pin records.
+#[cfg(target_os = "linux")]
 fn seed_t3_login(home: &Path, name: &str, account: &str, user: &str) -> (PathBuf, String) {
     let folder = home.join(".codex-t3").join(name);
     fs::create_dir_all(&folder).unwrap();
@@ -728,6 +730,7 @@ fn seed_t3_login(home: &Path, name: &str, account: &str, user: &str) -> (PathBuf
 /// never running Codex in T3's live home. A profile with no pin is refused with the step 3 reason;
 /// a T3 login whose email mismatches the pin is refused as another account before Codex starts;
 /// switching T3 to account B before claim never starts Codex on account B.
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn step3_reset_claims_read_and_claim_through_the_pinned_t3_login() {
     let state_dir = tempfile::tempdir().unwrap();
@@ -959,6 +962,7 @@ for line in sys.stdin:
 /// discovery with HTTP 401 must NEVER trigger an OAuth token refresh or modify T3's auth.json,
 /// on either a reset read or an approved send; the read must fail honestly with
 /// `step3-reset-renewal-due`, and the private temp CODEX_HOME must be deleted on every exit path.
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn step3_reset_claims_401_workspace_discovery_never_refreshes_or_modifies_t3_login() {
     use std::{
@@ -1417,6 +1421,7 @@ for line in sys.stdin:
 /// Recheck M2: the step-3 Codex child receives an explicit minimal environment so inherited
 /// workload identity / ambient auth env vars cannot override the captured pin, while the
 /// saved-copy (switch off) child keeps its existing inherited environment.
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn step3_codex_child_uses_minimal_env_blocking_workload_identity_while_saved_copy_keeps_env()
 {
@@ -1682,6 +1687,7 @@ for line in sys.stdin:
 /// the orphaned directory lives inside the reset service's owner-only runtime location and is
 /// securely reclaimed when the dashboard restarts, without touching non-prefix entries or
 /// following symlinks.
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn step3_killed_dashboard_orphaned_codex_home_is_reclaimed_on_restart() {
     let shared_dir = tempfile::tempdir().unwrap();
