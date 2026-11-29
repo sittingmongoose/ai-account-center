@@ -606,6 +606,17 @@ impl NativeOwners {
             || (self.lifecycle_jobs.is_some() && Self::owns_lifecycle(method, path))
     }
 
+    /// A saved name or owner email reaches the Accounts page and Home at once: the rows the
+    /// held generations carry are patched here (`AccountUsageCache::rename`), and the next
+    /// collect still runs for the provider's own values. `None` leaves a field alone and
+    /// `Some(None)` clears it.
+    fn renamed(&self, id: &str, label: Option<Option<&str>>, owner_email: Option<Option<&str>>) {
+        if let Some(usage) = &self.usage {
+            let _ = usage.cache.rename(id, label, owner_email);
+        }
+        self.changed();
+    }
+
     fn changed(&self) {
         if let Some(usage) = &self.usage {
             usage.cache.request_refresh();

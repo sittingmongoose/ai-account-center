@@ -286,6 +286,25 @@ export function createAccountsController(deps) {
   }
   /** One account's "Show in tray": only `trayHiddenAccountIds` is sent, so its dashboard switch is never touched. */
   /**
+   * The row a save answers with names the account at once: the dashboard copy the pages draw is patched with the
+   * saved name and the owner's email (which shows only where the provider reports none), so Accounts and Home draw
+   * the new row before the next dashboard read arrives. The read that follows keeps the server's own row.
+   */
+  function nameSaved(id, label, ownerEmail) {
+    const current = data();
+    if (!current || !Array.isArray(current.accounts) || !label) return;
+    let found = false;
+    const accounts = current.accounts.map(account => {
+      if (!account || account.id !== id) return account;
+      found = true;
+      const next = { ...account, label };
+      if (text(account.email) || ownerEmail === undefined) return next;
+      if (ownerEmail) next.ownerEmail = ownerEmail; else delete next.ownerEmail;
+      return next;
+    });
+    if (found) setData({ ...current, accounts });
+  }
+  /**
    * One account's display name ("<id>\n<new label>"), and its display email when the row offers the field
    * ("<id>\n<new label>\n<email>", empty clears it); the id never changes.
    */
@@ -306,8 +325,12 @@ export function createAccountsController(deps) {
     delete state.lines[id];
     changed();
     try {
-      await call(requests.renameAccount(id, next, withEmail ? mail || null : undefined));
+      const { payload } = await call(requests.renameAccount(id, next, withEmail ? mail || null : undefined));
       delete state.lines[id];
+      // The saved row answers with the stored display email where the server keeps one, so the page draws
+      // what was saved rather than the draft (the name is the one this page sent and the server accepted).
+      const saved = payload?.account || {};
+      nameSaved(id, next, withEmail ? ('ownerEmail' in saved ? text(saved.ownerEmail) : mail) : undefined);
       if (!renamed && mailChanged) toast('ok', mail ? `Email saved for ${next}` : `Email removed from ${next}`, mail ? `${mail} shows under the name.` : 'Only the name shows now.');
       else toast('ok', `Renamed to ${next}`, mailChanged ? (mail ? `${mail} shows under the name.` : 'The email under it was removed.') : 'It shows under that name everywhere.');
       await reload();

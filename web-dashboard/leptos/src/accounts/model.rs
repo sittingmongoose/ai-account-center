@@ -587,4 +587,63 @@ mod tests {
         assert_eq!(plain.label, "");
         assert!(!plain.can_rename);
     }
+
+    /// The row the frame pushes after a save is what the page names: the heading (`email`), the email line
+    /// under it (`subEmail`), and the pencil's seeds (`label`, `ownerEmail`) all follow the pushed view, so a
+    /// patched view (the frame's answer to the save) names the account at once instead of the collected one.
+    #[test]
+    fn a_saved_name_and_email_are_what_the_row_draws() {
+        let view = |json: &str| parse(json).unwrap().unwrap();
+        let row = |json: &str| -> Row { view(json).col_a[0].rows[0].clone() };
+        let before = r#"{"version":4,"colA":[{"id":"opencode-go","rows":[{"id":"opencode-go:acct:0123abcd",
+            "email":"Account 2","subEmail":"old@example.test","label":"Account 2",
+            "ownerEmail":"old@example.test","canRename":true,"canEmail":true}]}]}"#;
+        let after = r#"{"version":4,"colA":[{"id":"opencode-go","rows":[{"id":"opencode-go:acct:0123abcd",
+            "email":"Work key","subEmail":"go@example.test","label":"Work key",
+            "ownerEmail":"go@example.test","canRename":true,"canEmail":true}]}]}"#;
+        let drawn = |json: &str| {
+            let row = row(json);
+            (
+                row.email,
+                row.sub_email,
+                row.label,
+                row.owner_email,
+                row.can_email,
+            )
+        };
+        assert_eq!(
+            drawn(before),
+            (
+                "Account 2".to_string(),
+                "old@example.test".to_string(),
+                "Account 2".to_string(),
+                "old@example.test".to_string(),
+                true
+            )
+        );
+        // the saved row is drawn as saved, and its pencil seeds the saved name and email
+        assert_eq!(
+            drawn(after),
+            (
+                "Work key".to_string(),
+                "go@example.test".to_string(),
+                "Work key".to_string(),
+                "go@example.test".to_string(),
+                true
+            )
+        );
+        // a row whose provider reports the email offers no Email field: none is drawn under the name
+        let provided = r#"{"version":4,"colA":[{"id":"codex","rows":[{"id":"codex:two",
+            "email":"Second account","subEmail":"two@example.test","label":"Second account",
+            "canRename":true}]}]}"#;
+        let drawn = row(provided);
+        assert_eq!(
+            (
+                drawn.email.as_str(),
+                drawn.owner_email.as_str(),
+                drawn.can_email
+            ),
+            ("Second account", "", false)
+        );
+    }
 }

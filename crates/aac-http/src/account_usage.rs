@@ -191,6 +191,93 @@ impl AccountUsageCache {
         self.publish(desktop, secure, generation, dashboard, facts)
     }
 
+    /// Show a saved name and owner email at once: patch the display fields of the row
+    /// the held generations already carry, for every selector, and republish each one.
+    /// A full pass reads the same registry, so a patched generation names the account as
+    /// it was just saved instead of waiting for that pass. `label` and `owner_email` are
+    /// the route's change: `None` leaves the field alone, `Some(None)` clears it.
+    pub fn rename(
+        &self,
+        id: &str,
+        label: Option<Option<&str>>,
+        owner_email: Option<Option<&str>>,
+    ) -> Result<bool, Decline> {
+        let mut patched = false;
+        for desktop in [Desktop::Mac, Desktop::Windows] {
+            for secure in [false, true] {
+                patched |= self.rename_in(desktop, secure, id, label, owner_email)?;
+            }
+        }
+        Ok(patched)
+    }
+
+    /// One selector's patch: a selector without a held generation, or one that does not
+    /// list the id, keeps its generation unchanged, like `replace_row`.
+    fn rename_in(
+        &self,
+        desktop: Desktop,
+        secure: bool,
+        id: &str,
+        label: Option<Option<&str>>,
+        owner_email: Option<Option<&str>>,
+    ) -> Result<bool, Decline> {
+        let held = match self.feeds.latest(&source(desktop.word(), secure)) {
+            Ok(held) => held,
+            Err(Decline::Stale) => return Ok(false),
+            Err(reason) => return Err(reason),
+        };
+        let mut dashboard: Value = serde_json::from_str(held.data_text().ok_or(Decline::Shape)?)
+            .map_err(|_| Decline::Shape)?;
+        let accounts = dashboard["accounts"].as_array_mut().ok_or(Decline::Shape)?;
+        let Some(row) = accounts.iter_mut().find(|row| row["id"] == id) else {
+            return Ok(false);
+        };
+        if !row.is_object() {
+            return Ok(false);
+        }
+        if let Some(label) = label {
+            // A cleared name shows what the row builder falls back to: the provider's
+            // email, else the provider's own label.
+            let name = label
+                .map(str::to_owned)
+                .or_else(|| {
+                    row["email"]
+                        .as_str()
+                        .filter(|email| !email.is_empty())
+                        .map(str::to_owned)
+                })
+                .or_else(|| row["providerLabel"].as_str().map(str::to_owned))
+                .unwrap_or_else(|| id.to_owned());
+            row["label"] = json!(name);
+        }
+        if let Some(email) = owner_email {
+            // The provider's own email always wins, and a clear drops the typed one.
+            match email {
+                Some(email) if row["email"].as_str().is_none_or(str::is_empty) => {
+                    row["ownerEmail"] = json!(email);
+                }
+                _ => {
+                    row.as_object_mut()
+                        .ok_or(Decline::Shape)?
+                        .remove("ownerEmail");
+                }
+            }
+        }
+        let accounts = dashboard["accounts"].as_array().ok_or(Decline::Shape)?;
+        let signins = dashboard.get("claudeSignIns");
+        let facts = dashboard::facts(accounts, signins)?;
+        let Ok(now) = aac_core::UtcMs::now() else {
+            return Err(Decline::Date);
+        };
+        // The sampler's own numbering, as in `replace_row`.
+        let generation = held
+            .id
+            .parse::<u64>()
+            .map_or(now.get(), |held| held.saturating_add(1))
+            .max(now.get());
+        self.publish(desktop, secure, generation, dashboard, facts)
+    }
+
     /// Generation to send to the private Home renderer. Both listeners share
     /// the same cache, so this needs no intermediate TypeScript feed.
     pub fn generation(&self, desktop: Desktop, secure: bool) -> Option<String> {
@@ -378,5 +465,87 @@ mod tests {
             Some("Example pool")
         );
         assert_eq!(observation.windows[0].model_ids, Some(vec!["gpt-5".into()]));
+    }
+
+    /// A saved name is in the very generation the pages already hold, so Accounts and Home name the
+    /// account as saved without waiting for the next collect. The owner's email shows only where the
+    /// provider reports none, a clear removes it, and a selector without the row keeps its generation.
+    #[test]
+    fn a_saved_name_patches_the_held_generations_without_a_collect() {
+        let cache = AccountUsageCache::default();
+        let rows = vec![
+            row("ok", "Fixture Mac", 25),
+            json!({"id":"zai:usage","provider":"zai","providerLabel":"Z.ai","label":"Z.ai",
+                "email":null,"platform":"ubuntu","source":"fixture","status":"ok",
+                "sampledAt":ISO,"windows":[]}),
+        ];
+        for desktop in [Desktop::Mac, Desktop::Windows] {
+            for secure in [false, true] {
+                cache
+                    .publish(
+                        desktop,
+                        secure,
+                        10,
+                        json!({"schemaVersion":1, "updatedAt":ISO, "accounts":rows.clone()}),
+                        facts(),
+                    )
+                    .expect("fixture dashboard");
+            }
+        }
+        let held = |desktop: Desktop, secure: bool| -> Value {
+            let bytes = cache.render(desktop, secure, ISO, TS).expect("rendered");
+            serde_json::from_slice(&bytes).expect("dashboard")
+        };
+        let account = |desktop: Desktop, secure: bool, id: &str| -> Value {
+            held(desktop, secure)["accounts"]
+                .as_array()
+                .and_then(|accounts| accounts.iter().find(|row| row["id"] == id))
+                .cloned()
+                .expect("a held row")
+        };
+        assert_eq!(account(Desktop::Mac, false, "zai:usage")["label"], "Z.ai");
+
+        assert_eq!(
+            cache.rename(
+                "zai:usage",
+                Some(Some("Work")),
+                Some(Some("me@example.test"))
+            ),
+            Ok(true)
+        );
+        let saved = account(Desktop::Windows, true, "zai:usage");
+        assert_eq!(
+            (saved["label"].as_str(), saved["ownerEmail"].as_str()),
+            (Some("Work"), Some("me@example.test"))
+        );
+        // The patched generation is newer than the one it replaced, so a racing pass cannot revert it.
+        assert!(
+            cache
+                .generation(Desktop::Mac, false)
+                .and_then(|id| id.parse::<u64>().ok())
+                .is_some_and(|id| id > 10)
+        );
+        // A provider that reports the email keeps it.
+        assert_eq!(
+            cache.rename("codex:fixture", None, Some(Some("me@example.test"))),
+            Ok(true)
+        );
+        let fixture = account(Desktop::Mac, false, "codex:fixture");
+        assert_eq!(fixture["email"], "User@example.test");
+        assert!(fixture.get("ownerEmail").is_none());
+        // Clearing: the typed email goes, and the name falls back to the provider's label.
+        assert_eq!(cache.rename("zai:usage", Some(None), Some(None)), Ok(true));
+        let cleared = account(Desktop::Mac, false, "zai:usage");
+        assert!(cleared.get("ownerEmail").is_none());
+        assert_eq!(cleared["label"], "Z.ai");
+        // An id no held generation lists, and a cache with no generation at all, change nothing.
+        assert_eq!(
+            cache.rename("codex:unknown", Some(Some("X")), None),
+            Ok(false)
+        );
+        assert_eq!(
+            AccountUsageCache::default().rename("codex:fixture", Some(Some("X")), None),
+            Ok(false)
+        );
     }
 }

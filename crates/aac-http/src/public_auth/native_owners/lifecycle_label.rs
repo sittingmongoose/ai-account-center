@@ -88,12 +88,13 @@ pub(super) async fn handle(
             return error(400, "invalid_account", "That account id is not valid.");
         }
         let profile = profile.to_owned();
+        let saved_id = id.to_owned();
         let label = label.clone();
         let native = native.clone();
         let root = root.clone();
         let saved = tokio::task::spawn_blocking(move || {
-            let account = commit_claude(&root, &native.owners, &profile, label)?;
-            native.changed();
+            let account = commit_claude(&root, &native.owners, &profile, label.clone())?;
+            native.renamed(&saved_id, Some(label.as_deref()), None);
             Ok::<_, SaveError>(account)
         })
         .await;
@@ -108,12 +109,13 @@ pub(super) async fn handle(
             return error(400, "invalid_account", "That account id is not valid.");
         }
         let name = name.to_owned();
+        let saved_id = id.to_owned();
         let label = label.clone();
         let native = native.clone();
         let root = root.clone();
         let saved = tokio::task::spawn_blocking(move || {
-            let account = commit_codex(&root, &name, label)?;
-            native.changed();
+            let account = commit_codex(&root, &name, label.clone())?;
+            native.renamed(&saved_id, Some(label.as_deref()), None);
             Ok::<_, SaveError>(account)
         })
         .await;
@@ -126,12 +128,13 @@ pub(super) async fn handle(
     if let Some(name) = id.strip_prefix("antigravity:profile:") {
         use super::lifecycle_codex::RemoveError;
         let name = name.to_owned();
+        let saved_id = id.to_owned();
         let label = label.clone();
         let native = native.clone();
         let root = root.clone();
         let saved = tokio::task::spawn_blocking(move || {
-            let account = super::lifecycle_antigravity::rename(&root, &name, label)?;
-            native.changed();
+            let account = super::lifecycle_antigravity::rename(&root, &name, label.clone())?;
+            native.renamed(&saved_id, Some(label.as_deref()), None);
             Ok::<_, RemoveError>(account)
         })
         .await;
@@ -184,7 +187,11 @@ pub(super) async fn handle(
         } else {
             commit(&root, &native.owners, &id, &change)?
         };
-        native.changed();
+        native.renamed(
+            &id,
+            change.label.as_ref().map(Option::as_deref),
+            change.email.as_ref().map(Option::as_deref),
+        );
         if producer::recheck::discovered_key_id(&id).is_some() {
             Ok(json!({
                 "id": source.id,
@@ -602,8 +609,10 @@ pub(super) fn entry_view(
     let credential_kind = entry["credential"]["kind"].as_str()?;
     let view = aac_views::registry::compose(&json!({
         "providers":[{"id":source.provider,"capabilities":{"replaceKey":replace_key}}],
-        "rows":[{"kind":"entry","row":{"email":email},"entry":entry,"credentialKind":credential_kind,
-            "key":key,"museSignIn":false,"running":false}],
+        // The saved owner email rides with the row: an answer to a save names it as saved, without
+        // waiting for the next collect (the provider's own `email` still wins where it has one).
+        "rows":[{"kind":"entry","row":{"email":email,"ownerEmail":source.email},"entry":entry,
+            "credentialKind":credential_kind,"key":key,"museSignIn":false,"running":false}],
         "trash":[],"jobs":[]
     }))
     .ok()?;
@@ -947,6 +956,37 @@ mod tests {
             username: "fixture".into(),
         };
         reply_json(handle(native, id, patch(id, body, browser, true)).await).await
+    }
+
+    /// The Accounts page's registry read (`GET /api/accounts/registry`), as a signed-in browser gets it.
+    async fn registry_view(
+        native: &NativeOwners,
+        jobs: &super::super::lifecycle_jobs::Jobs,
+    ) -> Value {
+        let browser = DashboardPrincipal::Browser {
+            username: "fixture".into(),
+        };
+        let mut request = axum::http::Request::builder()
+            .method(axum::http::Method::GET)
+            .uri("/api/accounts/registry")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        request.extensions_mut().insert(DashboardAccess {
+            auth_enabled: true,
+            principal: browser,
+            secure_transport: true,
+            same_origin: true,
+            origin_present: true,
+            local_access: true,
+            session_id: Some("fixture-session".into()),
+            credential_transport: "direct-loopback",
+            direct_loopback: true,
+            lan_proxy: false,
+            client_address: None,
+        });
+        let (_, body) =
+            reply_json(super::super::lifecycle_registry::handle(native, jobs, request).await).await;
+        body
     }
 
     async fn reply_json(reply: Reply) -> (u16, Value) {
@@ -1356,6 +1396,302 @@ mod tests {
         assert_eq!(status, 401);
         assert!(stored("zai:usage").get("email").is_none());
     }
+
+    /// A saved name or display email is on the page the moment the route answers: the rows the
+    /// held dashboard generations carry are patched in the same request, so the Accounts page and
+    /// Home name the account as saved instead of showing the old name until the next collect.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_saved_name_and_email_reach_the_held_dashboards_at_once() {
+        use crate::account_usage::{Desktop, dashboard, producer::Producer};
+        use crate::public_auth::{DashboardEvents, HubCache};
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let (native, _jobs) = NativeOwners::start(
+            root.clone(),
+            super::super::Groups {
+                writes: true,
+                lifecycle: true,
+                ..Default::default()
+            },
+            HubCache::default(),
+            DashboardEvents(tokio::sync::broadcast::channel(4).0),
+            Default::default(),
+            std::sync::Arc::new(crate::agent_transport::Agents::with_default(
+                root.clone(),
+                true,
+            )),
+        )
+        .unwrap();
+        // A cache whose sampler never runs here: only the route publishes while this test watches it.
+        let owners = native.owners.clone();
+        let native =
+            native.with_test_producer(std::sync::Arc::new(Producer::new(root.clone(), owners)));
+        let cache = native.usage.as_ref().unwrap().cache.clone();
+        let row = |id: &str, label: &str, provider_label: &str, email: Value| {
+            json!({
+                "id":id,"provider":id.split(':').next().unwrap_or(id),"providerLabel":provider_label,
+                "label":label,"email":email,"plan":null,"platform":"ubuntu","source":"fixture",
+                "status":"ok","message":null,"fetchedAt":null,"sampledAt":null,
+                "isActive":false,"windows":[],
+                "capabilities":{"codexProfile":null,"claudeProfileId":null,"claudePlatforms":[]}
+            })
+        };
+        let visibility = json!({
+            "hiddenProviders":[],"hiddenAccountIds":[],
+            "trayHiddenProviders":[],"trayHiddenAccountIds":[]
+        });
+        for desktop in [Desktop::Mac, Desktop::Windows] {
+            for secure in [false, true] {
+                let sample = dashboard::build(
+                    desktop,
+                    secure,
+                    dashboard::Input {
+                        rows: vec![
+                            row("zai:usage", "Z.ai", "Z.ai", Value::Null),
+                            row(
+                                "cursor:usage",
+                                "Cursor",
+                                "Cursor",
+                                json!("provider@example.test"),
+                            ),
+                        ],
+                        visibility: &visibility,
+                        visibility_available: true,
+                        refresh_seconds: 60,
+                        lifecycle: &dashboard::Lifecycle::default(),
+                        signins: None,
+                        server: None,
+                        logins_step3: false,
+                    },
+                )
+                .unwrap();
+                cache
+                    .publish(desktop, secure, 10, sample.dashboard, sample.facts)
+                    .unwrap();
+            }
+        }
+        let held = |desktop: Desktop, secure: bool| -> Value {
+            let bytes = cache
+                .render(
+                    desktop,
+                    secure,
+                    "2026-01-01T00:00:00.000Z",
+                    1_767_225_600_000,
+                )
+                .unwrap();
+            serde_json::from_slice(&bytes).unwrap()
+        };
+        let account = |dashboard: &Value, id: &str| -> Value {
+            dashboard["accounts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["id"] == id)
+                .cloned()
+                .unwrap()
+        };
+        // Before the save, the generations carry the registered name.
+        assert_eq!(
+            account(&held(Desktop::Mac, false), "zai:usage")["label"],
+            "Z.ai"
+        );
+
+        // One PATCH: the name and the owner's email are on every held selector as it answers.
+        let (status, body) = answer(
+            &native,
+            "zai:usage",
+            r#"{"label":"Work Z","email":"me@example.test"}"#,
+        )
+        .await;
+        assert_eq!((status, &body["account"]["label"]), (200, &json!("Work Z")));
+        for (desktop, secure) in [
+            (Desktop::Mac, false),
+            (Desktop::Mac, true),
+            (Desktop::Windows, false),
+            (Desktop::Windows, true),
+        ] {
+            let saved = account(&held(desktop, secure), "zai:usage");
+            assert_eq!(
+                (saved["label"].as_str(), saved["ownerEmail"].as_str()),
+                (Some("Work Z"), Some("me@example.test"))
+            );
+        }
+        // A provider that reports the email keeps it: the owner's is never shown over it.
+        assert_eq!(
+            answer(
+                &native,
+                "cursor:usage",
+                r#"{"label":"Team Cursor","email":"team@example.org"}"#
+            )
+            .await
+            .0,
+            200
+        );
+        let cursor = account(&held(Desktop::Windows, false), "cursor:usage");
+        assert_eq!(cursor["label"], "Team Cursor");
+        assert_eq!(cursor["email"], "provider@example.test");
+        assert!(cursor.get("ownerEmail").is_none());
+
+        // Clearing the email drops it from the row at once; clearing the name shows the fallback.
+        assert_eq!(
+            answer(&native, "zai:usage", r#"{"email":null}"#).await.0,
+            200
+        );
+        let saved = account(&held(Desktop::Mac, false), "zai:usage");
+        assert!(saved.get("ownerEmail").is_none());
+        assert_eq!(saved["label"], "Work Z");
+        assert_eq!(
+            answer(&native, "zai:usage", r#"{"label":null}"#).await.0,
+            200
+        );
+        assert_eq!(
+            account(&held(Desktop::Mac, false), "zai:usage")["label"],
+            "Z.ai"
+        );
+    }
+
+    /// An OpenCode Go key row is a registry account whose provider reports no email, so the answer to
+    /// its save and the registry view the Accounts page reads both carry the saved display email at
+    /// once (release 50 answered with it empty until the next collect).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_opencode_go_key_row_answers_with_its_saved_email() {
+        use crate::account_usage::{Desktop, dashboard, producer::Producer};
+        use crate::public_auth::{DashboardEvents, HubCache};
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let (native, jobs) = NativeOwners::start(
+            root.clone(),
+            super::super::Groups {
+                writes: true,
+                lifecycle: true,
+                ..Default::default()
+            },
+            HubCache::default(),
+            DashboardEvents(tokio::sync::broadcast::channel(4).0),
+            Default::default(),
+            std::sync::Arc::new(crate::agent_transport::Agents::with_default(
+                root.clone(),
+                true,
+            )),
+        )
+        .unwrap();
+        let owners = native.owners.clone();
+        let native =
+            native.with_test_producer(std::sync::Arc::new(Producer::new(root.clone(), owners)));
+        let cache = native.usage.as_ref().unwrap().cache.clone();
+        let id = "opencode-go:acct:52f3251b";
+        // The key's own registry entry: AAC's key slot for one stored OpenCode Go key.
+        let entry = |id: &str, credential: sources::Credential, discovered_key: Option<&str>| {
+            sources::Source {
+                id: id.into(),
+                provider: "opencode-go".into(),
+                platform: "ubuntu".into(),
+                ssh_host: None,
+                label: None,
+                email: None,
+                credential,
+                created_at: Some("2026-11-20T00:00:00Z".into()),
+                created_by: Some("migration".into()),
+                discovered_key: discovered_key.map(str::to_owned),
+            }
+        };
+        let parent = entry("opencode-go:usage", sources::Credential::Discover, None);
+        let key = entry(
+            id,
+            sources::Credential::AacKey {
+                key_id: "52f3251b".into(),
+            },
+            None,
+        );
+        let (writer, _) = claim_registry(&root, &native.owners).unwrap();
+        save_registry(&writer, &[parent, key]).unwrap();
+        drop(writer);
+        // The held dashboard carries the key row; its provider reports no email.
+        let visibility = json!({
+            "hiddenProviders":[],"hiddenAccountIds":[],
+            "trayHiddenProviders":[],"trayHiddenAccountIds":[]
+        });
+        for desktop in [Desktop::Mac, Desktop::Windows] {
+            for secure in [false, true] {
+                let sample = dashboard::build(
+                    desktop,
+                    secure,
+                    dashboard::Input {
+                        rows: vec![
+                            json!({"id":"opencode-go:usage","provider":"opencode-go",
+                                "providerLabel":"OpenCode Go","label":"Key 52f3251b",
+                                "email":null,"plan":null,"platform":"ubuntu","source":"fixture",
+                                "status":"ok","message":null,"fetchedAt":null,"sampledAt":null,
+                                "isActive":false,"windows":[],
+                                "capabilities":{"codexProfile":null,"claudeProfileId":null,
+                                    "claudePlatforms":[]}}),
+                            json!({"id":id,"provider":"opencode-go","providerLabel":"OpenCode Go",
+                                "label":"Key 52f3251b","email":null,"plan":null,
+                                "platform":"ubuntu","source":"fixture","status":"ok",
+                                "message":null,"fetchedAt":null,"sampledAt":null,
+                                "isActive":false,"windows":[],
+                                "capabilities":{"codexProfile":null,"claudeProfileId":null,
+                                    "claudePlatforms":[]}}),
+                        ],
+                        visibility: &visibility,
+                        visibility_available: true,
+                        refresh_seconds: 60,
+                        lifecycle: &dashboard::Lifecycle::default(),
+                        signins: None,
+                        server: None,
+                        logins_step3: false,
+                    },
+                )
+                .unwrap();
+                cache
+                    .publish(desktop, secure, 10, sample.dashboard, sample.facts)
+                    .unwrap();
+            }
+        }
+
+        // The save's answer names the row and carries the saved email as saved.
+        let (status, body) = answer(
+            &native,
+            id,
+            r#"{"label":"Work key","email":"key@example.test"}"#,
+        )
+        .await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body["account"]["id"], id);
+        assert_eq!(body["account"]["ownerEmail"], "key@example.test");
+
+        // The registry view the Accounts page reads carries it in the same answer.
+        let listing = registry_view(&native, native.lifecycle_jobs.as_ref().unwrap()).await;
+        let row = listing["accounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == id)
+            .cloned()
+            .unwrap();
+        assert_eq!(
+            (row["label"].as_str(), row["ownerEmail"].as_str()),
+            (Some("Work key"), Some("key@example.test"))
+        );
+
+        // Clearing it takes it off both at once.
+        assert_eq!(answer(&native, id, r#"{"email":null}"#).await.0, 200);
+        let listing = registry_view(&native, native.lifecycle_jobs.as_ref().unwrap()).await;
+        let row = listing["accounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == id)
+            .cloned()
+            .unwrap();
+        assert!(row.get("ownerEmail").is_none());
+        jobs.stop().await;
+    }
+
     /// The display metadata of one discovered key is keyed by provider and key-id digest in
     /// the account registry. The synthetic row id does not change, the parent discover entry
     /// keeps its own email, and the metadata entry stays metadata-only until Replace key adopts it.

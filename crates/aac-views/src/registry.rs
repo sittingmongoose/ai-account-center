@@ -54,6 +54,16 @@ fn account_view(
     for key in ["id", "provider", "label", "email", "platform"] {
         view.set(key, row.get(key).cloned());
     }
+    // The email the owner typed for an account whose provider reports none (`rows::owner_email`):
+    // display only, so it never stands in for `email`, and a provider email always wins.
+    if row
+        .get("email")
+        .and_then(Value::as_str)
+        .is_none_or(str::is_empty)
+        && let Some(email) = row.get("ownerEmail").filter(|email| email.is_string())
+    {
+        view.set("ownerEmail", Some(email.clone()));
+    }
     view.set("credential", Some(credential));
     view.set(
         "hidden",
@@ -125,6 +135,15 @@ fn entry_view(fact: &Object, row: &Object, providers: &[Value]) -> Admit<Spread>
             None | Some(Value::Null) => Value::Null,
             Some(email) => email.clone(),
         }),
+    );
+    // The email the owner saved on the entry rides with the row (`rows::owner_email`), and the
+    // entry's own saved one stands in when the generation in hand has not been relabelled yet;
+    // `account_view` writes it only where the provider reports none.
+    source.set(
+        "ownerEmail",
+        present(Some(row), "ownerEmail")
+            .or_else(|| present(Some(entry), "email"))
+            .cloned(),
     );
     source.set("platform", entry.get("platform").cloned());
     source.set("hidden", row.get("hidden").cloned());
@@ -361,5 +380,60 @@ mod tests {
                 "removeRefusal": null
             })
         );
+    }
+
+    /// The email the owner typed for an account whose provider reports none shows beside it as
+    /// `ownerEmail`: on a key row, and on a registry entry, but never over a provider's own email.
+    #[test]
+    fn an_owner_email_rides_the_row_but_never_replaces_a_provider_email() {
+        let key = |email: Value, owner: Value| {
+            json!({
+                "providers": [{"id": "opencode-go", "capabilities": {"replaceKey": true}}],
+                "rows": [{
+                    "kind": "stored-key",
+                    "row": {"id": "opencode-go:acct:52f3251b", "provider": "opencode-go",
+                        "label": "Key 52f3251b", "email": email, "ownerEmail": owner,
+                        "platform": "ubuntu", "hidden": false, "trayHidden": false},
+                    "running": false
+                }],
+                "jobs": [], "trash": []
+            })
+        };
+        let typed = compose(&key(Value::Null, json!("key@example.test"))).expect("compose");
+        assert_eq!(typed["accounts"][0]["email"], Value::Null);
+        assert_eq!(typed["accounts"][0]["ownerEmail"], "key@example.test");
+        // cleared: the row carries no display email at all
+        let cleared = compose(&key(Value::Null, Value::Null)).expect("compose");
+        assert!(cleared["accounts"][0].get("ownerEmail").is_none());
+        // the provider's own email wins, and the typed one is not shown beside it
+        let reported = compose(&key(
+            json!("provider@example.test"),
+            json!("key@example.test"),
+        ))
+        .expect("compose");
+        assert_eq!(reported["accounts"][0]["email"], "provider@example.test");
+        assert!(reported["accounts"][0].get("ownerEmail").is_none());
+        // an entry row (a registry account) carries it from the row it was composed with
+        let entry = |row_owner: Value, entry_email: Value| {
+            json!({
+                "providers": [{"id": "zai", "capabilities": {"replaceKey": false}}],
+                "rows": [{
+                    "kind": "entry",
+                    "row": {"email": null, "ownerEmail": row_owner, "hidden": false,
+                        "trayHidden": false, "lifecycle": {"state": "ready", "jobId": null}},
+                    "entry": {"id": "zai:usage", "provider": "zai", "platform": "ubuntu",
+                        "label": "Z.ai", "email": entry_email,
+                        "credential": {"kind": "discover"}},
+                    "credentialKind": "discover", "key": null, "museSignIn": false, "running": false
+                }],
+                "jobs": [], "trash": []
+            })
+        };
+        let view = compose(&entry(json!("me@example.test"), Value::Null)).expect("compose entry");
+        assert_eq!(view["accounts"][0]["email"], Value::Null);
+        assert_eq!(view["accounts"][0]["ownerEmail"], "me@example.test");
+        // an entry the generation in hand has not relabelled yet still names the saved email
+        let saved = compose(&entry(Value::Null, json!("me@example.test"))).expect("compose entry");
+        assert_eq!(saved["accounts"][0]["ownerEmail"], "me@example.test");
     }
 }

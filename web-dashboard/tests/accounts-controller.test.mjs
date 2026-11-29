@@ -1222,3 +1222,52 @@ test('a rename with the email field sends name and email together; empty clears 
   await plain.ctl.handle('account-rename', `${id}\nAccount 2`);
   assert.deepEqual(plain.sent[0].body, { label: 'Account 2' });
 });
+
+test('a saved name and email are on the page at once, before the dashboard is read again', async () => {
+  const id = 'opencode-go:acct:0123abcd';
+  const path = '/api/accounts/opencode-go%3Aacct%3A0123abcd';
+  const other = { id: 'codex:two', provider: 'codex', label: 'Second account', email: 'two@example.test' };
+  const data = () => ({
+    schemaVersion: 1,
+    accounts: [{ id, provider: 'opencode-go', label: 'Account 2', email: null, ownerEmail: 'old@example.test' }, other],
+    settings: { hiddenProviders: [], hiddenAccountIds: [], visibilityAvailable: true },
+    providers: [],
+  });
+  const registry = { accounts: [], jobs: [], trash: [] };
+  const routes = (account = { id, label: 'Work key' }) => ({ [`PATCH ${path}`]: { account }, 'GET /api/accounts/registry': registry });
+  // the page names the account as saved as soon as the route answers: no second dashboard read is needed
+  const h = harness({ routes: routes(), data: data() });
+  assert.equal(h.dashboard.accounts[0].label, 'Account 2');
+  await h.ctl.handle('account-rename', `${id}\nWork key\n  go@example.test `);
+  assert.equal(h.dashboard.accounts[0].label, 'Work key');
+  assert.equal(h.dashboard.accounts[0].ownerEmail, 'go@example.test');
+  // the row it did not name keeps its own values
+  assert.deepEqual(h.dashboard.accounts[1], other);
+  // an empty field clears the email on the page too
+  const clear = harness({ routes: routes(), data: data() });
+  await clear.ctl.handle('account-rename', `${id}\nWork key\n   `);
+  assert.equal(clear.dashboard.accounts[0].label, 'Work key');
+  assert.equal('ownerEmail' in clear.dashboard.accounts[0], false);
+  // the answer's stored email is what the page shows, even when it differs from the draft
+  const answered = harness({
+    routes: { [`PATCH ${path}`]: { account: { id, ownerEmail: null } }, 'GET /api/accounts/registry': registry },
+    data: data(),
+  });
+  await answered.ctl.handle('account-rename', `${id}\nWork key\ngo@example.test`);
+  assert.equal(answered.dashboard.accounts[0].label, 'Work key');
+  assert.equal('ownerEmail' in answered.dashboard.accounts[0], false);
+  // a provider that reports the email keeps it: the typed one is never shown over it
+  const provided = harness({
+    routes: { 'PATCH /api/accounts/codex%3Atwo': { account: { id: 'codex:two', label: 'Second name' } }, 'GET /api/accounts/registry': registry },
+    data: data(),
+  });
+  await provided.ctl.handle('account-rename', `codex:two\nSecond name\nmine@example.test`);
+  assert.equal(provided.dashboard.accounts[1].label, 'Second name');
+  assert.equal(provided.dashboard.accounts[1].email, 'two@example.test');
+  assert.equal('ownerEmail' in provided.dashboard.accounts[1], false);
+  // a refusal changes nothing on the page, and says why under the row
+  const refused = harness({ routes: { [`PATCH ${path}`]: refusal(400, 'invalid_label') }, data: data() });
+  await refused.ctl.handle('account-rename', `${id}\nWork key`);
+  assert.deepEqual(refused.dashboard.accounts, data().accounts);
+  assert.equal(refused.ctl.state.lines[id]?.kind, 'rename');
+});
