@@ -227,10 +227,10 @@ fn renewal_settings_at(places: &Places, placement: &Placement) -> Result<Renewal
     Ok((hosts, ignore))
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 type LocalRenewalHosts = (Vec<(String, bool)>, Vec<String>);
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 fn renewal_settings(places: &Places) -> Result<LocalRenewalHosts, String> {
     let (hosts, ignore) = renewal_settings_at(places, &configured_placement())?;
     Ok((
