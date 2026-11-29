@@ -88,6 +88,9 @@ pub(crate) struct SourceContext {
     /// `XDG_RUNTIME_DIR`: owner-private runtime directory for step-3 ephemeral `CODEX_HOME`
     /// snapshots, falling back to `<ccs>/run/reset-codex` when absent or not owner-private.
     pub runtime_dir: Option<PathBuf>,
+    /// The registered computer this dashboard runs on (`None` when `AAC_DASHBOARD_COMPUTER=none`,
+    /// e.g. the Unraid container).
+    pub dashboard_computer: Option<&'static str>,
     log: Option<Arc<aac_log::Log>>,
 }
 
@@ -96,7 +99,8 @@ impl SourceContext {
         let package = std::env::var_os("AAC_AGENT_PACKAGE_ROOT")
             .map(PathBuf::from)
             .filter(|p| p.is_absolute())
-            .or(package_root);
+            .or(package_root)
+            .or_else(crate::agent_transport::package_root);
         Self {
             ccs: ccs.to_path_buf(),
             package,
@@ -113,6 +117,7 @@ impl SourceContext {
             runtime_dir: std::env::var_os("XDG_RUNTIME_DIR")
                 .map(PathBuf::from)
                 .filter(|p| p.is_absolute()),
+            dashboard_computer: crate::dashboard_host::this_computer(),
             log: None,
         }
     }
@@ -155,11 +160,20 @@ fn claude_host_id(platform: ClaudePlatform, ssh_host: Option<&str>) -> String {
 pub(crate) enum CodexSource {
     /// Switch off: the registered saved copy (`$CCS/codex-instances/<name>`).
     SavedHome(String),
-    /// Step 3: one read-once verified snapshot of the pinned tool-owned login, with its refresh
-    /// token stripped. Codex runs only in a fresh private temp `CODEX_HOME`, never in T3's home.
+    /// Step 3 on-host: one read-once verified snapshot of the pinned tool-owned login, with its
+    /// refresh token stripped. Codex runs only in a fresh private temp `CODEX_HOME`, never in
+    /// T3's live home.
     Step3Snapshot {
         login: aac_agent::ToolCodexLogin,
         pinned_email: String,
+    },
+    /// Step 3 off-host (`AAC_DASHBOARD_COMPUTER=none`): read and send execute ON the T3 computer
+    /// over SSH through the hash-pinned `aac-agent --codex-reset`, so tokens and `codex` stay on
+    /// the T3 host and never cross the wire.
+    Step3Remote {
+        host: String,
+        ssh_host: String,
+        pin: aac_files::login_rollback::CodexPin,
     },
 }
 
@@ -225,6 +239,18 @@ fn codex_profile(ctx: &SourceContext, name: &str) -> Res<(CodexSource, String)> 
         return Err(unavailable);
     }
     if let Some(pins) = pins {
+        if ctx.dashboard_computer.is_none() {
+            let pin = pins.get(name).ok_or(STEP3_NO_LOGIN)?;
+            let (host, ssh_host) = step3_remote_codex_host(ctx)?;
+            return Ok((
+                CodexSource::Step3Remote {
+                    host,
+                    ssh_host,
+                    pin: pin.clone(),
+                },
+                String::new(),
+            ));
+        }
         return step3_codex_login(ctx, name, &pins, now_ms());
     }
     let home = ccs.join("codex-instances").join(name);
@@ -235,17 +261,10 @@ fn codex_profile(ctx: &SourceContext, name: &str) -> Res<(CodexSource, String)> 
     ))
 }
 
-/// No usable pinned T3 login for this profile: no pin, no tool-owned login with the pinned
-/// identity, or the logins could not be listed. The saved copy is never a fallback.
-const STEP3_NO_LOGIN: &str = "step3-reset-unavailable";
-/// The pinned login would be renewed by the Codex process a reset read starts, or its current
-/// access token was rejected by the provider without refresh.
-const STEP3_RENEWAL_DUE: &str = "step3-reset-renewal-due";
-/// Codex renews a login it runs on when the access token is close to expiry or the last renewal
-/// is old (eight days in current Codex). A T3 login is T3's to renew, so a reset read runs on one
-/// only while Codex has no reason to renew it.
-const RENEWAL_MARGIN_MS: i64 = 15 * 60 * 1000;
-const RENEWAL_AGE_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+use aac_agent::codex_reset::{
+    STEP3_NO_LOGIN, STEP3_RENEWAL_DUE, SanitizedCodexHome, needs_no_renewal,
+    reclaim_orphaned_codex_homes, sanitized_auth_bytes,
+};
 
 fn now_ms() -> i64 {
     std::time::SystemTime::now()
@@ -253,9 +272,44 @@ fn now_ms() -> i64 {
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
 
-/// Step 3: capture the pinned tool-owned Codex login ONCE into memory (through the agent's
-/// hardened inventory read), then verify both the pinned email and the freshness guard against
-/// that exact in-memory snapshot. Never re-reads T3's file or hands T3's live home to Codex.
+/// Resolve `(computer_id, ssh_alias)` for the remote T3 Codex host when the dashboard runs
+/// off-host (`AAC_DASHBOARD_COMPUTER=none`), honoring any `computers.<id>.sshAlias` override in
+/// `config.yaml` and falling back to the packaged legacy Linux computer (`ubuntu` -> `ubuntu-vm`).
+fn step3_remote_codex_host(ctx: &SourceContext) -> Res<(String, String)> {
+    let (id, packaged_alias) = aac_status::computers::registry()
+        .as_object()
+        .and_then(|rows| {
+            rows.iter()
+                .find(|(_, row)| row["os"] == "linux" && row["legacy"] == Value::Bool(true))
+                .map(|(id, row)| (id.as_str(), row["sshAlias"].as_str()))
+        })
+        .ok_or(STEP3_NO_LOGIN)?;
+    let override_alias = raw_config(&ctx.ccs).and_then(|cfg| match cfg.get("computers") {
+        Some(Value::Object(rows)) => rows
+            .get(id)
+            .and_then(|row| row.get("sshAlias"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned),
+        Some(Value::Array(rows)) => rows
+            .iter()
+            .find(|row| row.get("id").and_then(Value::as_str) == Some(id))
+            .and_then(|row| row.get("sshAlias"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned),
+        _ => None,
+    });
+    let alias = override_alias
+        .or_else(|| packaged_alias.filter(|s| !s.is_empty()).map(str::to_owned))
+        .ok_or(STEP3_NO_LOGIN)?;
+    Ok((id.to_owned(), alias))
+}
+
+/// Step 3 on-host: capture the pinned tool-owned Codex login ONCE into memory (through the
+/// agent's hardened inventory read), then verify both the pinned email and the freshness guard
+/// against that exact in-memory snapshot. Never re-reads T3's file or hands T3's live home to
+/// Codex.
 fn step3_codex_login(
     ctx: &SourceContext,
     name: &str,
@@ -285,256 +339,12 @@ fn step3_codex_login(
     ))
 }
 
-/// True when Codex has no reason to renew this captured snapshot now: an access token valid for
-/// more than the margin and a last renewal (`last_refresh`) younger than the age limit.
-fn needs_no_renewal(login: &aac_agent::ToolCodexLogin, now_ms: i64) -> bool {
-    let expires = jwt_payload(login.access_token())
-        .and_then(|claims| claims["exp"].as_i64())
-        .and_then(|seconds| seconds.checked_mul(1000));
-    let renewed = login
-        .last_refresh
-        .as_deref()
-        .and_then(|text| chrono::DateTime::parse_from_rfc3339(text).ok())
-        .map(|at| at.timestamp_millis());
-    matches!((expires, renewed), (Some(expires), Some(renewed))
-        if expires > now_ms.saturating_add(RENEWAL_MARGIN_MS)
-            && renewed <= now_ms.saturating_add(60_000)
-            && now_ms.saturating_sub(renewed) < RENEWAL_AGE_MS)
-}
-
-/// Deterministic sanitized `auth.json` bytes for a private temp `CODEX_HOME`: keeps only what
-/// Codex needs to authenticate with the verified current access token (`chatgptAuthTokens` mode,
-/// empty `refresh_token`, no OAuth provenance or persistence metadata). Codex therefore cannot
-/// invoke an OAuth refresh or write back to T3's live login.
-fn sanitized_auth_bytes(login: &aac_agent::ToolCodexLogin) -> Res<Vec<u8>> {
-    let last_refresh = login.last_refresh.as_deref().ok_or(STEP3_RENEWAL_DUE)?;
-    let doc = json!({
-        "auth_mode": "chatgptAuthTokens",
-        "OPENAI_API_KEY": Value::Null,
-        "tokens": {
-            "id_token": login.id_token(),
-            "access_token": login.access_token(),
-            "refresh_token": "",
-            "account_id": login.account,
-        },
-        "last_refresh": last_refresh,
-    });
-    serde_json::to_vec(&doc).map_err(|_| "unsafe-profile")
-}
-
-const SANITIZED_HOME_PREFIX: &str = "aac-codex-reset-";
-
-#[cfg(unix)]
-fn current_uid() -> u32 {
-    // SAFETY: `geteuid` has no preconditions and cannot fail.
-    #[allow(unsafe_code)]
-    unsafe {
-        libc::geteuid()
-    }
-}
-
-/// True when `path` is an existing real directory (never a symlink) owned by the current user
-/// with no group/world permission bits (`mode & 0o077 == 0`).
-fn is_owner_private_dir(path: &Path) -> bool {
-    let Ok(meta) = std::fs::symlink_metadata(path) else {
-        return false;
-    };
-    if meta.file_type().is_symlink() || !meta.is_dir() {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        meta.uid() == current_uid() && (meta.permissions().mode() & 0o077) == 0
-    }
-    #[cfg(not(unix))]
-    {
-        true
-    }
-}
-
-/// Stable 12-hex-digit tag binding a runtime temp subdirectory to one canonical `ccs` root so
-/// startup reclamation never touches another AAC instance's live homes.
-fn root_tag(ccs: &Path) -> String {
-    let canonical = std::fs::canonicalize(ccs).unwrap_or_else(|_| ccs.to_path_buf());
-    #[cfg(unix)]
-    let bytes = {
-        use std::os::unix::ffi::OsStrExt;
-        canonical.as_os_str().as_bytes().to_vec()
-    };
-    #[cfg(not(unix))]
-    let bytes = canonical.to_string_lossy().as_bytes().to_vec();
-    aac_core::sha256_hex(&bytes)[..12].to_owned()
-}
-
-fn ensure_owner_private_dir(path: &Path) -> Res<()> {
-    match std::fs::symlink_metadata(path) {
-        Ok(_) => {
-            if !is_owner_private_dir(path) {
-                return Err("unsafe-profile");
-            }
-        }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            #[cfg(unix)]
-            let created = {
-                use std::os::unix::fs::DirBuilderExt;
-                let mut builder = std::fs::DirBuilder::new();
-                builder.mode(0o700);
-                builder.create(path)
-            };
-            #[cfg(not(unix))]
-            let created = std::fs::create_dir(path);
-            match created {
-                Ok(()) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-                Err(_) => return Err("unsafe-profile"),
-            }
-            if !is_owner_private_dir(path) {
-                return Err("unsafe-profile");
-            }
-        }
-        Err(_) => return Err("unsafe-profile"),
-    }
-    Ok(())
-}
-
-/// Owner-only runtime parent directory for step-3 ephemeral `CODEX_HOME` dirs:
-/// prefers `$XDG_RUNTIME_DIR/aac-reset-codex-<root_tag>` when `$XDG_RUNTIME_DIR` is an existing
-/// owner-private (`0700`) directory, and falls back to `<ccs>/run/reset-codex` otherwise.
-fn sanitized_codex_parent(ccs: &Path, runtime_dir: Option<&Path>) -> Res<PathBuf> {
-    if let Some(rt) = runtime_dir
-        && rt.is_absolute()
-        && is_owner_private_dir(rt)
-    {
-        let candidate = rt.join(format!("aac-reset-codex-{}", root_tag(ccs)));
-        if ensure_owner_private_dir(&candidate).is_ok() {
-            return Ok(candidate);
-        }
-    }
-    let run = ccs.join("run");
-    ensure_owner_private_dir(&run)?;
-    let fallback = run.join("reset-codex");
-    ensure_owner_private_dir(&fallback)?;
-    Ok(fallback)
-}
-
-/// Recursively remove an AAC-owned directory tree without ever following symlinks.
-fn remove_owned_tree_no_follow(path: &Path, depth: u8) {
-    if depth > 8 {
-        return;
-    }
-    let Ok(meta) = std::fs::symlink_metadata(path) else {
-        return;
-    };
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if meta.uid() != current_uid() {
-            return;
-        }
-    }
-    if meta.file_type().is_symlink() || !meta.is_dir() {
-        let _ = std::fs::remove_file(path);
-        return;
-    }
-    if let Ok(entries) = std::fs::read_dir(path) {
-        for entry in entries.flatten() {
-            remove_owned_tree_no_follow(&entry.path(), depth + 1);
-        }
-    }
-    let _ = std::fs::remove_dir(path);
-}
-
-/// Securely reclaim orphaned `aac-codex-reset-*` directories left behind by a SIGKILLed reset
-/// service, strictly scoped to this `ccs` root's own owner-private runtime directories.
-pub(crate) fn reclaim_orphaned_codex_homes(ccs: &Path, runtime_dir: Option<&Path>) {
-    let mut parents = Vec::with_capacity(2);
-    if let Some(rt) = runtime_dir
-        && rt.is_absolute()
-        && is_owner_private_dir(rt)
-    {
-        parents.push(rt.join(format!("aac-reset-codex-{}", root_tag(ccs))));
-    }
-    if is_owner_private_dir(&ccs.join("run")) {
-        parents.push(ccs.join("run").join("reset-codex"));
-    }
-    for parent in parents {
-        if !is_owner_private_dir(&parent) {
-            continue;
-        }
-        let Ok(entries) = std::fs::read_dir(&parent) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
-                continue;
-            };
-            if !name.starts_with(SANITIZED_HOME_PREFIX) {
-                continue;
-            }
-            let child = entry.path();
-            let Ok(meta) = std::fs::symlink_metadata(&child) else {
-                continue;
-            };
-            if meta.file_type().is_symlink() || !meta.is_dir() {
-                continue;
-            }
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::MetadataExt;
-                if meta.uid() != current_uid() {
-                    continue;
-                }
-            }
-            remove_owned_tree_no_follow(&child, 0);
-        }
-    }
-}
-
 /// Convenience wrapper for service startup using the process's `XDG_RUNTIME_DIR`.
 pub(crate) fn reclaim_orphaned_codex_homes_from_env(ccs: &Path) {
     let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute());
     reclaim_orphaned_codex_homes(ccs, runtime_dir.as_deref());
-}
-
-/// Private (0700) temporary `CODEX_HOME` containing only a sanitized `auth.json` and a file-store
-/// `config.toml`, placed inside an owner-only runtime directory. Deleted automatically on drop in
-/// every exit path (normal return, error, unwind) and reclaimed on startup if SIGKILLed.
-struct SanitizedCodexHome {
-    dir: tempfile::TempDir,
-}
-
-impl SanitizedCodexHome {
-    fn create(ccs: &Path, runtime_dir: Option<&Path>, auth_bytes: &[u8]) -> Res<Self> {
-        let parent = sanitized_codex_parent(ccs, runtime_dir)?;
-        let dir = tempfile::Builder::new()
-            .prefix(SANITIZED_HOME_PREFIX)
-            .tempdir_in(&parent)
-            .map_err(|_| "unsafe-profile")?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700))
-                .map_err(|_| "unsafe-profile")?;
-        }
-        let auth_text = std::str::from_utf8(auth_bytes).map_err(|_| "unsafe-profile")?;
-        aac_files::share::write_atomically(dir.path(), "auth.json", auth_text, 0o600)
-            .map_err(|_| "unsafe-profile")?;
-        aac_files::share::write_atomically(
-            dir.path(),
-            "config.toml",
-            "cli_auth_credentials_store = \"file\"\n",
-            0o600,
-        )
-        .map_err(|_| "unsafe-profile")?;
-        Ok(Self { dir })
-    }
-
-    fn path_str(&self) -> Res<&str> {
-        self.dir.path().to_str().ok_or("unsafe-profile")
-    }
 }
 
 /// `validateCodexProfileRegistryData`: the profiles map of a valid registry, or None.
@@ -1298,8 +1108,8 @@ pub(crate) struct ClaudeAgent {
     file: PathBuf,
 }
 
-/// The catalog entry for `platform`, as the agent transport picks it.
-fn claude_agent(ctx: &SourceContext, platform: ClaudePlatform) -> Res<ClaudeAgent> {
+/// The catalog entry matching `matches_target`, as the agent transport picks it.
+fn pinned_agent(ctx: &SourceContext, matches_target: impl Fn(&str) -> bool) -> Res<ClaudeAgent> {
     let package = ctx
         .package
         .as_deref()
@@ -1319,12 +1129,7 @@ fn claude_agent(ctx: &SourceContext, platform: ClaudePlatform) -> Res<ClaudeAgen
         .ok_or("credential-host-unavailable")?;
     artifacts
         .iter()
-        .find(|a| match platform {
-            ClaudePlatform::Windows => a["target"] == "x86_64-pc-windows-msvc",
-            ClaudePlatform::Mac => {
-                a["target"] == "aarch64-apple-darwin" || a["target"] == "x86_64-apple-darwin"
-            }
-        })
+        .find(|a| a["target"].as_str().is_some_and(&matches_target))
         .and_then(|a| {
             let sha256 = a["sha256"].as_str()?;
             let file = a["file"].as_str()?;
@@ -1338,6 +1143,32 @@ fn claude_agent(ctx: &SourceContext, platform: ClaudePlatform) -> Res<ClaudeAgen
             })
         })
         .ok_or("credential-host-unavailable")
+}
+
+/// The catalog entry for `platform`, as the agent transport picks it.
+fn claude_agent(ctx: &SourceContext, platform: ClaudePlatform) -> Res<ClaudeAgent> {
+    pinned_agent(ctx, |target| match platform {
+        ClaudePlatform::Windows => target == "x86_64-pc-windows-msvc",
+        ClaudePlatform::Mac => target == "aarch64-apple-darwin" || target == "x86_64-apple-darwin",
+    })
+}
+
+/// The Linux agent catalog entry for remote step-3 Codex reset calls on the T3 host.
+fn linux_agent(ctx: &SourceContext) -> Res<ClaudeAgent> {
+    pinned_agent(ctx, |target| {
+        matches!(
+            target,
+            "x86_64-unknown-linux-gnu" | "x86_64-unknown-linux-musl"
+        )
+    })
+}
+
+/// Remote Linux command (any POSIX login shell): the shipped agent at its pinned hash, in step-3
+/// Codex reset-host mode.
+pub(crate) fn linux_codex_reset_command(sha256: &str) -> String {
+    format!(
+        r#"f="$HOME/.cache/ai-account-center/bin/aac-agent"; [ -f "$f" ] && [ ! -L "$f" ] && [ "$(sha256sum "$f" | cut -d ' ' -f 1)" = '{sha256}' ] || exit 87; exec "$f" --codex-reset"#
+    )
 }
 
 /// Remote Windows command: the shipped agent, only at its pinned hash, in reset-host mode.
@@ -1499,6 +1330,222 @@ fn more_specific_claude_error(first: &'static str, next: &'static str) -> &'stat
     }
 }
 
+fn map_codex_remote_reason(reason: Option<&str>, for_send: bool) -> &'static str {
+    match reason {
+        Some("step3-reset-unavailable") => STEP3_NO_LOGIN,
+        Some("step3-reset-renewal-due") => STEP3_RENEWAL_DUE,
+        Some("identity-changed") => "identity-changed",
+        Some("identity-unconfirmed") => "identity-unconfirmed",
+        Some("stale-inventory") => "stale-inventory",
+        Some("grant-changed") => "grant-changed",
+        Some("exact-grant-unavailable") => "exact-grant-unavailable",
+        Some("inventory-unavailable") => "inventory-unavailable",
+        Some("inventory-incomplete") => "inventory-incomplete",
+        Some("app-server-unavailable") => "app-server-unavailable",
+        Some("app-server-timeout") => "app-server-timeout",
+        Some("app-server-limit") => "app-server-limit",
+        Some("app-server-shape") => "app-server-shape",
+        Some("app-server-error") => "app-server-error",
+        Some("unsafe-profile") => "unsafe-profile",
+        Some("signed-out") => "signed-out",
+        _ if for_send => "host-unconfirmed",
+        _ => "credential-host-unavailable",
+    }
+}
+
+fn codex_remote_command(
+    ctx: &SourceContext,
+    ssh_host: &str,
+    agent: &ClaudeAgent,
+) -> Res<HelperCommand> {
+    let remote = linux_codex_reset_command(&agent.sha256);
+    let args = ssh_argv(ctx, ssh_host, &remote, 3)?;
+    let executable = ssh_launch(ctx, &args)?;
+    Ok(HelperCommand {
+        executable: executable.to_str().ok_or("ssh-unavailable")?.to_owned(),
+        args,
+        payload: json!({"request": Value::Null}),
+    })
+}
+
+fn valid_hex64(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn read_codex_remote(
+    ctx: &SourceContext,
+    db: &Path,
+    account: &str,
+    profile: &str,
+    host: &str,
+    ssh_host: &str,
+    pin: &aac_files::login_rollback::CodexPin,
+) -> Res<Value> {
+    let agent = linux_agent(ctx)?;
+    let command = codex_remote_command(ctx, ssh_host, &agent)?;
+    let mut store = aac_status::reset::Store::open(db)?;
+    let ((captured_account, auth_binding, observed_at_ms), ticket) =
+        store.capture_identity_read(account, || {
+            let capture_req = json!({
+                "action": "capture",
+                "pinIdentity": pin.identity,
+                "pinEmail": pin.email,
+                "profile": profile,
+                "host": host,
+            });
+            let raw = aac_status::reset_claude_source::run(
+                &command,
+                capture_req,
+                Duration::from_secs(6),
+            )?;
+            if raw["unavailable"] == true {
+                return Err(map_codex_remote_reason(raw["reason"].as_str(), false));
+            }
+            let cap_account = raw["account"]
+                .as_str()
+                .filter(|s| !s.is_empty() && s.len() <= 512)
+                .ok_or("identity-unconfirmed")?
+                .to_owned();
+            let cap_email = raw["email"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .ok_or("identity-unconfirmed")?;
+            if !cap_email.eq_ignore_ascii_case(&pin.email) {
+                return Err("identity-changed");
+            }
+            let cap_binding = raw["authBinding"]
+                .as_str()
+                .filter(|s| valid_hex64(s))
+                .ok_or("identity-unconfirmed")?
+                .to_owned();
+            let observed = now_ms();
+            let identity = aac_status::reset::Identity {
+                provider: "codex".into(),
+                account: cap_account.clone(),
+                organization: String::new(),
+                profile: profile.to_owned(),
+                host: host.to_owned(),
+            };
+            Ok(((cap_account, cap_binding, observed), identity))
+        })?;
+    let read_req = json!({
+        "action": "read",
+        "pinIdentity": pin.identity,
+        "pinEmail": pin.email,
+        "expectedAccount": captured_account,
+        "expectedAuthBinding": auth_binding,
+        "profile": profile,
+        "host": host,
+    });
+    let raw = aac_status::reset_claude_source::run(&command, read_req, Duration::from_secs(24))?;
+    if raw["unavailable"] == true {
+        return Err(map_codex_remote_reason(raw["reason"].as_str(), false));
+    }
+    if raw["authBinding"].as_str() != Some(auth_binding.as_str()) {
+        return Err("stale-inventory");
+    }
+    let mut snapshot: aac_status::reset::Snapshot =
+        serde_json::from_value(raw["snapshot"].clone()).map_err(|_| "app-server-shape")?;
+    let expected_identity = aac_status::reset::Identity {
+        provider: "codex".into(),
+        account: captured_account,
+        organization: String::new(),
+        profile: profile.to_owned(),
+        host: host.to_owned(),
+    };
+    if snapshot.identity != expected_identity {
+        return Err("stale-inventory");
+    }
+    if !snapshot.account_label.eq_ignore_ascii_case(&pin.email) {
+        return Err("identity-changed");
+    }
+    let expected_state = aac_status::reset_source::source_binding_for_auth_binding(
+        &auth_binding,
+        &snapshot.identity,
+        &snapshot.grants,
+    )?;
+    if snapshot.source_binding != expected_state {
+        return Err("stale-inventory");
+    }
+    snapshot.read_ticket = Some(ticket);
+    snapshot.observed_at_ms = observed_at_ms;
+    Ok(json!(snapshot))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn send_codex_remote(
+    ctx: &SourceContext,
+    db: &Path,
+    account: &str,
+    profile: &str,
+    host: &str,
+    ssh_host: &str,
+    pin: &aac_files::login_rollback::CodexPin,
+    write: &Value,
+) -> Res<Value> {
+    let expected_account = write
+        .get("identity")
+        .and_then(|id| id.get("account"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty() && s.len() <= 512)
+        .ok_or("identity-changed")?;
+    let expected_identity = aac_status::reset::Identity {
+        provider: "codex".into(),
+        account: expected_account.to_owned(),
+        organization: String::new(),
+        profile: profile.to_owned(),
+        host: host.to_owned(),
+    };
+    if write["identity"] != json!(&expected_identity)
+        || write["method"] != "account/rateLimitResetCredit/consume"
+    {
+        return Err("identity-changed");
+    }
+    let mut before_grants: Option<Vec<aac_status::reset::Grant>> = None;
+    if let (Some(attempt), Some(expected_binding)) = (
+        write.get("attemptKey").and_then(Value::as_str),
+        write.get("sourceBinding").and_then(Value::as_str),
+    ) && db.is_file()
+    {
+        let store = aac_status::reset::Store::open(db)?;
+        if let Some(before) = store.attempt_snapshot(account, attempt)? {
+            if before.source_binding != expected_binding || before.identity != expected_identity {
+                return Err("identity-changed");
+            }
+            before_grants = Some(before.grants);
+        }
+    }
+    let agent = linux_agent(ctx)?;
+    let command = codex_remote_command(ctx, ssh_host, &agent)?;
+    let mut send_req = json!({
+        "action": "send",
+        "pinIdentity": pin.identity,
+        "pinEmail": pin.email,
+        "expectedAccount": expected_account,
+        "profile": profile,
+        "host": host,
+        "write": write,
+    });
+    if let Some(grants) = before_grants {
+        send_req["beforeGrants"] = json!(grants);
+    }
+    let reply = aac_status::reset_claude_source::run(&command, send_req, Duration::from_secs(22))
+        .map_err(|_| "host-unconfirmed")?;
+    if reply["outcome"] == "not-sent" && reply["reason"].as_str() == Some(STEP3_RENEWAL_DUE) {
+        return Ok(json!({"outcome": "not-sent", "reason": STEP3_RENEWAL_DUE}));
+    }
+    if reply.get("result").is_some_and(Value::is_object) {
+        return Ok(reply["result"].clone());
+    }
+    if reply["unavailable"] == true {
+        return Err(map_codex_remote_reason(reply["reason"].as_str(), true));
+    }
+    Err("host-unconfirmed")
+}
+
 fn read_codex_target(
     ctx: &SourceContext,
     db: &Path,
@@ -1514,6 +1561,14 @@ fn read_codex_target(
     else {
         return Err("credential-host-unavailable");
     };
+    if let CodexSource::Step3Remote {
+        host,
+        ssh_host,
+        pin,
+    } = source
+    {
+        return read_codex_remote(ctx, db, account, profile, host, ssh_host, pin);
+    }
     let host = local_computer(&ctx.hostname);
     let (_temp_home, home, pinned_email) = match source {
         CodexSource::SavedHome(home) => (None, home.as_str(), None),
@@ -1527,6 +1582,7 @@ fn read_codex_target(
             let path = temp.path_str()?.to_owned();
             (Some((temp, path)), "", Some(pinned_email.as_str()))
         }
+        CodexSource::Step3Remote { .. } => unreachable!(),
     };
     let home = _temp_home.as_ref().map_or(home, |(_, path)| path.as_str());
     let snapshot_result = if pinned_email.is_some() {
@@ -1603,6 +1659,14 @@ fn send_codex_target(
     else {
         return Err("provider-read-only");
     };
+    if let CodexSource::Step3Remote {
+        host,
+        ssh_host,
+        pin,
+    } = source
+    {
+        return send_codex_remote(ctx, db, account, profile, host, ssh_host, pin, write);
+    }
     let host = local_computer(&ctx.hostname);
     let expected_identity = json!({
         "provider": "codex",
@@ -1647,6 +1711,7 @@ fn send_codex_target(
             let path = temp.path_str()?.to_owned();
             (Some((temp, path)), "", true)
         }
+        CodexSource::Step3Remote { .. } => unreachable!(),
     };
     let home = _temp_home.as_ref().map_or(home, |(_, path)| path.as_str());
     let result = if step3 {
@@ -1973,6 +2038,7 @@ mod tests {
             path: bin_dir.as_os_str().to_os_string(),
             user_home: Some(root.to_path_buf()),
             runtime_dir: None,
+            dashboard_computer: Some("ubuntu"),
             log: None,
         }
     }
@@ -2289,6 +2355,7 @@ elif action == 'claim':
             let mut ctx = SourceContext::from_env(&self.ccs(), None);
             ctx.user_home = Some(self.root.path().to_path_buf());
             ctx.runtime_dir = None;
+            ctx.dashboard_computer = Some("ubuntu");
             ctx
         }
 
@@ -2634,7 +2701,7 @@ for line in sys.stdin:
 
         // 1. Owner-private XDG_RUNTIME_DIR is preferred; temp home lives under its root-tagged dir.
         let home_in_xdg = SanitizedCodexHome::create(&ccs, Some(&xdg), b"{}").unwrap();
-        let xdg_parent = home_in_xdg.dir.path().parent().unwrap().to_path_buf();
+        let xdg_parent = home_in_xdg.path().parent().unwrap().to_path_buf();
         assert!(xdg_parent.starts_with(&xdg));
         assert_eq!(
             std::fs::symlink_metadata(&xdg_parent)
@@ -2644,18 +2711,18 @@ for line in sys.stdin:
                 & 0o777,
             0o700
         );
-        // Simulate SIGKILL by leaking the TempDir path via keep().
-        let leaked_xdg_orphan = home_in_xdg.dir.keep();
+        // Simulate SIGKILL by leaking the TempDir path via into_kept_path().
+        let leaked_xdg_orphan = home_in_xdg.into_kept_path();
         assert!(leaked_xdg_orphan.join("auth.json").exists());
 
         // 2. Loose-mode XDG_RUNTIME_DIR (e.g. 0755) is refused and falls back to <ccs>/run/reset-codex.
         let home_in_fallback = SanitizedCodexHome::create(&ccs, Some(&loose_xdg), b"{}").unwrap();
         let fallback_parent = ccs.join("run/reset-codex");
         assert_eq!(
-            home_in_fallback.dir.path().parent().unwrap(),
+            home_in_fallback.path().parent().unwrap(),
             fallback_parent.as_path()
         );
-        let leaked_fallback_orphan = home_in_fallback.dir.keep();
+        let leaked_fallback_orphan = home_in_fallback.into_kept_path();
         assert!(leaked_fallback_orphan.join("auth.json").exists());
 
         // Plant unrelated non-prefix dirs and symlink decoys in both parents.
@@ -2679,10 +2746,78 @@ for line in sys.stdin:
         assert!(std::fs::symlink_metadata(&symlink_decoy).is_ok());
 
         // Loose-mode parent is never entered during reclamation.
-        let loose_parent = loose_xdg.join(format!("aac-reset-codex-{}", root_tag(&ccs)));
+        let loose_parent = loose_xdg.join(format!(
+            "aac-reset-codex-{}",
+            aac_agent::codex_reset::root_tag(&ccs)
+        ));
         let loose_orphan = loose_parent.join("aac-codex-reset-skipme");
         std::fs::create_dir_all(&loose_orphan).unwrap();
         reclaim_orphaned_codex_homes(&ccs, Some(&loose_xdg));
         assert!(loose_orphan.exists());
+    }
+
+    #[test]
+    fn the_linux_codex_reset_command_runs_only_the_pinned_agent() {
+        let sha = "e".repeat(64);
+        let cmd = linux_codex_reset_command(&sha);
+        assert!(cmd.contains(&format!("= '{sha}' ] || exit 87")), "{cmd}");
+        assert!(cmd.ends_with(r#"exec "$f" --codex-reset"#), "{cmd}");
+        assert!(!cmd.contains("python"), "{cmd}");
+    }
+
+    /// Blocker 2 unit coverage: off-host (`dashboard_computer: None`) resolves step 3 to
+    /// `Step3Remote` (and refuses unpinned without SSH), while switch-off still resolves
+    /// `SavedHome` locally (byte-identical).
+    #[test]
+    fn offhost_step3_codex_resolves_remote_while_switch_off_stays_saved_home() {
+        let off_switch_on = Step3::new(Some(vec![("work", WORK)]));
+        let mut ctx = off_switch_on.ctx();
+        ctx.dashboard_computer = None;
+        ctx.user_home = None; // container has no local T3 homes
+        match resolve(&ctx, "codex:work").unwrap() {
+            Target::Codex {
+                source:
+                    CodexSource::Step3Remote {
+                        host,
+                        ssh_host,
+                        pin,
+                    },
+                profile,
+                ..
+            } => {
+                assert_eq!(host, "ubuntu");
+                assert_eq!(ssh_host, "ubuntu-vm");
+                assert_eq!(profile, "work");
+                assert_eq!(pin.email, WORK.1);
+            }
+            _ => panic!("expected Step3Remote when off-host with switch on"),
+        }
+        // Unpinned profile refuses honestly before any SSH.
+        let unpinned = Step3::new(Some(vec![("other", WORK)]));
+        let mut ctx_unpinned = unpinned.ctx();
+        ctx_unpinned.dashboard_computer = None;
+        assert_eq!(
+            resolve(&ctx_unpinned, "codex:work").err(),
+            Some("step3-reset-unavailable")
+        );
+
+        // Switch OFF even when off-host: stays local SavedHome (byte-identical).
+        let off_switch_off = Step3::new(None);
+        let mut ctx_off = off_switch_off.ctx();
+        ctx_off.dashboard_computer = None;
+        match resolve(&ctx_off, "codex:work").unwrap() {
+            Target::Codex {
+                source: CodexSource::SavedHome(home),
+                account,
+                ..
+            } => {
+                assert_eq!(
+                    PathBuf::from(home),
+                    off_switch_off.ccs().join("codex-instances").join("work")
+                );
+                assert_eq!(account, WORK.0);
+            }
+            _ => panic!("switch-off must keep SavedHome even when off-host"),
+        }
     }
 }

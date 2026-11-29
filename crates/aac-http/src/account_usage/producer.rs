@@ -66,7 +66,15 @@ pub struct Producer {
     web_sessions: Arc<web_sessions::WebSessionState>,
     #[cfg(test)]
     mac_session_fixture: Option<signin_state::SessionFixture>,
+    #[cfg(test)]
+    dashboard_computer_fixture: Option<Option<&'static str>>,
+    #[cfg(test)]
+    ask_fixture: Option<AskFixture>,
 }
+
+#[cfg(test)]
+type AskFixture =
+    Arc<dyn Fn(&str, Option<&str>, &str, &Value) -> Result<Value, &'static str> + Send + Sync>;
 
 type RenewalSnapshot = (
     i64,
@@ -104,6 +112,10 @@ impl Producer {
             web_sessions: Arc::default(),
             #[cfg(test)]
             mac_session_fixture: None,
+            #[cfg(test)]
+            dashboard_computer_fixture: None,
+            #[cfg(test)]
+            ask_fixture: None,
         }
     }
 
@@ -133,6 +145,14 @@ impl Producer {
         self
     }
 
+    fn dashboard_computer(&self) -> Option<&'static str> {
+        #[cfg(test)]
+        if let Some(fixture) = self.dashboard_computer_fixture {
+            return fixture;
+        }
+        crate::dashboard_host::this_computer()
+    }
+
     async fn ask(
         &self,
         platform: &str,
@@ -140,6 +160,10 @@ impl Producer {
         verb: &str,
         args: &Value,
     ) -> Result<Value, &'static str> {
+        #[cfg(test)]
+        if let Some(fixture) = &self.ask_fixture {
+            return fixture(platform, alias, verb, args);
+        }
         self.collection
             .read_value(self.agents.clone(), platform, alias, verb, args)
             .await
@@ -481,18 +505,20 @@ impl Producer {
                 })
                 .collect();
         };
-        let platform = if cfg!(target_os = "macos") {
-            "mac"
-        } else if cfg!(windows) {
-            "windows"
+        let here = self.dashboard_computer();
+        let (platform, alias) =
+            crate::dashboard_host::codex_t3_target(here, crate::dashboard_host::this_os());
+        let inventory = if here.is_none() && alias.is_none() {
+            None
         } else {
-            "ubuntu"
+            let mut args = json!({"version":1,"action":"inventory","provider":"codex"});
+            if alias.is_none() {
+                args["ccsDir"] = json!(self.root);
+            }
+            self.ask(platform, alias, "failover-inventory", &args)
+                .await
+                .ok()
         };
-        let args = json!({"version":1,"action":"inventory","provider":"codex","ccsDir":self.root});
-        let inventory = self
-            .ask(platform, None, "failover-inventory", &args)
-            .await
-            .ok();
         let active = codex_instances::active(
             &inventory,
             &pins,
@@ -521,7 +547,7 @@ impl Producer {
                     }
                     Ok(login) => {
                         let (sample, failure) = self
-                            .read_primary_reply(platform, None, "codex", login, now)
+                            .read_primary_reply(platform, alias, "codex", login, now)
                             .await;
                         codex_instances::read_row(
                             &name,
@@ -1300,5 +1326,230 @@ mod tests {
                 "pass {pass}: the visibility file is not rewritten"
             );
         }
+    }
+
+    /// Blocker 1: when `AAC_DASHBOARD_COMPUTER=none` (off-host container), step-3
+    /// `instance_codex_rows` inventories and reads T3 Codex logins on `ubuntu-vm` over SSH
+    /// without passing the container's `ccsDir`; on-host (`Some("ubuntu")`) stays local with
+    /// `ccsDir`; switch-off (`Mode::Saved`) stays local with `ccsDir` even when off-host.
+    #[tokio::test]
+    async fn step3_codex_usage_routes_to_ubuntu_vm_over_ssh_when_off_host_and_keeps_local_on_host()
+    {
+        let dir = tempfile::tempdir().expect("fixture root");
+        let root = fs::canonicalize(dir.path()).expect("canonical root");
+        set_mode(&root, 0o700);
+        let owners = aac_files::registry::Owners::defaults(
+            aac_files::registry::rows().expect("bundled private files"),
+        );
+        let now = 1_795_280_400_000i64;
+        let pin_id = "a".repeat(64);
+        let locator = "1".repeat(64);
+        let revision = "2".repeat(64);
+        let t3_candidate = json!({
+            "locator": locator,
+            "selectors": ["t3"],
+            "identity": {"kind": "codex-principal-v1", "key": pin_id},
+            "revision": revision,
+            "email": "work@example.test",
+            "plan": "pro"
+        });
+        let saved_candidate = json!({
+            "locator": "3".repeat(64),
+            "selectors": ["codex-profile:work"],
+            "identity": {"kind": "codex-principal-v1", "key": pin_id},
+            "revision": revision,
+            "email": "work@example.test",
+            "plan": "pro"
+        });
+        let sample = json!({
+            "provider": "codex",
+            "platform": "ubuntu",
+            "email": "work@example.test",
+            "plan": "pro",
+            "status": "ok",
+            "sampledAt": "2026-11-29T14:00:00.000Z",
+            "fetchedAt": "2026-11-29T14:00:00.000Z",
+            "windows": [{
+                "key": "five_hour",
+                "label": "5-hour usage",
+                "usedPercent": 18.0,
+                "remainingPercent": 82.0,
+                "resetAt": "2026-11-29T19:00:00.000Z",
+                "windowMinutes": 300
+            }]
+        });
+        let profiles = || {
+            vec![SavedCodex {
+                name: "work".into(),
+                last_used: String::new(),
+                label: Some("Work".into()),
+            }]
+        };
+        let pins = || {
+            std::collections::BTreeMap::from([(
+                "work".to_owned(),
+                aac_files::login_rollback::CodexPin {
+                    identity: pin_id.clone(),
+                    email: "work@example.test".into(),
+                },
+            )])
+        };
+
+        // 1. Off-host (`AAC_DASHBOARD_COMPUTER=none`) + step 3 ON: routes to `ubuntu-vm` over SSH
+        //    and omits container `ccsDir` on both inventory and collect.
+        let calls = Arc::new(std::sync::Mutex::new(Vec::<(
+            String,
+            Option<String>,
+            String,
+            Value,
+        )>::new()));
+        let recorded = calls.clone();
+        let t3_c = t3_candidate.clone();
+        let samp = sample.clone();
+        let mut offhost = Producer::new(root.clone(), owners.clone()).with_home(None);
+        offhost.dashboard_computer_fixture = Some(None);
+        offhost.ask_fixture = Some(Arc::new(move |platform, alias, verb, args| {
+            recorded.lock().unwrap().push((
+                platform.to_owned(),
+                alias.map(str::to_owned),
+                verb.to_owned(),
+                args.clone(),
+            ));
+            if alias != Some("ubuntu-vm") {
+                return Ok(json!({"version":1,"action":"inventory","candidates":[]}));
+            }
+            if verb == "failover-inventory" {
+                Ok(json!({"version":1,"action":"inventory","candidates":[t3_c]}))
+            } else {
+                Ok(json!({
+                    "version": 1,
+                    "action": "collect",
+                    "candidate": args["candidate"],
+                    "failureCode": null,
+                    "sample": samp
+                }))
+            }
+        }));
+        let rows = offhost
+            .codex_rows(
+                profiles(),
+                &HashMap::new(),
+                now,
+                codex_instances::Mode::Instance(pins()),
+            )
+            .await;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["status"], "ok", "{}", rows[0]);
+        assert_eq!(rows[0]["email"], "work@example.test");
+        let calls_off = calls.lock().unwrap().clone();
+        assert_eq!(calls_off.len(), 2, "{calls_off:?}");
+        assert_eq!(calls_off[0].0, "ubuntu");
+        assert_eq!(calls_off[0].1.as_deref(), Some("ubuntu-vm"));
+        assert_eq!(calls_off[0].2, "failover-inventory");
+        assert!(
+            calls_off[0].3.get("ccsDir").is_none(),
+            "remote inventory must omit container ccsDir: {}",
+            calls_off[0].3
+        );
+        assert_eq!(calls_off[1].0, "ubuntu");
+        assert_eq!(calls_off[1].1.as_deref(), Some("ubuntu-vm"));
+        assert_eq!(calls_off[1].2, "failover-collect");
+        assert!(
+            calls_off[1].3.get("ccsDir").is_none(),
+            "remote collect must omit container ccsDir: {}",
+            calls_off[1].3
+        );
+
+        // 2. On-host (`Some("ubuntu")`) + step 3 ON: stays local (`alias: None`) with `ccsDir`.
+        let calls_on = Arc::new(std::sync::Mutex::new(Vec::<(
+            String,
+            Option<String>,
+            String,
+            Value,
+        )>::new()));
+        let recorded = calls_on.clone();
+        let t3_c = t3_candidate.clone();
+        let samp = sample.clone();
+        let mut onhost = Producer::new(root.clone(), owners.clone()).with_home(None);
+        onhost.dashboard_computer_fixture = Some(Some("ubuntu"));
+        onhost.ask_fixture = Some(Arc::new(move |platform, alias, verb, args| {
+            recorded.lock().unwrap().push((
+                platform.to_owned(),
+                alias.map(str::to_owned),
+                verb.to_owned(),
+                args.clone(),
+            ));
+            if verb == "failover-inventory" {
+                Ok(json!({"version":1,"action":"inventory","candidates":[t3_c]}))
+            } else {
+                Ok(json!({
+                    "version": 1,
+                    "action": "collect",
+                    "candidate": args["candidate"],
+                    "failureCode": null,
+                    "sample": samp
+                }))
+            }
+        }));
+        let rows = onhost
+            .codex_rows(
+                profiles(),
+                &HashMap::new(),
+                now,
+                codex_instances::Mode::Instance(pins()),
+            )
+            .await;
+        assert_eq!(rows[0]["status"], "ok", "{}", rows[0]);
+        let calls_on = calls_on.lock().unwrap().clone();
+        assert_eq!(calls_on.len(), 2);
+        assert_eq!(calls_on[0].1, None);
+        assert_eq!(calls_on[0].3["ccsDir"], json!(root));
+        assert_eq!(calls_on[1].1, None);
+        assert_eq!(calls_on[1].3["ccsDir"], json!(root));
+
+        // 3. Switch OFF (`Mode::Saved`) even when off-host: byte-identical local saved-copy read.
+        let calls_saved = Arc::new(std::sync::Mutex::new(Vec::<(
+            String,
+            Option<String>,
+            String,
+            Value,
+        )>::new()));
+        let recorded = calls_saved.clone();
+        let mut saved_offhost = Producer::new(root.clone(), owners).with_home(None);
+        saved_offhost.dashboard_computer_fixture = Some(None);
+        saved_offhost.ask_fixture = Some(Arc::new(move |platform, alias, verb, args| {
+            recorded.lock().unwrap().push((
+                platform.to_owned(),
+                alias.map(str::to_owned),
+                verb.to_owned(),
+                args.clone(),
+            ));
+            if verb == "failover-inventory" {
+                Ok(json!({"version":1,"action":"inventory","candidates":[saved_candidate]}))
+            } else {
+                Ok(json!({
+                    "version": 1,
+                    "action": "collect",
+                    "candidate": args["candidate"],
+                    "failureCode": null,
+                    "sample": sample
+                }))
+            }
+        }));
+        let rows = saved_offhost
+            .codex_rows(
+                profiles(),
+                &HashMap::new(),
+                now,
+                codex_instances::Mode::Saved,
+            )
+            .await;
+        assert_eq!(rows[0]["status"], "ok", "{}", rows[0]);
+        let calls_saved = calls_saved.lock().unwrap().clone();
+        assert_eq!(calls_saved.len(), 2);
+        assert_eq!(calls_saved[0].1, None);
+        assert_eq!(calls_saved[0].3["ccsDir"], json!(root));
+        assert_eq!(calls_saved[1].1, None);
+        assert_eq!(calls_saved[1].3["ccsDir"], json!(root));
     }
 }

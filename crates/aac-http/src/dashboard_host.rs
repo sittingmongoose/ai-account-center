@@ -86,6 +86,29 @@ pub(crate) fn route_from<'a>(
     if here == Some(id) { None } else { alias }
 }
 
+/// The `(platform, ssh_alias)` that holds T3 Codex logins for Central Logins step 3.
+/// When the dashboard runs on a registered computer (`here.is_some()`), keep the local
+/// read (`alias: None`, unchanged). When running off-host (`AAC_DASHBOARD_COMPUTER=none`,
+/// `here.is_none()`), route to the legacy Linux computer (`ubuntu` -> `ubuntu-vm`) over SSH.
+pub(crate) fn codex_t3_target(
+    here: Option<&str>,
+    os: &str,
+) -> (&'static str, Option<&'static str>) {
+    if here.is_some() {
+        let platform = match os {
+            "mac" => "mac",
+            "windows" => "windows",
+            _ => "ubuntu",
+        };
+        return (platform, None);
+    }
+    let alias = rows()
+        .find(|(_, row)| row["os"] == "linux" && row["legacy"] == Value::Bool(true))
+        .and_then(|(id, row)| route_from(here, id, row["sshAlias"].as_str()))
+        .filter(|s| !s.is_empty());
+    ("ubuntu", alias)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -129,5 +152,16 @@ mod tests {
         assert!(names(on_vm, "ubuntu"));
         assert!(!names(elsewhere, "ubuntu-vm"));
         assert!(!names(on_vm, "nas1-agent"));
+        assert_eq!(codex_t3_target(on_vm, "linux"), ("ubuntu", None));
+        assert_eq!(codex_t3_target(Some("nas1"), "linux"), ("ubuntu", None));
+        assert_eq!(codex_t3_target(Some("mac"), "mac"), ("mac", None));
+        assert_eq!(
+            codex_t3_target(Some("windows"), "windows"),
+            ("windows", None)
+        );
+        assert_eq!(
+            codex_t3_target(elsewhere, "linux"),
+            ("ubuntu", Some("ubuntu-vm"))
+        );
     }
 }

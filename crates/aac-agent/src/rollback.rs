@@ -2,9 +2,9 @@
 //! `--logins-status` (the owner or the lead runs them over ssh; the dashboard never does).
 //!
 //! ```text
-//! aac-agent --logins-quarantine [--codex] [--claude <profile[=account],...>] [--claude-renewal-host <name>] [--dry-run]
-//! aac-agent --logins-restore
-//! aac-agent --logins-status
+//! aac-agent --logins-quarantine [--codex] [--claude <profile[=account],...>] [--claude-renewal-host <name>] [--data-root <path>] [--dry-run]
+//! aac-agent --logins-restore [--data-root <path>]
+//! aac-agent --logins-status [--data-root <path>]
 //! ```
 //!
 //! - `--codex` moves every AAC saved Codex copy (`<ccs>/codex-instances/<name>/auth.json`) and
@@ -40,6 +40,7 @@ struct Request {
     /// `profile=<account>`: the Claude account (`claude:<account>`) whose token that profile uses.
     claude_accounts: BTreeMap<String, String>,
     renewal_host: Option<String>,
+    data_root: Option<String>,
     dry_run: bool,
 }
 
@@ -47,11 +48,20 @@ fn parse(args: &[OsString]) -> Result<Request, String> {
     let mut request = Request::default();
     let mut words = args
         .iter()
-        .map(|a| a.to_str().ok_or("arguments must be ASCII"));
+        .map(|a| a.to_str().ok_or("arguments must be UTF-8"));
     while let Some(word) = words.next() {
         match word? {
             "--codex" if !request.codex => request.codex = true,
             "--dry-run" if !request.dry_run => request.dry_run = true,
+            "--data-root" if request.data_root.is_none() => {
+                let root = words
+                    .next()
+                    .ok_or("--data-root takes a non-empty UTF-8 path")??;
+                if root.is_empty() {
+                    return Err("--data-root takes a non-empty UTF-8 path".into());
+                }
+                request.data_root = Some(root.to_owned());
+            }
             "--claude" if request.claude.is_empty() => {
                 let list = words.next().ok_or("--claude needs profile names")??;
                 for item in list.split(',') {
@@ -109,8 +119,26 @@ fn small_json(path: &Path, cap: u64) -> Result<Option<Value>, ()> {
     }
 }
 
-/// The renewal computers (name, whether it is this computer) and the profiles left alone.
-type RenewalSettings = (Vec<(String, bool)>, Vec<String>);
+/// Configured placement of the dashboard store this command is inspecting.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Placement {
+    /// Dashboard runs on this registered computer (`ubuntu` on the VM, `nas1` on Nas1, etc.).
+    Local(String),
+    /// `AAC_DASHBOARD_COMPUTER=none` (or unknown): off-host dashboard (e.g. Unraid container).
+    /// No registered computer is local; every registered computer is reached over SSH.
+    OffHost,
+}
+
+/// One configured host in `claude-renew/config.json`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct RenewalHost {
+    name: String,
+    ssh: Option<String>,
+    here: bool,
+}
+
+/// The renewal computers and the profiles left alone.
+type RenewalSettings = (Vec<RenewalHost>, Vec<String>);
 
 fn this_os() -> &'static str {
     if cfg!(windows) {
@@ -141,16 +169,19 @@ fn this_computer(explicit: Option<&str>, os: &str) -> Option<String> {
         .find_map(|(id, row)| (row["os"] == os && row["legacy"] == true).then(|| id.clone()))
 }
 
-fn renewal_local_computer() -> Option<String> {
-    this_computer(
+fn configured_placement() -> Placement {
+    match this_computer(
         std::env::var("AAC_DASHBOARD_COMPUTER").ok().as_deref(),
         this_os(),
-    )
+    ) {
+        Some(id) => Placement::Local(id),
+        None => Placement::OffHost,
+    }
 }
 
-/// The computers in the Claude renewal settings (`<ccs>/claude-renew/config.json`): each name and
-/// whether it is this computer (no `ssh`), plus the profile names the renewal leaves alone.
-fn renewal_settings(places: &Places) -> Result<RenewalSettings, String> {
+/// The computers in the Claude renewal settings (`<ccs>/claude-renew/config.json`), placed
+/// according to `placement`, plus the profile names the renewal leaves alone.
+fn renewal_settings_at(places: &Places, placement: &Placement) -> Result<RenewalSettings, String> {
     let value = match small_json(
         &places.ccs.join("claude-renew").join("config.json"),
         1 << 20,
@@ -164,16 +195,23 @@ fn renewal_settings(places: &Places) -> Result<RenewalSettings, String> {
         }
         Err(()) => return Err("the Claude renewal settings cannot be read".into()),
     };
-    let hosts: Vec<(String, bool)> = value["hosts"]
+    let hosts: Vec<RenewalHost> = value["hosts"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(|host| {
             let name = host["name"].as_str().filter(|n| rollback::valid_name(n))?;
-            Some((
-                name.to_owned(),
-                renewal_local_computer().as_deref() == Some(name),
-            ))
+            let ssh = host["ssh"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            let here = matches!(placement, Placement::Local(local) if local == name);
+            Some(RenewalHost {
+                name: name.to_owned(),
+                ssh,
+                here,
+            })
         })
         .collect();
     if hosts.is_empty() {
@@ -187,6 +225,18 @@ fn renewal_settings(places: &Places) -> Result<RenewalSettings, String> {
         .map(str::to_owned)
         .collect();
     Ok((hosts, ignore))
+}
+
+#[cfg(test)]
+type LocalRenewalHosts = (Vec<(String, bool)>, Vec<String>);
+
+#[cfg(test)]
+fn renewal_settings(places: &Places) -> Result<LocalRenewalHosts, String> {
+    let (hosts, ignore) = renewal_settings_at(places, &configured_placement())?;
+    Ok((
+        hosts.into_iter().map(|h| (h.name, h.here)).collect(),
+        ignore,
+    ))
 }
 
 /// The sign-ins the Claude renewal last read on `host` (`<ccs>/claude-renew/state.json`), by
@@ -265,14 +315,16 @@ fn claude_email(places: &Places, profile: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// The Claude accounts (`claude:<id>`) whose token a profile may use: the one named for it; else
-/// `claude:<profile>` and every account in the Claude profiles list here signed in with the same
-/// email. `claude:<profile>` is left out when that list gives it another email.
-fn claude_accounts(places: &Places, profile: &str, named: Option<&str>) -> Vec<String> {
+/// The Claude accounts (`claude:<id>`) whose token a profile with `email` may use.
+fn claude_accounts_for_email(
+    places: &Places,
+    profile: &str,
+    email: Option<&str>,
+    named: Option<&str>,
+) -> Vec<String> {
     if let Some(account) = named {
         return vec![format!("claude:{account}")];
     }
-    let email = claude_email(places, profile);
     let listed: Vec<(String, String)> =
         match small_json(&places.ccs.join("claude-desktop-profiles.json"), 1 << 20) {
             Ok(Some(list)) if list["version"] == 1 => list["profiles"]
@@ -291,11 +343,11 @@ fn claude_accounts(places: &Places, profile: &str, named: Option<&str>) -> Vec<S
     let mut accounts = Vec::new();
     let other_email = listed
         .iter()
-        .any(|(id, e)| id == profile && email.as_ref().is_some_and(|mine| mine != e));
+        .any(|(id, e)| id == profile && email.is_some_and(|mine| mine != e));
     if !other_email {
         accounts.push(format!("claude:{profile}"));
     }
-    if let Some(email) = &email {
+    if let Some(email) = email {
         for (id, e) in &listed {
             let account = format!("claude:{id}");
             if e == email && !accounts.contains(&account) {
@@ -304,6 +356,79 @@ fn claude_accounts(places: &Places, profile: &str, named: Option<&str>) -> Vec<S
         }
     }
     accounts
+}
+
+/// The Claude accounts (`claude:<id>`) whose token a profile may use: the one named for it; else
+/// `claude:<profile>` and every account in the Claude profiles list here signed in with the same
+/// email. `claude:<profile>` is left out when that list gives it another email.
+fn claude_accounts(places: &Places, profile: &str, named: Option<&str>) -> Vec<String> {
+    if named.is_some() {
+        return claude_accounts_for_email(places, profile, None, named);
+    }
+    let email = claude_email(places, profile);
+    claude_accounts_for_email(places, profile, email.as_deref(), None)
+}
+
+/// Off-host dashboard store (`AAC_DASHBOARD_COMPUTER=none`): verify from `<ccs>/logins-registry.json`
+/// that a static Claude token for one of `accounts` is delivered to `host` with one clean read
+/// (`seen == "seen"` and matching fingerprint). Never prints emails or secret values.
+fn registry_seen_claude_token_on_host(
+    places: &Places,
+    host: &str,
+    profile: &str,
+    accounts: &[String],
+) -> Result<String, String> {
+    let check = "deliver one under Static logins, run Check computers, then try again";
+    let registry = match small_json(&places.ccs.join("logins-registry.json"), 262_144) {
+        Ok(Some(registry)) => registry,
+        Ok(None) => {
+            return Err(format!(
+                "{host}/{profile}: no delivered Claude token for {} reads cleanly on {host} (static logins registry is absent); {check}",
+                if accounts.is_empty() {
+                    "its account".to_owned()
+                } else {
+                    accounts.join(" or ")
+                }
+            ));
+        }
+        Err(()) => {
+            return Err(format!(
+                "{host}/{profile}: the static logins registry cannot be read"
+            ));
+        }
+    };
+    let logins = registry["logins"].as_array().into_iter().flatten();
+    for entry in logins {
+        let Some(login_id) = entry["loginId"].as_str().filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let Some(fingerprint) = entry["fingerprint"].as_str().filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        if entry["kind"] != "claude-token" {
+            continue;
+        }
+        let Some(account) = entry["account"].as_str() else {
+            continue;
+        };
+        if !accounts.iter().any(|a| a == account) {
+            continue;
+        }
+        let seen = entry["holders"].as_array().into_iter().flatten().any(|h| {
+            h["computer"] == host && h["fingerprint"] == fingerprint && h["seen"] == "seen"
+        });
+        if seen {
+            return Ok(login_id.to_owned());
+        }
+    }
+    Err(format!(
+        "{host}/{profile}: no delivered Claude token for {} reads cleanly on {host} in the static logins registry; {check}",
+        if accounts.is_empty() {
+            "its account".to_owned()
+        } else {
+            accounts.join(" or ")
+        }
+    ))
 }
 
 /// Where the static logins registry lives (the dashboard computer), it must show the login
@@ -391,7 +516,16 @@ fn static_token(places: &Places, profile: &str, named: Option<&str>) -> Result<S
 }
 
 /// The Claude checks of one request: the lines that name what was found, and why it is refused.
+#[cfg(test)]
 fn check_claude(places: &Places, request: &Request) -> (Vec<String>, Result<(), String>) {
+    check_claude_at(places, request, &configured_placement())
+}
+
+fn check_claude_at(
+    places: &Places,
+    request: &Request,
+    placement: &Placement,
+) -> (Vec<String>, Result<(), String>) {
     let mut lines = Vec::new();
     let mut problems: Vec<String> = Vec::new();
     let named = |p: &str| request.claude_accounts.get(p).map(String::as_str);
@@ -399,12 +533,12 @@ fn check_claude(places: &Places, request: &Request) -> (Vec<String>, Result<(), 
     let mut cut_here: Vec<String> = Vec::new();
     let mut renewal_here = false;
     if let Some(host) = &request.renewal_host {
-        let (hosts, ignore) = match renewal_settings(places) {
+        let (hosts, ignore) = match renewal_settings_at(places, placement) {
             Ok(found) => found,
             Err(why) => return (lines, Err(why)),
         };
-        let Some((_, here)) = hosts.iter().find(|(name, _)| name == host) else {
-            let names: Vec<&str> = hosts.iter().map(|(n, _)| n.as_str()).collect();
+        let Some(entry) = hosts.iter().find(|h| h.name == *host) else {
+            let names: Vec<&str> = hosts.iter().map(|h| h.name.as_str()).collect();
             return (
                 lines,
                 Err(format!(
@@ -413,11 +547,23 @@ fn check_claude(places: &Places, request: &Request) -> (Vec<String>, Result<(), 
                 )),
             );
         };
-        renewal_here = *here;
+        if matches!(placement, Placement::OffHost) && entry.ssh.is_none() {
+            return (
+                lines,
+                Err(format!(
+                    "{host} has no ssh route in the Claude renewal settings, so an off-host dashboard would skip it and pause Claude renewal everywhere"
+                )),
+            );
+        }
+        renewal_here = entry.here;
         let signins = match renewal_signins(places, host, &ignore) {
             Ok(found) => found,
             Err(why) => return (lines, Err(why)),
         };
+        let emails: BTreeMap<&str, &str> = signins
+            .iter()
+            .filter_map(|(profile, email)| Some((profile.as_str(), email.as_deref()?)))
+            .collect();
         let (kept, cut) = kept_and_cut(&signins);
         lines.push(format!(
             "Claude renewal on {host} keeps: {}",
@@ -425,28 +571,44 @@ fn check_claude(places: &Places, request: &Request) -> (Vec<String>, Result<(), 
         ));
         for (profile, renews) in &cut {
             let what = format!("{host}/{profile} (same account as {host}/{renews}, not renewed)");
-            if !renewal_here {
+            if renewal_here {
+                if request.claude.contains(profile) {
+                    lines.push(format!("  cut        {what}: listed for quarantine"));
+                    cut_here.push(profile.clone());
+                } else if !claude_folder(places, profile).exists() {
+                    lines.push(format!(
+                        "  cut        {what}: no profile folder here, nothing signs out"
+                    ));
+                } else {
+                    match static_token(places, profile, None) {
+                        Ok(id) => lines.push(format!("  cut        {what}: on static token {id}")),
+                        Err(why) => {
+                            lines.push(format!("  cut        {what}: refused"));
+                            problems.push(format!(
+                                "{why}; or list {profile} with --claude to quarantine its sign-in"
+                            ));
+                        }
+                    }
+                }
+            } else if matches!(placement, Placement::OffHost) {
+                let accounts = claude_accounts_for_email(
+                    places,
+                    profile,
+                    emails.get(profile.as_str()).copied(),
+                    None,
+                );
+                match registry_seen_claude_token_on_host(places, host, profile, &accounts) {
+                    Ok(id) => lines.push(format!("  cut        {what}: on static token {id}")),
+                    Err(why) => {
+                        lines.push(format!("  cut        {what}: refused"));
+                        problems.push(why);
+                    }
+                }
+            } else {
                 problems.push(format!(
                     "{what} can be checked only on {host}, which is not this computer"
                 ));
                 lines.push(format!("  cut        {what}: refused, not this computer"));
-            } else if request.claude.contains(profile) {
-                lines.push(format!("  cut        {what}: listed for quarantine"));
-                cut_here.push(profile.clone());
-            } else if !claude_folder(places, profile).exists() {
-                lines.push(format!(
-                    "  cut        {what}: no profile folder here, nothing signs out"
-                ));
-            } else {
-                match static_token(places, profile, None) {
-                    Ok(id) => lines.push(format!("  cut        {what}: on static token {id}")),
-                    Err(why) => {
-                        lines.push(format!("  cut        {what}: refused"));
-                        problems.push(format!(
-                            "{why}; or list {profile} with --claude to quarantine its sign-in"
-                        ));
-                    }
-                }
             }
         }
         renewed = kept;
@@ -678,6 +840,630 @@ fn inventory(places: &Places) -> Value {
     .unwrap_or(Value::Null)
 }
 
+const SSH_ISOLATION: [&str; 13] = [
+    "BatchMode=yes",
+    "ConnectTimeout=5",
+    "ConnectionAttempts=1",
+    "StrictHostKeyChecking=yes",
+    "VerifyHostKeyDNS=no",
+    "UpdateHostKeys=no",
+    "ForwardAgent=no",
+    "ForwardX11=no",
+    "GlobalKnownHostsFile=none",
+    "PermitLocalCommand=no",
+    "ClearAllForwardings=yes",
+    "ControlMaster=no",
+    "ControlPath=none",
+];
+const SSH_CAPABILITY_OPTIONS: [&str; 2] = ["KnownHostsCommand=none", "SetEnv=AAC_SSH_POLICY=1"];
+const REMOTE_INVENTORY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+const REMOTE_INVENTORY_MAX_BYTES: usize = 1024 * 1024;
+
+#[derive(Default, Debug, PartialEq, Eq)]
+struct SshSettings {
+    identity_file: Option<String>,
+    known_hosts_file: Option<String>,
+    alias_override: Option<String>,
+    host: Option<String>,
+    user: Option<String>,
+    port: Option<u16>,
+    key: Option<String>,
+}
+
+fn strip_yaml_scalar(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == "null" || trimmed == "~" {
+        return None;
+    }
+    if let Some(inner) = trimmed.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+        return (!inner.is_empty()).then(|| inner.to_owned());
+    }
+    if let Some(inner) = trimmed
+        .strip_prefix('\'')
+        .and_then(|s| s.strip_suffix('\''))
+    {
+        return (!inner.is_empty()).then(|| inner.replace("''", "'"));
+    }
+    let clean = trimmed
+        .split_once(" #")
+        .map_or(trimmed, |(before, _)| before.trim());
+    (!clean.is_empty() && clean != "null" && clean != "~").then(|| clean.to_owned())
+}
+
+/// Extract `agentTransportSsh` and any explicit `computers.<host_id>` SSH overrides from
+/// `<ccs>/config.yaml` (supports both JSON-formatted YAML and plain indented YAML without needing
+/// `serde_yaml`).
+fn parse_ssh_settings(bytes: &[u8], host_id: &str) -> SshSettings {
+    let mut out = SshSettings::default();
+    if let Ok(value) = serde_json::from_slice::<Value>(bytes) {
+        if let Some(ssh) = value.get("agentTransportSsh") {
+            out.identity_file = ssh
+                .get("identityFile")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            out.known_hosts_file = ssh
+                .get("knownHostsFile")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+        }
+        let computer = match value.get("computers") {
+            Some(Value::Object(rows)) => rows.get(host_id),
+            Some(Value::Array(rows)) => rows
+                .iter()
+                .find(|row| row.get("id").and_then(Value::as_str) == Some(host_id)),
+            _ => None,
+        };
+        if let Some(row) = computer {
+            out.alias_override = row
+                .get("sshAlias")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            if let Some(transport) = row.get("transport") {
+                out.host = transport
+                    .get("host")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                out.user = transport
+                    .get("user")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                out.port = transport
+                    .get("port")
+                    .and_then(Value::as_u64)
+                    .and_then(|p| u16::try_from(p).ok())
+                    .filter(|p| *p > 0);
+                out.key = transport
+                    .get("key")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+            }
+        }
+        return out;
+    }
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return out;
+    };
+    let mut section: Option<(&str, usize)> = None;
+    let mut in_computer: Option<usize> = None;
+    let mut in_transport: Option<usize> = None;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let indent = line.len() - line.trim_start_matches(' ').len();
+        if indent == 0 {
+            section = None;
+            in_computer = None;
+            in_transport = None;
+            if let Some((key, rest)) = trimmed.split_once(':')
+                && rest.trim().is_empty()
+            {
+                match key.trim() {
+                    "agentTransportSsh" => section = Some(("agentTransportSsh", 0)),
+                    "computers" => section = Some(("computers", 0)),
+                    _ => {}
+                }
+            }
+            continue;
+        }
+        match section {
+            Some(("agentTransportSsh", base)) if indent > base => {
+                if let Some((key, val)) = trimmed.split_once(':') {
+                    match key.trim() {
+                        "identityFile" => out.identity_file = strip_yaml_scalar(val),
+                        "knownHostsFile" => out.known_hosts_file = strip_yaml_scalar(val),
+                        _ => {}
+                    }
+                }
+            }
+            Some(("computers", base)) if indent > base => {
+                if let Some(t_indent) = in_transport
+                    && indent <= t_indent
+                {
+                    in_transport = None;
+                }
+                if let Some(c_indent) = in_computer
+                    && indent <= c_indent
+                {
+                    in_computer = None;
+                    in_transport = None;
+                }
+                if in_computer.is_none() {
+                    if let Some((key, rest)) = trimmed.split_once(':')
+                        && key.trim() == host_id
+                        && rest.trim().is_empty()
+                    {
+                        in_computer = Some(indent);
+                    }
+                } else if in_transport.is_some() {
+                    if let Some((key, val)) = trimmed.split_once(':') {
+                        match key.trim() {
+                            "host" => out.host = strip_yaml_scalar(val),
+                            "user" => out.user = strip_yaml_scalar(val),
+                            "port" => {
+                                out.port = strip_yaml_scalar(val)
+                                    .and_then(|s| s.parse::<u16>().ok())
+                                    .filter(|p| *p > 0);
+                            }
+                            "key" => out.key = strip_yaml_scalar(val),
+                            _ => {}
+                        }
+                    }
+                } else if let Some((key, val)) = trimmed.split_once(':') {
+                    match key.trim() {
+                        "sshAlias" => out.alias_override = strip_yaml_scalar(val),
+                        "transport" if val.trim().is_empty() => in_transport = Some(indent),
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn read_ssh_settings(places: &Places, host_id: &str) -> SshSettings {
+    use aac_files::read::{self, Read, ReadPolicy};
+    match read::read(
+        &places.ccs.join("config.yaml"),
+        &ReadPolicy::capped(4 * 1024 * 1024),
+    ) {
+        Read::Bytes(bytes, _) => parse_ssh_settings(&bytes, host_id),
+        _ => SshSettings::default(),
+    }
+}
+
+fn offhost_codex_t3_host(places: &Places) -> Result<(String, String, SshSettings), String> {
+    let (id, packaged_alias) = aac_status::computers::registry()
+        .as_object()
+        .and_then(|rows| {
+            rows.iter()
+                .find(|(_, row)| row["os"] == "linux" && row["legacy"] == Value::Bool(true))
+                .map(|(id, row)| (id.clone(), row["sshAlias"].as_str().map(str::to_owned)))
+        })
+        .ok_or_else(|| {
+            "no Linux T3 Codex computer is configured in the computer registry".to_owned()
+        })?;
+    let settings = read_ssh_settings(places, &id);
+    let alias = settings
+        .alias_override
+        .clone()
+        .or_else(|| packaged_alias.filter(|s| !s.is_empty()))
+        .ok_or_else(|| format!("the T3 Codex computer ({id}) has no configured ssh alias"))?;
+    Ok((id, alias, settings))
+}
+
+fn valid_hex64(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn package_root_for_agent_exe(exe: &Path) -> Option<PathBuf> {
+    // Packaged layouts:
+    //   <package>/dist/agent/<target>/aac-agent
+    //   <package>/dist/native/aac-agent
+    fn direct(exe: &Path) -> Option<PathBuf> {
+        let p1 = exe.parent()?;
+        let p2 = p1.parent()?;
+        if p1.file_name()? == "native" && p2.file_name()? == "dist" {
+            return Some(p2.parent()?.to_owned());
+        }
+        let p3 = p2.parent()?;
+        if p2.file_name()? == "agent" && p3.file_name()? == "dist" {
+            return Some(p3.parent()?.to_owned());
+        }
+        None
+    }
+    direct(exe).or_else(|| std::fs::canonicalize(exe).ok().and_then(|c| direct(&c)))
+}
+
+fn pinned_linux_agent_sha256() -> Result<String, String> {
+    let catalog_path = if let Some(path) = std::env::var_os("AAC_AGENT_CATALOG") {
+        let path = PathBuf::from(path);
+        if !path.is_absolute() {
+            return Err("AAC_AGENT_CATALOG must be an absolute path".into());
+        }
+        path
+    } else {
+        let package = std::env::var_os("AAC_AGENT_PACKAGE_ROOT")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .or_else(|| {
+                std::env::current_exe()
+                    .ok()
+                    .and_then(|e| package_root_for_agent_exe(&e))
+            })
+            .ok_or_else(|| {
+                "cannot find the AAC package root to verify the pinned Linux agent catalog"
+                    .to_owned()
+            })?;
+        package.join("config").join("agent-artifacts.json")
+    };
+    let catalog = small_json(&catalog_path, 65536)
+        .map_err(|()| "the pinned agent catalog cannot be read".to_owned())?
+        .ok_or_else(|| "the pinned agent catalog is absent".to_owned())?;
+    let artifacts = catalog["artifacts"]
+        .as_array()
+        .filter(|a| a.len() <= 16)
+        .ok_or_else(|| "the pinned agent catalog is invalid".to_owned())?;
+    artifacts
+        .iter()
+        .find(|a| {
+            matches!(
+                a["target"].as_str(),
+                Some("x86_64-unknown-linux-gnu" | "x86_64-unknown-linux-musl")
+            )
+        })
+        .and_then(|a| a["sha256"].as_str())
+        .filter(|s| valid_hex64(s))
+        .map(str::to_owned)
+        .ok_or_else(|| "the pinned agent catalog has no valid Linux agent hash".to_owned())
+}
+
+fn safe_ssh_alias(alias: &str) -> bool {
+    let b = alias.as_bytes();
+    !b.is_empty()
+        && b.len() <= 128
+        && b[0].is_ascii_alphanumeric()
+        && b.iter()
+            .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(c))
+}
+
+fn expand_ssh_option_path(home: &Path, raw: &str) -> Result<String, String> {
+    let expanded = match raw.strip_prefix("~/") {
+        Some(rest) => home.join(rest).to_string_lossy().into_owned(),
+        None => raw.to_owned(),
+    };
+    let absolute = Path::new(&expanded).is_absolute();
+    let normalized = if cfg!(windows) {
+        expanded.replace('\\', "/")
+    } else {
+        expanded
+    };
+    if !absolute || normalized.contains(['\r', '\n', '%', '"', '\\']) {
+        return Err("invalid ssh path setting in config".into());
+    }
+    Ok(normalized)
+}
+
+fn probe_ssh_capabilities() -> Vec<String> {
+    let mut supported = Vec::new();
+    for option in SSH_CAPABILITY_OPTIONS {
+        let ok = std::process::Command::new("ssh")
+            .args(["-G", "-o", option, "example"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        if ok {
+            supported.push("-o".to_owned());
+            supported.push(option.to_owned());
+        }
+    }
+    supported
+}
+
+fn remote_codex_inventory(
+    places: &Places,
+    host_id: &str,
+    alias: &str,
+    settings: &SshSettings,
+) -> Result<Value, String> {
+    use std::io::{Read, Write};
+    use std::process::{Command, Stdio};
+
+    if !safe_ssh_alias(alias) {
+        return Err(format!(
+            "the ssh alias for {host_id} is not a safe host name"
+        ));
+    }
+    let sha256 = pinned_linux_agent_sha256()?;
+    let known_hosts_raw = std::env::var("AAC_AGENT_KNOWN_HOSTS_FILE")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .or_else(|| settings.known_hosts_file.clone())
+        .unwrap_or_else(|| {
+            places
+                .home
+                .join(".ssh")
+                .join("known_hosts")
+                .to_string_lossy()
+                .into_owned()
+        });
+    let known_hosts = expand_ssh_option_path(&places.home, &known_hosts_raw)?;
+    let identity_raw = settings
+        .key
+        .clone()
+        .or_else(|| {
+            std::env::var("AAC_AGENT_IDENTITY_FILE")
+                .ok()
+                .filter(|s| !s.is_empty())
+        })
+        .or_else(|| settings.identity_file.clone());
+
+    let mut argv = vec!["-T".to_owned()];
+    for opt in SSH_ISOLATION {
+        argv.push("-o".to_owned());
+        argv.push(opt.to_owned());
+    }
+    argv.extend(probe_ssh_capabilities());
+    argv.push("-o".to_owned());
+    argv.push(format!("UserKnownHostsFile=\"{known_hosts}\""));
+    if let Some(host) = &settings.host {
+        if host.starts_with('-')
+            || !host
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b".:_-".contains(&c))
+        {
+            return Err("invalid ssh host override in config".into());
+        }
+        argv.push("-o".to_owned());
+        argv.push(format!("Hostname={host}"));
+    }
+    if let Some(user) = &settings.user {
+        if user.is_empty()
+            || !user
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"_.-".contains(&c))
+        {
+            return Err("invalid ssh user override in config".into());
+        }
+        argv.push("-o".to_owned());
+        argv.push(format!("User={user}"));
+    }
+    if let Some(port) = settings.port {
+        argv.push("-o".to_owned());
+        argv.push(format!("Port={port}"));
+    }
+    if let Some(id_raw) = identity_raw {
+        let id_path = expand_ssh_option_path(&places.home, &id_raw)?;
+        argv.push("-i".to_owned());
+        argv.push(id_path);
+        argv.push("-o".to_owned());
+        argv.push("IdentitiesOnly=yes".to_owned());
+    }
+    let remote_cmd = format!(
+        r#"f="$HOME/.cache/ai-account-center/bin/aac-agent"; [ -f "$f" ] && [ ! -L "$f" ] && [ "$(sha256sum "$f" | cut -d ' ' -f 1)" = '{sha256}' ] || exit 87; exec "$f""#
+    );
+    argv.extend([
+        "-o".to_owned(),
+        "ServerAliveInterval=5".to_owned(),
+        "-o".to_owned(),
+        "ServerAliveCountMax=3".to_owned(),
+        "--".to_owned(),
+        alias.to_owned(),
+        remote_cmd,
+    ]);
+
+    let mut child = Command::new("ssh")
+        .args(&argv)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| {
+            format!("could not launch ssh to check T3 Codex logins on {host_id} ({alias})")
+        })?;
+    let frame = json!({
+        "protocol": 1,
+        "verb": "failover-inventory",
+        "id": "quarantine-codex",
+        "deadlineMs": REMOTE_INVENTORY_TIMEOUT.as_millis() as u64,
+        "args": {
+            "version": 1,
+            "action": "inventory",
+            "provider": "codex",
+        }
+    })
+    .to_string()
+        + "\n";
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(frame.as_bytes());
+        let _ = stdin.flush();
+    }
+    let stdout = child.stdout.take().ok_or_else(|| {
+        let _ = child.kill();
+        let _ = child.wait();
+        format!("could not read ssh output from {host_id} ({alias})")
+    })?;
+    let reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let mut limited = stdout.take((REMOTE_INVENTORY_MAX_BYTES + 1) as u64);
+        let _ = limited.read_to_end(&mut buf);
+        buf
+    });
+    let deadline = std::time::Instant::now() + REMOTE_INVENTORY_TIMEOUT;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break None;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+        }
+    };
+    let bytes = reader.join().unwrap_or_default();
+    let Some(status) = status else {
+        return Err(format!(
+            "timed out checking T3 Codex logins on {host_id} ({alias}) over ssh"
+        ));
+    };
+    if bytes.len() > REMOTE_INVENTORY_MAX_BYTES {
+        return Err(format!(
+            "the T3 Codex inventory from {host_id} ({alias}) exceeded the size limit"
+        ));
+    }
+    if !status.success() {
+        let code = status.code().unwrap_or(-1);
+        if code == 87 {
+            return Err(format!(
+                "the pinned aac-agent binary on {host_id} ({alias}) is missing or does not match the catalog hash"
+            ));
+        }
+        return Err(format!(
+            "could not list T3 Codex logins on {host_id} ({alias}) over ssh (exit {code})"
+        ));
+    }
+    let text = std::str::from_utf8(&bytes)
+        .map_err(|_| format!("invalid response checking T3 Codex logins on {host_id} ({alias})"))?;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if let Ok(aac_protocol::Event::Result { id, value, .. }) =
+            serde_json::from_str::<aac_protocol::Event>(line)
+            && id == "quarantine-codex"
+        {
+            return Ok(value);
+        }
+    }
+    Err(format!(
+        "no Codex inventory result returned by {host_id} ({alias}) over ssh"
+    ))
+}
+
+/// True when an inventory row is a tool-owned Codex login (`t3` or `discover`, never an AAC saved
+/// copy), matching `aac_http::account_usage::producer::codex_instances::own_login`.
+fn is_tool_owned_codex(row: &Value) -> bool {
+    let selectors: Vec<&str> = row["selectors"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    selectors.iter().any(|s| *s == "t3" || *s == "discover")
+        && selectors
+            .iter()
+            .all(|s| !s.starts_with("codex-profile:") || *s == "codex-profile:default")
+}
+
+fn codex_t3_inventory_complete(inventory: &Value) -> bool {
+    if inventory["version"] != 1
+        || inventory["action"] != "inventory"
+        || inventory["failed"] == true
+        || !inventory["candidates"].is_array()
+    {
+        return false;
+    }
+    !inventory["incompleteSelectors"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .any(|s| s == "t3" || s == "discover" || s == "*")
+}
+
+/// Verify that every saved Codex profile was pinned and has a matching tool-owned (`t3`/`discover`)
+/// Codex login on the T3 computer (never printing emails or tokens).
+fn verify_codex_t3_logins(
+    pins: &BTreeMap<String, CodexPin>,
+    unpinned: &[String],
+    t3_inventory: &Value,
+    host: &str,
+    ssh_host: Option<&str>,
+) -> (Vec<String>, Result<(), String>) {
+    let mut lines = Vec::new();
+    let mut problems = Vec::new();
+    let where_label = match ssh_host {
+        Some(alias) => format!("{host} ({alias})"),
+        None => host.to_owned(),
+    };
+    for name in unpinned {
+        lines.push(format!(
+            "  codex t3   {name}: refused (saved copy unpinned)"
+        ));
+        problems.push(format!(
+            "{name}: its saved Codex copy could not be read, so no account can be pinned"
+        ));
+    }
+    if pins.is_empty() {
+        let verdict = if problems.is_empty() {
+            Ok(())
+        } else {
+            Err(problems.join("; "))
+        };
+        return (lines, verdict);
+    }
+    if !codex_t3_inventory_complete(t3_inventory) {
+        problems.push(format!(
+            "the T3 Codex logins on {where_label} could not be listed completely"
+        ));
+        return (lines, Err(problems.join("; ")));
+    }
+    let candidates = t3_inventory["candidates"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    for (name, pin) in pins {
+        let matched = candidates.iter().any(|row| {
+            is_tool_owned_codex(row)
+                && row["locator"].as_str().is_some_and(valid_hex64)
+                && row["revision"].as_str().is_some_and(valid_hex64)
+                && row["identity"]["kind"] == "codex-principal-v1"
+                && row["identity"]["key"] == pin.identity.as_str()
+        });
+        if matched {
+            lines.push(format!(
+                "  codex t3   {name}: matched tool-owned login on {where_label}"
+            ));
+        } else {
+            lines.push(format!(
+                "  codex t3   {name}: refused (no matching T3 Codex login on {where_label})"
+            ));
+            problems.push(format!(
+                "{name}: no tool-owned T3 Codex login on {where_label} matches this profile's pinned account"
+            ));
+        }
+    }
+    let verdict = if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(problems.join("; "))
+    };
+    (lines, verdict)
+}
+
 fn label(kind: Kind) -> &'static str {
     match kind {
         Kind::CodexSaved => "codex saved copy  ",
@@ -748,14 +1534,16 @@ fn quarantine(args: &[OsString], out: &mut impl std::io::Write) -> i32 {
             return 2;
         }
     };
-    let (places, since) = match places(None).and_then(|p| now_stamp().map(|at| (p, at))) {
-        Ok(found) => found,
-        Err(why) => {
-            say(out, &format!("Refused: {why}. Nothing was moved."));
-            return 1;
-        }
-    };
-    let (lines, verdict) = check_claude(&places, &request);
+    let (places, since) =
+        match places(request.data_root.as_deref()).and_then(|p| now_stamp().map(|at| (p, at))) {
+            Ok(found) => found,
+            Err(why) => {
+                say(out, &format!("Refused: {why}. Nothing was moved."));
+                return 1;
+            }
+        };
+    let placement = configured_placement();
+    let (lines, verdict) = check_claude_at(&places, &request, &placement);
     for line in &lines {
         say(out, line);
     }
@@ -782,6 +1570,43 @@ fn quarantine(args: &[OsString], out: &mut impl std::io::Write) -> i32 {
             return 1;
         }
     };
+    if request.codex {
+        let empty = BTreeMap::new();
+        let pins = prepared
+            .switch
+            .as_ref()
+            .and_then(|s| s.codex.as_ref())
+            .unwrap_or(&empty);
+        if !pins.is_empty() || !prepared.unpinned.is_empty() {
+            let (codex_lines, codex_verdict) = match &placement {
+                Placement::Local(local_host) => {
+                    verify_codex_t3_logins(pins, &prepared.unpinned, &inventory, local_host, None)
+                }
+                Placement::OffHost => {
+                    match offhost_codex_t3_host(&places).and_then(|(host_id, alias, settings)| {
+                        remote_codex_inventory(&places, &host_id, &alias, &settings)
+                            .map(|remote| (host_id, alias, remote))
+                    }) {
+                        Ok((host_id, alias, remote_inv)) => verify_codex_t3_logins(
+                            pins,
+                            &prepared.unpinned,
+                            &remote_inv,
+                            &host_id,
+                            Some(&alias),
+                        ),
+                        Err(why) => (Vec::new(), Err(why)),
+                    }
+                }
+            };
+            for line in &codex_lines {
+                say(out, line);
+            }
+            if let Err(why) = codex_verdict {
+                say(out, &format!("Refused: {why}. Nothing was moved."));
+                return 1;
+            }
+        }
+    }
     if request.dry_run {
         say(out, "Dry run: nothing is moved.");
         for item in &prepared.planned {
@@ -1682,5 +2507,248 @@ mod tests {
         assert!(refused.contains("contains %"), "{refused}");
         assert!(printable_root(Path::new(r"C:\fixture\aac-data"), true).is_ok());
         assert!(printable_root(Path::new("/fixture/%x/aac-data"), false).is_ok());
+    }
+
+    #[test]
+    fn quarantine_accepts_data_root_like_restore_and_status() {
+        let parsed = parse(&[
+            OsString::from("--codex"),
+            OsString::from("--data-root"),
+            OsString::from("/tmp/aac root"),
+            OsString::from("--dry-run"),
+        ])
+        .unwrap();
+        assert!(parsed.codex);
+        assert_eq!(parsed.data_root.as_deref(), Some("/tmp/aac root"));
+        assert!(parsed.dry_run);
+        for bad in [
+            "--codex --data-root",
+            "--codex --data-root ''",
+            "--data-root /tmp/aac",
+            "--codex --data-root /a --data-root /b",
+        ] {
+            let argv: Vec<OsString> = if bad.contains("''") {
+                vec![
+                    OsString::from("--codex"),
+                    OsString::from("--data-root"),
+                    OsString::from(""),
+                ]
+            } else {
+                words(bad)
+            };
+            assert!(parse(&argv).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn offhost_renewal_host_checks_registry_and_requires_ssh() {
+        let (_dir, places) = fixture();
+        // Without a seen token in logins-registry.json, cut profile ubuntu/tokentest refuses
+        // cleanly without the false "which is not this computer" message and without printing '@'.
+        let (lines, verdict) =
+            check_claude_at(&places, &request(&[], Some("ubuntu")), &Placement::OffHost);
+        let text = lines.join("\n");
+        assert!(
+            text.contains("Claude renewal on ubuntu keeps: default, gmail"),
+            "{text}"
+        );
+        assert!(
+            text.contains(
+                "cut        ubuntu/tokentest (same account as ubuntu/default, not renewed): refused"
+            ),
+            "{text}"
+        );
+        let why = verdict.unwrap_err();
+        assert!(!why.contains("which is not this computer"), "{why}");
+        assert!(!why.contains('@'), "no email in output: {why}");
+        assert!(why.contains("static logins registry is absent"), "{why}");
+
+        // Deliver seen registry entry for ubuntu -> claude:jmtashjian: passes off-host!
+        let fp = aac_files::credential::fingerprint(TOKEN);
+        std::fs::write(
+            places.ccs.join("logins-registry.json"),
+            json!({
+                "version": 1,
+                "checkedAt": "2026-11-29T14:00:00Z",
+                "computers": [{"computer": "ubuntu", "key": "a".repeat(32), "host": "vm", "enrolledAt": "2026-11-29T00:00:00Z", "seen": "seen"}],
+                "notes": [],
+                "logins": [{
+                    "loginId": "0a1b2c3d",
+                    "kind": "claude-token",
+                    "provider": "claude",
+                    "account": "claude:jmtashjian",
+                    "fingerprint": fp,
+                    "expiresAt": null,
+                    "createdAt": "2026-11-29T00:00:00Z",
+                    "holders": [{"computer": "ubuntu", "fingerprint": fp, "deliveredAt": "2026-11-29T00:00:00Z", "seen": "seen"}]
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let (lines, verdict) =
+            check_claude_at(&places, &request(&[], Some("ubuntu")), &Placement::OffHost);
+        assert_eq!(verdict, Ok(()));
+        assert!(
+            lines.join("\n").contains("ubuntu/tokentest (same account as ubuntu/default, not renewed): on static token 0a1b2c3d")
+        );
+
+        // Off-host requires an ssh route on the chosen renewal host.
+        std::fs::write(
+            places.ccs.join("claude-renew/config.json"),
+            r#"{"hosts":[{"name":"ubuntu","os":"linux"}]}"#,
+        )
+        .unwrap();
+        let (_, verdict) =
+            check_claude_at(&places, &request(&[], Some("ubuntu")), &Placement::OffHost);
+        assert!(
+            verdict.unwrap_err().contains("has no ssh route"),
+            "off-host renewal host must carry an ssh route"
+        );
+    }
+
+    #[test]
+    fn codex_t3_verification_refuses_missing_saved_only_or_unpinned_and_accepts_tool_owned() {
+        let pin = |c: char| CodexPin {
+            identity: c.to_string().repeat(64),
+            email: "work@example.test".into(),
+        };
+        let pins = BTreeMap::from([("work".to_owned(), pin('a'))]);
+
+        // Saved copy only (even tagged with t3 alongside codex-profile:work) is NEVER tool-owned.
+        let saved_only = json!({
+            "version": 1,
+            "action": "inventory",
+            "candidates": [
+                row(&["codex-profile:work"], 'a', "work@example.test"),
+                row(&["codex-profile:work", "t3"], 'a', "work@example.test"),
+            ]
+        });
+        let (_, verdict) =
+            verify_codex_t3_logins(&pins, &[], &saved_only, "ubuntu", Some("ubuntu-vm"));
+        let why = verdict.unwrap_err();
+        assert!(
+            why.contains("work: no tool-owned T3 Codex login on ubuntu (ubuntu-vm)"),
+            "{why}"
+        );
+        assert!(!why.contains('@'), "no email in refusal: {why}");
+
+        // Incomplete t3 selector refuses.
+        let incomplete = json!({
+            "version": 1,
+            "action": "inventory",
+            "candidates": [row(&["t3"], 'a', "work@example.test")],
+            "incompleteSelectors": ["t3"]
+        });
+        let (_, verdict) =
+            verify_codex_t3_logins(&pins, &[], &incomplete, "ubuntu", Some("ubuntu-vm"));
+        assert!(
+            verdict
+                .unwrap_err()
+                .contains("could not be listed completely")
+        );
+
+        // Tool-owned t3 match passes, unless another profile is unpinned.
+        let good = json!({
+            "version": 1,
+            "action": "inventory",
+            "candidates": [row(&["t3"], 'a', "work@example.test")]
+        });
+        let (lines, verdict) =
+            verify_codex_t3_logins(&pins, &[], &good, "ubuntu", Some("ubuntu-vm"));
+        assert_eq!(verdict, Ok(()));
+        assert!(
+            lines
+                .join("\n")
+                .contains("codex t3   work: matched tool-owned login on ubuntu (ubuntu-vm)")
+        );
+        assert!(!lines.join("\n").contains('@'));
+
+        let (_, verdict) = verify_codex_t3_logins(
+            &pins,
+            &["broken".to_owned()],
+            &good,
+            "ubuntu",
+            Some("ubuntu-vm"),
+        );
+        assert!(
+            verdict
+                .unwrap_err()
+                .contains("broken: its saved Codex copy could not be read")
+        );
+    }
+
+    #[test]
+    fn ssh_settings_parse_yaml_and_json() {
+        let yaml = br#"
+version: 10
+agentTransport: on
+agentTransportSsh:
+  identityFile: /home/node/.ssh/id_ed25519 # key
+  knownHostsFile: '/home/node/.ssh/known_hosts'
+computers:
+  ubuntu:
+    sshAlias: "custom-vm"
+    transport:
+      host: 198.51.100.10
+      user: fixture-user
+      port: 2222
+      key: /home/node/.ssh/ubuntu_key
+"#;
+        let parsed = parse_ssh_settings(yaml, "ubuntu");
+        assert_eq!(
+            parsed,
+            SshSettings {
+                identity_file: Some("/home/node/.ssh/id_ed25519".into()),
+                known_hosts_file: Some("/home/node/.ssh/known_hosts".into()),
+                alias_override: Some("custom-vm".into()),
+                host: Some("198.51.100.10".into()),
+                user: Some("fixture-user".into()),
+                port: Some(2222),
+                key: Some("/home/node/.ssh/ubuntu_key".into()),
+            }
+        );
+
+        let json_cfg = json!({
+            "agentTransportSsh": {
+                "identityFile": "/a/key",
+                "knownHostsFile": "/a/known_hosts"
+            },
+            "computers": {
+                "ubuntu": {
+                    "sshAlias": "vm-json",
+                    "transport": {"host": "127.0.0.1", "user": "u", "port": 2200, "key": "/b/key"}
+                }
+            }
+        })
+        .to_string();
+        let parsed_json = parse_ssh_settings(json_cfg.as_bytes(), "ubuntu");
+        assert_eq!(parsed_json.alias_override.as_deref(), Some("vm-json"));
+        assert_eq!(
+            parsed_json.known_hosts_file.as_deref(),
+            Some("/a/known_hosts")
+        );
+        assert_eq!(parsed_json.port, Some(2200));
+        assert_eq!(parsed_json.key.as_deref(), Some("/b/key"));
+    }
+
+    #[test]
+    fn package_root_resolves_agent_and_native_layouts() {
+        assert_eq!(
+            package_root_for_agent_exe(Path::new(
+                "/app/dist/agent/x86_64-unknown-linux-gnu/aac-agent"
+            )),
+            Some(PathBuf::from("/app"))
+        );
+        assert_eq!(
+            package_root_for_agent_exe(Path::new("/app/dist/native/aac-agent")),
+            Some(PathBuf::from("/app"))
+        );
+        assert_eq!(
+            package_root_for_agent_exe(Path::new(
+                "/home/user/.cache/ai-account-center/bin/aac-agent"
+            )),
+            None
+        );
     }
 }

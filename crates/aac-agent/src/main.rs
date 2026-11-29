@@ -26,6 +26,8 @@ fn main() {
         block_on(aac_agent::claude_reset_stdio())
     } else if args.len() == 2 && args[0] == "--claude-reset-gui" {
         block_on(aac_agent::claude_reset_gui(std::path::Path::new(&args[1])))
+    } else if args.len() == 1 && args[0] == "--codex-reset" {
+        aac_agent::codex_reset_stdio()
     } else if args.first().is_some_and(|arg| arg == "--console-probe") {
         aac_agent::console_probe(&args[1..])
     } else if let Some(code) = args

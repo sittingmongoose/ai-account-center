@@ -203,6 +203,15 @@ fn auth(home: &str) -> Result<(String, String, String)> {
         .ok_or("signed-out")?;
     Ok((account.to_owned(), email.to_owned(), hash(&raw)))
 }
+/// Deterministic `sourceBinding` digest over an auth-file digest, identity and grant list.
+pub fn source_binding_for_auth_binding(auth_binding: &str, identity: &Identity, grants: &[Grant]) -> Result<String> {
+    Ok(hash(
+        serde_json::to_string(&json!([auth_binding, identity, grants]))
+            .map_err(|_| "shape")?
+            .as_bytes(),
+    ))
+}
+
 /// Verify that `raw_auth` produces the exact `sourceBinding` committed on `attempt` BEFORE
 /// launching Codex. Returns `Ok(true)` when no attempt row exists yet (caller still enforces
 /// `write["sourceBinding"]` before consume), and `Ok(false)` on any credential mismatch.
@@ -221,11 +230,7 @@ pub fn attempt_matches_auth_bytes(
         return Ok(false);
     }
     let binding = hash(raw_auth);
-    let state = hash(
-        serde_json::to_string(&json!([&binding, &before.identity, &before.grants]))
-            .map_err(|_| "shape")?
-            .as_bytes(),
-    );
+    let state = source_binding_for_auth_binding(&binding, &before.identity, &before.grants)?;
     Ok(state == expected_source_binding)
 }
 /// Production caller supplies a manifest-resolved exact local home; never a request path.
@@ -342,6 +347,37 @@ pub fn codex_isolated_read_with_binary(
         },
         None,
         Some(context),
+    )?;
+    if result["identity"]["account"] != expected_account {
+        return Err("identity-changed");
+    }
+    Ok(result)
+}
+
+/// Isolated step-3 Codex read for a remote agent host where the reset ledger lives on the
+/// dashboard (the dashboard captures the identity & allocates `read_ticket` around this call).
+/// Pins `expected_account` before launch and starts Codex with an explicit minimal non-auth env.
+pub fn codex_isolated_read_remote_with_binary(
+    home: &str,
+    expected_account: &str,
+    profile: &str,
+    host: &str,
+    binary: &Path,
+) -> Result<Value> {
+    if expected_account.is_empty() {
+        return Err("identity-unconfirmed");
+    }
+    let result = codex_inner(
+        CodexTarget {
+            home,
+            expected_account: Some(expected_account),
+            profile,
+            host,
+            binary,
+            isolated_env: true,
+        },
+        None,
+        None,
     )?;
     if result["identity"]["account"] != expected_account {
         return Err("identity-changed");

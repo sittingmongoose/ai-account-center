@@ -4,6 +4,8 @@ mod antigravity;
 mod apps;
 mod claude_host;
 mod claude_usage;
+/// Step-3 Codex reset host (`--codex-reset`) and shared sanitized temp-home helpers.
+pub mod codex_reset;
 /// In-memory Codex update process runtime.
 pub mod codex_update;
 mod cursor_open;
@@ -74,6 +76,11 @@ pub async fn claude_reset_stdio() -> i32 {
 /// The macOS GUI-session child of [`claude_reset_stdio`] (launchd `gui/<uid>`).
 pub async fn claude_reset_gui(reply: &std::path::Path) -> i32 {
     claude_usage::keychain_bridge::child(reply).await
+}
+
+/// The private step-3 Codex reset host (`aac-agent --codex-reset`), one call per process.
+pub fn codex_reset_stdio() -> i32 {
+    codex_reset::stdio()
 }
 
 /// `aac-agent --terminal-child ...`: the app-update relaunch child (see `apps::updater::terminal`).

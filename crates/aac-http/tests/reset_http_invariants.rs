@@ -2054,3 +2054,398 @@ fn reset_url_scrubbing_matches_security_contract() {
         "/api/accounts/dashboard?view=summary"
     );
 }
+
+/// Blocker 2 (off-host Unraid container): with `AAC_DASHBOARD_COMPUTER=none`, zero local T3
+/// Codex homes, and NO `codex` binary in the container's PATH, step-3 Codex reset reads and
+/// claims execute ON the T3 computer (`ubuntu-vm`) via the hash-pinned `aac-agent --codex-reset`
+/// over SSH with zero tokens on the wire, preserving pre-consume 401 -> `not-sent` with
+/// `step3-reset-renewal-due`, post-consume error -> ambiguous, and switch-off byte-identical.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn step3_offhost_codex_reset_claims_run_over_ssh_through_pinned_agent() {
+    let work = tempfile::tempdir().unwrap();
+    let work_root = fs::canonicalize(work.path()).unwrap();
+    let pkg = work_root.join("pkg");
+    let ssh_dir = work_root.join("ssh");
+    fs::create_dir_all(pkg.join("config")).unwrap();
+    fs::create_dir_all(&ssh_dir).unwrap();
+    let known_hosts = ssh_dir.join("known_hosts");
+    fs::write(&known_hosts, "").unwrap();
+    let linux_sha = "d".repeat(64);
+    fs::write(
+        pkg.join("config/agent-artifacts.json"),
+        json!({"artifacts": [{
+            "target": "x86_64-unknown-linux-gnu",
+            "version": "0.1.0",
+            "sha256": linux_sha,
+            "file": "dist/agent/x86_64-unknown-linux-gnu/aac-agent"
+        }]})
+        .to_string(),
+    )
+    .unwrap();
+
+    let ssh_log = work_root.join("ssh-calls.jsonl");
+    let state_file = work_root.join("remote-state.json");
+    fs::write(
+        &state_file,
+        json!({"primary": 42, "secondary": 12, "spent": false, "mode": "ok"}).to_string(),
+    )
+    .unwrap();
+
+    let account_id = "acct-offhost-1";
+    let email = "fixture-acct-offhost-1@example.invalid";
+    let pin_key = aac_core::sha256_hex(
+        serde_json::to_vec(&json!(["codex", [account_id, "user-1", null, null, null]])).unwrap(),
+    );
+    let ambig_account_id = "acct-offhost-2";
+    let ambig_email = "fixture-acct-offhost-2@example.invalid";
+    let ambig_pin_key = aac_core::sha256_hex(
+        serde_json::to_vec(&json!([
+            "codex",
+            [ambig_account_id, "user-2", null, null, null]
+        ]))
+        .unwrap(),
+    );
+    let auth_binding = "c".repeat(64);
+
+    let fake_ssh = format!(
+        r#"#!/usr/bin/python3
+import hashlib, json, sys, time
+argv = sys.argv[1:]
+if '-G' in argv:
+    sys.exit(0)
+sep = argv.index('--')
+alias = argv[sep + 1]
+remote_cmd = argv[sep + 2]
+raw = sys.stdin.buffer.read().decode('utf-8')
+payload = json.loads(raw)
+req = payload['request']
+with open({log:?}, 'a', encoding='utf-8') as f:
+    f.write(json.dumps({{
+        'alias': alias,
+        'remote_cmd': remote_cmd,
+        'action': req.get('action'),
+        'raw_has_jwt': 'eyJ' in raw,
+        'raw_has_refresh': 'refresh_token' in raw,
+    }}) + '\n')
+assert alias == 'ubuntu-vm', alias
+assert {sha:?} in remote_cmd, remote_cmd
+assert remote_cmd.endswith('exec "$f" --codex-reset'), remote_cmd
+state = json.load(open({state:?}, encoding='utf-8'))
+action = req['action']
+accounts = {{
+    {pin_key:?}: ({account_id:?}, {email:?}),
+    {ambig_pin_key:?}: ({ambig_account_id:?}, {ambig_email:?}),
+}}
+if req.get('pinIdentity') not in accounts:
+    print(json.dumps({{'unavailable': True, 'reason': 'step3-reset-unavailable'}}))
+    sys.exit(0)
+acct_id, acct_email = accounts[req['pinIdentity']]
+identity = {{
+    'provider': 'codex',
+    'account': acct_id,
+    'organization': '',
+    'profile': req['profile'],
+    'host': req['host'],
+}}
+def grants_for(spent):
+    return [{{
+        'id': 'credit-offhost-1',
+        'kind': 'banked',
+        'clears': ['primary', 'secondary'],
+        'left': 0 if spent else 1,
+        'expiresAtMs': None,
+        'usable': not spent,
+    }}]
+def binding_for(spent):
+    blob = json.dumps([{auth_binding:?}, identity, grants_for(spent)], separators=(',', ':')).encode('utf-8')
+    return hashlib.sha256(blob).hexdigest()
+
+if action == 'capture':
+    if state['mode'] == 'renewal-due':
+        print(json.dumps({{'unavailable': True, 'reason': 'step3-reset-renewal-due'}}))
+    else:
+        print(json.dumps({{
+            'account': acct_id,
+            'email': acct_email,
+            'authBinding': {auth_binding:?},
+            'observedAtMs': int(time.time() * 1000),
+        }}))
+elif action == 'read':
+    assert req['expectedAuthBinding'] == {auth_binding:?}
+    spent = state['spent']
+    snap = {{
+        'readTicket': None,
+        'identity': identity,
+        'observedAtMs': int(time.time() * 1000),
+        'grants': grants_for(spent),
+        'windows': {{'primary': 0.0 if spent else float(state['primary']), 'secondary': 0.0 if spent else float(state['secondary'])}},
+        'executorReady': True,
+        'sourceBinding': binding_for(spent),
+        'weeklyResetAtMs': None,
+        'accountLabel': acct_email,
+    }}
+    print(json.dumps({{'snapshot': snap, 'authBinding': {auth_binding:?}}}))
+elif action == 'send':
+    if state['mode'] == 'pre-401':
+        print(json.dumps({{'outcome': 'not-sent', 'reason': 'step3-reset-renewal-due'}}))
+    elif state['mode'] == 'post-401':
+        print(json.dumps({{'unavailable': True, 'reason': 'app-server-error'}}))
+    else:
+        assert req['write']['sourceBinding'] == binding_for(state['spent'])
+        state['spent'] = True
+        json.dump(state, open({state:?}, 'w', encoding='utf-8'))
+        print(json.dumps({{'result': {{'outcome': 'reset'}}}}))
+"#,
+        log = ssh_log.to_string_lossy(),
+        sha = linux_sha,
+        state = state_file.to_string_lossy(),
+        account_id = account_id,
+        email = email,
+        pin_key = pin_key,
+        ambig_account_id = ambig_account_id,
+        ambig_email = ambig_email,
+        ambig_pin_key = ambig_pin_key,
+        auth_binding = auth_binding,
+    );
+
+    let pkg_str = pkg.to_string_lossy().into_owned();
+    let kh_str = known_hosts.to_string_lossy().into_owned();
+    let srv = ResetServer::start_with_env(
+        None, // NO codex binary in container!
+        &[
+            ("AAC_DASHBOARD_COMPUTER", "none"),
+            ("AAC_AGENT_PACKAGE_ROOT", &pkg_str),
+            ("AAC_AGENT_KNOWN_HOSTS_FILE", &kh_str),
+        ],
+        |ccs| {
+            // Put fake ssh in the server's bin_dir (`ccs` is `<root>/home/.ccs`).
+            let bin_dir = ccs.parent().unwrap().parent().unwrap().join("bin");
+            let ssh_bin = bin_dir.join("ssh");
+            fs::write(&ssh_bin, &fake_ssh).unwrap();
+            fs::set_permissions(&ssh_bin, fs::Permissions::from_mode(0o755)).unwrap();
+
+            let profile =
+                json!({"type":"codex","created":"2026-11-01T00:00:00.000Z","last_used":null});
+            write_private(
+                &ccs.join("codex-profiles.yaml"),
+                &serde_yaml::to_string(&json!({"profiles": {
+                    "claimacct": profile,
+                    "ambigoff": profile,
+                }}))
+                .unwrap(),
+            );
+            write_private(
+                &ccs.join("logins-step3.json"),
+                &json!({"version":1,"since":"2026-11-29T14:00:00Z","codex":{
+                    "claimacct":{"identity": pin_key, "email": email},
+                    "ambigoff":{"identity": ambig_pin_key, "email": ambig_email},
+                }})
+                .to_string(),
+            );
+        },
+    )
+    .await;
+
+    // 1. Inventory read over SSH succeeds even though container has no T3 homes and no codex CLI.
+    let inv = read_json(
+        srv.client
+            .get(format!(
+                "{}/api/accounts/codex:claimacct/reset-claims",
+                srv.base
+            ))
+            .header(header::COOKIE, &srv.cookie_a)
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(inv["status"], "ok", "{inv}");
+    let grant_key = inv["grants"][0]["grantKey"].as_str().unwrap().to_owned();
+
+    // 2. Prepare + pre-consume 401 on send -> not-sent, pending false, step3-reset-renewal-due!
+    let prep = read_json(
+        srv.client
+            .post(format!(
+                "{}/api/accounts/codex:claimacct/reset-claims/prepare",
+                srv.base
+            ))
+            .header(header::COOKIE, &srv.cookie_a)
+            .header(header::ORIGIN, &srv.origin)
+            .json(&json!({"grantKey": grant_key}))
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    let tok1 = prep["confirmationToken"].as_str().unwrap().to_owned();
+    fs::write(
+        &state_file,
+        json!({"primary": 42, "secondary": 12, "spent": false, "mode": "pre-401"}).to_string(),
+    )
+    .unwrap();
+    let refused = read_json(
+        srv.client
+            .post(format!(
+                "{}/api/accounts/codex:claimacct/reset-claims",
+                srv.base
+            ))
+            .header(header::COOKIE, &srv.cookie_a)
+            .header(header::ORIGIN, &srv.origin)
+            .json(&json!({"grantKey": grant_key, "confirmationToken": tok1}))
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(refused["outcome"], "not-sent", "{refused}");
+    assert_eq!(refused["pending"], false, "{refused}");
+    assert_eq!(
+        refused["refusalReason"], "step3-reset-renewal-due",
+        "{refused}"
+    );
+
+    // 3. Re-prepare and complete an approved claim over SSH -> claimed & confirmed!
+    fs::write(
+        &state_file,
+        json!({"primary": 42, "secondary": 12, "spent": false, "mode": "ok"}).to_string(),
+    )
+    .unwrap();
+    let prep2 = read_json(
+        srv.client
+            .post(format!(
+                "{}/api/accounts/codex:claimacct/reset-claims/prepare",
+                srv.base
+            ))
+            .header(header::COOKIE, &srv.cookie_a)
+            .header(header::ORIGIN, &srv.origin)
+            .json(&json!({"grantKey": grant_key}))
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    let tok2 = prep2["confirmationToken"].as_str().unwrap().to_owned();
+    let claimed = read_json(
+        srv.client
+            .post(format!(
+                "{}/api/accounts/codex:claimacct/reset-claims",
+                srv.base
+            ))
+            .header(header::COOKIE, &srv.cookie_a)
+            .header(header::ORIGIN, &srv.origin)
+            .json(&json!({"grantKey": grant_key, "confirmationToken": tok2}))
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(claimed["outcome"], "claimed", "{claimed}");
+    assert_eq!(claimed["verification"], "confirmed", "{claimed}");
+
+    // 4. Post-consume failure stays ambiguous (pending: true), NEVER not-sent, and read-only
+    //    Check Again over SSH confirms once the provider reflects the spend.
+    fs::write(
+        &state_file,
+        json!({"primary": 42, "secondary": 12, "spent": false, "mode": "ok"}).to_string(),
+    )
+    .unwrap();
+    let ambig_inv = read_json(
+        srv.client
+            .get(format!(
+                "{}/api/accounts/codex:ambigoff/reset-claims",
+                srv.base
+            ))
+            .header(header::COOKIE, &srv.cookie_a)
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(ambig_inv["status"], "ok", "{ambig_inv}");
+    let ambig_grant = ambig_inv["grants"][0]["grantKey"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let ambig_prep = read_json(
+        srv.client
+            .post(format!(
+                "{}/api/accounts/codex:ambigoff/reset-claims/prepare",
+                srv.base
+            ))
+            .header(header::COOKIE, &srv.cookie_a)
+            .header(header::ORIGIN, &srv.origin)
+            .json(&json!({"grantKey": ambig_grant}))
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    let ambig_tok = ambig_prep["confirmationToken"].as_str().unwrap().to_owned();
+    fs::write(
+        &state_file,
+        json!({"primary": 42, "secondary": 12, "spent": false, "mode": "post-401"}).to_string(),
+    )
+    .unwrap();
+    let ambig_claim = read_json(
+        srv.client
+            .post(format!(
+                "{}/api/accounts/codex:ambigoff/reset-claims",
+                srv.base
+            ))
+            .header(header::COOKIE, &srv.cookie_a)
+            .header(header::ORIGIN, &srv.origin)
+            .json(&json!({"grantKey": ambig_grant, "confirmationToken": ambig_tok}))
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(
+        ambig_claim["outcome"], "claimed-unconfirmed",
+        "{ambig_claim}"
+    );
+    assert_eq!(ambig_claim["pending"], true, "{ambig_claim}");
+    let ambig_attempt = ambig_claim["attemptKey"].as_str().unwrap().to_owned();
+    fs::write(
+        &state_file,
+        json!({"primary": 0, "secondary": 0, "spent": true, "mode": "ok"}).to_string(),
+    )
+    .unwrap();
+    let ambig_checked = read_json(
+        srv.client
+            .post(format!(
+                "{}/api/accounts/codex:ambigoff/reset-claims/check",
+                srv.base
+            ))
+            .header(header::COOKIE, &srv.cookie_a)
+            .header(header::ORIGIN, &srv.origin)
+            .json(&json!({"attemptKey": ambig_attempt}))
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(ambig_checked["outcome"], "claimed", "{ambig_checked}");
+    assert_eq!(
+        ambig_checked["verification"], "confirmed",
+        "{ambig_checked}"
+    );
+    assert_eq!(ambig_checked["pending"], false, "{ambig_checked}");
+
+    // Verify zero tokens ever crossed SSH.
+    let calls: Vec<Value> = fs::read_to_string(&ssh_log)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert!(!calls.is_empty());
+    for c in &calls {
+        assert_eq!(c["alias"], "ubuntu-vm");
+        assert_eq!(c["raw_has_jwt"], false, "no JWT over SSH: {c}");
+        assert_eq!(
+            c["raw_has_refresh"], false,
+            "no refresh token over SSH: {c}"
+        );
+    }
+}
