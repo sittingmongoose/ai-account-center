@@ -65,6 +65,24 @@ unavailable, busy or corrupt index falls back to discovery without inventing
 coverage. The index is capped at 16 MiB; oversized listings remain usable for
 the current call but are not saved. Pinned agents must be rebuilt for rollout.
 
+Old log folders are sealed once every log in them is settled. A settled log is
+one whose every measured hour is already in the store (`settledBefore`), and a
+folder is sealed only when its whole listing was settled logs and nothing else
+was in it. The seal records the folder's own stamp (device, inode, modification
+time and size) beside its log names in
+`CCS_HOME/analytics-sealed-folders-v1` (default
+`~/.ccs/analytics-sealed-folders-v1`). The next scan stats that folder instead of
+listing it and stat'ing every entry, and touches no file inside it; one
+confirmation slot (ten minutes) later it verifies each named log once, so a
+log that grew after its hours settled is read exactly as a settled file's own
+confirmation reads it. Any change to the folder - a new log, a removal, a
+replaced folder - moves the stamp and lists it again, and a seal whose logs are
+no longer settled is dropped. The index is capped at 20,000 folders, 120,000
+log names and 8 MiB, it is written only when a seal changed, and it stores no
+log contents, credentials or reader cursors. Without it (a one-off scan, or an
+unavailable cache folder) every folder is listed as before. Pinned agents must
+be rebuilt for rollout.
+
 A source's measured numbers can stand while its coverage does not. A
 usage-shaped record the reader could not decode is named on the file's
 fingerprint (`unreadUsage`): the tokens already measured stay, the source reports

@@ -10,6 +10,7 @@ pub mod prior;
 pub mod protocol;
 pub mod read;
 mod scan_index;
+pub mod seal;
 pub mod util;
 
 use std::path::PathBuf;

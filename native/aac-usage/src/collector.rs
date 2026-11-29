@@ -156,6 +156,9 @@ pub struct Collector {
     /// Settled paths of copy-grouped kinds (Codex, Claude, Muse) the walk found: their copy groups
     /// are ranked with them before they stay settled (FINAL-NEON M1). kind -> (path -> print key).
     settled_hits: HashMap<String, HashMap<PathBuf, CompactHash>>,
+    /// Folders whose whole listing was settled logs the last time they were listed, so the walk can
+    /// stat one folder where it listed a folder and stat'ed every entry.
+    seals: crate::seal::Seals,
 }
 
 #[derive(Default)]
@@ -303,6 +306,7 @@ impl Collector {
             settled_slot,
             settled: BTreeMap::new(),
             settled_hits: HashMap::new(),
+            seals: crate::seal::Seals::none(),
         }
     }
 
@@ -355,6 +359,13 @@ impl Collector {
             return false;
         }
         let mtime = print.mtime_ms().unwrap_or(0);
+        self.confirm_settled(kind, root, path, key, mtime);
+        true
+    }
+
+    /// A settled file this scan confirmed without reading it: its key leaves the write path with the
+    /// slot it was confirmed in, and a copy-grouped kind ranks its copy group with it.
+    fn confirm_settled(&mut self, kind: &str, root: &Path, path: &Path, key: CompactHash, mtime: i64) {
         if copy_grouped(kind) {
             self.settled_hits
                 .entry(kind.to_owned())
@@ -368,7 +379,122 @@ impl Collector {
         let count = self.root_counts.entry((kind.to_owned(), root.to_owned())).or_default();
         count.0 += 1;
         count.1 = count.1.max(mtime);
-        true
+    }
+
+    /// A path still settled for this store: its print's key and mtime, without touching the file.
+    fn settled_print_entry(&self, kind: &str, path: &Path) -> Option<(CompactHash, i64)> {
+        let lookup = util::filekey(kind, path);
+        let prints = self.prior.kinds.get(kind)?;
+        let idx = self.settled_paths.get(kind)?.get_str(&lookup, prints)?;
+        let (key, print) = prints.get_index(idx)?;
+        Some((key.clone(), print.mtime_ms().unwrap_or(0)))
+    }
+
+    /// Every file a seal names is still settled, and each still stands where its print says. Read
+    /// once per confirmation slot: a log that grew since its hours settled is found here.
+    fn sealed_files_unchanged(&self, kind: &str, folder: &Path, entry: &crate::seal::Entry) -> bool {
+        let Some(prints) = self.prior.kinds.get(kind) else {
+            return false;
+        };
+        let Some(index) = self.settled_paths.get(kind) else {
+            return false;
+        };
+        entry.files().all(|name| {
+            let path = folder.join(name);
+            let lookup = util::filekey(kind, &path);
+            let Some(idx) = index.get_str(&lookup, prints) else {
+                return false;
+            };
+            let Some((_, print)) = prints.get_index(idx) else {
+                return false;
+            };
+            settled_metadata_matches(&path, print)
+        })
+    }
+
+    /// A sealed folder, confirmed without a listing (`seal`): its whole listing was settled logs when
+    /// it was sealed, its own stamp is the one taken then, and every file it names is still settled
+    /// and unchanged. Returns the paths the walk's found list gains (a copy-grouped kind ranks its
+    /// settled copies), or None when the folder must be listed as usual.
+    pub fn sealed_folder(
+        &mut self,
+        kind: &str,
+        root: &Path,
+        folder: &Path,
+        stamp: crate::seal::Stamp,
+    ) -> Option<Vec<PathBuf>> {
+        if self.messages_wanted || !self.seals.enabled() {
+            return None;
+        }
+        let slot = self.settled_slot;
+        let verified = match self.seals.entry(kind, folder) {
+            None => return None,
+            // Some entry was added or removed, or the folder was replaced: list it again.
+            Some(entry) if entry.stamp() != stamp => false,
+            // Confirmed in this slot already: no file is stat'ed, as a settled file's own
+            // confirmation stats none either.
+            Some(entry) if entry.slot() == slot => true,
+            Some(entry) => self.sealed_files_unchanged(kind, folder, entry),
+        };
+        if !verified {
+            self.seals.forget(kind, folder);
+            return None;
+        }
+        let mut planned: Vec<(PathBuf, CompactHash, i64)> = Vec::new();
+        let mut complete = true;
+        {
+            let entry = self.seals.entry(kind, folder)?;
+            for name in entry.files() {
+                let path = folder.join(name);
+                match self.settled_print_entry(kind, &path) {
+                    Some((key, mtime)) => planned.push((path, key, mtime)),
+                    None => {
+                        complete = false;
+                        break;
+                    }
+                }
+            }
+        }
+        if !complete {
+            self.seals.forget(kind, folder);
+            return None;
+        }
+        let mut paths = Vec::new();
+        for (path, key, mtime) in planned {
+            self.confirm_settled(kind, root, &path, key, mtime);
+            if copy_grouped(kind) {
+                paths.push(path);
+            }
+        }
+        if slot != self.settled_slot {
+            self.seals.set_slot(kind, folder, self.settled_slot);
+        }
+        Some(paths)
+    }
+
+    /// Take the durable seal index at `path` for this scan.
+    pub fn open_seals(&mut self, path: &Path) {
+        self.seals = crate::seal::Seals::load(path);
+    }
+
+    /// Write the seal index back when a seal changed this scan.
+    pub fn save_seals(&mut self) {
+        self.seals.save();
+    }
+
+    /// Every entry of this folder was a settled log and `stamp` came from the same listing: it is
+    /// not listed again until that stamp changes or the confirmation slot moves.
+    pub fn seal_folder(&mut self, kind: &str, folder: &Path, stamp: crate::seal::Stamp, files: &[Box<str>]) {
+        if self.messages_wanted {
+            return;
+        }
+        let slot = self.settled_slot;
+        self.seals.note(kind, folder, stamp, slot, files);
+    }
+
+    /// The folder was listed and is not sealed (or no longer is): its seal leaves the index.
+    pub fn unseal_folder(&mut self, kind: &str, folder: &Path) {
+        self.seals.forget(kind, folder);
     }
 
     /// The print key of a settled path this scan skipped, for copy-group ranking.

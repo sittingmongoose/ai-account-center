@@ -244,12 +244,27 @@ pub fn list_dir(directory: &Path) -> io::Result<Vec<String>> {
     if avoided(directory) {
         return Err(io::Error::new(io::ErrorKind::TimedOut, "did not answer"));
     }
+    LISTINGS.with(|count| count.set(count.get() + 1));
     let mut names: Vec<String> = Vec::new();
     for entry in fs::read_dir(directory)? {
         names.push(entry?.file_name().to_string_lossy().into_owned());
     }
     names.sort();
     Ok(names)
+}
+
+// Folders this thread has listed: the walk's own IO, so a pass that sealed old folders can be
+// measured against one that did not (tests, and the lane's numbers).
+thread_local! {
+    static LISTINGS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+pub fn listings() -> usize {
+    LISTINGS.with(std::cell::Cell::get)
+}
+
+pub fn reset_listings() {
+    LISTINGS.with(|count| count.set(0));
 }
 
 /// Sorted entry names of a folder (Python's `sorted(os.listdir(...))`), None when unreadable.
@@ -283,7 +298,8 @@ fn leaves_unread(directory: &Path) -> bool {
 }
 
 /// Python's `_iter_jsonl_files`: depth-first (a stack), names sorted, links never descended, caps
-/// flag truncation. `skip_dir` names folders that never hold logs.
+/// flag truncation. `skip_dir` names folders that never hold logs. A folder whose whole listing was
+/// settled logs is sealed (`crate::seal`) and not listed again until it changes.
 pub fn walk_files(
     kind: &str,
     root: &Path,
@@ -292,19 +308,36 @@ pub fn walk_files(
     skip_dir: Option<&dyn Fn(&str) -> bool>,
 ) -> Vec<PathBuf> {
     let mut found = Vec::new();
-    let mut pending: Vec<(PathBuf, usize)> = vec![(root.to_path_buf(), 0)];
+    // Each folder with the stamp its parent's listing took of it: the seal is checked without a
+    // second stat, and a stamp older than the folder at listing time only reopens it once.
+    let mut pending: Vec<(PathBuf, usize, Option<crate::seal::Stamp>)> = vec![(root.to_path_buf(), 0, None)];
     let counted_root = util::realpath(root);
     let mut visited_dirs = 0usize;
     let mut visited_entries = 0usize;
-    while let Some((directory, depth)) = pending.pop() {
+    while let Some((directory, depth, stamp)) = pending.pop() {
         if visited_dirs >= WALK_MAX_DIRS || collector.expired() {
             collector.truncated = true;
             return found;
         }
         visited_dirs += 1;
+        let stamp = match stamp {
+            Some(stamp) => Some(stamp),
+            None => match metadata(&directory) {
+                Ok(meta) => Some(crate::seal::Stamp::of(&directory, &meta)),
+                Err(_) => None,
+            },
+        };
+        // A sealed folder: its listing needs no reading this pass.
+        if let Some(sealed) = stamp.and_then(|stamp| collector.sealed_folder(kind, &counted_root, &directory, stamp)) {
+            found.extend(sealed);
+            continue;
+        }
+        let cut_before = collector.truncated;
         let Some(names) = listing(collector, kind, &directory) else {
             continue;
         };
+        let mut sealable = stamp.is_some();
+        let mut settled_files: Vec<Box<str>> = Vec::new();
         for name in names {
             if visited_entries >= WALK_MAX_ENTRIES {
                 collector.truncated = true;
@@ -321,6 +354,7 @@ pub fn walk_files(
                 if crate::collector::copy_grouped(kind) {
                     found.push(path);
                 }
+                settled_files.push(name.into_boxed_str());
                 continue;
             }
             // Never follow a directory link just to classify it (FIX-ROUND-BIG 9).
@@ -329,22 +363,41 @@ pub fn walk_files(
                 continue;
             }
             let Some(meta) = discovery_metadata(collector, kind, &path) else {
+                // Something a listing showed and a stat did not: what it is stays open.
+                sealable = false;
                 continue;
             };
             if !link && meta.is_dir() {
                 if skip_dir.is_some_and(|skip| skip(&name)) {
+                    sealable = false;
                     continue;
                 }
                 if depth < 64 {
-                    pending.push((path, depth + 1));
+                    let stamp = crate::seal::Stamp::of(&path, &meta);
+                    pending.push((path, depth + 1, Some(stamp)));
+                    sealable = false;
                 } else if leaves_unread(&path) {
                     // The depth cap leaves this folder unread: the tool is partial, never a
                     // complete read that found nothing (search-bound REVIEW-cheap M1).
                     collector.usage_partial.insert(kind.to_string());
+                    sealable = false;
+                } else {
+                    sealable = false;
                 }
             } else if accept(&name) && meta.is_file() && !placeholder(&meta) {
                 found.push(path);
+                sealable = false;
+            } else {
+                // A name this kind does not read: a seal would stop noticing what it becomes.
+                sealable = false;
             }
+        }
+        if sealable && collector.truncated == cut_before && !collector.expired() {
+            if let Some(stamp) = stamp {
+                collector.seal_folder(kind, &directory, stamp, &settled_files);
+            }
+        } else {
+            collector.unseal_folder(kind, &directory);
         }
     }
     found

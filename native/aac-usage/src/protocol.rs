@@ -1014,6 +1014,11 @@ fn scan_inner(mut request: Request, home: &Path, env: &Env, index: Option<&Path>
     collector.capture_cwd = request.cwd;
     collector.messages_wanted = request.messages;
     collector.lines_left = request.line_budget;
+    // Sealed folders of the durable index beside it: an old folder whose logs are settled is stat'ed
+    // once, not listed again (seal.rs).
+    if let Some(index) = index {
+        collector.open_seals(&crate::seal::store_path(index));
+    }
     // Network and FUSE mounts answer a probe first, or are never touched (FIX-ROUND-BIG 9). One under
     // home may hold logs a walk from home would have found: those kinds are partial.
     collector.unanswered_mounts = crate::fsx::guard_mounts(Duration::from_secs(2));
@@ -1154,6 +1159,8 @@ fn scan_inner(mut request: Request, home: &Path, env: &Env, index: Option<&Path>
         }
         discovery["tools"] = Value::Object(tools);
     }
+    // Seals this scan added, dropped or re-confirmed: written once, and not at all when unchanged.
+    collector.save_seals();
 
     let mut rows = std::mem::take(&mut collector.row_list);
     rows.sort_by(|a, b| {
