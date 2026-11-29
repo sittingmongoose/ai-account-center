@@ -212,9 +212,9 @@ pub fn source_binding_for_auth_binding(auth_binding: &str, identity: &Identity, 
     ))
 }
 
-/// Verify that `raw_auth` produces the exact `sourceBinding` committed on `attempt` BEFORE
-/// launching Codex. Returns `Ok(true)` when no attempt row exists yet (caller still enforces
-/// `write["sourceBinding"]` before consume), and `Ok(false)` on any credential mismatch.
+/// Verify that `raw_auth` produces the exact `sourceBinding` committed on the reserved `attempt`
+/// BEFORE launching Codex. Returns `Ok(false)` when the attempt row is missing or any binding
+/// component differs.
 pub fn attempt_matches_auth_bytes(
     db_path: &Path,
     account: &str,
@@ -224,7 +224,7 @@ pub fn attempt_matches_auth_bytes(
 ) -> Result<bool> {
     let store = Store::open(db_path)?;
     let Some(before) = store.attempt_snapshot(account, attempt)? else {
-        return Ok(true);
+        return Ok(false);
     };
     if before.source_binding != expected_source_binding {
         return Ok(false);

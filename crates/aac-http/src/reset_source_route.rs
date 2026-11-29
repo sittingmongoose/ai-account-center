@@ -6,20 +6,19 @@
 //! host programs are the existing native ones (`aac_status::reset_source`, `reset_claude_source`).
 //!
 //! Send rules, exactly as the adapter: a saved-copy Codex failure is an error (the route records
-//! the attempt ambiguous). A step-3 Codex renewal-due refusal before `consume` (expired/stale
-//! lookup or 401 on `account/read` / `account/rateLimits/read`) proves nothing was sent and
-//! answers `not-sent` with `step3-reset-renewal-due`; once `consume` can go out, every failure is
-//! an error (ambiguous). A Claude failure before the host command is dispatched proves nothing was
-//! sent and answers `not-sent`; after that point every failure is an error, never a retry.
+//! the attempt ambiguous). A step-3 Codex refusal proven before `consume` (expired/stale lookup,
+//! identity/grant mismatch, 401 on `account/read` / `account/rateLimits/read`, or remote
+//! hash-pinned agent refusal before exec) proves nothing was sent and answers `not-sent`; once
+//! `consume` can go out, every failure is an error (ambiguous). A Claude failure before the host
+//! command is dispatched proves nothing was sent and answers `not-sent`; after that point every
+//! failure is an error, never a retry.
 use aac_status::reset_claude_source::HelperCommand;
 use serde_json::{Map, Value, json};
 use std::{
-    collections::HashMap,
     ffi::{OsStr, OsString},
     path::{Component, Path, PathBuf},
-    process::{Command, Stdio},
-    sync::{Arc, Mutex},
-    time::{Duration, Instant},
+    sync::Arc,
+    time::Duration,
 };
 
 mod zai;
@@ -47,24 +46,6 @@ fn read_file(path: &Path, cap: u64) -> Result<Option<Vec<u8>>, ()> {
 
 /// `usageHelperProcessTimeoutMs('inventory')`: the claim runs under the inventory request.
 const CLAIM_TIMEOUT: Duration = Duration::from_secs(12);
-const SSH_ISOLATION: [&str; 13] = [
-    "BatchMode=yes",
-    "ConnectTimeout=5",
-    "ConnectionAttempts=1",
-    "StrictHostKeyChecking=yes",
-    "VerifyHostKeyDNS=no",
-    "UpdateHostKeys=no",
-    "ForwardAgent=no",
-    "ForwardX11=no",
-    "GlobalKnownHostsFile=none",
-    "PermitLocalCommand=no",
-    "ClearAllForwardings=yes",
-    "ControlMaster=no",
-    "ControlPath=none",
-];
-const CAPABILITY_OPTIONS: [&str; 2] = ["KnownHostsCommand=none", "SetEnv=AAC_SSH_POLICY=1"];
-const PROBE_FAILURE_TTL: Duration = Duration::from_secs(30);
-const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// What the source reads from its process; tests build it directly.
 pub(crate) struct SourceContext {
@@ -171,8 +152,7 @@ pub(crate) enum CodexSource {
     /// over SSH through the hash-pinned `aac-agent --codex-reset`, so tokens and `codex` stay on
     /// the T3 host and never cross the wire.
     Step3Remote {
-        host: String,
-        ssh_host: String,
+        route: aac_status::computers::EffectiveSshRoute,
         pin: aac_files::login_rollback::CodexPin,
     },
 }
@@ -241,11 +221,10 @@ fn codex_profile(ctx: &SourceContext, name: &str) -> Res<(CodexSource, String)> 
     if let Some(pins) = pins {
         if ctx.dashboard_computer.is_none() {
             let pin = pins.get(name).ok_or(STEP3_NO_LOGIN)?;
-            let (host, ssh_host) = step3_remote_codex_host(ctx)?;
+            let route = step3_remote_codex_route(ctx)?;
             return Ok((
                 CodexSource::Step3Remote {
-                    host,
-                    ssh_host,
+                    route,
                     pin: pin.clone(),
                 },
                 String::new(),
@@ -272,38 +251,15 @@ fn now_ms() -> i64 {
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
 
-/// Resolve `(computer_id, ssh_alias)` for the remote T3 Codex host when the dashboard runs
-/// off-host (`AAC_DASHBOARD_COMPUTER=none`), honoring any `computers.<id>.sshAlias` override in
-/// `config.yaml` and falling back to the packaged legacy Linux computer (`ubuntu` -> `ubuntu-vm`).
-fn step3_remote_codex_host(ctx: &SourceContext) -> Res<(String, String)> {
-    let (id, packaged_alias) = aac_status::computers::registry()
-        .as_object()
-        .and_then(|rows| {
-            rows.iter()
-                .find(|(_, row)| row["os"] == "linux" && row["legacy"] == Value::Bool(true))
-                .map(|(id, row)| (id.as_str(), row["sshAlias"].as_str()))
-        })
-        .ok_or(STEP3_NO_LOGIN)?;
-    let override_alias = raw_config(&ctx.ccs).and_then(|cfg| match cfg.get("computers") {
-        Some(Value::Object(rows)) => rows
-            .get(id)
-            .and_then(|row| row.get("sshAlias"))
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned),
-        Some(Value::Array(rows)) => rows
-            .iter()
-            .find(|row| row.get("id").and_then(Value::as_str) == Some(id))
-            .and_then(|row| row.get("sshAlias"))
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned),
-        _ => None,
-    });
-    let alias = override_alias
-        .or_else(|| packaged_alias.filter(|s| !s.is_empty()).map(str::to_owned))
-        .ok_or(STEP3_NO_LOGIN)?;
-    Ok((id.to_owned(), alias))
+/// Resolve the effective SSH route for the remote T3 Codex host when the dashboard runs off-host
+/// (`AAC_DASHBOARD_COMPUTER=none`), through the shared effective computer resolver
+/// (`<ccs>/computers.json` + `<ccs>/config.yaml` overrides + packaged fallback).
+fn step3_remote_codex_route(ctx: &SourceContext) -> Res<aac_status::computers::EffectiveSshRoute> {
+    aac_status::computers::resolve_ssh_route(
+        &ctx.ccs,
+        aac_status::computers::t3_codex_computer_id(),
+    )
+    .map_err(|_| STEP3_NO_LOGIN)
 }
 
 /// Step 3 on-host: capture the pinned tool-owned Codex login ONCE into memory (through the
@@ -733,186 +689,35 @@ pub(crate) fn local_computer(hostname: &str) -> String {
     }
 }
 
-// ---- SSH policy (ssh-policy.ts) ----------------------------------------------------------------
+// ---- SSH policy (shared synchronous probe via aac_status::ssh_policy) --------------------------
 
-struct Probe {
-    identity: String,
-    result: Result<Vec<String>, ()>,
-    at: Instant,
-}
-static PROBES: Mutex<Option<HashMap<PathBuf, Probe>>> = Mutex::new(None);
-
-/// The child environment of an SSH run: `sshEnvironment()` with the context's PATH.
-fn ssh_environment(command: &mut Command, path: &OsStr) {
-    command.env_clear();
-    let mut names = vec!["HOME", "USER", "LOGNAME", "LANG", "SSH_AUTH_SOCK"];
-    if cfg!(windows) {
-        names.extend(["SYSTEMROOT", "USERPROFILE", "WINDIR"]);
+fn log_ssh_downgrade(ctx: &SourceContext, option: &str) {
+    let word = option.split('=').next();
+    let message = "ssh capability unsupported; compatibility downgrade";
+    if let Some(log) = &ctx.log {
+        log.write(
+            "rust-service",
+            aac_log::Level::Warn,
+            module_path!(),
+            message,
+            &Map::from_iter([("option".to_owned(), json!(word))]),
+            &aac_log::Extra::default(),
+        );
+    } else {
+        tracing::warn!(option = word, "{message}");
     }
-    for name in names {
-        if let Some(value) = std::env::var_os(name) {
-            command.env(name, value);
-        }
-    }
-    command.env("PATH", path);
-}
-
-fn executable_identity(candidate: &Path) -> Res<(PathBuf, String)> {
-    let file = std::fs::canonicalize(candidate).map_err(|_| "ssh-unavailable")?;
-    let meta = std::fs::metadata(&file).map_err(|_| "ssh-unavailable")?;
-    if !meta.is_file() {
-        return Err("ssh-unavailable");
-    }
-    #[cfg(unix)]
-    use std::os::unix::fs::MetadataExt;
-    #[cfg(unix)]
-    let identity = format!(
-        "{}\0{}\0{}\0{}\0{}.{}\0{}.{}",
-        file.display(),
-        meta.dev(),
-        meta.ino(),
-        meta.size(),
-        meta.mtime(),
-        meta.mtime_nsec(),
-        meta.ctime(),
-        meta.ctime_nsec()
-    );
-    #[cfg(not(unix))]
-    let identity = format!(
-        "{}\0{}\0{:?}\0{:?}",
-        file.display(),
-        meta.len(),
-        meta.created(),
-        meta.modified()
-    );
-    Ok((file, identity))
-}
-
-fn probe(file: &Path, ctx: &SourceContext) -> Result<Vec<String>, ()> {
-    let mut args = Vec::new();
-    for option in CAPABILITY_OPTIONS {
-        let mut command = Command::new(file);
-        ssh_environment(&mut command, &ctx.path);
-        let mut child = command
-            .args(["-G", "-F", "none", "-o", option, "--", "localhost"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|_| ())?;
-        let deadline = Instant::now() + PROBE_TIMEOUT;
-        let status = loop {
-            match child.try_wait() {
-                Ok(Some(status)) => break status,
-                Ok(None) if Instant::now() < deadline => {
-                    std::thread::sleep(Duration::from_millis(5))
-                }
-                _ => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(());
-                }
-            }
-        };
-        let mut stderr = String::new();
-        if let Some(mut pipe) = child.stderr.take() {
-            use std::io::Read;
-            let _ = pipe.by_ref().take(128 * 1024).read_to_string(&mut stderr);
-        }
-        if status.success() {
-            args.extend(["-o".to_owned(), option.to_owned()]);
-        } else if stderr.to_lowercase().contains("bad configuration option:") {
-            let word = option.split('=').next();
-            let message = "ssh capability unsupported; compatibility downgrade";
-            if let Some(log) = &ctx.log {
-                log.write(
-                    "rust-service",
-                    aac_log::Level::Warn,
-                    module_path!(),
-                    message,
-                    &Map::from_iter([("option".to_owned(), json!(word))]),
-                    &aac_log::Extra::default(),
-                );
-            } else {
-                tracing::warn!(option = word, "{message}");
-            }
-        } else {
-            return Err(());
-        }
-    }
-    Ok(args)
-}
-
-fn ssh_executable(candidate: &Path) -> bool {
-    #[cfg(unix)]
-    {
-        use std::{ffi::CString, os::unix::ffi::OsStrExt};
-        CString::new(candidate.as_os_str().as_bytes()).is_ok_and(|path| {
-            // SAFETY: the path is NUL-terminated and remains alive for the call.
-            #[allow(unsafe_code)]
-            let ok = unsafe { libc::access(path.as_ptr(), libc::X_OK) } == 0;
-            ok
-        })
-    }
-    #[cfg(not(unix))]
-    candidate.is_file()
 }
 
 /// `capabilities()`: the PATH candidate and the capability options probed for its current file.
 fn capabilities(ctx: &SourceContext) -> Res<(PathBuf, Vec<String>)> {
-    let cwd = std::env::current_dir().unwrap_or_default();
-    let executable = std::env::split_paths(&ctx.path)
-        .map(|dir| {
-            if dir.is_absolute() {
-                dir
-            } else {
-                cwd.join(dir)
-            }
-            .join(if cfg!(windows) { "ssh.exe" } else { "ssh" })
-        })
-        .find(|candidate| ssh_executable(candidate))
-        .ok_or("ssh-unavailable")?;
-    for _ in 0..3 {
-        let (file, identity) = executable_identity(&executable)?;
-        let mut probes = PROBES.lock().map_err(|_| "ssh-unavailable")?;
-        let probes = probes.get_or_insert_with(HashMap::new);
-        let stale = probes.get(&file).is_none_or(|entry| {
-            entry.identity != identity
-                || (entry.result.is_err() && entry.at.elapsed() >= PROBE_FAILURE_TTL)
-        });
-        if stale {
-            let result = probe(&file, ctx);
-            probes.insert(
-                file.clone(),
-                Probe {
-                    identity: identity.clone(),
-                    result,
-                    at: Instant::now(),
-                },
-            );
-        }
-        let result = probes
-            .get(&file)
-            .map(|entry| entry.result.clone())
-            .ok_or("ssh-unavailable")?
-            .map_err(|()| "ssh-unavailable")?;
-        if executable_identity(&executable).ok().map(|(_, id)| id) == Some(identity) {
-            return Ok((executable, result));
-        }
-    }
-    Err("ssh-unavailable")
+    aac_status::ssh_policy::capabilities(&ctx.path, None, |opt| log_ssh_downgrade(ctx, opt))
 }
 
 /// `sshLaunch('ssh', args)`: the probed file, refused when the argv was built for another one.
 fn ssh_launch(ctx: &SourceContext, args: &[String]) -> Res<PathBuf> {
-    let (file, current) = capabilities(ctx)?;
-    if CAPABILITY_OPTIONS
-        .iter()
-        .any(|option| current.iter().any(|a| a == option) != args.iter().any(|a| a == option))
-    {
-        return Err("ssh-unavailable");
-    }
-    Ok(file)
+    aac_status::ssh_policy::verify_launch(&ctx.path, args, None, |opt| {
+        log_ssh_downgrade(ctx, opt);
+    })
 }
 
 /// `path.join(home, rest)` on POSIX: joined, then normalized.
@@ -931,6 +736,97 @@ fn posix_join(home: &OsStr, rest: &str) -> PathBuf {
         }
     }
     out
+}
+
+fn option_path_str(ctx: &SourceContext, file: &str) -> Res<String> {
+    let refused = "ssh-policy-refused";
+    let expanded = match file.strip_prefix("~/") {
+        Some(rest) => posix_join(&ctx.home, rest).to_string_lossy().into_owned(),
+        None => file.to_owned(),
+    };
+    let absolute = Path::new(&expanded).is_absolute();
+    let expanded = if cfg!(windows) {
+        expanded.replace('\\', "/")
+    } else {
+        expanded
+    };
+    if !absolute || expanded.contains(['\r', '\n', '%', '"', '\\']) {
+        return Err(refused);
+    }
+    Ok(expanded)
+}
+
+/// Build SSH connection options for one `EffectiveSshRoute` resolved by
+/// `aac_status::computers::resolve_ssh_route`.
+fn connection_options_for_route(
+    ctx: &SourceContext,
+    route: &aac_status::computers::EffectiveSshRoute,
+) -> Res<Vec<String>> {
+    let identity = [
+        route.key.as_deref(),
+        ctx.identity_file.as_deref(),
+        route.identity_file.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|s| !s.is_empty());
+    let default_pin = posix_join(&ctx.home, ".ssh/known_hosts")
+        .to_string_lossy()
+        .into_owned();
+    let pin = ctx
+        .known_hosts_file
+        .as_deref()
+        .or(route.known_hosts_file.as_deref())
+        .unwrap_or(&default_pin);
+    let mut args = vec![
+        "-o".to_owned(),
+        format!("UserKnownHostsFile=\"{}\"", option_path_str(ctx, pin)?),
+    ];
+    if let Some(ref host) = route.host {
+        args.extend(["-o".to_owned(), format!("Hostname={host}")]);
+    }
+    if let Some(ref user) = route.user {
+        args.extend(["-o".to_owned(), format!("User={user}")]);
+    }
+    if let Some(port) = route.port {
+        args.extend(["-o".to_owned(), format!("Port={port}")]);
+    }
+    if let Some(identity) = identity {
+        args.extend([
+            "-i".to_owned(),
+            option_path_str(ctx, identity)?,
+            "-o".to_owned(),
+            "IdentitiesOnly=yes".to_owned(),
+        ]);
+    }
+    Ok(args)
+}
+
+/// `sshArgv` for one `EffectiveSshRoute`.
+fn ssh_argv_for_route(
+    ctx: &SourceContext,
+    route: &aac_status::computers::EffectiveSshRoute,
+    command: &str,
+    keepalive_count: u8,
+) -> Res<Vec<String>> {
+    let connection = connection_options_for_route(ctx, route)?;
+    let (_, capabilities) = capabilities(ctx)?;
+    let mut argv = vec!["-T".to_owned()];
+    for value in aac_status::ssh_policy::SSH_ISOLATION {
+        argv.extend(["-o".to_owned(), value.to_owned()]);
+    }
+    argv.extend(capabilities);
+    argv.extend(connection);
+    argv.extend([
+        "-o".to_owned(),
+        "ServerAliveInterval=5".to_owned(),
+        "-o".to_owned(),
+        format!("ServerAliveCountMax={keepalive_count}"),
+        "--".to_owned(),
+        route.target.clone(),
+        command.to_owned(),
+    ]);
+    Ok(argv)
 }
 
 /// `sshConnectionOptions(alias)`.
@@ -1084,7 +980,7 @@ fn ssh_argv(
     let connection = connection_options(ctx, alias)?;
     let (_, capabilities) = capabilities(ctx)?;
     let mut argv = vec!["-T".to_owned()];
-    for value in SSH_ISOLATION {
+    for value in aac_status::ssh_policy::SSH_ISOLATION {
         argv.extend(["-o".to_owned(), value.to_owned()]);
     }
     argv.extend(capabilities);
@@ -1355,11 +1251,11 @@ fn map_codex_remote_reason(reason: Option<&str>, for_send: bool) -> &'static str
 
 fn codex_remote_command(
     ctx: &SourceContext,
-    ssh_host: &str,
+    route: &aac_status::computers::EffectiveSshRoute,
     agent: &ClaudeAgent,
 ) -> Res<HelperCommand> {
     let remote = linux_codex_reset_command(&agent.sha256);
-    let args = ssh_argv(ctx, ssh_host, &remote, 3)?;
+    let args = ssh_argv_for_route(ctx, route, &remote, 3)?;
     let executable = ssh_launch(ctx, &args)?;
     Ok(HelperCommand {
         executable: executable.to_str().ok_or("ssh-unavailable")?.to_owned(),
@@ -1375,17 +1271,25 @@ fn valid_hex64(value: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
+/// Typed send result separating proven pre-consume refusals (nothing could have gone out) from
+/// dispatched sends (whose failures must remain ambiguous/pending).
+#[derive(Debug, PartialEq)]
+pub(crate) enum SendOutcome {
+    PreConsumeNotSent { reason: Option<&'static str> },
+    Dispatched(Value),
+}
+
 fn read_codex_remote(
     ctx: &SourceContext,
     db: &Path,
     account: &str,
     profile: &str,
-    host: &str,
-    ssh_host: &str,
+    route: &aac_status::computers::EffectiveSshRoute,
     pin: &aac_files::login_rollback::CodexPin,
 ) -> Res<Value> {
+    let host = route.id.as_str();
     let agent = linux_agent(ctx)?;
-    let command = codex_remote_command(ctx, ssh_host, &agent)?;
+    let command = codex_remote_command(ctx, route, &agent)?;
     let mut store = aac_status::reset::Store::open(db)?;
     let ((captured_account, auth_binding, observed_at_ms), ticket) =
         store.capture_identity_read(account, || {
@@ -1481,17 +1385,21 @@ fn send_codex_remote(
     db: &Path,
     account: &str,
     profile: &str,
-    host: &str,
-    ssh_host: &str,
+    route: &aac_status::computers::EffectiveSshRoute,
     pin: &aac_files::login_rollback::CodexPin,
     write: &Value,
-) -> Res<Value> {
-    let expected_account = write
+) -> Res<SendOutcome> {
+    let host = route.id.as_str();
+    let Some(expected_account) = write
         .get("identity")
         .and_then(|id| id.get("account"))
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty() && s.len() <= 512)
-        .ok_or("identity-changed")?;
+    else {
+        return Ok(SendOutcome::PreConsumeNotSent {
+            reason: Some("identity-changed"),
+        });
+    };
     let expected_identity = aac_status::reset::Identity {
         provider: "codex".into(),
         account: expected_account.to_owned(),
@@ -1502,25 +1410,56 @@ fn send_codex_remote(
     if write["identity"] != json!(&expected_identity)
         || write["method"] != "account/rateLimitResetCredit/consume"
     {
-        return Err("identity-changed");
+        return Ok(SendOutcome::PreConsumeNotSent {
+            reason: Some("identity-changed"),
+        });
     }
-    let mut before_grants: Option<Vec<aac_status::reset::Grant>> = None;
-    if let (Some(attempt), Some(expected_binding)) = (
-        write.get("attemptKey").and_then(Value::as_str),
-        write.get("sourceBinding").and_then(Value::as_str),
-    ) && db.is_file()
-    {
-        let store = aac_status::reset::Store::open(db)?;
-        if let Some(before) = store.attempt_snapshot(account, attempt)? {
-            if before.source_binding != expected_binding || before.identity != expected_identity {
-                return Err("identity-changed");
-            }
-            before_grants = Some(before.grants);
+    // H2: the reserved attempt row and its immutable grant list are mandatory BEFORE spawning SSH
+    // so the remote agent can verify `sourceBinding` before touching temp files or launching Codex.
+    let (Some(attempt), Some(expected_binding)) = (
+        write
+            .get("attemptKey")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty()),
+        write
+            .get("sourceBinding")
+            .and_then(Value::as_str)
+            .filter(|s| valid_hex64(s)),
+    ) else {
+        return Ok(SendOutcome::PreConsumeNotSent {
+            reason: Some("identity-changed"),
+        });
+    };
+    if !db.is_file() {
+        return Ok(SendOutcome::PreConsumeNotSent {
+            reason: Some("identity-changed"),
+        });
+    }
+    let Ok(store) = aac_status::reset::Store::open(db) else {
+        return Ok(SendOutcome::PreConsumeNotSent { reason: None });
+    };
+    let before = match store.attempt_snapshot(account, attempt) {
+        Ok(Some(before))
+            if before.source_binding == expected_binding
+                && before.identity == expected_identity =>
+        {
+            before
         }
-    }
-    let agent = linux_agent(ctx)?;
-    let command = codex_remote_command(ctx, ssh_host, &agent)?;
-    let mut send_req = json!({
+        Ok(_) => {
+            return Ok(SendOutcome::PreConsumeNotSent {
+                reason: Some("identity-changed"),
+            });
+        }
+        Err(_) => return Ok(SendOutcome::PreConsumeNotSent { reason: None }),
+    };
+    // Everything up to building the SSH command proves nothing was transmitted.
+    let Ok(agent) = linux_agent(ctx) else {
+        return Ok(SendOutcome::PreConsumeNotSent { reason: None });
+    };
+    let Ok(command) = codex_remote_command(ctx, route, &agent) else {
+        return Ok(SendOutcome::PreConsumeNotSent { reason: None });
+    };
+    let send_req = json!({
         "action": "send",
         "pinIdentity": pin.identity,
         "pinEmail": pin.email,
@@ -1528,17 +1467,52 @@ fn send_codex_remote(
         "profile": profile,
         "host": host,
         "write": write,
+        "beforeGrants": before.grants,
     });
-    if let Some(grants) = before_grants {
-        send_req["beforeGrants"] = json!(grants);
-    }
-    let reply = aac_status::reset_claude_source::run(&command, send_req, Duration::from_secs(22))
-        .map_err(|_| "host-unconfirmed")?;
-    if reply["outcome"] == "not-sent" && reply["reason"].as_str() == Some(STEP3_RENEWAL_DUE) {
-        return Ok(json!({"outcome": "not-sent", "reason": STEP3_RENEWAL_DUE}));
+    let reply = match aac_status::reset_claude_source::run_pinned(
+        &command,
+        send_req,
+        Duration::from_secs(22),
+    ) {
+        Ok(reply) => reply,
+        // Remote shell hash check exited 87 with empty stdout before `exec "$f" --codex-reset`.
+        Err("agent-hash-refused") => {
+            return Ok(SendOutcome::PreConsumeNotSent { reason: None });
+        }
+        Err(_) => return Err("host-unconfirmed"),
+    };
+    if reply["outcome"] == "not-sent"
+        && reply.get("result").is_none()
+        && reply["unavailable"] != true
+    {
+        return match reply["reason"].as_str() {
+            Some("step3-reset-renewal-due") => Ok(SendOutcome::PreConsumeNotSent {
+                reason: Some(STEP3_RENEWAL_DUE),
+            }),
+            Some("step3-reset-unavailable") => Ok(SendOutcome::PreConsumeNotSent {
+                reason: Some(STEP3_NO_LOGIN),
+            }),
+            Some("identity-changed") => Ok(SendOutcome::PreConsumeNotSent {
+                reason: Some("identity-changed"),
+            }),
+            Some("identity-unconfirmed") => Ok(SendOutcome::PreConsumeNotSent {
+                reason: Some("identity-unconfirmed"),
+            }),
+            Some("grant-changed") => Ok(SendOutcome::PreConsumeNotSent {
+                reason: Some("grant-changed"),
+            }),
+            Some("exact-grant-unavailable") => Ok(SendOutcome::PreConsumeNotSent {
+                reason: Some("exact-grant-unavailable"),
+            }),
+            Some("unsafe-profile") => Ok(SendOutcome::PreConsumeNotSent { reason: None }),
+            _ => Err("host-unconfirmed"),
+        };
     }
     if reply.get("result").is_some_and(Value::is_object) {
-        return Ok(reply["result"].clone());
+        if reply["result"]["outcome"] == "not-sent" {
+            return Err("host-unconfirmed");
+        }
+        return Ok(SendOutcome::Dispatched(reply["result"].clone()));
     }
     if reply["unavailable"] == true {
         return Err(map_codex_remote_reason(reply["reason"].as_str(), true));
@@ -1561,13 +1535,8 @@ fn read_codex_target(
     else {
         return Err("credential-host-unavailable");
     };
-    if let CodexSource::Step3Remote {
-        host,
-        ssh_host,
-        pin,
-    } = source
-    {
-        return read_codex_remote(ctx, db, account, profile, host, ssh_host, pin);
+    if let CodexSource::Step3Remote { route, pin } = source {
+        return read_codex_remote(ctx, db, account, profile, route, pin);
     }
     let host = local_computer(&ctx.hostname);
     let (_temp_home, home, pinned_email) = match source {
@@ -1650,7 +1619,7 @@ fn send_codex_target(
     target: &Target,
     write: &Value,
     binary: Option<&Path>,
-) -> Res<Value> {
+) -> Res<SendOutcome> {
     let Target::Codex {
         source,
         account: expected,
@@ -1659,13 +1628,8 @@ fn send_codex_target(
     else {
         return Err("provider-read-only");
     };
-    if let CodexSource::Step3Remote {
-        host,
-        ssh_host,
-        pin,
-    } = source
-    {
-        return send_codex_remote(ctx, db, account, profile, host, ssh_host, pin, write);
+    if let CodexSource::Step3Remote { route, pin } = source {
+        return send_codex_remote(ctx, db, account, profile, route, pin, write);
     }
     let host = local_computer(&ctx.hostname);
     let expected_identity = json!({
@@ -1675,9 +1639,15 @@ fn send_codex_target(
         "profile": profile,
         "host": host,
     });
+    let is_step3 = matches!(source, CodexSource::Step3Snapshot { .. });
     if write["identity"] != expected_identity
         || write["method"] != "account/rateLimitResetCredit/consume"
     {
+        if is_step3 {
+            return Ok(SendOutcome::PreConsumeNotSent {
+                reason: Some("identity-changed"),
+            });
+        }
         return Err("identity-changed");
     }
     let (_temp_home, home, step3) = match source {
@@ -1687,28 +1657,59 @@ fn send_codex_target(
             pinned_email,
         } => {
             if !login.email.eq_ignore_ascii_case(pinned_email) {
-                return Err("identity-changed");
+                return Ok(SendOutcome::PreConsumeNotSent {
+                    reason: Some("identity-changed"),
+                });
             }
-            let sanitized = sanitized_auth_bytes(login)?;
-            // Compare this immutable credential's binding with the approved attempt BEFORE
-            // creating any temp home or launching Codex.
-            if let (Some(attempt), Some(expected_binding)) = (
-                write.get("attemptKey").and_then(Value::as_str),
-                write.get("sourceBinding").and_then(Value::as_str),
-            ) && db.is_file()
-                && !aac_status::reset_source::attempt_matches_auth_bytes(
-                    db,
-                    account,
-                    attempt,
-                    &sanitized,
-                    expected_binding,
-                )?
-            {
-                return Err("identity-changed");
+            let Ok(sanitized) = sanitized_auth_bytes(login) else {
+                return Ok(SendOutcome::PreConsumeNotSent {
+                    reason: Some("identity-changed"),
+                });
+            };
+            // H2: require the reserved attempt row and verify this immutable credential's
+            // binding against the approved attempt BEFORE creating any temp home or launching Codex.
+            let (Some(attempt), Some(expected_binding)) = (
+                write
+                    .get("attemptKey")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty()),
+                write
+                    .get("sourceBinding")
+                    .and_then(Value::as_str)
+                    .filter(|s| valid_hex64(s)),
+            ) else {
+                return Ok(SendOutcome::PreConsumeNotSent {
+                    reason: Some("identity-changed"),
+                });
+            };
+            if !db.is_file() {
+                return Ok(SendOutcome::PreConsumeNotSent {
+                    reason: Some("identity-changed"),
+                });
             }
-            let temp =
-                SanitizedCodexHome::create(&ctx.ccs, ctx.runtime_dir.as_deref(), &sanitized)?;
-            let path = temp.path_str()?.to_owned();
+            match aac_status::reset_source::attempt_matches_auth_bytes(
+                db,
+                account,
+                attempt,
+                &sanitized,
+                expected_binding,
+            ) {
+                Ok(true) => {}
+                Ok(false) => {
+                    return Ok(SendOutcome::PreConsumeNotSent {
+                        reason: Some("identity-changed"),
+                    });
+                }
+                Err(_) => return Ok(SendOutcome::PreConsumeNotSent { reason: None }),
+            }
+            let Ok(temp) =
+                SanitizedCodexHome::create(&ctx.ccs, ctx.runtime_dir.as_deref(), &sanitized)
+            else {
+                return Ok(SendOutcome::PreConsumeNotSent { reason: None });
+            };
+            let Ok(path) = temp.path_str().map(str::to_owned) else {
+                return Ok(SendOutcome::PreConsumeNotSent { reason: None });
+            };
             (Some((temp, path)), "", true)
         }
         CodexSource::Step3Remote { .. } => unreachable!(),
@@ -1737,12 +1738,26 @@ fn send_codex_target(
         }
     };
     match result {
-        Ok(value) => Ok(value),
-        // Step-3 pre-consume 401/unauthorized on `account/read` or `account/rateLimits/read`
-        // (consume never maps unauthorized -> signed-out) proves nothing was sent.
-        Err("signed-out") if step3 => {
-            Ok(json!({"outcome": "not-sent", "reason": STEP3_RENEWAL_DUE}))
+        Ok(value) => {
+            if value["outcome"] == "not-sent" {
+                return Err("host-unconfirmed");
+            }
+            Ok(SendOutcome::Dispatched(value))
         }
+        // Step-3 pre-consume refusals in `codex_isolated_send_with_binary` all occur strictly
+        // before `account/rateLimitResetCredit/consume` is transmitted.
+        Err("signed-out") if step3 => Ok(SendOutcome::PreConsumeNotSent {
+            reason: Some(STEP3_RENEWAL_DUE),
+        }),
+        Err(
+            reason @ ("identity-changed"
+            | "identity-unconfirmed"
+            | "grant-changed"
+            | "exact-grant-unavailable"),
+        ) if step3 => Ok(SendOutcome::PreConsumeNotSent {
+            reason: Some(reason),
+        }),
+        Err("unsafe-profile") if step3 => Ok(SendOutcome::PreConsumeNotSent { reason: None }),
         Err(err) => Err(err),
     }
 }
@@ -1776,14 +1791,15 @@ pub(crate) fn read(ctx: &SourceContext, db: &Path, account: &str) -> Res<Value> 
     }
 }
 
-/// The one provider send for an attempt the ledger began. Never retried here.
-pub(crate) fn send(ctx: &SourceContext, db: &Path, write: &Value) -> Res<Value> {
+/// The one provider send for an attempt the ledger began, preserving the typed boundary between
+/// proven pre-consume refusals (`PreConsumeNotSent`) and dispatched sends (`Dispatched`).
+pub(crate) fn send_claim(ctx: &SourceContext, db: &Path, write: &Value) -> Res<SendOutcome> {
     let account = write
         .get("routeAccount")
         .and_then(Value::as_str)
         .ok_or("shape")?;
     if account.starts_with("zai:") {
-        return Ok(zai::send(ctx, db, account, write));
+        return Ok(SendOutcome::Dispatched(zai::send(ctx, db, account, write)));
     }
     if account.starts_with("claude:") {
         // Everything before the host command is dispatched proves nothing was sent.
@@ -1796,29 +1812,45 @@ pub(crate) fn send(ctx: &SourceContext, db: &Path, write: &Value) -> Res<Value> 
             Ok((target, agent))
         })();
         let Ok((target, agent)) = prepared else {
-            return Ok(json!({"outcome": "not-sent"}));
+            return Ok(SendOutcome::PreConsumeNotSent { reason: None });
         };
         let Target::Claude {
             platform, ssh_host, ..
         } = &target
         else {
-            return Ok(json!({"outcome": "not-sent"}));
+            return Ok(SendOutcome::PreConsumeNotSent { reason: None });
         };
         let input = claude_input(&target, Some(write));
         // Dispatched from here: a failure may follow a spend, so it is an error (ambiguous).
         let command = claude_command(ctx, *platform, ssh_host.as_deref(), &agent, input.clone())
             .map_err(|_| "host-unconfirmed")?;
         return aac_status::reset_claude_source::run(&command, input, CLAIM_TIMEOUT)
+            .map(SendOutcome::Dispatched)
             .map_err(|_| "host-unconfirmed");
     }
     let target = match resolve(ctx, account) {
         Ok(target) => target,
-        Err(STEP3_RENEWAL_DUE) if account.starts_with("codex:") => {
-            return Ok(json!({"outcome": "not-sent", "reason": STEP3_RENEWAL_DUE}));
+        Err(reason @ (STEP3_RENEWAL_DUE | STEP3_NO_LOGIN | "identity-changed"))
+            if account.starts_with("codex:") =>
+        {
+            return Ok(SendOutcome::PreConsumeNotSent {
+                reason: Some(reason),
+            });
         }
         Err(err) => return Err(err),
     };
     send_codex_target(ctx, db, account, &target, write, None)
+}
+
+/// The one provider send for an attempt the ledger began. Never retried here.
+pub(crate) fn send(ctx: &SourceContext, db: &Path, write: &Value) -> Res<Value> {
+    match send_claim(ctx, db, write)? {
+        SendOutcome::PreConsumeNotSent {
+            reason: Some(reason),
+        } => Ok(json!({"outcome": "not-sent", "reason": reason})),
+        SendOutcome::PreConsumeNotSent { reason: None } => Ok(json!({"outcome": "not-sent"})),
+        SendOutcome::Dispatched(value) => Ok(value),
+    }
 }
 
 #[cfg(test)]
@@ -2668,9 +2700,10 @@ for line in sys.stdin:
                 &rotated_target,
                 &write,
                 Some(&fake_codex)
-            )
-            .unwrap_err(),
-            "identity-changed"
+            ),
+            Ok(SendOutcome::PreConsumeNotSent {
+                reason: Some("identity-changed")
+            })
         );
         assert_eq!(
             std::fs::read_to_string(&launched_log)
@@ -2711,9 +2744,11 @@ for line in sys.stdin:
                 & 0o777,
             0o700
         );
-        // Simulate SIGKILL by leaking the TempDir path via into_kept_path().
-        let leaked_xdg_orphan = home_in_xdg.into_kept_path();
-        assert!(leaked_xdg_orphan.join("auth.json").exists());
+        // Simulate SIGKILL of a dead worker by leaking the TempDir and giving it a dead PID name.
+        let kept_xdg = home_in_xdg.into_kept_path();
+        assert!(kept_xdg.join("auth.json").exists());
+        let leaked_xdg_orphan = xdg_parent.join("aac-codex-reset-99999999-xdg");
+        std::fs::rename(&kept_xdg, &leaked_xdg_orphan).unwrap();
 
         // 2. Loose-mode XDG_RUNTIME_DIR (e.g. 0755) is refused and falls back to <ccs>/run/reset-codex.
         let home_in_fallback = SanitizedCodexHome::create(&ccs, Some(&loose_xdg), b"{}").unwrap();
@@ -2722,8 +2757,10 @@ for line in sys.stdin:
             home_in_fallback.path().parent().unwrap(),
             fallback_parent.as_path()
         );
-        let leaked_fallback_orphan = home_in_fallback.into_kept_path();
-        assert!(leaked_fallback_orphan.join("auth.json").exists());
+        let kept_fallback = home_in_fallback.into_kept_path();
+        assert!(kept_fallback.join("auth.json").exists());
+        let leaked_fallback_orphan = fallback_parent.join("aac-codex-reset-99999999-fb");
+        std::fs::rename(&kept_fallback, &leaked_fallback_orphan).unwrap();
 
         // Plant unrelated non-prefix dirs and symlink decoys in both parents.
         let outside = root.path().join("outside-sentinel");
@@ -2776,17 +2813,12 @@ for line in sys.stdin:
         ctx.user_home = None; // container has no local T3 homes
         match resolve(&ctx, "codex:work").unwrap() {
             Target::Codex {
-                source:
-                    CodexSource::Step3Remote {
-                        host,
-                        ssh_host,
-                        pin,
-                    },
+                source: CodexSource::Step3Remote { route, pin },
                 profile,
                 ..
             } => {
-                assert_eq!(host, "ubuntu");
-                assert_eq!(ssh_host, "ubuntu-vm");
+                assert_eq!(route.id, "ubuntu");
+                assert_eq!(route.target, "ubuntu-vm");
                 assert_eq!(profile, "work");
                 assert_eq!(pin.email, WORK.1);
             }
@@ -2819,5 +2851,280 @@ for line in sys.stdin:
             }
             _ => panic!("switch-off must keep SavedHome even when off-host"),
         }
+    }
+
+    /// Round-1 H2 (dashboard side): both off-host and on-host step-3 sends MUST require the
+    /// reserved attempt row and its immutable grant list BEFORE spawning SSH or launching Codex.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn step3_send_requires_reserved_attempt_and_grants_before_ssh_or_codex() {
+        use std::os::unix::fs::PermissionsExt;
+
+        // 1. Off-host: missing attemptKey or missing/replaced ledger DB must refuse without SSH.
+        let dir = tempfile::tempdir().unwrap();
+        let pkg = dir.path().join("pkg");
+        let bin = dir.path().join("bin");
+        let ccs = dir.path().join("ccs");
+        let kh = dir.path().join("known_hosts");
+        for d in [&pkg.join("config"), &bin, &ccs] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::set_permissions(&ccs, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::write(&kh, "").unwrap();
+        std::fs::write(
+            pkg.join("config/agent-artifacts.json"),
+            json!({"artifacts": [{
+                "target": "x86_64-unknown-linux-gnu",
+                "version": "0.1.0",
+                "sha256": "d".repeat(64),
+                "file": "dist/agent/x86_64-unknown-linux-gnu/aac-agent"
+            }]})
+            .to_string(),
+        )
+        .unwrap();
+        let ssh_log = dir.path().join("ssh-called.log");
+        let fake_ssh = bin.join("ssh");
+        std::fs::write(
+            &fake_ssh,
+            format!(
+                r#"#!/usr/bin/python3
+import sys
+if '-G' in sys.argv[1:]:
+    sys.exit(0)
+with open({log:?}, 'a') as f:
+    f.write('called\n')
+print('{{"result": {{"outcome": "reset"}}}}')
+"#,
+                log = ssh_log.to_string_lossy()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake_ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let ctx = SourceContext {
+            ccs: ccs.clone(),
+            package: Some(pkg),
+            home: dir.path().as_os_str().to_owned(),
+            identity_file: None,
+            known_hosts_file: Some(kh.to_string_lossy().into_owned()),
+            hostname: "container".into(),
+            path: std::env::join_paths([bin, PathBuf::from("/usr/bin"), PathBuf::from("/bin")])
+                .unwrap(),
+            user_home: None,
+            runtime_dir: None,
+            dashboard_computer: None,
+            log: None,
+        };
+        let pin = aac_files::login_rollback::CodexPin {
+            identity: "a".repeat(64),
+            email: WORK.1.into(),
+        };
+        let identity = json!({
+            "provider": "codex",
+            "account": WORK.0,
+            "organization": "",
+            "profile": "work",
+            "host": "ubuntu",
+        });
+
+        let route = aac_status::computers::EffectiveSshRoute {
+            id: "ubuntu".into(),
+            os: "linux".into(),
+            target: "ubuntu-vm".into(),
+            host: None,
+            user: None,
+            port: None,
+            key: None,
+            identity_file: None,
+            known_hosts_file: None,
+        };
+
+        // Case (a): missing attemptKey in write.
+        let empty_db = ccs.join("replaced-empty.sqlite");
+        let _ = aac_status::reset::Store::open(&empty_db).unwrap();
+        let write_no_attempt = json!({
+            "method": "account/rateLimitResetCredit/consume",
+            "body": {"creditId": "c1", "idempotencyKey": "4".repeat(64)},
+            "identity": identity,
+            "sourceBinding": "e".repeat(64),
+        });
+        let res_a = send_codex_remote(
+            &ctx,
+            &empty_db,
+            "codex:work",
+            "work",
+            &route,
+            &pin,
+            &write_no_attempt,
+        );
+        assert_eq!(
+            res_a,
+            Ok(SendOutcome::PreConsumeNotSent {
+                reason: Some("identity-changed")
+            })
+        );
+        assert!(
+            !ssh_log.exists(),
+            "H2: missing attemptKey must never spawn SSH (got {res_a:?})"
+        );
+
+        // Case (b): ledger replaced between reservation and dispatch (attempt row absent).
+        let write_replaced_ledger = json!({
+            "method": "account/rateLimitResetCredit/consume",
+            "body": {"creditId": "c1", "idempotencyKey": "4".repeat(64)},
+            "identity": identity,
+            "sourceBinding": "e".repeat(64),
+            "attemptKey": "9".repeat(64),
+        });
+        let res_b = send_codex_remote(
+            &ctx,
+            &empty_db,
+            "codex:work",
+            "work",
+            &route,
+            &pin,
+            &write_replaced_ledger,
+        );
+        assert_eq!(
+            res_b,
+            Ok(SendOutcome::PreConsumeNotSent {
+                reason: Some("identity-changed")
+            })
+        );
+        assert!(
+            !ssh_log.exists(),
+            "H2: missing reserved attempt row must never spawn SSH (got {res_b:?})"
+        );
+
+        // 2. On-host: replaced ledger DB with missing attempt row must refuse BEFORE launching Codex.
+        let fixture = Step3::new(Some(vec![("work", WORK)]));
+        let now = now_ms();
+        fixture.t3_login("work", WORK, now + DAY_MS, Some(now));
+        let on_ctx = fixture.ctx();
+        let on_target = resolve(&on_ctx, "codex:work").unwrap();
+        let launched = dir.path().join("codex-launched.log");
+        let fake_codex = dir.path().join("fake-codex-h2");
+        std::fs::write(
+            &fake_codex,
+            format!(
+                "#!/usr/bin/python3\nopen({log:?}, 'a').write('launched\\n')\n",
+                log = launched.to_string_lossy()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake_codex, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let on_write = json!({
+            "method": "account/rateLimitResetCredit/consume",
+            "body": {"creditId": "c1", "idempotencyKey": "4".repeat(64)},
+            "identity": {
+                "provider": "codex",
+                "account": WORK.0,
+                "organization": "",
+                "profile": "work",
+                "host": local_computer(&on_ctx.hostname),
+            },
+            "sourceBinding": "e".repeat(64),
+            "attemptKey": "9".repeat(64),
+        });
+        let res_on = send_codex_target(
+            &on_ctx,
+            &empty_db,
+            "codex:work",
+            &on_target,
+            &on_write,
+            Some(&fake_codex),
+        );
+        assert_eq!(
+            res_on,
+            Ok(SendOutcome::PreConsumeNotSent {
+                reason: Some("identity-changed")
+            })
+        );
+        assert!(
+            !launched.exists(),
+            "H2: on-host missing attempt row must never launch Codex (got {res_on:?})"
+        );
+    }
+
+    /// Round-1 H4 (reset): off-host reset resolves the T3 computer through private
+    /// `<ccs>/computers.json` + `config.yaml` overrides and requires an admitted SSH route.
+    #[test]
+    fn step3_offhost_reset_follows_private_computers_json_and_requires_ssh_route() {
+        let fixture = Step3::new(Some(vec![("work", WORK)]));
+        std::fs::write(
+            fixture.ccs().join("computers.json"),
+            json!({
+                "ubuntu": {
+                    "label": "Replacement VM",
+                    "os": "linux",
+                    "sshAlias": "replacement-vm",
+                    "machineId": "vm"
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let mut ctx = fixture.ctx();
+        ctx.dashboard_computer = None;
+        ctx.user_home = None;
+        match resolve(&ctx, "codex:work").unwrap() {
+            Target::Codex {
+                source: CodexSource::Step3Remote { route, .. },
+                ..
+            } => {
+                assert_eq!(route.id, "ubuntu");
+                assert_eq!(
+                    route.target, "replacement-vm",
+                    "H4: reset must use private computers.json replacement endpoint"
+                );
+            }
+            _ => panic!("expected Step3Remote"),
+        }
+
+        // Removing the SSH route in private computers.json must refuse off-host.
+        std::fs::write(
+            fixture.ccs().join("computers.json"),
+            json!({"ubuntu": {"label": "Ubuntu", "os": "linux", "sshAlias": null}}).to_string(),
+        )
+        .unwrap();
+        assert!(
+            resolve(&ctx, "codex:work").is_err(),
+            "H4: off-host reset must refuse when ubuntu has no SSH route"
+        );
+    }
+
+    /// Round-1 M2: native dashboard startup cleanup (`reclaim_orphaned_codex_homes`) MUST NOT
+    /// remove a live SSH reset home sharing `<ccs>/run/reset-codex`, while still reclaiming dead-PID orphans.
+    #[cfg(unix)]
+    #[test]
+    fn startup_reclamation_preserves_live_ssh_reset_home_while_reclaiming_dead_orphans() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = tempfile::tempdir().unwrap();
+        let ccs = root.path().join(".ccs");
+        let run = ccs.join("run");
+        let parent = run.join("reset-codex");
+        std::fs::create_dir_all(&parent).unwrap();
+        for d in [&ccs, &run, &parent] {
+            std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        // Live SSH reset home owned by a live PID (this process).
+        let live_home = parent.join(format!("aac-codex-reset-{}-live", std::process::id()));
+        let dead_home = parent.join("aac-codex-reset-99999999-dead");
+        for d in [&live_home, &dead_home] {
+            std::fs::create_dir_all(d).unwrap();
+            std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o700)).unwrap();
+            std::fs::write(d.join("auth.json"), b"{}").unwrap();
+        }
+
+        reclaim_orphaned_codex_homes(&ccs, None);
+        assert!(
+            live_home.join("auth.json").exists(),
+            "M2: dashboard startup cleanup must not delete a live SSH reset home"
+        );
+        assert!(
+            !dead_home.exists(),
+            "M2: dead-PID orphan must still be reclaimed"
+        );
     }
 }

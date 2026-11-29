@@ -2449,3 +2449,576 @@ elif action == 'send':
         );
     }
 }
+
+/// Round-1 H1 (HTTP end-to-end):
+/// - Pre-consume refusals on send (identity-changed from rotated T3 login before launch, AND
+///   remote launcher exit 87 refusing changed agent hash before exec) MUST settle as `not-sent`,
+///   clear the pending hold (`pending: false`), and allow a subsequent `prepare` without
+///   `check-again-required`.
+/// - Lost reply (SSH exit 255 / disconnect) and post-consume error MUST keep `claimed-unconfirmed`
+///   with `pending: true`.
+/// - Also verifies on-host T3 login rotation between the claim's fresh read and send through HTTP.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn step3_offhost_preconsume_refusals_settle_not_sent_while_postconsume_stays_pending() {
+    let work = tempfile::tempdir().unwrap();
+    let work_root = fs::canonicalize(work.path()).unwrap();
+    let pkg = work_root.join("pkg");
+    let ssh_dir = work_root.join("ssh");
+    fs::create_dir_all(pkg.join("config")).unwrap();
+    fs::create_dir_all(&ssh_dir).unwrap();
+    let known_hosts = ssh_dir.join("known_hosts");
+    fs::write(&known_hosts, "").unwrap();
+    let linux_sha = "d".repeat(64);
+    fs::write(
+        pkg.join("config/agent-artifacts.json"),
+        json!({"artifacts": [{
+            "target": "x86_64-unknown-linux-gnu",
+            "version": "0.1.0",
+            "sha256": linux_sha,
+            "file": "dist/agent/x86_64-unknown-linux-gnu/aac-agent"
+        }]})
+        .to_string(),
+    )
+    .unwrap();
+
+    let state_file = work_root.join("remote-state.json");
+    let send_log = work_root.join("send-reqs.jsonl");
+    fs::write(
+        &state_file,
+        json!({"mode": "ok", "spent": false}).to_string(),
+    )
+    .unwrap();
+
+    let account_id = "acct-h1-r1";
+    let email = "fixture-acct-h1-r1@example.invalid";
+    let pin_key = aac_core::sha256_hex(
+        serde_json::to_vec(&json!([
+            "codex",
+            [account_id, "user-h1-r1", null, null, null]
+        ]))
+        .unwrap(),
+    );
+    let post_account_id = "acct-h1-r2";
+    let post_email = "fixture-acct-h1-r2@example.invalid";
+    let post_pin_key = aac_core::sha256_hex(
+        serde_json::to_vec(&json!([
+            "codex",
+            [post_account_id, "user-h1-r2", null, null, null]
+        ]))
+        .unwrap(),
+    );
+    let auth_binding = "c".repeat(64);
+
+    let fake_ssh = format!(
+        r#"#!/usr/bin/python3
+import hashlib, json, sys, time
+argv = sys.argv[1:]
+if '-G' in argv:
+    sys.exit(0)
+raw = sys.stdin.buffer.read().decode('utf-8')
+req = json.loads(raw)['request']
+state = json.load(open({state:?}, encoding='utf-8'))
+action = req['action']
+is_post = req['profile'] == 'postacct'
+acct = {post_account_id:?} if is_post else {account_id:?}
+mail = {post_email:?} if is_post else {email:?}
+identity = {{
+    'provider': 'codex',
+    'account': acct,
+    'organization': '',
+    'profile': req['profile'],
+    'host': req['host'],
+}}
+def grants_for(spent):
+    return [{{
+        'id': 'credit-h1-r2' if is_post else 'credit-h1-r1',
+        'kind': 'banked',
+        'clears': ['primary', 'secondary'],
+        'left': 0 if spent else 1,
+        'expiresAtMs': None,
+        'usable': not spent,
+    }}]
+def binding_for(spent):
+    blob = json.dumps([{auth_binding:?}, identity, grants_for(spent)], separators=(',', ':')).encode('utf-8')
+    return hashlib.sha256(blob).hexdigest()
+
+if action == 'capture':
+    print(json.dumps({{
+        'account': acct,
+        'email': mail,
+        'authBinding': {auth_binding:?},
+        'observedAtMs': int(time.time() * 1000),
+    }}))
+elif action == 'read':
+    spent = state['spent']
+    snap = {{
+        'readTicket': None,
+        'identity': identity,
+        'observedAtMs': int(time.time() * 1000),
+        'grants': grants_for(spent),
+        'windows': {{'primary': 0.0 if spent else 40.0, 'secondary': 0.0 if spent else 15.0}},
+        'executorReady': True,
+        'sourceBinding': binding_for(spent),
+        'weeklyResetAtMs': None,
+        'accountLabel': mail,
+    }}
+    print(json.dumps({{'snapshot': snap, 'authBinding': {auth_binding:?}}}))
+elif action == 'send':
+    with open({log:?}, 'a', encoding='utf-8') as f:
+        f.write(json.dumps({{'has_before_grants': isinstance(req.get('beforeGrants'), list) and len(req['beforeGrants']) > 0, 'mode': state['mode']}}) + '\n')
+    mode = state['mode']
+    if mode == 'rotated':
+        print(json.dumps({{'outcome': 'not-sent', 'reason': 'identity-changed'}}))
+    elif mode == 'hash-refused':
+        sys.exit(87)
+    elif mode == 'lost-reply':
+        sys.exit(255)
+    elif mode == 'post-consume-err':
+        print(json.dumps({{'unavailable': True, 'reason': 'app-server-error'}}))
+    else:
+        print(json.dumps({{'result': {{'outcome': 'reset'}}}}))
+"#,
+        state = state_file.to_string_lossy(),
+        log = send_log.to_string_lossy(),
+        account_id = account_id,
+        email = email,
+        post_account_id = post_account_id,
+        post_email = post_email,
+        auth_binding = auth_binding,
+    );
+
+    let pkg_str = pkg.to_string_lossy().into_owned();
+    let kh_str = known_hosts.to_string_lossy().into_owned();
+    let srv = ResetServer::start_with_env(
+        None,
+        &[
+            ("AAC_DASHBOARD_COMPUTER", "none"),
+            ("AAC_AGENT_PACKAGE_ROOT", &pkg_str),
+            ("AAC_AGENT_KNOWN_HOSTS_FILE", &kh_str),
+        ],
+        |ccs| {
+            let bin_dir = ccs.parent().unwrap().parent().unwrap().join("bin");
+            let ssh_bin = bin_dir.join("ssh");
+            fs::write(&ssh_bin, &fake_ssh).unwrap();
+            fs::set_permissions(&ssh_bin, fs::Permissions::from_mode(0o755)).unwrap();
+            let profile =
+                json!({"type":"codex","created":"2026-11-01T00:00:00.000Z","last_used":null});
+            write_private(
+                &ccs.join("codex-profiles.yaml"),
+                &serde_yaml::to_string(&json!({"profiles": {
+                    "rotacct": profile.clone(),
+                    "postacct": profile
+                }}))
+                .unwrap(),
+            );
+            write_private(
+                &ccs.join("logins-step3.json"),
+                &json!({"version":1,"since":"2026-11-29T14:00:00Z","codex":{
+                    "rotacct":{"identity": pin_key, "email": email},
+                    "postacct":{"identity": post_pin_key, "email": post_email}
+                }})
+                .to_string(),
+            );
+        },
+    )
+    .await;
+
+    let inv = read_json(
+        srv.client
+            .get(format!(
+                "{}/api/accounts/codex:rotacct/reset-claims",
+                srv.base
+            ))
+            .header(header::COOKIE, &srv.cookie_a)
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(inv["status"], "ok", "{inv}");
+    let grant_key = inv["grants"][0]["grantKey"].as_str().unwrap().to_owned();
+
+    // Helper: prepare and submit claim under the chosen send mode.
+    let prepare_and_claim = |mode: &str| {
+        let client = srv.client.clone();
+        let base = srv.base.clone();
+        let cookie = srv.cookie_a.clone();
+        let origin = srv.origin.clone();
+        let gk = grant_key.clone();
+        let sf = state_file.clone();
+        let mode = mode.to_owned();
+        async move {
+            fs::write(&sf, json!({"mode": "ok", "spent": false}).to_string()).unwrap();
+            let prep_resp = client
+                .post(format!(
+                    "{base}/api/accounts/codex:rotacct/reset-claims/prepare"
+                ))
+                .header(header::COOKIE, &cookie)
+                .header(header::ORIGIN, &origin)
+                .json(&json!({"grantKey": gk}))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                prep_resp.status(),
+                StatusCode::OK,
+                "prepare before {mode} must not be blocked by stale pending hold"
+            );
+            let prep = read_json(prep_resp).await;
+            let tok = prep["confirmationToken"].as_str().unwrap().to_owned();
+            fs::write(&sf, json!({"mode": mode, "spent": false}).to_string()).unwrap();
+            let claim_resp = client
+                .post(format!("{base}/api/accounts/codex:rotacct/reset-claims"))
+                .header(header::COOKIE, &cookie)
+                .header(header::ORIGIN, &origin)
+                .json(&json!({"grantKey": gk, "confirmationToken": tok}))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(claim_resp.status(), StatusCode::OK);
+            read_json(claim_resp).await
+        }
+    };
+
+    // 1. Pre-consume identity-changed (rotated T3 login before launch) -> not-sent, pending false.
+    let rot_claim = prepare_and_claim("rotated").await;
+    assert_eq!(rot_claim["outcome"], "not-sent", "H1 rotation: {rot_claim}");
+    assert_eq!(rot_claim["pending"], false, "H1 rotation: {rot_claim}");
+    assert_eq!(
+        rot_claim["refusalReason"], "identity-changed",
+        "H1 rotation: {rot_claim}"
+    );
+
+    // 2. Remote launcher refuses changed agent hash before exec (exit 87, empty stdout) ->
+    //    not-sent, pending false (clears hold so prepare succeeds right after).
+    let hash_claim = prepare_and_claim("hash-refused").await;
+    assert_eq!(
+        hash_claim["outcome"], "not-sent",
+        "H1 hash-refused: {hash_claim}"
+    );
+    assert_eq!(
+        hash_claim["pending"], false,
+        "H1 hash-refused: {hash_claim}"
+    );
+
+    // 2b. Post-consume failure (app-server-error after consume could have gone out) on a separate
+    //     account -> MUST stay claimed-unconfirmed with pending: true, then Check Again settles.
+    fs::write(
+        &state_file,
+        json!({"mode": "ok", "spent": false}).to_string(),
+    )
+    .unwrap();
+    let post_inv = read_json(
+        srv.client
+            .get(format!(
+                "{}/api/accounts/codex:postacct/reset-claims",
+                srv.base
+            ))
+            .header(header::COOKIE, &srv.cookie_a)
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(post_inv["status"], "ok", "{post_inv}");
+    let post_gk = post_inv["grants"][0]["grantKey"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let post_prep = read_json(
+        srv.client
+            .post(format!(
+                "{}/api/accounts/codex:postacct/reset-claims/prepare",
+                srv.base
+            ))
+            .header(header::COOKIE, &srv.cookie_a)
+            .header(header::ORIGIN, &srv.origin)
+            .json(&json!({"grantKey": post_gk}))
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    let post_tok = post_prep["confirmationToken"].as_str().unwrap().to_owned();
+    fs::write(
+        &state_file,
+        json!({"mode": "post-consume-err", "spent": false}).to_string(),
+    )
+    .unwrap();
+    let post_claim = read_json(
+        srv.client
+            .post(format!(
+                "{}/api/accounts/codex:postacct/reset-claims",
+                srv.base
+            ))
+            .header(header::COOKIE, &srv.cookie_a)
+            .header(header::ORIGIN, &srv.origin)
+            .json(&json!({"grantKey": post_gk, "confirmationToken": post_tok}))
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(
+        post_claim["outcome"], "claimed-unconfirmed",
+        "H1 post-consume-err must stay ambiguous: {post_claim}"
+    );
+    assert_eq!(
+        post_claim["pending"], true,
+        "H1 post-consume-err must keep pending hold: {post_claim}"
+    );
+    let post_attempt = post_claim["attemptKey"].as_str().unwrap().to_owned();
+    fs::write(
+        &state_file,
+        json!({"mode": "ok", "spent": true}).to_string(),
+    )
+    .unwrap();
+    let checked = read_json(
+        srv.client
+            .post(format!(
+                "{}/api/accounts/codex:postacct/reset-claims/check",
+                srv.base
+            ))
+            .header(header::COOKIE, &srv.cookie_a)
+            .header(header::ORIGIN, &srv.origin)
+            .json(&json!({"attemptKey": post_attempt}))
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(checked["outcome"], "claimed", "{checked}");
+    assert_eq!(checked["pending"], false, "{checked}");
+
+    // 3. Lost reply (SSH exit 255) on rotacct -> MUST stay claimed-unconfirmed with pending: true!
+    let lost_claim = prepare_and_claim("lost-reply").await;
+    assert_eq!(
+        lost_claim["outcome"], "claimed-unconfirmed",
+        "H1 lost-reply must remain ambiguous: {lost_claim}"
+    );
+    assert_eq!(
+        lost_claim["pending"], true,
+        "H1 lost-reply must preserve pending hold: {lost_claim}"
+    );
+    // Verify dashboard transmitted beforeGrants on every off-host send.
+    let logged_sends: Vec<Value> = fs::read_to_string(&send_log)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(logged_sends.len(), 4, "{logged_sends:?}");
+    assert!(
+        logged_sends
+            .iter()
+            .all(|entry| entry["has_before_grants"] == true),
+        "H2: dashboard must always send beforeGrants on off-host send: {logged_sends:?}"
+    );
+    let blocked_prep = srv
+        .client
+        .post(format!(
+            "{}/api/accounts/codex:rotacct/reset-claims/prepare",
+            srv.base
+        ))
+        .header(header::COOKIE, &srv.cookie_a)
+        .header(header::ORIGIN, &srv.origin)
+        .json(&json!({"grantKey": grant_key}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(blocked_prep.status(), StatusCode::CONFLICT);
+    let blocked_json = read_json(blocked_prep).await;
+    assert_eq!(
+        blocked_json["reason"], "check-again-required",
+        "{blocked_json}"
+    );
+
+    // 4. On-host real T3 rotation between claim's fresh pre-read and send through HTTP:
+    //    must settle as not-sent with identity-changed and pending: false (0 consume calls).
+    let onhost_dir = tempfile::tempdir().unwrap();
+    let onhost_consume = onhost_dir.path().join("consume.log");
+    let onhost_launches = onhost_dir.path().join("launches.log");
+    let onhost_auth_holder = std::sync::Mutex::new(None::<PathBuf>);
+    let onhost_rotate_flag = onhost_dir.path().join("rotate-after-read");
+    let onhost_rotated_payload = onhost_dir.path().join("rotated-auth.json");
+    let fake_codex = format!(
+        r#"#!/usr/bin/python3
+import json, os, sys
+with open({launches:?}, 'a') as f:
+    f.write('1\n')
+for line in sys.stdin:
+    req = json.loads(line)
+    if 'id' not in req:
+        continue
+    m = req['method']
+    if m == 'initialize':
+        res = {{}}
+    elif m == 'account/read':
+        res = {{'account': {{'type': 'chatgpt', 'email': 'fixture-acct-rot-on@example.invalid'}}}}
+    elif m == 'account/rateLimits/read':
+        res = {{
+            'accountId': 'acct-rot-on',
+            'rateLimits': {{'primary': {{'usedPercent': 15}}, 'secondary': {{'usedPercent': 35}}}},
+            'rateLimitResetCredits': {{
+                'availableCount': 1,
+                'credits': [{{'id': 'credit-rot-on', 'resetType': 'codexRateLimits', 'status': 'available'}}]
+            }}
+        }}
+        if os.path.exists({flag:?}):
+            target_path = open({flag:?}).read().strip()
+            os.unlink({flag:?})
+            with open(target_path, 'wb') as out_f:
+                out_f.write(open({rot_payload:?}, 'rb').read())
+    elif m == 'account/rateLimitResetCredit/consume':
+        with open({consume:?}, 'a') as f:
+            f.write('1\n')
+        res = {{'outcome': 'reset'}}
+    else:
+        res = {{}}
+    print(json.dumps({{'id': req['id'], 'result': res}}), flush=True)
+"#,
+        launches = onhost_launches.to_string_lossy(),
+        flag = onhost_rotate_flag.to_string_lossy(),
+        rot_payload = onhost_rotated_payload.to_string_lossy(),
+        consume = onhost_consume.to_string_lossy(),
+    );
+    let srv_on = ResetServer::start(Some(&fake_codex), |ccs| {
+        let home = ccs.parent().unwrap();
+        let (folder, key) = seed_t3_login(home, "roton", "acct-rot-on", "user-rot-on");
+        let auth_path = folder.join("auth.json");
+        // Write a rotated auth.json (different access_token exp, same principal) for the hook.
+        let mut rotated: Value =
+            serde_json::from_str(&fs::read_to_string(&auth_path).unwrap()).unwrap();
+        let encode = |v: Value| URL_SAFE_NO_PAD.encode(v.to_string());
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        rotated["tokens"]["access_token"] = json!(format!(
+            "{}.{}.c2ln",
+            encode(json!({"alg": "none"})),
+            encode(json!({"exp": now + 172_800}))
+        ));
+        fs::write(&onhost_rotated_payload, rotated.to_string()).unwrap();
+        *onhost_auth_holder.lock().unwrap() = Some(auth_path);
+
+        let profile = json!({"type":"codex","created":"2026-11-01T00:00:00.000Z","last_used":null});
+        write_private(
+            &ccs.join("codex-profiles.yaml"),
+            &serde_yaml::to_string(&json!({"profiles": {"roton": profile}})).unwrap(),
+        );
+        write_private(
+            &ccs.join("logins-step3.json"),
+            &json!({"version":1,"since":"2026-11-29T14:00:00Z","codex":{
+                "roton":{"identity": key, "email": "fixture-acct-rot-on@example.invalid"}
+            }})
+            .to_string(),
+        );
+    })
+    .await;
+    let t3_auth_path = onhost_auth_holder.lock().unwrap().take().unwrap();
+    let on_inv = read_json(
+        srv_on
+            .client
+            .get(format!(
+                "{}/api/accounts/codex:roton/reset-claims",
+                srv_on.base
+            ))
+            .header(header::COOKIE, &srv_on.cookie_a)
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(on_inv["status"], "ok", "{on_inv}");
+    let on_gk = on_inv["grants"][0]["grantKey"].as_str().unwrap().to_owned();
+    let on_prep = read_json(
+        srv_on
+            .client
+            .post(format!(
+                "{}/api/accounts/codex:roton/reset-claims/prepare",
+                srv_on.base
+            ))
+            .header(header::COOKIE, &srv_on.cookie_a)
+            .header(header::ORIGIN, &srv_on.origin)
+            .json(&json!({"grantKey": on_gk}))
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    let on_tok = on_prep["confirmationToken"].as_str().unwrap().to_owned();
+    // Arm the rotation hook so T3 rotates the login right after claim's fresh read, before send!
+    fs::write(
+        &onhost_rotate_flag,
+        t3_auth_path.to_string_lossy().as_bytes(),
+    )
+    .unwrap();
+    let on_claim = read_json(
+        srv_on
+            .client
+            .post(format!(
+                "{}/api/accounts/codex:roton/reset-claims",
+                srv_on.base
+            ))
+            .header(header::COOKIE, &srv_on.cookie_a)
+            .header(header::ORIGIN, &srv_on.origin)
+            .json(&json!({"grantKey": on_gk, "confirmationToken": on_tok}))
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(
+        on_claim["outcome"], "not-sent",
+        "H1 on-host rotation: {on_claim}"
+    );
+    assert_eq!(
+        on_claim["pending"], false,
+        "H1 on-host rotation: {on_claim}"
+    );
+    assert_eq!(
+        on_claim["refusalReason"], "identity-changed",
+        "H1 on-host rotation: {on_claim}"
+    );
+    assert!(
+        !onhost_consume.exists(),
+        "H1 on-host rotation must never invoke consume"
+    );
+    // And a fresh inventory + prepare after the rotation must see no pending hold and succeed!
+    let next_inv = read_json(
+        srv_on
+            .client
+            .get(format!(
+                "{}/api/accounts/codex:roton/reset-claims",
+                srv_on.base
+            ))
+            .header(header::COOKIE, &srv_on.cookie_a)
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(next_inv["status"], "ok", "{next_inv}");
+    assert!(
+        next_inv["pendingAttempt"].is_null(),
+        "H1 on-host rotation must leave no pending attempt: {next_inv}"
+    );
+    let next_gk = next_inv["grants"][0]["grantKey"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let next_prep = srv_on
+        .client
+        .post(format!(
+            "{}/api/accounts/codex:roton/reset-claims/prepare",
+            srv_on.base
+        ))
+        .header(header::COOKIE, &srv_on.cookie_a)
+        .header(header::ORIGIN, &srv_on.origin)
+        .json(&json!({"grantKey": next_gk}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(next_prep.status(), StatusCode::OK);
+}

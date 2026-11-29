@@ -2023,6 +2023,13 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "crates/aac-status/src/ssh_policy.rs",
+      "kind": "helper",
+      "evidence": [
+        "helper"
+      ]
+    },
+    {
       "file": "crates/aac-status/src/writer_lock.rs",
       "kind": "internal",
       "evidence": [],

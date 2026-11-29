@@ -145,6 +145,7 @@ struct Registry {
     entries: Vec<Entry>,
     package: PathBuf,
     agent_enabled: bool,
+    here: Option<String>,
 }
 
 type AgentClients = Vec<Option<AgentClient>>;
@@ -280,12 +281,9 @@ impl Registry {
         if config.computers().len() > 128 {
             return Err(refused());
         }
+        let here = crate::dashboard_host::this_computer();
         let mut entries = Vec::new();
-        for mut definition in placed(
-            config.computers(),
-            crate::dashboard_host::this_computer(),
-            crate::dashboard_host::this_os(),
-        ) {
+        for mut definition in placed(config.computers(), here, crate::dashboard_host::this_os()) {
             let mut admitted = true;
             if let TransportConfig::Ssh { key, .. } = &mut definition.transport {
                 if key.as_os_str().is_empty() {
@@ -311,6 +309,7 @@ impl Registry {
             entries,
             package,
             agent_enabled: enabled,
+            here: here.map(str::to_owned),
         })
     }
 
@@ -359,13 +358,16 @@ impl Registry {
             "windows" => OperatingSystem::Windows,
             _ => return None,
         };
-        // An alias names its computer however it is reached: the VM's `ubuntu-vm` is the local
-        // entry on the VM and an SSH entry elsewhere. No alias is the dashboard's own computer.
+        // An alias or stable id names its computer however it is reached on-host (`here` is local).
+        // Off-host (`here != entry.id`), selecting a named computer requires an SSH route, never a
+        // silent local fallback. No alias is the dashboard's own computer.
         let mut matches = self.entries.iter().enumerate().filter(|(_, entry)| {
             entry.config.os == os
                 && match &selector.ssh_host {
                     Some(alias) => {
                         !entry.config.metadata.contains_key(DASHBOARD_ONLY)
+                            && (self.here.as_deref() == Some(entry.config.id.as_str())
+                                || matches!(entry.config.transport, TransportConfig::Ssh { .. }))
                             && (entry.config.id.as_str() == alias
                                 || entry
                                     .config
@@ -1356,6 +1358,7 @@ mod tests {
             entries,
             package: Default::default(),
             agent_enabled: false,
+            here: None,
         };
         let hosts = registry.usage_hosts(None);
         assert_eq!(
@@ -1404,6 +1407,7 @@ mod tests {
                 .collect(),
             package: Default::default(),
             agent_enabled: false,
+            here: here.map(str::to_owned),
         }
     }
 
@@ -1468,6 +1472,107 @@ mod tests {
         assert_eq!(
             picked(&elsewhere, &Selector::usage("ubuntu", Some("dashboard"))),
             None
+        );
+    }
+
+    /// Round-1 H4 (usage): off-host Codex T3 selection resolves stable computer id `ubuntu`
+    /// through private `<ccs>/computers.json` and `config.yaml` `sshAlias` overrides, and refuses
+    /// when off-host `ubuntu` has no SSH route.
+    #[test]
+    fn offhost_codex_t3_selection_follows_private_computers_json_and_config_yaml_rename() {
+        use super::Selector;
+        use aac_config::{Config, LoadOptions, TransportConfig};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let pkg = dir.path().join("pkg");
+        let seed_dir = pkg.join("web-dashboard/public");
+        std::fs::create_dir_all(&seed_dir).expect("create seed dir");
+        let seed = seed_dir.join("computers.json");
+        std::fs::write(
+            &seed,
+            serde_json::to_vec(aac_status::computers::registry()).expect("serialize registry"),
+        )
+        .expect("write seed");
+
+        let load_offhost = |ccs: &std::path::Path| -> Registry {
+            let mut opts = LoadOptions::new(ccs.to_path_buf(), seed.clone());
+            opts.cli = json!({"config_dir": ccs});
+            let config = Config::load(&opts).expect("effective config must load");
+            Registry {
+                entries: super::placed(config.computers(), None, "linux")
+                    .into_iter()
+                    .map(|config| Entry {
+                        config,
+                        computer: None,
+                    })
+                    .collect(),
+                package: pkg.clone(),
+                agent_enabled: false,
+                here: None,
+            }
+        };
+
+        let (platform, alias) = crate::dashboard_host::codex_t3_target(None, "linux");
+        let selector = Selector::usage(platform, alias);
+
+        // 1. Private computers.json replaces ubuntu's sshAlias with `replacement-vm`.
+        let ccs_priv = dir.path().join("ccs-priv");
+        std::fs::create_dir_all(&ccs_priv).expect("create ccs_priv");
+        std::fs::write(
+            ccs_priv.join("computers.json"),
+            json!({
+                "ubuntu": {
+                    "label": "Replacement VM",
+                    "os": "linux",
+                    "sshAlias": "replacement-vm",
+                    "machineId": "vm",
+                    "legacy": true
+                }
+            })
+            .to_string(),
+        )
+        .expect("write private computers.json");
+        let reg_priv = load_offhost(&ccs_priv);
+        let idx = reg_priv.selected(&selector).expect(
+            "H4: usage selector must select replacement ubuntu from private computers.json",
+        );
+        assert_eq!(reg_priv.entries[idx].config.id.as_str(), "ubuntu");
+        assert!(matches!(
+            &reg_priv.entries[idx].config.transport,
+            TransportConfig::Ssh { host, .. } if host == "replacement-vm"
+        ));
+
+        // 2. Explicit config.yaml sshAlias rename on ubuntu must also work for usage selection.
+        let ccs_yaml = dir.path().join("ccs-yaml");
+        std::fs::create_dir_all(&ccs_yaml).expect("create ccs_yaml");
+        std::fs::write(
+            ccs_yaml.join("config.yaml"),
+            "version: 10\ncomputers:\n  ubuntu:\n    sshAlias: renamed-vm\n",
+        )
+        .expect("write config.yaml");
+        let reg_yaml = load_offhost(&ccs_yaml);
+        let idx_yaml = reg_yaml
+            .selected(&selector)
+            .expect("H4: usage selector must select ubuntu after config.yaml sshAlias rename");
+        assert_eq!(reg_yaml.entries[idx_yaml].config.id.as_str(), "ubuntu");
+        assert!(matches!(
+            &reg_yaml.entries[idx_yaml].config.transport,
+            TransportConfig::Ssh { host, .. } if host == "renamed-vm"
+        ));
+
+        // 3. Private computers.json without an SSH route for ubuntu off-host must NOT select Local.
+        let ccs_no_ssh = dir.path().join("ccs-no-ssh");
+        std::fs::create_dir_all(&ccs_no_ssh).expect("create ccs_no_ssh");
+        std::fs::write(
+            ccs_no_ssh.join("computers.json"),
+            json!({"ubuntu": {"label": "Ubuntu", "os": "linux", "sshAlias": null}}).to_string(),
+        )
+        .expect("write no-ssh computers.json");
+        let reg_no_ssh = load_offhost(&ccs_no_ssh);
+        assert_eq!(
+            reg_no_ssh.selected(&selector),
+            None,
+            "H4: off-host usage must require an SSH route for ubuntu"
         );
     }
 

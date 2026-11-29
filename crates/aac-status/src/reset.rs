@@ -1252,7 +1252,15 @@ const REFUSAL_REASONS: &[&str] = &[
 fn refusal_reason(provider: &Value, reason: &str) -> bool {
     REFUSAL_REASONS.contains(&reason)
         || provider == "zai" && matches!(reason, "claim-unproven" | "grant-changed" | "identity-changed")
-        || provider == "codex" && reason == "step3-reset-renewal-due"
+        || provider == "codex"
+            && matches!(
+                reason,
+                "step3-reset-renewal-due"
+                    | "step3-reset-unavailable"
+                    | "identity-changed"
+                    | "grant-changed"
+                    | "exact-grant-unavailable"
+            )
 }
 impl Outcome {
     fn word(self) -> &'static str {

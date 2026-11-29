@@ -86,10 +86,11 @@ pub(crate) fn route_from<'a>(
     if here == Some(id) { None } else { alias }
 }
 
-/// The `(platform, ssh_alias)` that holds T3 Codex logins for Central Logins step 3.
+/// The `(platform, computer_id)` that holds T3 Codex logins for Central Logins step 3.
 /// When the dashboard runs on a registered computer (`here.is_some()`), keep the local
 /// read (`alias: None`, unchanged). When running off-host (`AAC_DASHBOARD_COMPUTER=none`,
-/// `here.is_none()`), route to the legacy Linux computer (`ubuntu` -> `ubuntu-vm`) over SSH.
+/// `here.is_none()`), select the legacy Linux computer by its stable computer id (`"ubuntu"`)
+/// so the effective computer configuration (`computers.json` + `config.yaml`) resolves its route.
 pub(crate) fn codex_t3_target(
     here: Option<&str>,
     os: &str,
@@ -102,11 +103,10 @@ pub(crate) fn codex_t3_target(
         };
         return (platform, None);
     }
-    let alias = rows()
-        .find(|(_, row)| row["os"] == "linux" && row["legacy"] == Value::Bool(true))
-        .and_then(|(id, row)| route_from(here, id, row["sshAlias"].as_str()))
-        .filter(|s| !s.is_empty());
-    ("ubuntu", alias)
+    (
+        "ubuntu",
+        Some(aac_status::computers::t3_codex_computer_id()),
+    )
 }
 
 #[cfg(test)]
@@ -161,7 +161,7 @@ mod tests {
         );
         assert_eq!(
             codex_t3_target(elsewhere, "linux"),
-            ("ubuntu", Some("ubuntu-vm"))
+            ("ubuntu", Some("ubuntu"))
         );
     }
 }

@@ -506,16 +506,35 @@ impl Producer {
                 .collect();
         };
         let here = self.dashboard_computer();
-        let (platform, alias) =
-            crate::dashboard_host::codex_t3_target(here, crate::dashboard_host::this_os());
-        let inventory = if here.is_none() && alias.is_none() {
+        let (platform, alias): (&'static str, Option<String>) = if here.is_some() {
+            let (p, a) =
+                crate::dashboard_host::codex_t3_target(here, crate::dashboard_host::this_os());
+            (p, a.map(str::to_owned))
+        } else {
+            // H4: resolve the T3 computer by stable id through the same effective computer
+            // configuration (`computers.json` + `config.yaml`) and require an admitted SSH route.
+            let id = aac_status::computers::t3_codex_computer_id();
+            match aac_status::computers::resolve_ssh_route(&self.root, id) {
+                Ok(route) => {
+                    let platform = match route.os.as_str() {
+                        "mac" => "mac",
+                        "windows" => "windows",
+                        _ => "ubuntu",
+                    };
+                    (platform, Some(route.id))
+                }
+                Err(_) => ("ubuntu", None),
+            }
+        };
+        let alias_ref = alias.as_deref();
+        let inventory = if here.is_none() && alias_ref.is_none() {
             None
         } else {
             let mut args = json!({"version":1,"action":"inventory","provider":"codex"});
-            if alias.is_none() {
+            if alias_ref.is_none() {
                 args["ccsDir"] = json!(self.root);
             }
-            self.ask(platform, alias, "failover-inventory", &args)
+            self.ask(platform, alias_ref, "failover-inventory", &args)
                 .await
                 .ok()
         };
@@ -547,7 +566,7 @@ impl Producer {
                     }
                     Ok(login) => {
                         let (sample, failure) = self
-                            .read_primary_reply(platform, alias, "codex", login, now)
+                            .read_primary_reply(platform, alias_ref, "codex", login, now)
                             .await;
                         codex_instances::read_row(
                             &name,
@@ -1395,8 +1414,9 @@ mod tests {
             )])
         };
 
-        // 1. Off-host (`AAC_DASHBOARD_COMPUTER=none`) + step 3 ON: routes to `ubuntu-vm` over SSH
-        //    and omits container `ccsDir` on both inventory and collect.
+        // 1. Off-host (`AAC_DASHBOARD_COMPUTER=none`) + step 3 ON: selects the stable T3 computer
+        //    id (`"ubuntu"`) through the effective computer config (so agent_transport resolves
+        //    private `computers.json` / `config.yaml` overrides) and omits container `ccsDir`.
         let calls = Arc::new(std::sync::Mutex::new(Vec::<(
             String,
             Option<String>,
@@ -1415,7 +1435,7 @@ mod tests {
                 verb.to_owned(),
                 args.clone(),
             ));
-            if alias != Some("ubuntu-vm") {
+            if alias != Some("ubuntu") {
                 return Ok(json!({"version":1,"action":"inventory","candidates":[]}));
             }
             if verb == "failover-inventory" {
@@ -1444,7 +1464,7 @@ mod tests {
         let calls_off = calls.lock().unwrap().clone();
         assert_eq!(calls_off.len(), 2, "{calls_off:?}");
         assert_eq!(calls_off[0].0, "ubuntu");
-        assert_eq!(calls_off[0].1.as_deref(), Some("ubuntu-vm"));
+        assert_eq!(calls_off[0].1.as_deref(), Some("ubuntu"));
         assert_eq!(calls_off[0].2, "failover-inventory");
         assert!(
             calls_off[0].3.get("ccsDir").is_none(),
@@ -1452,13 +1472,41 @@ mod tests {
             calls_off[0].3
         );
         assert_eq!(calls_off[1].0, "ubuntu");
-        assert_eq!(calls_off[1].1.as_deref(), Some("ubuntu-vm"));
+        assert_eq!(calls_off[1].1.as_deref(), Some("ubuntu"));
         assert_eq!(calls_off[1].2, "failover-collect");
         assert!(
             calls_off[1].3.get("ccsDir").is_none(),
             "remote collect must omit container ccsDir: {}",
             calls_off[1].3
         );
+
+        // 1b. Off-host with private computers.json disabling ubuntu's SSH route refuses without
+        //     issuing any agent call.
+        let no_ssh_dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            no_ssh_dir.path().join("computers.json"),
+            json!({"ubuntu": {"label": "Ubuntu", "os": "linux", "sshAlias": null}}).to_string(),
+        )
+        .unwrap();
+        let no_ssh_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = no_ssh_calls.clone();
+        let mut offhost_no_ssh =
+            Producer::new(no_ssh_dir.path().to_path_buf(), owners.clone()).with_home(None);
+        offhost_no_ssh.dashboard_computer_fixture = Some(None);
+        offhost_no_ssh.ask_fixture = Some(Arc::new(move |_, _, _, _| {
+            counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(json!({}))
+        }));
+        let rows_no_ssh = offhost_no_ssh
+            .codex_rows(
+                profiles(),
+                &HashMap::new(),
+                now,
+                codex_instances::Mode::Instance(pins()),
+            )
+            .await;
+        assert_eq!(rows_no_ssh[0]["status"], "unavailable");
+        assert_eq!(no_ssh_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
 
         // 2. On-host (`Some("ubuntu")`) + step 3 ON: stays local (`alias: None`) with `ccsDir`.
         let calls_on = Arc::new(std::sync::Mutex::new(Vec::<(

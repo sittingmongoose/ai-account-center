@@ -43,6 +43,7 @@ pub mod reset_zai;
 pub mod scoreboard;
 pub mod share;
 pub mod spend;
+pub mod ssh_policy;
 pub mod status_doc;
 pub mod validate;
 pub mod writer_lock;

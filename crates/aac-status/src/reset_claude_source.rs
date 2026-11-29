@@ -32,10 +32,17 @@ impl Drop for OwnedChild {
 /// value from a zero exit inside `timeout`. The private service's Claude claim (lane K, G11)
 /// uses the same runner as the capture and read phases.
 pub fn run(command: &HelperCommand, request: Value, timeout: Duration) -> Result<Value> {
-    helper(command, request, timeout)
+    helper(command, request, timeout, false)
 }
 
-fn helper(command: &HelperCommand, request: Value, timeout: Duration) -> Result<Value> {
+/// Bounded helper run for a hash-pinned remote launcher (`|| exit 87; exec "$f" ...`): returns
+/// `Err("agent-hash-refused")` ONLY when the launcher exits 87 with empty stdout (proving the
+/// pinned agent never exec'd), keeping every other failure/disconnect/timeout opaque.
+pub fn run_pinned(command: &HelperCommand, request: Value, timeout: Duration) -> Result<Value> {
+    helper(command, request, timeout, true)
+}
+
+fn helper(command: &HelperCommand, request: Value, timeout: Duration, detect_hash_refusal: bool) -> Result<Value> {
     if command.executable.is_empty() || command.executable.len() > 4096 || command.args.len() > MAX_HELPER_ARGS {
         return Err("credential-host-unavailable");
     }
@@ -99,6 +106,9 @@ fn helper(command: &HelperCommand, request: Value, timeout: Duration) -> Result<
     loop {
         if let Some(status) = child.0.try_wait().map_err(|_| "credential-host-unavailable")? {
             if !status.success() {
+                if detect_hash_refusal && status.code() == Some(87) && bytes.is_empty() {
+                    return Err("agent-hash-refused");
+                }
                 return Err("credential-host-unavailable");
             }
             break;
@@ -149,7 +159,7 @@ pub fn read(db_path: &Path, account: &str, command: &HelperCommand) -> Result<Va
             .as_object_mut()
             .ok_or("shape")?
             .remove("expectedSavedOrganization");
-        let raw = helper(command, capture_request, Duration::from_secs(4))?;
+        let raw = helper(command, capture_request, Duration::from_secs(4), false)?;
         if let Some(reason) = login_reason(&raw) {
             return Err(reason);
         }
@@ -178,7 +188,7 @@ pub fn read(db_path: &Path, account: &str, command: &HelperCommand) -> Result<Va
     read_request["action"] = json!("read");
     read_request["expectedSavedBinding"] = json!(capture.saved_login_binding);
     read_request["expectedSavedOrganization"] = json!(capture.organization);
-    let mut raw = helper(command, read_request, Duration::from_secs(12))?;
+    let mut raw = helper(command, read_request, Duration::from_secs(12), false)?;
     if let Some(reason) = login_reason(&raw) {
         return Err(reason);
     }

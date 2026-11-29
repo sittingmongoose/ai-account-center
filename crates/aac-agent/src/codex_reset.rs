@@ -320,7 +320,7 @@ fn entry_pid(name: &str) -> Option<u32> {
     pid_text.parse::<u32>().ok().filter(|pid| *pid > 0)
 }
 
-fn reclaim_in_parents(parents: Vec<PathBuf>, live_safe: bool) {
+fn reclaim_in_parents(parents: Vec<PathBuf>) {
     let self_pid = std::process::id();
     let now = std::time::SystemTime::now();
     for parent in parents {
@@ -351,22 +351,23 @@ fn reclaim_in_parents(parents: Vec<PathBuf>, live_safe: bool) {
                     continue;
                 }
             }
-            if live_safe {
-                let age = meta
-                    .modified()
-                    .ok()
-                    .and_then(|mtime| now.duration_since(mtime).ok());
-                let dead = match entry_pid(&name) {
-                    Some(pid) if pid == self_pid => false,
-                    Some(pid) => {
-                        aac_files::process::is_dead(pid)
-                            || age.is_some_and(|d| d >= STALE_PID_FALLBACK_AGE)
-                    }
-                    None => age.is_some_and(|d| d >= STALE_UNTAGGED_AGE),
-                };
-                if !dead {
-                    continue;
+            // Apply the owner liveness rule everywhere the dashboard and short-lived SSH agent
+            // share a runtime parent, so a native dashboard startup never deletes a live SSH
+            // reset home.
+            let age = meta
+                .modified()
+                .ok()
+                .and_then(|mtime| now.duration_since(mtime).ok());
+            let dead = match entry_pid(&name) {
+                Some(pid) if pid == self_pid => false,
+                Some(pid) => {
+                    aac_files::process::is_dead(pid)
+                        || age.is_some_and(|d| d >= STALE_PID_FALLBACK_AGE)
                 }
+                None => age.is_some_and(|d| d >= STALE_UNTAGGED_AGE),
+            };
+            if !dead {
+                continue;
             }
             remove_owned_tree_no_follow(&child, 0);
         }
@@ -374,9 +375,10 @@ fn reclaim_in_parents(parents: Vec<PathBuf>, live_safe: bool) {
 }
 
 /// Securely reclaim orphaned `aac-codex-reset-*` directories left behind by a SIGKILLed reset
-/// service, strictly scoped to this `ccs` root's own owner-private runtime directories.
+/// service or SSH agent, strictly scoped to this `ccs` root's own owner-private runtime
+/// directories and preserving any live owning PID's temp home.
 pub fn reclaim_orphaned_codex_homes(ccs: &Path, runtime_dir: Option<&Path>) {
-    reclaim_in_parents(candidate_parents(ccs, None, runtime_dir), false);
+    reclaim_in_parents(candidate_parents(ccs, None, runtime_dir));
 }
 
 /// Concurrent-safe reclamation for short-lived `aac-agent --codex-reset` invocations: deletes
@@ -387,7 +389,7 @@ pub fn reclaim_orphaned_codex_homes_live_safe(
     home: Option<&Path>,
     runtime_dir: Option<&Path>,
 ) {
-    reclaim_in_parents(candidate_parents(ccs, home, runtime_dir), true);
+    reclaim_in_parents(candidate_parents(ccs, home, runtime_dir));
 }
 
 /// Private (0700) temporary `CODEX_HOME` containing only a sanitized `auth.json` and a file-store
@@ -539,6 +541,10 @@ fn unavailable(reason: &'static str) -> Value {
     json!({"unavailable": true, "reason": reason})
 }
 
+fn not_sent(reason: &'static str) -> Value {
+    json!({"outcome": "not-sent", "reason": reason})
+}
+
 fn handle_request_at(
     request: &Value,
     home: &Path,
@@ -607,17 +613,49 @@ fn handle_request_at(
         return unavailable("shape");
     };
 
+    // Validate required send shape (including mandatory non-null `beforeGrants`) BEFORE touching
+    // any credential or runtime directory.
+    let send_inputs = if action == "send" {
+        let Some(expected_account) = obj
+            .get("expectedAccount")
+            .and_then(Value::as_str)
+            .filter(|v| valid_account_id(v))
+        else {
+            return unavailable("shape");
+        };
+        let Some(write) = obj.get("write").filter(|v| v.is_object()) else {
+            return unavailable("shape");
+        };
+        let Some(raw_grants) = obj.get("beforeGrants").filter(|v| v.is_array()) else {
+            return unavailable("shape");
+        };
+        let Ok(before_grants) = serde_json::from_value::<Vec<Grant>>(raw_grants.clone()) else {
+            return unavailable("shape");
+        };
+        Some((expected_account, write, before_grants))
+    } else {
+        None
+    };
+
+    let refuse_pre = |reason: &'static str| {
+        if action == "send" {
+            not_sent(reason)
+        } else {
+            unavailable(reason)
+        }
+    };
+
     if !home.is_absolute() {
-        return unavailable(STEP3_NO_LOGIN);
+        return refuse_pre(STEP3_NO_LOGIN);
     }
     let ccs = home.join(".ccs");
     reclaim_orphaned_codex_homes_live_safe(&ccs, Some(home), runtime_dir);
 
     let ToolLogin::Found(login) = codex_tool_login(home, &ccs, pin_identity) else {
-        return unavailable(STEP3_NO_LOGIN);
+        return refuse_pre(STEP3_NO_LOGIN);
     };
     if !login.email.eq_ignore_ascii_case(pin_email) {
-        return unavailable("identity-changed");
+        return refuse_pre("identity-changed");
     }
 
     match action {
@@ -704,14 +742,7 @@ fn handle_request_at(
             })
         }
         "send" => {
-            let Some(expected_account) = obj
-                .get("expectedAccount")
-                .and_then(Value::as_str)
-                .filter(|v| valid_account_id(v))
-            else {
-                return unavailable("shape");
-            };
-            let Some(write) = obj.get("write").filter(|v| v.is_object()) else {
+            let Some((expected_account, write, before_grants)) = send_inputs else {
                 return unavailable("shape");
             };
             let expected_identity = Identity {
@@ -725,39 +756,35 @@ fn handle_request_at(
                 || write["identity"] != json!(&expected_identity)
                 || write["method"] != "account/rateLimitResetCredit/consume"
             {
-                return unavailable("identity-changed");
+                return not_sent("identity-changed");
             }
             if !needs_no_renewal(&login, now) {
-                return json!({"outcome": "not-sent", "reason": STEP3_RENEWAL_DUE});
+                return not_sent(STEP3_RENEWAL_DUE);
             }
             let sanitized = match sanitized_auth_bytes(&login) {
                 Ok(bytes) => bytes,
-                Err(code) => return unavailable(code),
+                Err(code) => return not_sent(code),
             };
             let auth_binding = aac_core::sha256_hex(&sanitized);
-            // M1: verify the approved attempt's sourceBinding against this exact immutable
-            // snapshot BEFORE creating any temp home or launching Codex.
-            if let Some(raw_grants) = obj.get("beforeGrants").filter(|v| !v.is_null()) {
-                let Ok(before_grants) = serde_json::from_value::<Vec<Grant>>(raw_grants.clone())
-                else {
-                    return unavailable("shape");
-                };
-                let Some(expected_source_binding) =
-                    write.get("sourceBinding").and_then(Value::as_str)
-                else {
-                    return unavailable("identity-changed");
-                };
-                let computed = match aac_status::reset_source::source_binding_for_auth_binding(
-                    &auth_binding,
-                    &expected_identity,
-                    &before_grants,
-                ) {
-                    Ok(state) => state,
-                    Err(code) => return unavailable(code),
-                };
-                if computed != expected_source_binding {
-                    return unavailable("identity-changed");
-                }
+            // H2: always require and verify the approved attempt's sourceBinding against this
+            // exact immutable snapshot BEFORE creating any temp home or launching Codex.
+            let Some(expected_source_binding) = write
+                .get("sourceBinding")
+                .and_then(Value::as_str)
+                .filter(|v| valid_hex64(v))
+            else {
+                return not_sent("identity-changed");
+            };
+            let computed = match aac_status::reset_source::source_binding_for_auth_binding(
+                &auth_binding,
+                &expected_identity,
+                &before_grants,
+            ) {
+                Ok(state) => state,
+                Err(_) => return not_sent("identity-changed"),
+            };
+            if computed != expected_source_binding {
+                return not_sent("identity-changed");
             }
             let temp = match SanitizedCodexHome::create_with_home(
                 &ccs,
@@ -766,11 +793,11 @@ fn handle_request_at(
                 &sanitized,
             ) {
                 Ok(temp) => temp,
-                Err(code) => return unavailable(code),
+                Err(code) => return not_sent(code),
             };
             let temp_path = match temp.path_str() {
                 Ok(path) => path,
-                Err(code) => return unavailable(code),
+                Err(code) => return not_sent(code),
             };
             let binary = resolve_codex_binary(home, path_env);
             match aac_status::reset_source::codex_isolated_send_with_binary(
@@ -781,10 +808,22 @@ fn handle_request_at(
                 write,
                 &binary,
             ) {
+                // A provider consume result can never fabricate `not-sent`.
+                Ok(value) if value["outcome"] == "not-sent" => unavailable("app-server-shape"),
                 Ok(value) => json!({"result": value}),
                 // Pre-consume 401/unauthorized on `account/read` or `account/rateLimits/read`
                 // proves nothing was sent (consume never maps unauthorized -> signed-out).
-                Err("signed-out") => json!({"outcome": "not-sent", "reason": STEP3_RENEWAL_DUE}),
+                Err("signed-out") => not_sent(STEP3_RENEWAL_DUE),
+                // Pre-consume identity/grant/profile refusals in `codex_inner` happen strictly
+                // before `rpc.call("account/rateLimitResetCredit/consume", ...)`.
+                Err(
+                    code @ ("identity-changed"
+                    | "identity-unconfirmed"
+                    | "grant-changed"
+                    | "exact-grant-unavailable"
+                    | "unsafe-profile"),
+                ) => not_sent(code),
+                // Once consume can go out, every failure stays unavailable (ambiguous).
                 Err(code) => unavailable(code),
             }
         }

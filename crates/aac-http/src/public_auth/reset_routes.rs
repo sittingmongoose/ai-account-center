@@ -461,16 +461,18 @@ impl ResetRoutes {
                     json!({"outcome":"not-sent"})
                 } else {
                     work.set_sent(true);
-                    reset_source_route::send(source, db, &write)
-                        .unwrap_or_else(|_| json!({"outcome":"ambiguous"}))
+                    match reset_source_route::send_claim(source, db, &write) {
+                        Ok(reset_source_route::SendOutcome::PreConsumeNotSent { reason }) => {
+                            work.set_sent(false);
+                            json!({"outcome": "not-sent", "reason": reason})
+                        }
+                        Ok(reset_source_route::SendOutcome::Dispatched(value)) => value,
+                        Err(_) => json!({"outcome": "ambiguous"}),
+                    }
                 };
                 drop(send_slot);
                 if work.sent() && result["outcome"] == "not-sent" {
-                    if account.starts_with("claude:")
-                        || account.starts_with("zai:")
-                        || (account.starts_with("codex:")
-                            && result["reason"].as_str() == Some("step3-reset-renewal-due"))
-                    {
+                    if account.starts_with("claude:") || account.starts_with("zai:") {
                         work.set_sent(false);
                     } else {
                         result = json!({"outcome":"ambiguous"});
