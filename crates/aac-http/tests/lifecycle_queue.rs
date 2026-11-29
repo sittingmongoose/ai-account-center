@@ -52,3 +52,18 @@ async fn a_native_workflow_holds_its_provider_turn_until_it_settles()
     assert_eq!(third.await?, 3);
     Ok(())
 }
+
+#[tokio::test]
+async fn every_native_owner_queue_name_is_accepted() -> Result<(), Box<dyn std::error::Error>> {
+    // Static Logins delivery (Check computers, Deliver, Copy, Remove, Trust) runs in
+    // the "logins" queue; a refused name failed every action with a registry error.
+    let root = tempfile::tempdir()?;
+    let path = root.path().canonicalize()?;
+    let queues = LifecycleQueues::new(path);
+    for scope in ["logins", "claude-purge", "key:zai"] {
+        assert_eq!(queues.run(scope, async { 7 }).await?, 7, "{scope}");
+    }
+    assert!(queues.run("Logins", async { 0 }).await.is_err());
+    assert!(queues.run("other", async { 0 }).await.is_err());
+    Ok(())
+}

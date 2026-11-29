@@ -16,7 +16,9 @@ fn refused() -> Failure {
 
 fn filename(root: &Path, scope: &str) -> Result<PathBuf, Failure> {
     require_absolute(root)?;
-    let name = if scope == "claude-purge" {
+    // Fixed queues: Claude trash purge and Static Logins delivery (one
+    // registry, one turn at a time); provider key queues are `key:<provider>`.
+    let name = if scope == "claude-purge" || scope == "logins" {
         scope.to_owned()
     } else {
         let provider = scope.strip_prefix("key:").ok_or_else(refused)?;
