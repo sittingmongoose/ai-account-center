@@ -1912,6 +1912,47 @@ mod tests {
     use super::*;
 
     #[test]
+    fn quoted_global_ssh_paths_with_comments_build_the_ssh_options() {
+        // Astra review finding 2: the supported `config.yaml` spelling quotes both paths and
+        // comments one. The option builder must receive the plain path, not quotes or a `#`.
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(
+            root.path().join("config.yaml"),
+            "agentTransportSsh:\n  identityFile: \"/mnt/aac/ssh/id_ed25519\" # mounted key\n  knownHostsFile: '/mnt/aac/ssh/known_hosts'\n",
+        )
+        .unwrap();
+        let ctx = fixture_context(root.path());
+        let route = aac_status::computers::resolve_ssh_route(root.path(), "ubuntu").unwrap();
+        assert_eq!(
+            connection_options_for_route(&ctx, &route).unwrap(),
+            vec![
+                "-o".to_owned(),
+                "UserKnownHostsFile=\"/mnt/aac/ssh/known_hosts\"".to_owned(),
+                "-i".to_owned(),
+                "/mnt/aac/ssh/id_ed25519".to_owned(),
+                "-o".to_owned(),
+                "IdentitiesOnly=yes".to_owned(),
+            ]
+        );
+    }
+
+    fn fixture_context(ccs: &Path) -> SourceContext {
+        SourceContext {
+            ccs: ccs.to_path_buf(),
+            package: None,
+            home: ccs.as_os_str().to_os_string(),
+            identity_file: None,
+            known_hosts_file: None,
+            hostname: "ubuntuserver".to_owned(),
+            path: OsString::new(),
+            user_home: Some(ccs.to_path_buf()),
+            runtime_dir: None,
+            dashboard_computer: Some("ubuntu"),
+            log: None,
+        }
+    }
+
+    #[test]
     fn default_folder_email_and_name_rules_match_the_ts_helpers() {
         for (path, expected) in [
             ("C:\\Users\\x\\AppData\\Roaming\\Claude", true),

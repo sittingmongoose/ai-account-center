@@ -130,23 +130,132 @@ struct GlobalSshSettings {
     known_hosts_file: Option<String>,
 }
 
-fn parse_yaml_string(raw: &str) -> Option<String> {
+/// The scalar the `serde_yaml` loader in `aac-config` reads back for one `key: <value>` line,
+/// so a quoted path behaves the same there and here. A `#` starts a comment only outside a
+/// quoted scalar and only after whitespace: `"/k/key #1"` keeps its `#`, while `/k/key # note`
+/// drops the note. Empty, `null` and `~` mean "not set"; a value the loader could not read at
+/// all (an unterminated quote, a stray word after one) is damage, not absence.
+fn parse_yaml_string(raw: &str) -> Result<Option<String>, ()> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed == "null" || trimmed == "~" {
-        return None;
+    let decoded = match trimmed.as_bytes().first() {
+        None => return Ok(None),
+        Some(b'"') => double_quoted(&trimmed[1..])?,
+        Some(b'\'') => single_quoted(&trimmed[1..])?,
+        Some(_) => {
+            let plain = plain_scalar(trimmed);
+            if plain.is_empty() || plain == "null" || plain == "~" {
+                return Ok(None);
+            }
+            plain.to_owned()
+        }
+    };
+    Ok((!decoded.is_empty()).then_some(decoded))
+}
+
+/// The double-quoted scalar after its opening quote, with YAML's escapes decoded.
+fn double_quoted(input: &str) -> Result<String, ()> {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.char_indices();
+    while let Some((at, ch)) = chars.next() {
+        match ch {
+            '"' => {
+                after_quoted(&input[at + 1..])?;
+                return Ok(out);
+            }
+            '\\' => {
+                let (_, escape) = chars.next().ok_or(())?;
+                out.push(escaped(escape, &mut chars)?);
+            }
+            control if control.is_control() => return Err(()),
+            other => out.push(other),
+        }
     }
-    if let Some(inner) = trimmed.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
-        return (!inner.is_empty()).then(|| inner.to_owned());
+    Err(())
+}
+
+/// The single-quoted scalar after its opening quote, where `''` is one literal quote.
+fn single_quoted(input: &str) -> Result<String, ()> {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.char_indices();
+    while let Some((at, ch)) = chars.next() {
+        if ch != '\'' {
+            out.push(ch);
+            continue;
+        }
+        if input[at + 1..].starts_with('\'') {
+            chars.next();
+            out.push('\'');
+            continue;
+        }
+        after_quoted(&input[at + 1..])?;
+        return Ok(out);
     }
-    if let Some(inner) = trimmed.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
-        let unescaped = inner.replace("''", "'");
-        return (!unescaped.is_empty()).then_some(unescaped);
+    Err(())
+}
+
+/// A plain scalar runs to the first `#` that follows whitespace; it has no way to hold one.
+fn plain_scalar(trimmed: &str) -> &str {
+    for (at, byte) in trimmed.bytes().enumerate() {
+        if byte == b'#' && (at == 0 || matches!(trimmed.as_bytes()[at - 1], b' ' | b'\t')) {
+            return trimmed[..at].trim_end();
+        }
     }
-    let clean = trimmed.split_once(" #").map_or(trimmed, |(before, _)| before.trim());
-    if clean.is_empty() || clean == "null" || clean == "~" {
-        return None;
+    trimmed.trim_end()
+}
+
+/// What may follow a closing quote: the end of the value, or whitespace and a comment.
+fn after_quoted(rest: &str) -> Result<(), ()> {
+    if rest.is_empty() {
+        return Ok(());
     }
-    Some(clean.to_owned())
+    let trimmed = rest.trim_start_matches([' ', '\t']);
+    if trimmed.len() == rest.len() {
+        // No separator at all (`"a"b`): the YAML loader reads no such scalar.
+        return Err(());
+    }
+    if trimmed.is_empty() || trimmed.starts_with('#') {
+        return Ok(());
+    }
+    Err(())
+}
+
+/// One YAML double-quoted escape, reading any hex digits from the same iterator.
+fn escaped(escape: char, rest: &mut impl Iterator<Item = (usize, char)>) -> Result<char, ()> {
+    Ok(match escape {
+        '0' => '\0',
+        'a' => '\u{7}',
+        'b' => '\u{8}',
+        't' => '\t',
+        'n' => '\n',
+        'v' => '\u{b}',
+        'f' => '\u{c}',
+        'r' => '\r',
+        'e' => '\u{1b}',
+        ' ' => ' ',
+        '"' => '"',
+        '/' => '/',
+        '\\' => '\\',
+        'N' => '\u{85}',
+        '_' => '\u{a0}',
+        'L' => '\u{2028}',
+        'P' => '\u{2029}',
+        'x' => hex_char(rest, 2)?,
+        'u' => hex_char(rest, 4)?,
+        'U' => hex_char(rest, 8)?,
+        _ => return Err(()),
+    })
+}
+
+fn hex_char(rest: &mut impl Iterator<Item = (usize, char)>, digits: u32) -> Result<char, ()> {
+    let mut value = 0u32;
+    for _ in 0..digits {
+        let (_, digit) = rest.next().ok_or(())?;
+        value = value
+            .checked_mul(16)
+            .and_then(|value| value.checked_add(digit.to_digit(16)?))
+            .ok_or(())?;
+    }
+    char::from_u32(value).ok_or(())
 }
 
 fn yaml_mapping_pair(trimmed: &str) -> Option<(&str, &str)> {
@@ -291,8 +400,12 @@ fn read_config_ssh_settings(bytes: &[u8]) -> Result<GlobalSshSettings, RouteRefu
             }
         } else if in_ssh_section && let Some((key, val)) = yaml_mapping_pair(trimmed) {
             match key {
-                "identityFile" => out.identity_file = parse_yaml_string(val),
-                "knownHostsFile" => out.known_hosts_file = parse_yaml_string(val),
+                "identityFile" => {
+                    out.identity_file = parse_yaml_string(val).map_err(|()| RouteRefusal::ConfigDamaged)?;
+                }
+                "knownHostsFile" => {
+                    out.known_hosts_file = parse_yaml_string(val).map_err(|()| RouteRefusal::ConfigDamaged)?;
+                }
                 _ => {}
             }
         }
@@ -803,5 +916,63 @@ mod tests {
         .unwrap();
         let ok2 = resolve_ssh_route(d5.path(), "ubuntu").expect("matching private plain alias must succeed");
         assert_eq!(ok2.alias, "replacement-vm");
+    }
+
+    #[test]
+    fn quoted_ssh_paths_read_the_way_the_yaml_loader_reads_them() {
+        // Astra review finding 2: `serde_yaml` keeps a `#` inside quotes and drops a comment
+        // after the closing quote, so both fields must decode to the plain path either way.
+        let cases = [
+            ("\"/mnt/aac/ssh/id_ed25519\"", "/mnt/aac/ssh/id_ed25519"),
+            ("\"/mnt/aac/ssh/id_ed25519\" # mounted key", "/mnt/aac/ssh/id_ed25519"),
+            ("'/mnt/aac/ssh/id_ed25519'", "/mnt/aac/ssh/id_ed25519"),
+            ("'/mnt/aac/ssh/id_ed25519' # mounted key", "/mnt/aac/ssh/id_ed25519"),
+            ("\"/mnt/aac/keys/key #1\"", "/mnt/aac/keys/key #1"),
+            ("'/mnt/aac/keys/key #1' # note", "/mnt/aac/keys/key #1"),
+            ("\"/mnt/aac/id\\u005fed25519\"", "/mnt/aac/id_ed25519"),
+            ("'/mnt/aac/it''s/key'", "/mnt/aac/it's/key"),
+            ("/mnt/aac/ssh/id_ed25519 # note", "/mnt/aac/ssh/id_ed25519"),
+            ("/mnt/aac/ssh/id_ed25519", "/mnt/aac/ssh/id_ed25519"),
+        ];
+        for (raw, expected) in cases {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(
+                dir.path().join("config.yaml"),
+                format!("agentTransportSsh:\n  identityFile: {raw}\n  knownHostsFile: {raw}\n"),
+            )
+            .unwrap();
+            let route = resolve_ssh_route(dir.path(), "ubuntu").unwrap();
+            assert_eq!(route.identity_file.as_deref(), Some(expected), "{raw}");
+            assert_eq!(route.known_hosts_file.as_deref(), Some(expected), "{raw}");
+        }
+
+        // Absent and null values stay unset; a value the loader could not read is damage.
+        for raw in ["\"\"", "''", "null", "~"] {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(
+                dir.path().join("config.yaml"),
+                format!("agentTransportSsh:\n  identityFile: {raw}\n"),
+            )
+            .unwrap();
+            let route = resolve_ssh_route(dir.path(), "ubuntu").unwrap();
+            assert_eq!(route.identity_file, None, "{raw}");
+        }
+        for raw in [
+            "\"/mnt/aac/ssh/id_ed25519",
+            "\"/mnt/aac/ssh\" junk",
+            "'/mnt/aac/ssh' 'x'",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(
+                dir.path().join("config.yaml"),
+                format!("agentTransportSsh:\n  knownHostsFile: {raw}\n"),
+            )
+            .unwrap();
+            assert_eq!(
+                resolve_ssh_route(dir.path(), "ubuntu").err(),
+                Some(RouteRefusal::ConfigDamaged),
+                "{raw}"
+            );
+        }
     }
 }
