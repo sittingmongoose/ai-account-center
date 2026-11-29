@@ -2240,3 +2240,658 @@ sys.exit(p.returncode)
         "M4: stalled ssh probe must be bounded (took {elapsed:?})"
     );
 }
+
+/// Round-2 Finding 1 (agent side): the exact same transient non-401 JSON-RPC error returned by
+/// `codex app-server` during `send` MUST settle as `not-sent` when it occurs on
+/// `account/rateLimits/read` (before consume) and remain `unavailable` (ambiguous) when it occurs
+/// on `account/rateLimitResetCredit/consume`.
+#[cfg(target_os = "linux")]
+#[test]
+fn codex_reset_send_same_jsonrpc_error_pre_vs_post_consume() {
+    use base64::Engine;
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::{Command, Stdio};
+
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let xdg = dir.path().join("xdg");
+    let local_bin = home.join(".local/bin");
+    let t3_dir = home.join(".codex-t3/work");
+    for d in [&home, &xdg, &local_bin, &t3_dir] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::set_permissions(&xdg, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    let stamp = chrono::DateTime::from_timestamp_millis(now_ms)
+        .unwrap()
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let encode = |v: serde_json::Value| {
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(v.to_string())
+    };
+    let jwt = |claims: serde_json::Value| {
+        format!("{}.{}.c2ln", encode(json!({"alg":"none"})), encode(claims))
+    };
+    let auth = json!({"tokens":{
+        "id_token": jwt(json!({
+            "email": "work@example.test",
+            "https://api.openai.com/auth": {"chatgpt_account_id": "acct-f1"}
+        })),
+        "access_token": jwt(json!({"exp": (now_ms / 1000) + 86_400})),
+        "refresh_token": "SYNTHETIC-REFRESH-NEVER-EXPOSE",
+        "account_id": "acct-f1",
+    }, "last_refresh": stamp});
+    let auth_path = t3_dir.join("auth.json");
+    std::fs::write(&auth_path, auth.to_string()).unwrap();
+    std::fs::set_permissions(&auth_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let pin_identity = sha256_hex(
+        serde_json::to_vec(&json!([
+            "codex",
+            ["acct-f1", null, null, null, "work@example.test"]
+        ]))
+        .unwrap(),
+    );
+
+    let mode_file = dir.path().join("mode.txt");
+    let consume_log = dir.path().join("consume.log");
+    std::fs::write(&mode_file, "ok").unwrap();
+    let fake_codex = local_bin.join("codex");
+    std::fs::write(
+        &fake_codex,
+        format!(
+            r#"#!/usr/bin/python3
+import json, sys
+mode = open({mode:?}).read().strip()
+err = {{'code': -32000, 'message': 'temporary upstream backend failure'}}
+for line in sys.stdin:
+    req = json.loads(line)
+    if 'id' not in req:
+        continue
+    m = req['method']
+    if m == 'initialize':
+        print(json.dumps({{'id': req['id'], 'result': {{}}}}), flush=True)
+    elif m == 'account/read':
+        print(json.dumps({{'id': req['id'], 'result': {{'account': {{'type': 'chatgpt', 'email': 'work@example.test'}}}}}}), flush=True)
+    elif m == 'account/rateLimits/read':
+        if mode == 'fail-rate-limits':
+            print(json.dumps({{'id': req['id'], 'error': err}}), flush=True)
+        else:
+            print(json.dumps({{'id': req['id'], 'result': {{
+                'accountId': 'acct-f1',
+                'rateLimits': {{'primary': {{'usedPercent': 20}}}},
+                'rateLimitResetCredits': {{
+                    'availableCount': 1,
+                    'credits': [{{'id': 'c1', 'resetType': 'codexRateLimits', 'status': 'available'}}]
+                }}
+            }}}}), flush=True)
+    elif m == 'account/rateLimitResetCredit/consume':
+        with open({consume:?}, 'a') as f:
+            f.write('1\n')
+        if mode == 'fail-consume':
+            print(json.dumps({{'id': req['id'], 'error': err}}), flush=True)
+        else:
+            print(json.dumps({{'id': req['id'], 'result': {{'outcome': 'reset'}}}}), flush=True)
+"#,
+            mode = mode_file.to_string_lossy(),
+            consume = consume_log.to_string_lossy(),
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake_codex, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let call_agent = |req: serde_json::Value| -> (i32, serde_json::Value) {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_aac-agent"))
+            .arg("--codex-reset")
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", &home)
+            .env("XDG_RUNTIME_DIR", &xdg)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(json!({"request": req}).to_string().as_bytes())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        let val = serde_json::from_slice(&out.stdout).unwrap_or(serde_json::Value::Null);
+        (out.status.code().unwrap_or(-1), val)
+    };
+
+    let (code, cap) = call_agent(json!({
+        "action": "capture",
+        "pinIdentity": pin_identity,
+        "pinEmail": "work@example.test",
+        "profile": "work",
+        "host": "ubuntu",
+    }));
+    assert_eq!(code, 0, "{cap}");
+    let auth_binding = cap["authBinding"].as_str().unwrap().to_owned();
+    let (code, read_out) = call_agent(json!({
+        "action": "read",
+        "pinIdentity": pin_identity,
+        "pinEmail": "work@example.test",
+        "expectedAccount": "acct-f1",
+        "expectedAuthBinding": auth_binding,
+        "profile": "work",
+        "host": "ubuntu",
+    }));
+    assert_eq!(code, 0, "{read_out}");
+    let source_binding = read_out["snapshot"]["sourceBinding"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let grants = read_out["snapshot"]["grants"].clone();
+    let write = json!({
+        "method": "account/rateLimitResetCredit/consume",
+        "body": {"creditId": "c1", "idempotencyKey": "4".repeat(64)},
+        "identity": {"provider": "codex", "account": "acct-f1", "organization": "", "profile": "work", "host": "ubuntu"},
+        "sourceBinding": source_binding,
+    });
+
+    // Phase 1: transient non-401 JSON-RPC error on `account/rateLimits/read` during send ->
+    // proven no-send (`outcome: "not-sent"`), 0 consume calls.
+    std::fs::write(&mode_file, "fail-rate-limits").unwrap();
+    let (code, pre_reply) = call_agent(json!({
+        "action": "send",
+        "pinIdentity": pin_identity,
+        "pinEmail": "work@example.test",
+        "expectedAccount": "acct-f1",
+        "profile": "work",
+        "host": "ubuntu",
+        "write": write,
+        "beforeGrants": grants,
+    }));
+    assert_eq!(code, 0, "{pre_reply}");
+    assert_eq!(
+        pre_reply["outcome"], "not-sent",
+        "Finding 1: pre-consume JSON-RPC error on rateLimits/read must return not-sent: {pre_reply}"
+    );
+    assert!(
+        !consume_log.exists(),
+        "Finding 1: pre-consume error must never invoke consume"
+    );
+
+    // Phase 2: exact same JSON-RPC error on `account/rateLimitResetCredit/consume` ->
+    // ambiguous (`unavailable: true, reason: "app-server-error"`), 1 consume call.
+    std::fs::write(&mode_file, "fail-consume").unwrap();
+    let (code, post_reply) = call_agent(json!({
+        "action": "send",
+        "pinIdentity": pin_identity,
+        "pinEmail": "work@example.test",
+        "expectedAccount": "acct-f1",
+        "profile": "work",
+        "host": "ubuntu",
+        "write": write,
+        "beforeGrants": grants,
+    }));
+    assert_eq!(code, 0, "{post_reply}");
+    assert_eq!(
+        post_reply,
+        json!({"unavailable": true, "reason": "app-server-error"}),
+        "Finding 1: post-consume JSON-RPC error must remain ambiguous: {post_reply}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&consume_log)
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
+}
+
+/// Round-2 Findings 2 & 3 (quarantine): off-host quarantine refuses YAML sequence tables,
+/// Hostname/transport overrides, IPv6 routes, and mismatched renewal vs dashboard SSH aliases
+/// with exit 1 before any SSH, while accepting the plain matching alias.
+#[cfg(target_os = "linux")]
+#[test]
+fn logins_quarantine_offhost_refuses_yaml_sequence_hostname_override_ipv6_and_renewal_mismatch() {
+    use base64::Engine;
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Command;
+
+    let dir = tempfile::tempdir().unwrap();
+    let container_home = dir.path().join("container-home");
+    let ccs = dir.path().join("data-root");
+    let old_vm_home = dir.path().join("old-vm-home");
+    let repl_vm_home = dir.path().join("repl-vm-home");
+    let bin_dir = dir.path().join("bin");
+    let pkg = dir.path().join("pkg");
+    for d in [
+        &container_home,
+        &ccs,
+        &old_vm_home,
+        &old_vm_home.join(".ccs"),
+        &repl_vm_home,
+        &repl_vm_home.join(".ccs"),
+        &bin_dir,
+        &container_home.join(".ssh"),
+        &pkg.join("config"),
+        &ccs.join("claude-renew"),
+        &ccs.join("codex-instances").join("work"),
+        &old_vm_home.join(".codex-t3").join("work"),
+        &repl_vm_home.join(".codex-t3").join("work"),
+    ] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    for private in [
+        &container_home,
+        &ccs,
+        &old_vm_home,
+        &old_vm_home.join(".ccs"),
+        &repl_vm_home,
+        &repl_vm_home.join(".ccs"),
+    ] {
+        std::fs::set_permissions(private, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    std::fs::write(container_home.join(".ssh").join("known_hosts"), "").unwrap();
+
+    let agent_bin = std::path::PathBuf::from(env!("CARGO_BIN_EXE_aac-agent"));
+    let agent_sha = sha256_hex(std::fs::read(&agent_bin).unwrap());
+    std::fs::write(
+        pkg.join("config").join("agent-artifacts.json"),
+        json!({"artifacts": [{
+            "target": "x86_64-unknown-linux-gnu",
+            "version": "0.1.0",
+            "sha256": agent_sha,
+            "file": "dist/agent/x86_64-unknown-linux-gnu/aac-agent"
+        }]})
+        .to_string(),
+    )
+    .unwrap();
+
+    let encode = |v: serde_json::Value| {
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(v.to_string())
+    };
+    let id_token = format!(
+        "{}.{}.c2ln",
+        encode(json!({"alg": "none"})),
+        encode(json!({
+            "email": "work@example.test",
+            "https://api.openai.com/auth": {
+                "chatgpt_account_id": "acct-f23",
+                "chatgpt_user_id": "user-f23"
+            }
+        }))
+    );
+    let auth_bytes = json!({"tokens":{
+        "id_token": id_token,
+        "access_token": "TESTONLY-f23-access",
+        "account_id": "acct-f23"
+    }})
+    .to_string();
+    for path in [
+        ccs.join("codex-instances").join("work").join("auth.json"),
+        old_vm_home.join(".codex-t3").join("work").join("auth.json"),
+        repl_vm_home
+            .join(".codex-t3")
+            .join("work")
+            .join("auth.json"),
+    ] {
+        std::fs::write(&path, &auth_bytes).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    std::fs::write(
+        ccs.join("codex-profiles.yaml"),
+        "version: '1'\ndefault: work\nprofiles:\n  work:\n    type: codex\n    created: '2026-11-01T00:00:00Z'\n    last_used: null\n",
+    )
+    .unwrap();
+    std::fs::write(
+        ccs.join("claude-renew").join("state.json"),
+        r#"{"version":1,"profiles":{
+            "ubuntu/default":{"email":"own@example.test"},
+            "ubuntu/tokentest":{"email":"own@example.test"}
+        }}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        ccs.join("claude-desktop-profiles.json"),
+        r#"{"version":1,"profiles":[{"id":"jmtashjian","email":"own@example.test"}]}"#,
+    )
+    .unwrap();
+
+    // Enroll replacement VM and deliver static Claude token ONLY on replacement VM (Finding 3).
+    let repl_key = aac_files::credential::computer_key(&repl_vm_home.join(".ccs")).unwrap();
+    let old_key = aac_files::credential::computer_key(&old_vm_home.join(".ccs")).unwrap();
+    let host_name = aac_files::process::hostname()
+        .filter(|h| aac_files::credential::valid_host(h))
+        .unwrap_or_else(|| "unnamed".to_owned());
+    let secret = "sk-ant-oat01-TESTONLY-f23-static-token-never-crosses-ssh-0000000";
+    let fp = aac_files::credential::fingerprint(secret);
+    let write_token = |vm_ccs: &std::path::Path| {
+        let record = aac_files::credential::Record::new(
+            aac_files::credential::Summary {
+                login_id: "0a1b2c3d".into(),
+                kind: aac_files::credential::Kind::ClaudeToken,
+                provider: "claude".into(),
+                account: "claude:jmtashjian".into(),
+                fingerprint: fp.clone(),
+                expires_at: None,
+                written_at: "2026-11-29T00:00:00Z".into(),
+            },
+            secret.into(),
+        )
+        .unwrap();
+        let file =
+            aac_files::credential::CredentialFile::claim_as_agent(vm_ccs, "claude", "0a1b2c3d")
+                .unwrap();
+        file.replace(&record, |_| Ok(())).unwrap();
+    };
+    write_token(&repl_vm_home.join(".ccs"));
+
+    let write_registry = |key: &str| {
+        std::fs::write(
+            ccs.join("logins-registry.json"),
+            json!({
+                "version": 1,
+                "checkedAt": "2026-11-29T14:00:00Z",
+                "computers": [{"computer": "ubuntu", "key": key, "host": host_name, "enrolledAt": "2026-11-29T00:00:00Z", "seen": null}],
+                "notes": [],
+                "logins": [{
+                    "loginId": "0a1b2c3d",
+                    "kind": "claude-token",
+                    "provider": "claude",
+                    "account": "claude:jmtashjian",
+                    "fingerprint": fp,
+                    "expiresAt": null,
+                    "createdAt": "2026-11-29T00:00:00Z",
+                    "holders": [{"computer": "ubuntu", "fingerprint": fp, "deliveredAt": "2026-11-29T00:00:00Z", "seen": "seen"}]
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+    };
+    write_registry(&repl_key);
+
+    let ssh_log = dir.path().join("ssh-f23.jsonl");
+    let fake_ssh = bin_dir.join("ssh");
+    std::fs::write(
+        &fake_ssh,
+        format!(
+            r#"#!/usr/bin/python3
+import json, os, subprocess, sys
+argv = sys.argv[1:]
+if '-G' in argv:
+    sys.exit(0)
+sep = argv.index('--')
+alias = argv[sep + 1]
+stdin_bytes = sys.stdin.buffer.read()
+with open({log:?}, 'a') as f:
+    f.write(json.dumps({{'alias': alias}}) + '\n')
+homes = {{
+    'ubuntu-vm': {old:?},
+    'replacement-vm': {repl:?},
+    '2001:db8::1': {old:?},
+}}
+env = dict(os.environ)
+env['HOME'] = homes.get(alias, {old:?})
+env.pop('CCS_DIR', None)
+env.pop('CCS_HOME', None)
+p = subprocess.run([{agent:?}], input=stdin_bytes, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+sys.stdout.buffer.write(p.stdout)
+sys.exit(p.returncode)
+"#,
+            log = ssh_log.to_string_lossy(),
+            old = old_vm_home.to_string_lossy(),
+            repl = repl_vm_home.to_string_lossy(),
+            agent = agent_bin.to_string_lossy(),
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake_ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let path_env =
+        std::env::join_paths([bin_dir.clone(), "/usr/bin".into(), "/bin".into()]).unwrap();
+    let run_quarantine = |extra: &[&str]| {
+        let mut cmd = Command::new(&agent_bin);
+        cmd.arg("--logins-quarantine")
+            .args(extra)
+            .args(["--data-root", ccs.to_str().unwrap(), "--dry-run"])
+            .env_clear()
+            .env("PATH", &path_env)
+            .env("HOME", &container_home)
+            .env("AAC_DASHBOARD_COMPUTER", "none")
+            .env("AAC_AGENT_PACKAGE_ROOT", &pkg);
+        let out = cmd.output().unwrap();
+        (
+            out.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+        )
+    };
+    let ssh_calls = || {
+        std::fs::read_to_string(&ssh_log)
+            .unwrap_or_default()
+            .lines()
+            .count()
+    };
+
+    // 1. Finding 3: renewal alias (`ubuntu-vm`) != dashboard computers.json (`replacement-vm`).
+    //    Live Claude static token exists ONLY on replacement-vm, NOT on old ubuntu-vm.
+    std::fs::write(
+        ccs.join("claude-renew/config.json"),
+        r#"{"hosts":[{"name":"ubuntu","os":"linux","ssh":"ubuntu-vm"}]}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        ccs.join("computers.json"),
+        json!({"ubuntu": {"label": "Replacement VM", "os": "linux", "sshAlias": "replacement-vm"}})
+            .to_string(),
+    )
+    .unwrap();
+    let (code, stdout) = run_quarantine(&["--claude-renewal-host", "ubuntu"]);
+    assert_eq!(
+        code, 1,
+        "Finding 3: mismatched renewal vs dashboard alias must refuse: {stdout}"
+    );
+    let (code, stdout) = run_quarantine(&["--codex"]);
+    assert_eq!(
+        code, 1,
+        "Finding 3: codex quarantine with mismatched renewal alias must refuse: {stdout}"
+    );
+    assert_eq!(ssh_calls(), 0, "Finding 3 refusal must happen before SSH");
+
+    // 2. Finding 2 (YAML sequence): column-zero sequence in config.yaml -> refuse before SSH.
+    let _ = std::fs::remove_file(ccs.join("computers.json"));
+    std::fs::write(
+        ccs.join("config.yaml"),
+        "computers:\n- id: ubuntu\n  label: Replacement VM\n  os: linux\n  transport:\n    kind: ssh\n    host: replacement-vm\n    key: /keys/id\n",
+    )
+    .unwrap();
+    let (code, stdout) = run_quarantine(&["--codex"]);
+    assert_eq!(
+        code, 1,
+        "Finding 2: YAML sequence table in config.yaml must refuse: {stdout}"
+    );
+    assert_eq!(
+        ssh_calls(),
+        0,
+        "YAML sequence refusal must happen before SSH"
+    );
+
+    // 3. Finding 2 (Hostname override): transport.host in computers.json -> refuse before SSH.
+    let _ = std::fs::remove_file(ccs.join("config.yaml"));
+    std::fs::write(
+        ccs.join("computers.json"),
+        json!({
+            "ubuntu": {
+                "label": "Replacement VM",
+                "os": "linux",
+                "sshAlias": "ubuntu-vm",
+                "transport": {"kind": "ssh", "host": "replacement-vm", "key": "/keys/id"}
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let (code, stdout) = run_quarantine(&["--codex"]);
+    assert_eq!(
+        code, 1,
+        "Finding 2: Hostname override in computers.json must refuse: {stdout}"
+    );
+    assert_eq!(
+        ssh_calls(),
+        0,
+        "Hostname override refusal must happen before SSH"
+    );
+
+    // 4. Finding 2 (IPv6 route): unbracketed and bracketed IPv6 -> refuse before SSH.
+    for ipv6 in ["2001:db8::1", "[::1]"] {
+        std::fs::write(
+            ccs.join("computers.json"),
+            json!({"ubuntu": {"label": "Ubuntu", "os": "linux", "sshAlias": ipv6}}).to_string(),
+        )
+        .unwrap();
+        let (code, stdout) = run_quarantine(&["--codex"]);
+        assert_eq!(
+            code, 1,
+            "Finding 2: IPv6 route {ipv6} must refuse: {stdout}"
+        );
+    }
+    assert_eq!(ssh_calls(), 0, "IPv6 refusal must happen before SSH");
+
+    // 5. Plain matching case (packaged `ubuntu-vm` == renewal `ubuntu-vm`, live Claude token +
+    //    T3 Codex login on `ubuntu-vm`) -> exits 0!
+    let _ = std::fs::remove_file(ccs.join("computers.json"));
+    write_token(&old_vm_home.join(".ccs"));
+    write_registry(&old_key);
+    let (code, stdout) = run_quarantine(&["--codex", "--claude-renewal-host", "ubuntu"]);
+    assert_eq!(
+        code, 0,
+        "plain matching dashboard and renewal alias must succeed: {stdout}"
+    );
+}
+
+/// Round-2 Finding 4 (quarantine): a PATH-selected `ssh` wrapper whose background descendant
+/// inherits stderr MUST NOT make the probe outlive its bounded deadline after the wrapper is reaped.
+#[cfg(target_os = "linux")]
+#[test]
+fn logins_quarantine_offhost_ssh_probe_bounds_descendant_holding_stderr() {
+    use base64::Engine;
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Command;
+
+    let dir = tempfile::tempdir().unwrap();
+    let container_home = dir.path().join("container-home");
+    let ccs = dir.path().join("data-root");
+    let bin_dir = dir.path().join("bin");
+    let pkg = dir.path().join("pkg");
+    for d in [
+        &container_home,
+        &ccs,
+        &bin_dir,
+        &container_home.join(".ssh"),
+        &pkg.join("config"),
+        &ccs.join("codex-instances").join("work"),
+    ] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    for private in [&container_home, &ccs] {
+        std::fs::set_permissions(private, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    std::fs::write(container_home.join(".ssh").join("known_hosts"), "").unwrap();
+
+    let agent_bin = std::path::PathBuf::from(env!("CARGO_BIN_EXE_aac-agent"));
+    let agent_sha = sha256_hex(std::fs::read(&agent_bin).unwrap());
+    std::fs::write(
+        pkg.join("config").join("agent-artifacts.json"),
+        json!({"artifacts": [{
+            "target": "x86_64-unknown-linux-gnu",
+            "version": "0.1.0",
+            "sha256": agent_sha,
+            "file": "dist/agent/x86_64-unknown-linux-gnu/aac-agent"
+        }]})
+        .to_string(),
+    )
+    .unwrap();
+
+    let encode = |v: serde_json::Value| {
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(v.to_string())
+    };
+    let id_token = format!(
+        "{}.{}.c2ln",
+        encode(json!({"alg": "none"})),
+        encode(json!({
+            "email": "work@example.test",
+            "https://api.openai.com/auth": {"chatgpt_account_id": "acct-f4", "chatgpt_user_id": "user-f4"}
+        }))
+    );
+    let auth_path = ccs.join("codex-instances").join("work").join("auth.json");
+    std::fs::write(
+        &auth_path,
+        json!({"tokens": {
+            "id_token": id_token,
+            "access_token": "TESTONLY-f4-access",
+            "account_id": "acct-f4"
+        }})
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::set_permissions(&auth_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::fs::write(
+        ccs.join("codex-profiles.yaml"),
+        "version: '1'\ndefault: work\nprofiles:\n  work:\n    type: codex\n    created: '2026-11-01T00:00:00Z'\n    last_used: null\n",
+    )
+    .unwrap();
+
+    let descendant_pid = dir.path().join("descendant.pid");
+    let ssh_wrapper = bin_dir.join("ssh");
+    std::fs::write(
+        &ssh_wrapper,
+        format!(
+            "#!/bin/sh\nsleep 12 </dev/null >/dev/null &\necho $! > '{}'\nsleep 12\n",
+            descendant_pid.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&ssh_wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let path_env =
+        std::env::join_paths([bin_dir.clone(), "/usr/bin".into(), "/bin".into()]).unwrap();
+    let started = std::time::Instant::now();
+    let out = Command::new(&agent_bin)
+        .args([
+            "--logins-quarantine",
+            "--codex",
+            "--data-root",
+            ccs.to_str().unwrap(),
+            "--dry-run",
+        ])
+        .env_clear()
+        .env("PATH", &path_env)
+        .env("HOME", &container_home)
+        .env("AAC_DASHBOARD_COMPUTER", "none")
+        .env("AAC_AGENT_PACKAGE_ROOT", &pkg)
+        .output()
+        .unwrap();
+    let elapsed = started.elapsed();
+
+    if let Ok(text) = std::fs::read_to_string(&descendant_pid)
+        && let Ok(pid) = text.trim().parse::<i32>()
+        && pid > 0
+    {
+        let _ = Command::new("/bin/kill")
+            .args(["-9", &pid.to_string()])
+            .status();
+    }
+
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "Finding 4: hanging ssh wrapper with descendant must refuse: {}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert!(
+        elapsed < std::time::Duration::from_secs(7),
+        "Finding 4: probe must not block on descendant holding stderr open (took {elapsed:?})"
+    );
+}

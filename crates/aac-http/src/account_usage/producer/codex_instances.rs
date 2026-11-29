@@ -35,6 +35,7 @@ pub(super) enum Unavailable {
     Unpinned,
     NotListed,
     NoLogin,
+    RouteRefused(aac_status::computers::RouteRefusal),
 }
 
 impl Unavailable {
@@ -50,6 +51,7 @@ impl Unavailable {
             Unavailable::NoLogin => {
                 "No T3 Codex instance on this computer is signed in to this account."
             }
+            Unavailable::RouteRefused(reason) => reason.message(),
         }
     }
 }

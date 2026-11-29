@@ -511,8 +511,8 @@ impl Producer {
                 crate::dashboard_host::codex_t3_target(here, crate::dashboard_host::this_os());
             (p, a.map(str::to_owned))
         } else {
-            // H4: resolve the T3 computer by stable id through the same effective computer
-            // configuration (`computers.json` + `config.yaml`) and require an admitted SSH route.
+            // Accept only one plain matching SSH alias for the T3 computer; refuse overrides,
+            // IPv6, damaged tables, and renewal mismatches with a plain reason and zero agent calls.
             let id = aac_status::computers::t3_codex_computer_id();
             match aac_status::computers::resolve_ssh_route(&self.root, id) {
                 Ok(route) => {
@@ -523,21 +523,30 @@ impl Producer {
                     };
                     (platform, Some(route.id))
                 }
-                Err(_) => ("ubuntu", None),
+                Err(why) => {
+                    return profiles
+                        .iter()
+                        .map(|p| {
+                            codex_instances::unavailable_row(
+                                &p.name,
+                                Unavailable::RouteRefused(why),
+                                pins.get(&p.name),
+                                p.label.as_deref(),
+                            )
+                        })
+                        .collect();
+                }
             }
         };
         let alias_ref = alias.as_deref();
-        let inventory = if here.is_none() && alias_ref.is_none() {
-            None
-        } else {
-            let mut args = json!({"version":1,"action":"inventory","provider":"codex"});
-            if alias_ref.is_none() {
-                args["ccsDir"] = json!(self.root);
-            }
-            self.ask(platform, alias_ref, "failover-inventory", &args)
-                .await
-                .ok()
-        };
+        let mut args = json!({"version":1,"action":"inventory","provider":"codex"});
+        if alias_ref.is_none() {
+            args["ccsDir"] = json!(self.root);
+        }
+        let inventory = self
+            .ask(platform, alias_ref, "failover-inventory", &args)
+            .await
+            .ok();
         let active = codex_instances::active(
             &inventory,
             &pins,
@@ -1599,5 +1608,174 @@ mod tests {
         assert_eq!(calls_saved[0].3["ccsDir"], json!(root));
         assert_eq!(calls_saved[1].1, None);
         assert_eq!(calls_saved[1].3["ccsDir"], json!(root));
+    }
+
+    /// Round-2 Findings 2 & 3 (usage): off-host step-3 Codex usage refuses YAML sequence tables,
+    /// Hostname/transport overrides, IPv6 routes, and renewal-alias != dashboard-alias with an
+    /// unavailable row naming the plain reason and zero agent calls; plain matching alias works.
+    #[tokio::test]
+    async fn step3_offhost_usage_refuses_overrides_ipv6_and_renewal_mismatch_with_plain_reason() {
+        let owners = aac_files::registry::Owners::defaults(
+            aac_files::registry::rows().expect("bundled private files"),
+        );
+        let now = 1_795_280_400_000i64;
+        let pin_id = "a".repeat(64);
+        let profiles = || {
+            vec![SavedCodex {
+                name: "work".into(),
+                last_used: String::new(),
+                label: Some("Work".into()),
+            }]
+        };
+        let pins = || {
+            std::collections::BTreeMap::from([(
+                "work".to_owned(),
+                aac_files::login_rollback::CodexPin {
+                    identity: pin_id.clone(),
+                    email: "work@example.test".into(),
+                },
+            )])
+        };
+
+        let cases = [
+            (
+                "yaml-sequence",
+                Some(
+                    "computers:\n- id: ubuntu\n  label: Replacement VM\n  os: linux\n  transport:\n    kind: ssh\n    host: replacement-vm\n    key: /keys/id\n",
+                ),
+                None,
+                None,
+            ),
+            (
+                "hostname-override",
+                None,
+                Some(
+                    r#"{"ubuntu":{"label":"Replacement VM","os":"linux","sshAlias":"ubuntu-vm","transport":{"kind":"ssh","host":"replacement-vm","key":"/keys/id"}}}"#,
+                ),
+                None,
+            ),
+            (
+                "ipv6-unbracketed",
+                None,
+                Some(r#"{"ubuntu":{"label":"Ubuntu","os":"linux","sshAlias":"2001:db8::1"}}"#),
+                None,
+            ),
+            (
+                "ipv6-bracketed",
+                None,
+                Some(r#"{"ubuntu":{"label":"Ubuntu","os":"linux","sshAlias":"[::1]"}}"#),
+                None,
+            ),
+            (
+                "renewal-mismatch",
+                None,
+                Some(
+                    r#"{"ubuntu":{"label":"Replacement VM","os":"linux","sshAlias":"replacement-vm"}}"#,
+                ),
+                Some(r#"{"hosts":[{"name":"ubuntu","os":"linux","ssh":"ubuntu-vm"}]}"#),
+            ),
+        ];
+
+        for (label, config_yaml, computers_json, renew_json) in cases {
+            let dir = tempfile::tempdir().unwrap();
+            if let Some(yaml) = config_yaml {
+                fs::write(dir.path().join("config.yaml"), yaml).unwrap();
+            }
+            if let Some(comp) = computers_json {
+                fs::write(dir.path().join("computers.json"), comp).unwrap();
+            }
+            if let Some(renew) = renew_json {
+                fs::create_dir_all(dir.path().join("claude-renew")).unwrap();
+                fs::write(dir.path().join("claude-renew/config.json"), renew).unwrap();
+            }
+            let asks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let counter = asks.clone();
+            let mut producer =
+                Producer::new(dir.path().to_path_buf(), owners.clone()).with_home(None);
+            producer.dashboard_computer_fixture = Some(None);
+            producer.ask_fixture = Some(Arc::new(move |_, _, _, _| {
+                counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(json!({"version":1,"action":"inventory","candidates":[]}))
+            }));
+            let rows = producer
+                .codex_rows(
+                    profiles(),
+                    &HashMap::new(),
+                    now,
+                    codex_instances::Mode::Instance(pins()),
+                )
+                .await;
+            assert_eq!(rows.len(), 1, "{label}");
+            assert_eq!(rows[0]["status"], "unavailable", "{label}: {}", rows[0]);
+            assert_eq!(
+                asks.load(std::sync::atomic::Ordering::SeqCst),
+                0,
+                "{label}: refused off-host route must make zero agent calls"
+            );
+            let msg = rows[0]["message"].as_str().unwrap_or("");
+            assert!(
+                !msg.is_empty() && msg != "The Codex logins on this computer could not be listed.",
+                "{label}: usage must report the plain route refusal reason, got {msg:?}"
+            );
+        }
+
+        // Plain matching case (`ubuntu-vm` == `ubuntu-vm`) still routes and reads cleanly.
+        let ok_dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(ok_dir.path().join("claude-renew")).unwrap();
+        fs::write(
+            ok_dir.path().join("claude-renew/config.json"),
+            r#"{"hosts":[{"name":"ubuntu","os":"linux","ssh":"ubuntu-vm"}]}"#,
+        )
+        .unwrap();
+        let t3_candidate = json!({
+            "locator": "1".repeat(64),
+            "selectors": ["t3"],
+            "identity": {"kind": "codex-principal-v1", "key": pin_id},
+            "revision": "2".repeat(64),
+            "email": "work@example.test",
+            "plan": "pro"
+        });
+        let sample = json!({
+            "provider": "codex",
+            "platform": "ubuntu",
+            "email": "work@example.test",
+            "plan": "pro",
+            "status": "ok",
+            "sampledAt": "2026-11-29T14:00:00.000Z",
+            "fetchedAt": "2026-11-29T14:00:00.000Z",
+            "windows": [{
+                "key": "five_hour",
+                "label": "5-hour usage",
+                "usedPercent": 12.0,
+                "remainingPercent": 88.0,
+                "resetAt": "2026-11-29T19:00:00.000Z",
+                "windowMinutes": 300
+            }]
+        });
+        let mut ok_prod = Producer::new(ok_dir.path().to_path_buf(), owners).with_home(None);
+        ok_prod.dashboard_computer_fixture = Some(None);
+        ok_prod.ask_fixture = Some(Arc::new(move |_, alias, verb, args| {
+            assert_eq!(alias, Some("ubuntu"));
+            if verb == "failover-inventory" {
+                Ok(json!({"version":1,"action":"inventory","candidates":[t3_candidate]}))
+            } else {
+                Ok(json!({
+                    "version": 1,
+                    "action": "collect",
+                    "candidate": args["candidate"],
+                    "failureCode": null,
+                    "sample": sample
+                }))
+            }
+        }));
+        let ok_rows = ok_prod
+            .codex_rows(
+                profiles(),
+                &HashMap::new(),
+                now,
+                codex_instances::Mode::Instance(pins()),
+            )
+            .await;
+        assert_eq!(ok_rows[0]["status"], "ok", "{}", ok_rows[0]);
     }
 }

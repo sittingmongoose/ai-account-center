@@ -3022,3 +3022,546 @@ for line in sys.stdin:
         .unwrap();
     assert_eq!(next_prep.status(), StatusCode::OK);
 }
+
+/// Round-2 Finding 1 (HTTP end-to-end, both on-host and off-host):
+/// Drive the EXACT SAME transient non-401 JSON-RPC error through the shared Codex executor at
+/// both phases:
+/// 1. On `account/rateLimits/read` during `send` (strictly before `consume`) -> settles as
+///    `not-sent` with `pending: false`, 0 consume calls, and subsequent `prepare` succeeds (200).
+/// 2. On `account/rateLimitResetCredit/consume` -> stays `claimed-unconfirmed` with `pending: true`,
+///    1 consume call, and subsequent `prepare` is refused with 409 `check-again-required`.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn step3_same_jsonrpc_error_preconsume_not_sent_postconsume_ambiguous_onhost_and_offhost() {
+    let make_fake_codex = |mode_file: &Path, consume_log: &Path, account_id: &str, email: &str| {
+        format!(
+            r#"#!/usr/bin/python3
+import json, sys
+mode = open({mode:?}).read().strip()
+err = {{'code': -32000, 'message': 'transient upstream backend error'}}
+for line in sys.stdin:
+    req = json.loads(line)
+    if 'id' not in req:
+        continue
+    m = req['method']
+    if m == 'initialize':
+        print(json.dumps({{'id': req['id'], 'result': {{}}}}), flush=True)
+    elif m == 'account/read':
+        print(json.dumps({{'id': req['id'], 'result': {{'account': {{'type': 'chatgpt', 'email': {email:?}}}}}}}), flush=True)
+    elif m == 'account/rateLimits/read':
+        if mode == 'fail-rate-limits':
+            print(json.dumps({{'id': req['id'], 'error': err}}), flush=True)
+        else:
+            print(json.dumps({{'id': req['id'], 'result': {{
+                'accountId': {acct:?},
+                'rateLimits': {{'primary': {{'usedPercent': 15}}, 'secondary': {{'usedPercent': 35}}}},
+                'rateLimitResetCredits': {{
+                    'availableCount': 1,
+                    'credits': [{{'id': 'credit-f1', 'resetType': 'codexRateLimits', 'status': 'available'}}]
+                }}
+            }}}}), flush=True)
+    elif m == 'account/rateLimitResetCredit/consume':
+        with open({consume:?}, 'a') as f:
+            f.write('1\n')
+        if mode == 'fail-consume':
+            print(json.dumps({{'id': req['id'], 'error': err}}), flush=True)
+        else:
+            print(json.dumps({{'id': req['id'], 'result': {{'outcome': 'reset'}}}}), flush=True)
+"#,
+            mode = mode_file.to_string_lossy(),
+            consume = consume_log.to_string_lossy(),
+            acct = account_id,
+            email = email,
+        )
+    };
+
+    // ---- Part 1: On-host HTTP end-to-end ----
+    {
+        let work = tempfile::tempdir().unwrap();
+        let mode_file = work.path().join("mode.txt");
+        let consume_log = work.path().join("consume.log");
+        let launches = work.path().join("launches.log");
+        fs::write(
+            &mode_file,
+            json!({"fail_rate_limits_on_launch": null, "fail_consume": false}).to_string(),
+        )
+        .unwrap();
+        let account_id = "acct-f1-on";
+        let email = "fixture-acct-f1-on@example.invalid";
+        let counting_codex = format!(
+            r#"#!/usr/bin/python3
+import json, os, sys
+n = 0
+if os.path.exists({launches:?}):
+    n = len(open({launches:?}).readlines())
+with open({launches:?}, 'a') as f:
+    f.write('1\n')
+n += 1
+cfg = json.load(open({mode:?}))
+err = {{'code': -32000, 'message': 'transient upstream backend error'}}
+for line in sys.stdin:
+    req = json.loads(line)
+    if 'id' not in req:
+        continue
+    m = req['method']
+    if m == 'initialize':
+        print(json.dumps({{'id': req['id'], 'result': {{}}}}), flush=True)
+    elif m == 'account/read':
+        print(json.dumps({{'id': req['id'], 'result': {{'account': {{'type': 'chatgpt', 'email': {email:?}}}}}}}), flush=True)
+    elif m == 'account/rateLimits/read':
+        if cfg.get('fail_rate_limits_on_launch') == n:
+            print(json.dumps({{'id': req['id'], 'error': err}}), flush=True)
+        else:
+            print(json.dumps({{'id': req['id'], 'result': {{
+                'accountId': {acct:?},
+                'rateLimits': {{'primary': {{'usedPercent': 15}}, 'secondary': {{'usedPercent': 35}}}},
+                'rateLimitResetCredits': {{
+                    'availableCount': 1,
+                    'credits': [{{'id': 'credit-f1', 'resetType': 'codexRateLimits', 'status': 'available'}}]
+                }}
+            }}}}), flush=True)
+    elif m == 'account/rateLimitResetCredit/consume':
+        with open({consume:?}, 'a') as f:
+            f.write('1\n')
+        if cfg.get('fail_consume'):
+            print(json.dumps({{'id': req['id'], 'error': err}}), flush=True)
+        else:
+            print(json.dumps({{'id': req['id'], 'result': {{'outcome': 'reset'}}}}), flush=True)
+"#,
+            launches = launches.to_string_lossy(),
+            mode = mode_file.to_string_lossy(),
+            consume = consume_log.to_string_lossy(),
+            acct = account_id,
+            email = email,
+        );
+        let srv = ResetServer::start(Some(&counting_codex), |ccs| {
+            let home = ccs.parent().unwrap();
+            let (_folder, key) = seed_t3_login(home, "f1on", account_id, "user-f1-on");
+            let profile =
+                json!({"type":"codex","created":"2026-11-01T00:00:00.000Z","last_used":null});
+            write_private(
+                &ccs.join("codex-profiles.yaml"),
+                &serde_yaml::to_string(&json!({"profiles": {"f1on": profile}})).unwrap(),
+            );
+            write_private(
+                &ccs.join("logins-step3.json"),
+                &json!({"version":1,"since":"2026-11-29T14:00:00Z","codex":{
+                    "f1on":{"identity": key, "email": email}
+                }})
+                .to_string(),
+            );
+        })
+        .await;
+
+        let inv = read_json(
+            srv.client
+                .get(format!("{}/api/accounts/codex:f1on/reset-claims", srv.base))
+                .header(header::COOKIE, &srv.cookie_a)
+                .send()
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(inv["status"], "ok", "{inv}");
+        let gk = inv["grants"][0]["grantKey"].as_str().unwrap().to_owned();
+
+        // Phase 1 (on-host): transient non-401 error on rateLimits/read during send!
+        let prep1 = read_json(
+            srv.client
+                .post(format!(
+                    "{}/api/accounts/codex:f1on/reset-claims/prepare",
+                    srv.base
+                ))
+                .header(header::COOKIE, &srv.cookie_a)
+                .header(header::ORIGIN, &srv.origin)
+                .json(&json!({"grantKey": gk}))
+                .send()
+                .await
+                .unwrap(),
+        )
+        .await;
+        let tok1 = prep1["confirmationToken"].as_str().unwrap().to_owned();
+        // Next launch (cur + 1) is claim's fresh read; launch (cur + 2) is claim's SEND!
+        let cur = fs::read_to_string(&launches)
+            .unwrap_or_default()
+            .lines()
+            .count();
+        fs::write(
+            &mode_file,
+            json!({"fail_rate_limits_on_launch": cur + 2, "fail_consume": false}).to_string(),
+        )
+        .unwrap();
+        let claim1 = read_json(
+            srv.client
+                .post(format!("{}/api/accounts/codex:f1on/reset-claims", srv.base))
+                .header(header::COOKIE, &srv.cookie_a)
+                .header(header::ORIGIN, &srv.origin)
+                .json(&json!({"grantKey": gk, "confirmationToken": tok1}))
+                .send()
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(
+            claim1["outcome"], "not-sent",
+            "Finding 1 (on-host): pre-consume rateLimits/read error must settle not-sent: {claim1}"
+        );
+        assert_eq!(
+            claim1["pending"], false,
+            "Finding 1 (on-host): pre-consume error must clear hold: {claim1}"
+        );
+        assert!(
+            !consume_log.exists(),
+            "Finding 1 (on-host): pre-consume error must never call consume"
+        );
+
+        // Hold cleared -> subsequent prepare succeeds (200 OK)!
+        fs::write(
+            &mode_file,
+            json!({"fail_rate_limits_on_launch": null, "fail_consume": false}).to_string(),
+        )
+        .unwrap();
+        let prep2_resp = srv
+            .client
+            .post(format!(
+                "{}/api/accounts/codex:f1on/reset-claims/prepare",
+                srv.base
+            ))
+            .header(header::COOKIE, &srv.cookie_a)
+            .header(header::ORIGIN, &srv.origin)
+            .json(&json!({"grantKey": gk}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            prep2_resp.status(),
+            StatusCode::OK,
+            "Finding 1 (on-host): prepare after cleared pre-consume error must succeed"
+        );
+        let prep2 = read_json(prep2_resp).await;
+        let tok2 = prep2["confirmationToken"].as_str().unwrap().to_owned();
+
+        // Phase 2 (on-host): exact same JSON-RPC error on consume -> claimed-unconfirmed, pending: true.
+        fs::write(
+            &mode_file,
+            json!({"fail_rate_limits_on_launch": null, "fail_consume": true}).to_string(),
+        )
+        .unwrap();
+        let claim2 = read_json(
+            srv.client
+                .post(format!("{}/api/accounts/codex:f1on/reset-claims", srv.base))
+                .header(header::COOKIE, &srv.cookie_a)
+                .header(header::ORIGIN, &srv.origin)
+                .json(&json!({"grantKey": gk, "confirmationToken": tok2}))
+                .send()
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(
+            claim2["outcome"], "claimed-unconfirmed",
+            "Finding 1 (on-host): post-consume error must stay ambiguous: {claim2}"
+        );
+        assert_eq!(claim2["pending"], true, "{claim2}");
+        assert_eq!(fs::read_to_string(&consume_log).unwrap().lines().count(), 1);
+        let blocked = srv
+            .client
+            .post(format!(
+                "{}/api/accounts/codex:f1on/reset-claims/prepare",
+                srv.base
+            ))
+            .header(header::COOKIE, &srv.cookie_a)
+            .header(header::ORIGIN, &srv.origin)
+            .json(&json!({"grantKey": gk}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(blocked.status(), StatusCode::CONFLICT);
+        assert_eq!(read_json(blocked).await["reason"], "check-again-required");
+    }
+
+    // ---- Part 2: Off-host HTTP end-to-end through REAL `aac_agent::codex_reset::handle_request_at` ----
+    {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+
+        let work = tempfile::tempdir().unwrap();
+        let work_root = fs::canonicalize(work.path()).unwrap();
+        let pkg = work_root.join("pkg");
+        let ssh_dir = work_root.join("ssh");
+        let vm_home = work_root.join("vm-home");
+        let vm_xdg = work_root.join("vm-xdg");
+        let vm_bin = vm_home.join(".local/bin");
+        for d in [&pkg.join("config"), &ssh_dir, &vm_home, &vm_xdg, &vm_bin] {
+            fs::create_dir_all(d).unwrap();
+        }
+        for private in [&vm_home, &vm_xdg] {
+            fs::set_permissions(private, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let known_hosts = ssh_dir.join("known_hosts");
+        fs::write(&known_hosts, "").unwrap();
+        fs::write(
+            pkg.join("config/agent-artifacts.json"),
+            json!({"artifacts": [{
+                "target": "x86_64-unknown-linux-gnu",
+                "version": "0.1.0",
+                "sha256": "d".repeat(64),
+                "file": "dist/agent/x86_64-unknown-linux-gnu/aac-agent"
+            }]})
+            .to_string(),
+        )
+        .unwrap();
+
+        let account_id = "acct-f1-off";
+        let email = "fixture-acct-f1-off@example.invalid";
+        let (_folder, pin_key) = seed_t3_login(&vm_home, "f1off", account_id, "user-f1-off");
+
+        let mode_file = work_root.join("off-mode.txt");
+        let consume_log = work_root.join("off-consume.log");
+        fs::write(&mode_file, "ok").unwrap();
+        let fake_codex_bin = vm_bin.join("codex");
+        fs::write(
+            &fake_codex_bin,
+            make_fake_codex(&mode_file, &consume_log, account_id, email),
+        )
+        .unwrap();
+        fs::set_permissions(&fake_codex_bin, fs::Permissions::from_mode(0o755)).unwrap();
+
+        // Loopback bridge executing the REAL `aac_agent::codex_reset::handle_request_at` on every
+        // off-host SSH call, with zero env mutation.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_flag = stop.clone();
+        let vm_home_srv = vm_home.clone();
+        let vm_xdg_srv = vm_xdg.clone();
+        let vm_bin_srv = vm_bin.clone();
+        let mode_file_srv = mode_file.clone();
+        let bridge = std::thread::spawn(move || {
+            listener.set_nonblocking(true).unwrap();
+            while !stop_flag.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let mut buf = Vec::new();
+                        let _ = stream.read_to_end(&mut buf);
+                        let payload: Value = serde_json::from_slice(&buf).unwrap_or(Value::Null);
+                        let req = &payload["request"];
+                        // Trigger the configured send-only error ONLY on `action == "send"`,
+                        // leaving `capture` and `read` healthy so prepare & fresh read succeed!
+                        let action = req["action"].as_str().unwrap_or("");
+                        let prev_mode = fs::read_to_string(&mode_file_srv).unwrap_or_default();
+                        let effective_mode = if action == "send" {
+                            prev_mode.trim().to_owned()
+                        } else {
+                            "ok".to_owned()
+                        };
+                        let _ = fs::write(&mode_file_srv, &effective_mode);
+                        let now_ms = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .unwrap()
+                            .as_millis() as i64;
+                        let path_env = std::env::join_paths([
+                            vm_bin_srv.clone(),
+                            PathBuf::from("/usr/bin"),
+                            PathBuf::from("/bin"),
+                        ])
+                        .unwrap();
+                        let ans = aac_agent::codex_reset::handle_request_at(
+                            req,
+                            &vm_home_srv,
+                            Some(&vm_xdg_srv),
+                            Some(&path_env),
+                            now_ms,
+                        );
+                        let _ = fs::write(&mode_file_srv, prev_mode.trim());
+                        let mut out = serde_json::to_vec(&ans).unwrap();
+                        out.push(b'\n');
+                        let _ = stream.write_all(&out);
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let fake_ssh = format!(
+            r#"#!/usr/bin/python3
+import socket, sys
+if '-G' in sys.argv[1:]:
+    sys.exit(0)
+data = sys.stdin.buffer.read()
+s = socket.create_connection(('127.0.0.1', {port}), timeout=20)
+s.sendall(data)
+s.shutdown(socket.SHUT_WR)
+chunks = []
+while True:
+    c = s.recv(65536)
+    if not c:
+        break
+    chunks.append(c)
+s.close()
+sys.stdout.buffer.write(b''.join(chunks))
+"#,
+            port = port,
+        );
+
+        let pkg_str = pkg.to_string_lossy().into_owned();
+        let kh_str = known_hosts.to_string_lossy().into_owned();
+        let srv = ResetServer::start_with_env(
+            None,
+            &[
+                ("AAC_DASHBOARD_COMPUTER", "none"),
+                ("AAC_AGENT_PACKAGE_ROOT", &pkg_str),
+                ("AAC_AGENT_KNOWN_HOSTS_FILE", &kh_str),
+            ],
+            |ccs| {
+                let bin_dir = ccs.parent().unwrap().parent().unwrap().join("bin");
+                let ssh_bin = bin_dir.join("ssh");
+                fs::write(&ssh_bin, &fake_ssh).unwrap();
+                fs::set_permissions(&ssh_bin, fs::Permissions::from_mode(0o755)).unwrap();
+                let profile =
+                    json!({"type":"codex","created":"2026-11-01T00:00:00.000Z","last_used":null});
+                write_private(
+                    &ccs.join("codex-profiles.yaml"),
+                    &serde_yaml::to_string(&json!({"profiles": {"f1off": profile}})).unwrap(),
+                );
+                write_private(
+                    &ccs.join("logins-step3.json"),
+                    &json!({"version":1,"since":"2026-11-29T14:00:00Z","codex":{
+                        "f1off":{"identity": pin_key, "email": email}
+                    }})
+                    .to_string(),
+                );
+            },
+        )
+        .await;
+
+        let inv = read_json(
+            srv.client
+                .get(format!(
+                    "{}/api/accounts/codex:f1off/reset-claims",
+                    srv.base
+                ))
+                .header(header::COOKIE, &srv.cookie_a)
+                .send()
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(inv["status"], "ok", "{inv}");
+        let gk = inv["grants"][0]["grantKey"].as_str().unwrap().to_owned();
+
+        // Phase 1 (off-host): transient non-401 JSON-RPC error on rateLimits/read during send.
+        fs::write(&mode_file, "ok").unwrap();
+        let prep1 = read_json(
+            srv.client
+                .post(format!(
+                    "{}/api/accounts/codex:f1off/reset-claims/prepare",
+                    srv.base
+                ))
+                .header(header::COOKIE, &srv.cookie_a)
+                .header(header::ORIGIN, &srv.origin)
+                .json(&json!({"grantKey": gk}))
+                .send()
+                .await
+                .unwrap(),
+        )
+        .await;
+        let tok1 = prep1["confirmationToken"].as_str().unwrap().to_owned();
+        fs::write(&mode_file, "fail-rate-limits").unwrap();
+        let claim1 = read_json(
+            srv.client
+                .post(format!(
+                    "{}/api/accounts/codex:f1off/reset-claims",
+                    srv.base
+                ))
+                .header(header::COOKIE, &srv.cookie_a)
+                .header(header::ORIGIN, &srv.origin)
+                .json(&json!({"grantKey": gk, "confirmationToken": tok1}))
+                .send()
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(
+            claim1["outcome"], "not-sent",
+            "Finding 1 (off-host): pre-consume rateLimits/read error must settle not-sent: {claim1}"
+        );
+        assert_eq!(
+            claim1["pending"], false,
+            "Finding 1 (off-host): pre-consume error must clear hold: {claim1}"
+        );
+        assert!(
+            !consume_log.exists(),
+            "Finding 1 (off-host): pre-consume error must never call consume"
+        );
+
+        // Hold cleared -> subsequent prepare succeeds (200 OK)!
+        fs::write(&mode_file, "ok").unwrap();
+        let prep2_resp = srv
+            .client
+            .post(format!(
+                "{}/api/accounts/codex:f1off/reset-claims/prepare",
+                srv.base
+            ))
+            .header(header::COOKIE, &srv.cookie_a)
+            .header(header::ORIGIN, &srv.origin)
+            .json(&json!({"grantKey": gk}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            prep2_resp.status(),
+            StatusCode::OK,
+            "Finding 1 (off-host): prepare after cleared pre-consume error must succeed"
+        );
+        let prep2 = read_json(prep2_resp).await;
+        let tok2 = prep2["confirmationToken"].as_str().unwrap().to_owned();
+
+        // Phase 2 (off-host): exact same JSON-RPC error on consume -> claimed-unconfirmed, pending: true.
+        fs::write(&mode_file, "fail-consume").unwrap();
+        let claim2 = read_json(
+            srv.client
+                .post(format!(
+                    "{}/api/accounts/codex:f1off/reset-claims",
+                    srv.base
+                ))
+                .header(header::COOKIE, &srv.cookie_a)
+                .header(header::ORIGIN, &srv.origin)
+                .json(&json!({"grantKey": gk, "confirmationToken": tok2}))
+                .send()
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(
+            claim2["outcome"], "claimed-unconfirmed",
+            "Finding 1 (off-host): post-consume error must stay ambiguous: {claim2}"
+        );
+        assert_eq!(claim2["pending"], true, "{claim2}");
+        assert_eq!(fs::read_to_string(&consume_log).unwrap().lines().count(), 1);
+        let blocked = srv
+            .client
+            .post(format!(
+                "{}/api/accounts/codex:f1off/reset-claims/prepare",
+                srv.base
+            ))
+            .header(header::COOKIE, &srv.cookie_a)
+            .header(header::ORIGIN, &srv.origin)
+            .json(&json!({"grantKey": gk}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(blocked.status(), StatusCode::CONFLICT);
+        assert_eq!(read_json(blocked).await["reason"], "check-again-required");
+
+        stop.store(true, Ordering::Relaxed);
+        let _ = bridge.join();
+    }
+}

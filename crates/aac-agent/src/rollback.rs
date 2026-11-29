@@ -655,6 +655,23 @@ where
                 )),
             );
         }
+        let offhost_route = if matches!(placement, Placement::OffHost) {
+            match aac_status::computers::resolve_ssh_route(&places.ccs, host) {
+                Ok(route) => Some(route),
+                Err(why) => {
+                    return (
+                        lines,
+                        Err(format!(
+                            "{host}: off-host route refused ({}): {}",
+                            why.code(),
+                            why.message()
+                        )),
+                    );
+                }
+            }
+        } else {
+            None
+        };
         renewal_here = entry.here;
         let signins = match renewal_signins(places, host, &ignore) {
             Ok(found) => found,
@@ -686,13 +703,10 @@ where
                         return Err(format!("{host}: the static logins registry cannot be read"));
                     }
                 };
-                let route = aac_status::computers::resolve_ssh_route(&places.ccs, host)
-                        .map_err(|why| {
-                            format!(
-                                "{host} has no admitted ssh route in the effective computer configuration ({why})"
-                            )
-                        })?;
-                let reply = fetch_remote_logins(&route)?;
+                let route = offhost_route
+                    .as_ref()
+                    .ok_or_else(|| format!("{host}: off-host route refused (no-ssh-route)"))?;
+                let reply = fetch_remote_logins(route)?;
                 let pinned = verify_pinned_remote_logins(
                     &registry,
                     host,
@@ -993,7 +1007,9 @@ fn offhost_codex_t3_route(
     let id = aac_status::computers::t3_codex_computer_id();
     aac_status::computers::resolve_ssh_route(&places.ccs, id).map_err(|why| {
         format!(
-            "the T3 Codex computer ({id}) has no admitted ssh route in the effective computer configuration ({why})"
+            "the T3 Codex computer ({id}) route was refused ({}): {}",
+            why.code(),
+            why.message()
         )
     })
 }
@@ -1130,7 +1146,7 @@ fn remote_agent_call(
     use std::process::{Command, Stdio};
 
     let host_id = &route.id;
-    let target = &route.target;
+    let target = &route.alias;
     let deadline = std::time::Instant::now() + REMOTE_INVENTORY_TIMEOUT;
     let path_env = std::env::var_os("PATH").unwrap_or_default();
 
@@ -1148,14 +1164,9 @@ fn remote_agent_call(
                 .into_owned()
         });
     let known_hosts = expand_ssh_option_path(&places.home, &known_hosts_raw)?;
-    let identity_raw = route
-        .key
-        .clone()
-        .or_else(|| {
-            std::env::var("AAC_AGENT_IDENTITY_FILE")
-                .ok()
-                .filter(|s| !s.is_empty())
-        })
+    let identity_raw = std::env::var("AAC_AGENT_IDENTITY_FILE")
+        .ok()
+        .filter(|s| !s.is_empty())
         .or_else(|| route.identity_file.clone());
 
     // M4: reuse the transport's bounded `-G -F none` capability probe and minimal SSH environment
@@ -1173,18 +1184,6 @@ fn remote_agent_call(
     argv.extend(capability_args);
     argv.push("-o".to_owned());
     argv.push(format!("UserKnownHostsFile=\"{known_hosts}\""));
-    if let Some(host) = &route.host {
-        argv.push("-o".to_owned());
-        argv.push(format!("Hostname={host}"));
-    }
-    if let Some(user) = &route.user {
-        argv.push("-o".to_owned());
-        argv.push(format!("User={user}"));
-    }
-    if let Some(port) = route.port {
-        argv.push("-o".to_owned());
-        argv.push(format!("Port={port}"));
-    }
     if let Some(id_raw) = identity_raw {
         let id_path = expand_ssh_option_path(&places.home, &id_raw)?;
         argv.push("-i".to_owned());
@@ -1235,18 +1234,36 @@ fn remote_agent_call(
         let _ = stdin.write_all(frame.as_bytes());
         let _ = stdin.flush();
     }
-    let stdout = child.stdout.take().ok_or_else(|| {
+    let mut stdout = child.stdout.take().ok_or_else(|| {
         let _ = child.kill();
         let _ = child.wait();
         format!("could not read ssh output from {host_id} ({target})")
     })?;
-    let reader = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let mut limited = stdout.take((REMOTE_INVENTORY_MAX_BYTES + 1) as u64);
-        let _ = limited.read_to_end(&mut buf);
-        buf
+    let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 8192];
+        let mut total = 0usize;
+        let cap = REMOTE_INVENTORY_MAX_BYTES + 1;
+        loop {
+            match stdout.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if total < cap {
+                        let keep = (cap - total).min(n);
+                        total += keep;
+                        if tx.send(buf[..keep].to_vec()).is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
     });
+    let mut bytes = Vec::new();
     let status = loop {
+        while let Ok(chunk) = rx.try_recv() {
+            bytes.extend_from_slice(&chunk);
+        }
         match child.try_wait() {
             Ok(Some(status)) => break Some(status),
             Ok(None) => {
@@ -1264,12 +1281,27 @@ fn remote_agent_call(
             }
         }
     };
-    let bytes = reader.join().unwrap_or_default();
     let Some(status) = status else {
         return Err(format!(
             "timed out checking {label} on {host_id} ({target}) over ssh"
         ));
     };
+    // Drain any buffered stdout only up to the same deadline so a descendant holding stdout open
+    // cannot hang after the SSH process is reaped.
+    loop {
+        let now = std::time::Instant::now();
+        if now >= deadline {
+            break;
+        }
+        let step = deadline
+            .saturating_duration_since(now)
+            .min(std::time::Duration::from_millis(20));
+        match rx.recv_timeout(step) {
+            Ok(chunk) => bytes.extend_from_slice(&chunk),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+        }
+    }
     if bytes.len() > REMOTE_INVENTORY_MAX_BYTES {
         return Err(format!(
             "the {label} response from {host_id} ({target}) exceeded the size limit"
@@ -1587,7 +1619,7 @@ fn quarantine(args: &[OsString], out: &mut impl std::io::Write) -> i32 {
                         &prepared.unpinned,
                         &remote_inv,
                         &route.id,
-                        Some(&route.target),
+                        Some(&route.alias),
                     ),
                     Err(why) => (Vec::new(), Err(why)),
                 },
@@ -2636,7 +2668,7 @@ mod tests {
             &Placement::OffHost,
             |route| {
                 assert_eq!(route.id, "ubuntu");
-                assert_eq!(route.target, "ubuntu-vm");
+                assert_eq!(route.alias, "ubuntu-vm");
                 Ok(json!({
                     "os": "linux",
                     "computer": {"key": vm_key, "host": "vm"},
@@ -2748,7 +2780,7 @@ mod tests {
     }
 
     #[test]
-    fn ssh_settings_parse_yaml_and_json() {
+    fn ssh_settings_parse_yaml_and_json_and_refuse_computers_overrides() {
         let dir = tempfile::tempdir().unwrap();
         let ccs = dir.path();
         let yaml = br#"
@@ -2757,14 +2789,6 @@ agentTransport: on
 agentTransportSsh:
   identityFile: /home/node/.ssh/id_ed25519 # key
   knownHostsFile: '/home/node/.ssh/known_hosts'
-computers:
-  ubuntu:
-    sshAlias: "custom-vm"
-    transport:
-      host: 198.51.100.10
-      user: fixture-user
-      port: 2222
-      key: /home/node/.ssh/ubuntu_key
 "#;
         std::fs::write(ccs.join("config.yaml"), yaml).unwrap();
         let parsed = aac_status::computers::resolve_ssh_route(ccs, "ubuntu").unwrap();
@@ -2773,11 +2797,7 @@ computers:
             aac_status::computers::EffectiveSshRoute {
                 id: "ubuntu".into(),
                 os: "linux".into(),
-                target: "198.51.100.10".into(),
-                host: Some("198.51.100.10".into()),
-                user: Some("fixture-user".into()),
-                port: Some(2222),
-                key: Some("/home/node/.ssh/ubuntu_key".into()),
+                alias: "ubuntu-vm".into(),
                 identity_file: Some("/home/node/.ssh/id_ed25519".into()),
                 known_hosts_file: Some("/home/node/.ssh/known_hosts".into()),
             }
@@ -2787,25 +2807,28 @@ computers:
             "agentTransportSsh": {
                 "identityFile": "/a/key",
                 "knownHostsFile": "/a/known_hosts"
-            },
-            "computers": {
-                "ubuntu": {
-                    "sshAlias": "vm-json",
-                    "transport": {"host": "127.0.0.1", "user": "u", "port": 2200, "key": "/b/key"}
-                }
             }
         })
         .to_string();
         std::fs::write(ccs.join("config.yaml"), json_cfg).unwrap();
         let parsed_json = aac_status::computers::resolve_ssh_route(ccs, "ubuntu").unwrap();
-        assert_eq!(parsed_json.target, "127.0.0.1");
-        assert_eq!(parsed_json.host.as_deref(), Some("127.0.0.1"));
+        assert_eq!(parsed_json.alias, "ubuntu-vm");
+        assert_eq!(parsed_json.identity_file.as_deref(), Some("/a/key"));
         assert_eq!(
             parsed_json.known_hosts_file.as_deref(),
             Some("/a/known_hosts")
         );
-        assert_eq!(parsed_json.port, Some(2200));
-        assert_eq!(parsed_json.key.as_deref(), Some("/b/key"));
+
+        // Any computers override in config.yaml (YAML or JSON) refuses cleanly.
+        std::fs::write(
+            ccs.join("config.yaml"),
+            "computers:\n- id: ubuntu\n  label: Replacement VM\n  os: linux\n  transport:\n    kind: ssh\n    host: replacement-vm\n    key: /b/key\n",
+        )
+        .unwrap();
+        assert_eq!(
+            aac_status::computers::resolve_ssh_route(ccs, "ubuntu").err(),
+            Some(aac_status::computers::RouteRefusal::ComputerTableOverride)
+        );
     }
 
     #[test]

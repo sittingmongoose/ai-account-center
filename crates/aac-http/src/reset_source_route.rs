@@ -6,12 +6,12 @@
 //! host programs are the existing native ones (`aac_status::reset_source`, `reset_claude_source`).
 //!
 //! Send rules, exactly as the adapter: a saved-copy Codex failure is an error (the route records
-//! the attempt ambiguous). A step-3 Codex refusal proven before `consume` (expired/stale lookup,
-//! identity/grant mismatch, 401 on `account/read` / `account/rateLimits/read`, or remote
+//! the attempt ambiguous). Any step-3 Codex failure proven strictly before `consume` (expired or
+//! stale lookup, identity/grant mismatch, pre-consume app-server/read RPC error, or remote
 //! hash-pinned agent refusal before exec) proves nothing was sent and answers `not-sent`; once
-//! `consume` can go out, every failure is an error (ambiguous). A Claude failure before the host
-//! command is dispatched proves nothing was sent and answers `not-sent`; after that point every
-//! failure is an error, never a retry.
+//! `consume` may have gone out, every failure is an error (ambiguous). A Claude failure before
+//! the host command is dispatched proves nothing was sent and answers `not-sent`; after that
+//! point every failure is an error, never a retry.
 use aac_status::reset_claude_source::HelperCommand;
 use serde_json::{Map, Value, json};
 use std::{
@@ -251,9 +251,9 @@ fn now_ms() -> i64 {
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
 
-/// Resolve the effective SSH route for the remote T3 Codex host when the dashboard runs off-host
-/// (`AAC_DASHBOARD_COMPUTER=none`), through the shared effective computer resolver
-/// (`<ccs>/computers.json` + `<ccs>/config.yaml` overrides + packaged fallback).
+/// Resolve the single accepted plain SSH route for the remote T3 Codex host when the dashboard
+/// runs off-host (`AAC_DASHBOARD_COMPUTER=none`), refusing overrides, IPv6, damaged tables, and
+/// Claude renewal alias mismatches before any SSH.
 fn step3_remote_codex_route(ctx: &SourceContext) -> Res<aac_status::computers::EffectiveSshRoute> {
     aac_status::computers::resolve_ssh_route(
         &ctx.ccs,
@@ -756,20 +756,16 @@ fn option_path_str(ctx: &SourceContext, file: &str) -> Res<String> {
     Ok(expanded)
 }
 
-/// Build SSH connection options for one `EffectiveSshRoute` resolved by
-/// `aac_status::computers::resolve_ssh_route`.
+/// Build SSH connection options for one plain `EffectiveSshRoute` resolved by
+/// `aac_status::computers::resolve_ssh_route` (no `Hostname`, `User`, or `Port` overrides).
 fn connection_options_for_route(
     ctx: &SourceContext,
     route: &aac_status::computers::EffectiveSshRoute,
 ) -> Res<Vec<String>> {
-    let identity = [
-        route.key.as_deref(),
-        ctx.identity_file.as_deref(),
-        route.identity_file.as_deref(),
-    ]
-    .into_iter()
-    .flatten()
-    .find(|s| !s.is_empty());
+    let identity = [ctx.identity_file.as_deref(), route.identity_file.as_deref()]
+        .into_iter()
+        .flatten()
+        .find(|s| !s.is_empty());
     let default_pin = posix_join(&ctx.home, ".ssh/known_hosts")
         .to_string_lossy()
         .into_owned();
@@ -782,15 +778,6 @@ fn connection_options_for_route(
         "-o".to_owned(),
         format!("UserKnownHostsFile=\"{}\"", option_path_str(ctx, pin)?),
     ];
-    if let Some(ref host) = route.host {
-        args.extend(["-o".to_owned(), format!("Hostname={host}")]);
-    }
-    if let Some(ref user) = route.user {
-        args.extend(["-o".to_owned(), format!("User={user}")]);
-    }
-    if let Some(port) = route.port {
-        args.extend(["-o".to_owned(), format!("Port={port}")]);
-    }
     if let Some(identity) = identity {
         args.extend([
             "-i".to_owned(),
@@ -802,7 +789,7 @@ fn connection_options_for_route(
     Ok(args)
 }
 
-/// `sshArgv` for one `EffectiveSshRoute`.
+/// `sshArgv` for one plain `EffectiveSshRoute`.
 fn ssh_argv_for_route(
     ctx: &SourceContext,
     route: &aac_status::computers::EffectiveSshRoute,
@@ -823,7 +810,7 @@ fn ssh_argv_for_route(
         "-o".to_owned(),
         format!("ServerAliveCountMax={keepalive_count}"),
         "--".to_owned(),
-        route.target.clone(),
+        route.alias.clone(),
         command.to_owned(),
     ]);
     Ok(argv)
@@ -1504,7 +1491,16 @@ fn send_codex_remote(
             Some("exact-grant-unavailable") => Ok(SendOutcome::PreConsumeNotSent {
                 reason: Some("exact-grant-unavailable"),
             }),
-            Some("unsafe-profile") => Ok(SendOutcome::PreConsumeNotSent { reason: None }),
+            Some("unsafe-profile")
+            | Some("app-server-error")
+            | Some("app-server-unavailable")
+            | Some("app-server-timeout")
+            | Some("app-server-limit")
+            | Some("app-server-shape")
+            | Some("inventory-unavailable")
+            | Some("inventory-incomplete")
+            | Some("shape")
+            | Some("clock") => Ok(SendOutcome::PreConsumeNotSent { reason: None }),
             _ => Err("host-unconfirmed"),
         };
     }
@@ -1715,26 +1711,52 @@ fn send_codex_target(
         CodexSource::Step3Remote { .. } => unreachable!(),
     };
     let home = _temp_home.as_ref().map_or(home, |(_, path)| path.as_str());
-    let result = if step3 {
+    if step3 {
         let bin = binary.unwrap_or_else(|| Path::new("codex"));
-        aac_status::reset_source::codex_isolated_send_with_binary(
+        return match aac_status::reset_source::codex_isolated_send_with_binary(
             home, expected, profile, &host, write, bin,
-        )
-    } else {
-        match binary {
-            None => aac_status::reset_source::dispatch(
-                &json!({
-                    "home": home,
-                    "expectedAccount": expected,
-                    "profile": profile,
-                    "host": host,
-                    "write": write,
-                })
-                .to_string(),
-            ),
-            Some(bin) => {
-                aac_status::reset_source::codex_with_binary(home, profile, &host, Some(write), bin)
+        ) {
+            Ok(value) => {
+                if value["outcome"] == "not-sent" {
+                    return Err("host-unconfirmed");
+                }
+                Ok(SendOutcome::Dispatched(value))
             }
+            // Any failure strictly before `account/rateLimitResetCredit/consume` proves nothing
+            // was sent and clears the hold.
+            Err(aac_status::reset_source::CodexSendError {
+                phase: aac_status::reset_source::CodexSendPhase::BeforeConsume,
+                code,
+            }) => Ok(SendOutcome::PreConsumeNotSent {
+                reason: match code {
+                    "signed-out" => Some(STEP3_RENEWAL_DUE),
+                    "identity-changed"
+                    | "identity-unconfirmed"
+                    | "grant-changed"
+                    | "exact-grant-unavailable" => Some(code),
+                    _ => None,
+                },
+            }),
+            // Once consume may have gone out, every failure remains ambiguous.
+            Err(aac_status::reset_source::CodexSendError {
+                phase: aac_status::reset_source::CodexSendPhase::ConsumeDispatched,
+                code,
+            }) => Err(code),
+        };
+    }
+    let result = match binary {
+        None => aac_status::reset_source::dispatch(
+            &json!({
+                "home": home,
+                "expectedAccount": expected,
+                "profile": profile,
+                "host": host,
+                "write": write,
+            })
+            .to_string(),
+        ),
+        Some(bin) => {
+            aac_status::reset_source::codex_with_binary(home, profile, &host, Some(write), bin)
         }
     };
     match result {
@@ -1744,20 +1766,6 @@ fn send_codex_target(
             }
             Ok(SendOutcome::Dispatched(value))
         }
-        // Step-3 pre-consume refusals in `codex_isolated_send_with_binary` all occur strictly
-        // before `account/rateLimitResetCredit/consume` is transmitted.
-        Err("signed-out") if step3 => Ok(SendOutcome::PreConsumeNotSent {
-            reason: Some(STEP3_RENEWAL_DUE),
-        }),
-        Err(
-            reason @ ("identity-changed"
-            | "identity-unconfirmed"
-            | "grant-changed"
-            | "exact-grant-unavailable"),
-        ) if step3 => Ok(SendOutcome::PreConsumeNotSent {
-            reason: Some(reason),
-        }),
-        Err("unsafe-profile") if step3 => Ok(SendOutcome::PreConsumeNotSent { reason: None }),
         Err(err) => Err(err),
     }
 }
@@ -2818,7 +2826,7 @@ for line in sys.stdin:
                 ..
             } => {
                 assert_eq!(route.id, "ubuntu");
-                assert_eq!(route.target, "ubuntu-vm");
+                assert_eq!(route.alias, "ubuntu-vm");
                 assert_eq!(profile, "work");
                 assert_eq!(pin.email, WORK.1);
             }
@@ -2930,11 +2938,7 @@ print('{{"result": {{"outcome": "reset"}}}}')
         let route = aac_status::computers::EffectiveSshRoute {
             id: "ubuntu".into(),
             os: "linux".into(),
-            target: "ubuntu-vm".into(),
-            host: None,
-            user: None,
-            port: None,
-            key: None,
+            alias: "ubuntu-vm".into(),
             identity_file: None,
             known_hosts_file: None,
         };
@@ -3074,7 +3078,7 @@ print('{{"result": {{"outcome": "reset"}}}}')
             } => {
                 assert_eq!(route.id, "ubuntu");
                 assert_eq!(
-                    route.target, "replacement-vm",
+                    route.alias, "replacement-vm",
                     "H4: reset must use private computers.json replacement endpoint"
                 );
             }
@@ -3125,6 +3129,130 @@ print('{{"result": {{"outcome": "reset"}}}}')
         assert!(
             !dead_home.exists(),
             "M2: dead-PID orphan must still be reclaimed"
+        );
+    }
+
+    /// Round-2 Findings 2 & 3 (reset): off-host step-3 reset refuses YAML sequence tables,
+    /// Hostname/transport overrides, IPv6 routes, and renewal-alias != dashboard-alias BEFORE any
+    /// SSH (unavailable on read, not-sent on send_claim); plain matching alias resolves cleanly.
+    #[cfg(unix)]
+    #[test]
+    fn step3_offhost_reset_refuses_overrides_ipv6_and_renewal_mismatch_before_ssh() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let cases = [
+            (
+                "yaml-sequence",
+                Some(
+                    "computers:\n- id: ubuntu\n  label: Replacement VM\n  os: linux\n  transport:\n    kind: ssh\n    host: replacement-vm\n    key: /keys/id\n",
+                ),
+                None,
+                None,
+            ),
+            (
+                "hostname-override",
+                None,
+                Some(
+                    r#"{"ubuntu":{"label":"Replacement VM","os":"linux","sshAlias":"ubuntu-vm","transport":{"kind":"ssh","host":"replacement-vm","key":"/keys/id"}}}"#,
+                ),
+                None,
+            ),
+            (
+                "ipv6-unbracketed",
+                None,
+                Some(r#"{"ubuntu":{"label":"Ubuntu","os":"linux","sshAlias":"2001:db8::1"}}"#),
+                None,
+            ),
+            (
+                "ipv6-bracketed",
+                None,
+                Some(r#"{"ubuntu":{"label":"Ubuntu","os":"linux","sshAlias":"[::1]"}}"#),
+                None,
+            ),
+            (
+                "renewal-mismatch",
+                None,
+                Some(
+                    r#"{"ubuntu":{"label":"Replacement VM","os":"linux","sshAlias":"replacement-vm"}}"#,
+                ),
+                Some(r#"{"hosts":[{"name":"ubuntu","os":"linux","ssh":"ubuntu-vm"}]}"#),
+            ),
+        ];
+
+        for (label, config_yaml, computers_json, renew_json) in cases {
+            let fixture = Step3::new(Some(vec![("work", WORK)]));
+            if let Some(yaml) = config_yaml {
+                std::fs::write(fixture.ccs().join("config.yaml"), yaml).unwrap();
+            }
+            if let Some(comp) = computers_json {
+                std::fs::write(fixture.ccs().join("computers.json"), comp).unwrap();
+            }
+            if let Some(renew) = renew_json {
+                std::fs::create_dir_all(fixture.ccs().join("claude-renew")).unwrap();
+                std::fs::write(fixture.ccs().join("claude-renew/config.json"), renew).unwrap();
+            }
+            let bin = fixture.ccs().join("bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            let ssh_log = fixture.ccs().join("ssh-called.log");
+            let fake_ssh = bin.join("ssh");
+            std::fs::write(
+                &fake_ssh,
+                format!(
+                    "#!/usr/bin/python3\nopen({:?}, 'a').write('ssh\\n')\n",
+                    ssh_log.to_string_lossy()
+                ),
+            )
+            .unwrap();
+            std::fs::set_permissions(&fake_ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+            let mut ctx = fixture.ctx();
+            ctx.dashboard_computer = None;
+            ctx.user_home = None;
+            ctx.path = bin.as_os_str().to_owned();
+
+            let db = fixture.ccs().join("claims.sqlite");
+            let read_res = read(&ctx, &db, "codex:work");
+            assert_eq!(
+                read_res.as_ref().err(),
+                Some(&STEP3_NO_LOGIN),
+                "{label}: off-host read must refuse before SSH (got {read_res:?})"
+            );
+            let write = json!({
+                "routeAccount": "codex:work",
+                "method": "account/rateLimitResetCredit/consume",
+                "body": {"creditId": "c1", "idempotencyKey": "4".repeat(64)},
+                "identity": {"provider": "codex", "account": WORK.0, "organization": "", "profile": "work", "host": "ubuntu"},
+                "sourceBinding": "e".repeat(64),
+                "attemptKey": "9".repeat(64),
+            });
+            let send_res = send_claim(&ctx, &db, &write);
+            assert_eq!(
+                send_res,
+                Ok(SendOutcome::PreConsumeNotSent {
+                    reason: Some(STEP3_NO_LOGIN)
+                }),
+                "{label}: off-host send must settle not-sent before SSH"
+            );
+            assert!(
+                !ssh_log.exists(),
+                "{label}: refused off-host route must never invoke SSH"
+            );
+        }
+
+        // Plain matching case (`ubuntu-vm` == `ubuntu-vm`) resolves cleanly.
+        let ok_fixture = Step3::new(Some(vec![("work", WORK)]));
+        std::fs::create_dir_all(ok_fixture.ccs().join("claude-renew")).unwrap();
+        std::fs::write(
+            ok_fixture.ccs().join("claude-renew/config.json"),
+            r#"{"hosts":[{"name":"ubuntu","os":"linux","ssh":"ubuntu-vm"}]}"#,
+        )
+        .unwrap();
+        let mut ok_ctx = ok_fixture.ctx();
+        ok_ctx.dashboard_computer = None;
+        ok_ctx.user_home = None;
+        assert!(
+            resolve(&ok_ctx, "codex:work").is_ok(),
+            "plain matching dashboard and renewal alias must resolve"
         );
     }
 }

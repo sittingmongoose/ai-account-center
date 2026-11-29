@@ -385,9 +385,26 @@ pub fn codex_isolated_read_remote_with_binary(
     Ok(result)
 }
 
+/// Execution phase when a Codex reset send fails.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CodexSendPhase {
+    /// Failed strictly before `account/rateLimitResetCredit/consume` was sent (proven no-send).
+    BeforeConsume,
+    /// Failed once `account/rateLimitResetCredit/consume` may have gone out (must stay ambiguous).
+    ConsumeDispatched,
+}
+
+/// Typed failure from a Codex reset send carrying whether consume could have gone out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CodexSendError {
+    pub phase: CodexSendPhase,
+    pub code: &'static str,
+}
+
 /// Approved consume for a step-3 sanitized temporary home: verifies `expected_account` and
-/// `write["identity"]` before launch and starts Codex with an explicit minimal non-auth
-/// environment.
+/// `write["identity"]` before launch, starts Codex with an explicit minimal non-auth environment,
+/// and reports the exact execution phase on failure so pre-consume errors settle as `not-sent`
+/// while failures once consume may have gone out stay ambiguous.
 pub fn codex_isolated_send_with_binary(
     home: &str,
     expected_account: &str,
@@ -395,14 +412,20 @@ pub fn codex_isolated_send_with_binary(
     host: &str,
     write: &Value,
     binary: &Path,
-) -> Result<Value> {
+) -> std::result::Result<Value, CodexSendError> {
     if expected_account.is_empty() {
-        return Err("identity-unconfirmed");
+        return Err(CodexSendError {
+            phase: CodexSendPhase::BeforeConsume,
+            code: "identity-unconfirmed",
+        });
     }
     if write["identity"]["account"] != expected_account {
-        return Err("identity-changed");
+        return Err(CodexSendError {
+            phase: CodexSendPhase::BeforeConsume,
+            code: "identity-changed",
+        });
     }
-    codex_inner(
+    codex_inner_phased(
         CodexTarget {
             home,
             expected_account: Some(expected_account),
@@ -417,6 +440,18 @@ pub fn codex_isolated_send_with_binary(
 }
 
 fn codex_inner(target: CodexTarget<'_>, write: Option<&Value>, context: Option<&ReadContext<'_>>) -> Result<Value> {
+    codex_inner_phased(target, write, context).map_err(|err| err.code)
+}
+
+fn codex_inner_phased(
+    target: CodexTarget<'_>,
+    write: Option<&Value>,
+    context: Option<&ReadContext<'_>>,
+) -> std::result::Result<Value, CodexSendError> {
+    let pre = |code: &'static str| CodexSendError {
+        phase: CodexSendPhase::BeforeConsume,
+        code,
+    };
     let CodexTarget {
         home,
         expected_account,
@@ -435,21 +470,23 @@ fn codex_inner(target: CodexTarget<'_>, write: Option<&Value>, context: Option<&
         Ok((captured, observed_now()?))
     };
     let ((login_capture, observed_at_ms), read_ticket) = if let Some(context) = context {
-        let mut store = Store::open(context.db_path)?;
-        let (captured, ticket) = store.capture_identity_read(context.route_account, || {
-            let captured = capture()?;
-            let identity = Identity {
-                provider: "codex".into(),
-                account: captured.0.0.clone(),
-                organization: String::new(),
-                profile: profile.into(),
-                host: host.into(),
-            };
-            Ok((captured, identity))
-        })?;
+        let mut store = Store::open(context.db_path).map_err(pre)?;
+        let (captured, ticket) = store
+            .capture_identity_read(context.route_account, || {
+                let captured = capture()?;
+                let identity = Identity {
+                    provider: "codex".into(),
+                    account: captured.0.0.clone(),
+                    organization: String::new(),
+                    profile: profile.into(),
+                    host: host.into(),
+                };
+                Ok((captured, identity))
+            })
+            .map_err(pre)?;
         (captured, Some(ticket))
     } else {
-        (capture()?, None)
+        (capture().map_err(pre)?, None)
     };
     let (account, email, binding) = login_capture;
     if let Some(w) = write {
@@ -461,38 +498,42 @@ fn codex_inner(target: CodexTarget<'_>, write: Option<&Value>, context: Option<&
             host: host.into(),
         };
         if w["identity"] != json!(identity) || w["method"] != "account/rateLimitResetCredit/consume" {
-            return Err("identity-changed");
+            return Err(pre("identity-changed"));
         }
     }
-    let mut rpc = Rpc::start(home, binary, isolated_env)?;
-    let login = rpc.call_with_auth_errors("account/read", json!({"refreshToken":false}), isolated_env)?;
+    let mut rpc = Rpc::start(home, binary, isolated_env).map_err(pre)?;
+    let login = rpc
+        .call_with_auth_errors("account/read", json!({"refreshToken":false}), isolated_env)
+        .map_err(pre)?;
     if login["account"]["type"] != "chatgpt" || login["account"]["email"].as_str() != Some(email.as_str()) {
-        return Err("identity-changed");
+        return Err(pre("identity-changed"));
     }
-    let usage = rpc.call_with_auth_errors(
-        "account/rateLimits/read",
-        json!({"excludeResetCreditDetails":false}),
-        isolated_env,
-    )?;
+    let usage = rpc
+        .call_with_auth_errors(
+            "account/rateLimits/read",
+            json!({"excludeResetCreditDetails":false}),
+            isolated_env,
+        )
+        .map_err(pre)?;
     if usage["accountId"].as_str() != Some(account.as_str()) {
-        return Err("identity-unconfirmed");
+        return Err(pre("identity-unconfirmed"));
     }
     let credits = usage["rateLimitResetCredits"]["credits"]
         .as_array()
-        .ok_or("exact-grant-unavailable")?;
+        .ok_or_else(|| pre("exact-grant-unavailable"))?;
     let limits = if usage["rateLimitsByLimitId"]["codex"].is_object() {
         &usage["rateLimitsByLimitId"]["codex"]
     } else {
         &usage["rateLimits"]
     };
     if !limits["limitId"].is_null() && limits["limitId"] != "codex" {
-        return Err("inventory-unavailable");
+        return Err(pre("inventory-unavailable"));
     }
     let available = usage["rateLimitResetCredits"]["availableCount"]
         .as_u64()
-        .ok_or("inventory-unavailable")?;
+        .ok_or_else(|| pre("inventory-unavailable"))?;
     if credits.iter().filter(|g| g["status"] == "available").count() as u64 != available {
-        return Err("inventory-incomplete");
+        return Err(pre("inventory-incomplete"));
     }
     let mut windows = BTreeMap::new();
     for k in ["primary", "secondary"] {
@@ -510,20 +551,20 @@ fn codex_inner(target: CodexTarget<'_>, write: Option<&Value>, context: Option<&
     }
     let mut grants = vec![];
     if credits.len() > 256 {
-        return Err("app-server-limit");
+        return Err(pre("app-server-limit"));
     }
     for g in credits {
         if !matches!(g["status"].as_str(), Some("available" | "redeemed" | "redeeming")) || !g["resetType"].is_string()
         {
-            return Err("inventory-unavailable");
+            return Err(pre("inventory-unavailable"));
         }
         if !g["expiresAt"].is_null() && g["expiresAt"].as_i64().is_none() {
-            return Err("shape");
+            return Err(pre("shape"));
         }
         let id = g["id"]
             .as_str()
             .filter(|s| !s.is_empty())
-            .ok_or("exact-grant-unavailable")?;
+            .ok_or_else(|| pre("exact-grant-unavailable"))?;
         // A credit can be used at any usage. OpenAI chooses which limits it refills, so its target is every
         // limit the provider reports; nothing here promises which of them will refill.
         let clears = windows.keys().cloned().collect::<Vec<_>>();
@@ -554,7 +595,7 @@ fn codex_inner(target: CodexTarget<'_>, write: Option<&Value>, context: Option<&
     };
     let state = hash(
         serde_json::to_string(&json!([&binding, &identity, &grants]))
-            .map_err(|_| "shape")?
+            .map_err(|_| pre("shape"))?
             .as_bytes(),
     );
     if let Some(w) = write {
@@ -562,10 +603,12 @@ fn codex_inner(target: CodexTarget<'_>, write: Option<&Value>, context: Option<&
             || w["sourceBinding"] != state
             || w["method"] != "account/rateLimitResetCredit/consume"
         {
-            return Err("identity-changed");
+            return Err(pre("identity-changed"));
         }
         let body = &w["body"];
-        let id = body["creditId"].as_str().ok_or("exact-grant-unavailable")?;
+        let id = body["creditId"]
+            .as_str()
+            .ok_or_else(|| pre("exact-grant-unavailable"))?;
         if body.as_object().is_none_or(|m| m.len() != 2)
             || body["idempotencyKey"]
                 .as_str()
@@ -574,17 +617,22 @@ fn codex_inner(target: CodexTarget<'_>, write: Option<&Value>, context: Option<&
                 .iter()
                 .any(|g| g.id.as_deref() == Some(id) && g.left == 1 && g.usable)
         {
-            return Err("grant-changed");
+            return Err(pre("grant-changed"));
         }
-        if auth(home)?.2 != binding {
-            return Err("identity-changed");
+        if auth(home).map_err(pre)?.2 != binding {
+            return Err(pre("identity-changed"));
         }
-        return rpc.call("account/rateLimitResetCredit/consume", body.clone());
+        return rpc
+            .call("account/rateLimitResetCredit/consume", body.clone())
+            .map_err(|code| CodexSendError {
+                phase: CodexSendPhase::ConsumeDispatched,
+                code,
+            });
     }
     // Reads have the same saved-login boundary as writes. A replaced or removed
     // login makes the whole response stale, even when the old process answered correctly.
-    if auth(home).map_err(|_| "stale-inventory")? != (identity.account.clone(), email.clone(), binding) {
-        return Err("stale-inventory");
+    if auth(home).map_err(|_| pre("stale-inventory"))? != (identity.account.clone(), email.clone(), binding) {
+        return Err(pre("stale-inventory"));
     }
     Ok(json!(Snapshot {
         read_ticket,

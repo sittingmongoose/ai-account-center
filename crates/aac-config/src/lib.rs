@@ -233,16 +233,14 @@ impl Config {
             }
         }
         merge(&mut values, options.cli.clone())?;
-        let computer_input = match values.get("computers") {
-            Some(explicit) => {
-                if is_partial_computer_map(explicit)? {
-                    let base = read_seed_computers(&private_dir, &options.computers_seed)?;
-                    merge_computer_overrides(base, explicit)?
-                } else {
-                    explicit.clone()
-                }
-            }
-            None => read_seed_computers(&private_dir, &options.computers_seed)?,
+        let computer_input = if let Some(explicit) = values.get("computers") {
+            explicit.clone()
+        } else {
+            let seed = optional_read(&private_dir.join("computers.json"), 1024 * 1024)?
+                .map(Ok)
+                .unwrap_or_else(|| read_bounded(&options.computers_seed, 1024 * 1024))?;
+            serde_json::from_slice(&seed)
+                .map_err(|_| Failure::new(Cause::Damaged, "invalid computer seed"))?
         };
         let computers = read_computers(computer_input)?;
         for section in RETIRED_SECTIONS {
@@ -359,108 +357,6 @@ fn set_path(values: &mut Value, path: &str, value: Value) -> Result<(), Failure>
         slot[*key] = value;
     }
     Ok(())
-}
-
-fn read_seed_computers(private_dir: &Path, computers_seed: &Path) -> Result<Value, Failure> {
-    let seed = optional_read(&private_dir.join("computers.json"), 1024 * 1024)?
-        .map(Ok)
-        .unwrap_or_else(|| read_bounded(computers_seed, 1024 * 1024))?;
-    serde_json::from_slice(&seed).map_err(|_| Failure::new(Cause::Damaged, "invalid computer seed"))
-}
-
-fn is_partial_computer_map(explicit: &Value) -> Result<bool, Failure> {
-    let Some(map) = explicit.as_object() else {
-        return Ok(false);
-    };
-    if map.values().any(|entry| !entry.is_object()) {
-        return Err(Failure::new(
-            Cause::Damaged,
-            "computer map entries must be objects",
-        ));
-    }
-    Ok(!map.is_empty()
-        && map
-            .values()
-            .any(|entry| entry.get("label").is_none() || entry.get("os").is_none()))
-}
-
-fn merge_computer_overrides(base: Value, explicit: &Value) -> Result<Value, Failure> {
-    let mut base_map = serde_json::Map::new();
-    if let Some(map) = base.as_object() {
-        for (id, fields) in map {
-            let obj = fields.as_object().cloned().ok_or_else(|| {
-                Failure::new(Cause::Damaged, "computer map entries must be objects")
-            })?;
-            base_map.insert(id.clone(), Value::Object(obj));
-        }
-    } else if let Some(rows) = base.as_array() {
-        for row in rows {
-            let obj = row
-                .as_object()
-                .cloned()
-                .ok_or_else(|| Failure::new(Cause::Damaged, "invalid computer definition"))?;
-            let id = obj
-                .get("id")
-                .and_then(Value::as_str)
-                .ok_or_else(|| Failure::new(Cause::Damaged, "invalid computer definition"))?
-                .to_owned();
-            base_map.insert(id, Value::Object(obj));
-        }
-    } else {
-        return Err(Failure::new(
-            Cause::Damaged,
-            "computers must be an object or array",
-        ));
-    }
-    if let Some(overrides) = explicit.as_object() {
-        for (id, patch) in overrides {
-            let patch_obj = patch.as_object().ok_or_else(|| {
-                Failure::new(Cause::Damaged, "computer map entries must be objects")
-            })?;
-            match base_map.get_mut(id).and_then(Value::as_object_mut) {
-                Some(existing) => {
-                    for (key, value) in patch_obj {
-                        if key == "transport"
-                            && let (Some(dst), Some(src)) = (
-                                existing.get_mut("transport").and_then(Value::as_object_mut),
-                                value.as_object(),
-                            )
-                            && src.get("kind").and_then(Value::as_str) != Some("local")
-                        {
-                            for (tk, tv) in src {
-                                dst.insert(tk.clone(), tv.clone());
-                            }
-                        } else {
-                            existing.insert(key.clone(), value.clone());
-                        }
-                    }
-                    // Normalize partial YAML transport blocks (which omit `kind` / `key`).
-                    let alias = existing
-                        .get("sshAlias")
-                        .and_then(Value::as_str)
-                        .map(str::to_owned);
-                    if let Some(transport) =
-                        existing.get_mut("transport").and_then(Value::as_object_mut)
-                        && transport.get("kind").is_none()
-                    {
-                        transport.insert("kind".into(), json!("ssh"));
-                        if transport.get("host").is_none()
-                            && let Some(alias) = alias
-                        {
-                            transport.insert("host".into(), json!(alias));
-                        }
-                        transport.entry("user").or_insert(Value::Null);
-                        transport.entry("port").or_insert(Value::Null);
-                        transport.entry("key").or_insert_with(|| json!(""));
-                    }
-                }
-                None => {
-                    base_map.insert(id.clone(), patch.clone());
-                }
-            }
-        }
-    }
-    Ok(Value::Object(base_map))
 }
 
 fn read_computers(input: Value) -> Result<Vec<ComputerConfig>, Failure> {

@@ -1542,7 +1542,7 @@ mod tests {
             TransportConfig::Ssh { host, .. } if host == "replacement-vm"
         ));
 
-        // 2. Explicit config.yaml sshAlias rename on ubuntu must also work for usage selection.
+        // 2. Partial config.yaml computers override is no longer merged by aac-config (fail closed).
         let ccs_yaml = dir.path().join("ccs-yaml");
         std::fs::create_dir_all(&ccs_yaml).expect("create ccs_yaml");
         std::fs::write(
@@ -1550,15 +1550,12 @@ mod tests {
             "version: 10\ncomputers:\n  ubuntu:\n    sshAlias: renamed-vm\n",
         )
         .expect("write config.yaml");
-        let reg_yaml = load_offhost(&ccs_yaml);
-        let idx_yaml = reg_yaml
-            .selected(&selector)
-            .expect("H4: usage selector must select ubuntu after config.yaml sshAlias rename");
-        assert_eq!(reg_yaml.entries[idx_yaml].config.id.as_str(), "ubuntu");
-        assert!(matches!(
-            &reg_yaml.entries[idx_yaml].config.transport,
-            TransportConfig::Ssh { host, .. } if host == "renamed-vm"
-        ));
+        let mut partial_opts = LoadOptions::new(ccs_yaml.clone(), seed.clone());
+        partial_opts.cli = json!({"config_dir": ccs_yaml});
+        assert!(
+            Config::load(&partial_opts).is_err(),
+            "partial computers override in config.yaml must fail closed"
+        );
 
         // 3. Private computers.json without an SSH route for ubuntu off-host must NOT select Local.
         let ccs_no_ssh = dir.path().join("ccs-no-ssh");

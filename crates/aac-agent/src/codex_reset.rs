@@ -545,7 +545,9 @@ fn not_sent(reason: &'static str) -> Value {
     json!({"outcome": "not-sent", "reason": reason})
 }
 
-fn handle_request_at(
+/// Handle one step-3 Codex reset request against an explicit `home`, `runtime_dir`, `path_env`,
+/// and clock (used by `handle_request` and offline integration fixtures).
+pub fn handle_request_at(
     request: &Value,
     home: &Path,
     runtime_dir: Option<&Path>,
@@ -811,20 +813,21 @@ fn handle_request_at(
                 // A provider consume result can never fabricate `not-sent`.
                 Ok(value) if value["outcome"] == "not-sent" => unavailable("app-server-shape"),
                 Ok(value) => json!({"result": value}),
-                // Pre-consume 401/unauthorized on `account/read` or `account/rateLimits/read`
-                // proves nothing was sent (consume never maps unauthorized -> signed-out).
-                Err("signed-out") => not_sent(STEP3_RENEWAL_DUE),
-                // Pre-consume identity/grant/profile refusals in `codex_inner` happen strictly
-                // before `rpc.call("account/rateLimitResetCredit/consume", ...)`.
-                Err(
-                    code @ ("identity-changed"
-                    | "identity-unconfirmed"
-                    | "grant-changed"
-                    | "exact-grant-unavailable"
-                    | "unsafe-profile"),
-                ) => not_sent(code),
-                // Once consume can go out, every failure stays unavailable (ambiguous).
-                Err(code) => unavailable(code),
+                // Any failure strictly before `account/rateLimitResetCredit/consume` proves
+                // nothing was sent and settles as `not-sent`.
+                Err(aac_status::reset_source::CodexSendError {
+                    phase: aac_status::reset_source::CodexSendPhase::BeforeConsume,
+                    code,
+                }) => not_sent(if code == "signed-out" {
+                    STEP3_RENEWAL_DUE
+                } else {
+                    code
+                }),
+                // Once consume may have gone out, every failure stays unavailable (ambiguous).
+                Err(aac_status::reset_source::CodexSendError {
+                    phase: aac_status::reset_source::CodexSendPhase::ConsumeDispatched,
+                    code,
+                }) => unavailable(code),
             }
         }
         _ => unavailable("shape"),

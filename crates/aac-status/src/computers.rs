@@ -1,6 +1,6 @@
 //! Package-owned computers; never accepts host aliases, paths or commands from callers.
-use serde_json::{Map, Value, json};
-use std::{path::Path, sync::LazyLock};
+use serde_json::Value;
+use std::{fmt, path::Path, sync::LazyLock};
 
 static COMPUTERS: LazyLock<Value> = LazyLock::new(|| {
     serde_json::from_str(include_str!("../../../web-dashboard/public/computers.json"))
@@ -25,28 +25,87 @@ pub fn t3_codex_computer_id() -> &'static str {
         .unwrap_or("ubuntu")
 }
 
-/// Effective SSH route resolved for one stable computer id across `<ccs>/computers.json`,
-/// `<ccs>/config.yaml`, and the packaged `computers.json` fallback.
+/// Plain SSH route resolved for one stable computer id for off-host Central Logins step 3.
+///
+/// Accepted ONLY when:
+/// - `<ccs>/config.yaml` has no `computers` override (no YAML sequence/mapping override),
+/// - `<ccs>/computers.json` (or packaged fallback) is a plain object table whose entry for `id`
+///   has a plain SSH alias (`[A-Za-z0-9.-]`, no `transport` / `Hostname` override, no IPv6), and
+/// - `<ccs>/claude-renew/config.json`, when present, resolves that computer to the exact same
+///   plain SSH alias.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EffectiveSshRoute {
     /// Stable computer id (e.g. `"ubuntu"`).
     pub id: String,
     /// Normalized host OS (`"linux"`, `"mac"`, `"windows"`).
     pub os: String,
-    /// Effective SSH target passed after `--` (explicit `transport.host` or `sshAlias`).
-    pub target: String,
-    /// Explicit `transport.host` override (`-o Hostname=...`), when present.
-    pub host: Option<String>,
-    /// Explicit `transport.user` override (`-o User=...`), when present.
-    pub user: Option<String>,
-    /// Explicit `transport.port` override (`-o Port=...`), when present.
-    pub port: Option<u16>,
-    /// Explicit `transport.key` override (`-i ...`), when present.
-    pub key: Option<String>,
+    /// Plain OpenSSH alias passed after `--` (never a `Hostname=` override, never IPv6).
+    pub alias: String,
     /// Global `agentTransportSsh.identityFile` from `config.yaml`, when present.
     pub identity_file: Option<String>,
     /// Global `agentTransportSsh.knownHostsFile` from `config.yaml`, when present.
     pub known_hosts_file: Option<String>,
+}
+
+/// Plain reason an off-host step-3 SSH route was refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RouteRefusal {
+    ConfigDamaged,
+    ComputerTableOverride,
+    ComputersDamaged,
+    ComputerNotFound,
+    NoSshRoute,
+    HostnameOverride,
+    Ipv6Unsupported,
+    InvalidSshAlias,
+    RenewalConfigDamaged,
+    RenewalAliasMismatch,
+}
+
+impl RouteRefusal {
+    #[must_use]
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::ConfigDamaged => "config-damaged",
+            Self::ComputerTableOverride => "computer-table-override",
+            Self::ComputersDamaged => "computers-damaged",
+            Self::ComputerNotFound => "computer-not-found",
+            Self::NoSshRoute => "no-ssh-route",
+            Self::HostnameOverride => "hostname-override",
+            Self::Ipv6Unsupported => "ipv6-unsupported",
+            Self::InvalidSshAlias => "invalid-ssh-alias",
+            Self::RenewalConfigDamaged => "renewal-config-damaged",
+            Self::RenewalAliasMismatch => "renewal-alias-mismatch",
+        }
+    }
+
+    #[must_use]
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::ConfigDamaged => "config.yaml could not be read or parsed.",
+            Self::ComputerTableOverride => {
+                "Off-host step 3 refuses computers overrides in config.yaml; use one plain SSH alias."
+            }
+            Self::ComputersDamaged => "The computer table could not be read or parsed.",
+            Self::ComputerNotFound => "The T3 computer is not listed in the computer table.",
+            Self::NoSshRoute => "This computer has no plain SSH alias configured for off-host access.",
+            Self::HostnameOverride => {
+                "Off-host step 3 refuses transport or Hostname overrides; use one plain SSH alias."
+            }
+            Self::Ipv6Unsupported => "Off-host step 3 does not support IPv6 SSH routes; use a plain SSH alias.",
+            Self::InvalidSshAlias => "The configured SSH alias is not a plain SSH alias.",
+            Self::RenewalConfigDamaged => "The Claude renewal configuration could not be read or parsed.",
+            Self::RenewalAliasMismatch => {
+                "The dashboard SSH alias and Claude renewal SSH alias for this computer do not match."
+            }
+        }
+    }
+}
+
+impl fmt::Display for RouteRefusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.message())
+    }
 }
 
 fn read_hardened(path: &Path, cap: u64) -> Result<Option<Vec<u8>>, ()> {
@@ -65,388 +124,336 @@ fn read_hardened(path: &Path, cap: u64) -> Result<Option<Vec<u8>>, ()> {
     }
 }
 
-fn parse_yaml_scalar(raw: &str) -> Value {
+#[derive(Default)]
+struct GlobalSshSettings {
+    identity_file: Option<String>,
+    known_hosts_file: Option<String>,
+}
+
+fn parse_yaml_string(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed == "null" || trimmed == "~" {
-        return Value::Null;
+        return None;
     }
     if let Some(inner) = trimmed.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
-        return Value::String(inner.to_owned());
+        return (!inner.is_empty()).then(|| inner.to_owned());
     }
     if let Some(inner) = trimmed.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
-        return Value::String(inner.replace("''", "'"));
+        let unescaped = inner.replace("''", "'");
+        return (!unescaped.is_empty()).then_some(unescaped);
     }
     let clean = trimmed.split_once(" #").map_or(trimmed, |(before, _)| before.trim());
     if clean.is_empty() || clean == "null" || clean == "~" {
-        return Value::Null;
+        return None;
     }
-    if clean == "true" {
-        return Value::Bool(true);
-    }
-    if clean == "false" {
-        return Value::Bool(false);
-    }
-    if let Ok(n) = clean.parse::<u64>() {
-        return json!(n);
-    }
-    Value::String(clean.to_owned())
+    Some(clean.to_owned())
 }
 
-#[derive(Default)]
-struct ConfigOverlay {
-    identity_file: Option<String>,
-    known_hosts_file: Option<String>,
-    computers: Option<Value>,
+fn yaml_mapping_pair(trimmed: &str) -> Option<(&str, &str)> {
+    if let Some(after_open) = trimmed.strip_prefix('"') {
+        let close = after_open.find('"')?;
+        let key = &after_open[..close];
+        let rest = after_open[close + 1..].trim_start();
+        let val = rest.strip_prefix(':')?;
+        return Some((key, val));
+    }
+    if let Some(after_open) = trimmed.strip_prefix('\'') {
+        let close = after_open.find('\'')?;
+        let key = &after_open[..close];
+        let rest = after_open[close + 1..].trim_start();
+        let val = rest.strip_prefix(':')?;
+        return Some((key, val));
+    }
+    let (key, val) = trimmed.split_once(':')?;
+    Some((key.trim(), val))
 }
 
-fn parse_config_overlay(bytes: &[u8]) -> Result<ConfigOverlay, &'static str> {
-    let mut out = ConfigOverlay::default();
-    if let Ok(value) = serde_json::from_slice::<Value>(bytes) {
-        let Some(obj) = value.as_object() else {
-            return Err("config-damaged");
-        };
-        if let Some(ssh) = obj.get("agentTransportSsh") {
-            out.identity_file = ssh
-                .get("identityFile")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned);
-            out.known_hosts_file = ssh
-                .get("knownHostsFile")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned);
-        }
-        out.computers = obj.get("computers").cloned();
-        return Ok(out);
+fn extract_ssh_object(ssh: &Value) -> Result<GlobalSshSettings, RouteRefusal> {
+    if ssh.is_null() {
+        return Ok(GlobalSshSettings::default());
     }
-    let text = std::str::from_utf8(bytes).map_err(|_| "config-damaged")?;
-    let mut section: Option<&str> = None;
-    let mut comp_map: Option<Map<String, Value>> = None;
-    let mut comp_list: Option<Vec<Value>> = None;
-    let mut cur_id: Option<(String, usize)> = None;
-    let mut cur_list_indent: Option<usize> = None;
-    let mut in_transport: Option<usize> = None;
-
-    let set_field = |entry: &mut Map<String, Value>, key: &str, val: Value, transport: bool| {
-        if transport {
-            if !entry.get("transport").is_some_and(Value::is_object) {
-                entry.insert("transport".into(), Value::Object(Map::new()));
-            }
-            if let Some(t) = entry.get_mut("transport").and_then(Value::as_object_mut) {
-                t.insert(key.to_owned(), val);
-            }
-        } else {
-            entry.insert(key.to_owned(), val);
+    let Some(obj) = ssh.as_object() else {
+        return Err(RouteRefusal::ConfigDamaged);
+    };
+    let read_opt = |field: &str| -> Result<Option<String>, RouteRefusal> {
+        match obj.get(field) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(s)) => Ok((!s.is_empty()).then(|| s.clone())),
+            Some(_) => Err(RouteRefusal::ConfigDamaged),
         }
     };
+    Ok(GlobalSshSettings {
+        identity_file: read_opt("identityFile")?,
+        known_hosts_file: read_opt("knownHostsFile")?,
+    })
+}
+
+/// Inspect `<ccs>/config.yaml` without building a YAML computer-table resolver: refuse ANY
+/// `computers` override (YAML sequence, YAML mapping, JSON, flow), refuse unparseable/ambiguous
+/// root syntax, and extract only global `agentTransportSsh.{identityFile, knownHostsFile}`.
+fn read_config_ssh_settings(bytes: &[u8]) -> Result<GlobalSshSettings, RouteRefusal> {
+    let text = std::str::from_utf8(bytes).map_err(|_| RouteRefusal::ConfigDamaged)?;
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    if text.trim().is_empty() {
+        return Ok(GlobalSshSettings::default());
+    }
+    if let Ok(value) = serde_json::from_str::<Value>(text) {
+        let Some(obj) = value.as_object() else {
+            return Err(RouteRefusal::ConfigDamaged);
+        };
+        if obj.contains_key("computers") {
+            return Err(RouteRefusal::ComputerTableOverride);
+        }
+        return match obj.get("agentTransportSsh") {
+            Some(ssh) => extract_ssh_object(ssh),
+            None => Ok(GlobalSshSettings::default()),
+        };
+    }
+
+    let mut out = GlobalSshSettings::default();
+    let mut root_indent: Option<usize> = None;
+    let mut saw_doc_start = false;
+    let mut saw_doc_end = false;
+    let mut in_ssh_section = false;
 
     for line in text.lines() {
+        if line.starts_with('\t') {
+            return Err(RouteRefusal::ConfigDamaged);
+        }
         let trimmed = line.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
-        let indent = line.len() - line.trim_start_matches(' ').len();
-        if indent == 0 {
-            section = None;
-            cur_id = None;
-            cur_list_indent = None;
-            in_transport = None;
-            if let Some((key, rest)) = trimmed.split_once(':') {
-                let rest = rest.trim();
-                match key.trim() {
-                    "agentTransportSsh" if rest.is_empty() => section = Some("agentTransportSsh"),
-                    "computers" if rest.is_empty() => section = Some("computers"),
-                    "computers" if rest == "[]" => comp_list = Some(Vec::new()),
-                    "computers" if rest == "{}" => comp_map = Some(Map::new()),
-                    _ => {}
-                }
-            }
+        if saw_doc_end {
+            return Err(RouteRefusal::ConfigDamaged);
+        }
+        if trimmed == "..." {
+            saw_doc_end = true;
+            in_ssh_section = false;
             continue;
         }
-        match section {
-            Some("agentTransportSsh") => {
-                if let Some((key, val)) = trimmed.split_once(':') {
-                    let parsed = parse_yaml_scalar(val);
-                    match key.trim() {
-                        "identityFile" => {
-                            out.identity_file = parsed.as_str().filter(|s| !s.is_empty()).map(str::to_owned);
-                        }
-                        "knownHostsFile" => {
-                            out.known_hosts_file = parsed.as_str().filter(|s| !s.is_empty()).map(str::to_owned);
-                        }
-                        _ => {}
+        if trimmed == "---" {
+            if root_indent.is_some() || saw_doc_start {
+                return Err(RouteRefusal::ConfigDamaged);
+            }
+            saw_doc_start = true;
+            continue;
+        }
+        let indent = line.len() - line.trim_start_matches(' ').len();
+        let root = match root_indent {
+            Some(r) => r,
+            None => {
+                if trimmed.starts_with('{') || trimmed.starts_with('[') {
+                    if text.contains("computers:") || text.contains("\"computers\"") || text.contains("'computers'") {
+                        return Err(RouteRefusal::ComputerTableOverride);
                     }
+                    return Err(RouteRefusal::ConfigDamaged);
+                }
+                root_indent = Some(indent);
+                indent
+            }
+        };
+        if indent <= root {
+            in_ssh_section = false;
+            if trimmed.starts_with('-')
+                || trimmed.starts_with('?')
+                || trimmed.starts_with("<<")
+                || trimmed.starts_with('&')
+                || trimmed.starts_with('*')
+                || trimmed.starts_with('!')
+            {
+                return Err(RouteRefusal::ConfigDamaged);
+            }
+            let Some((key, val)) = yaml_mapping_pair(trimmed) else {
+                return Err(RouteRefusal::ConfigDamaged);
+            };
+            if key == "computers" {
+                return Err(RouteRefusal::ComputerTableOverride);
+            }
+            if key == "<<" {
+                return Err(RouteRefusal::ConfigDamaged);
+            }
+            if key == "agentTransportSsh" {
+                let clean = val
+                    .trim()
+                    .split_once(" #")
+                    .map_or(val.trim(), |(before, _)| before.trim());
+                if clean.is_empty() {
+                    in_ssh_section = true;
+                } else if clean == "null" || clean == "~" || clean == "{}" {
+                    // Explicit empty/null global SSH block.
+                } else if clean.starts_with('{') {
+                    let parsed: Value = serde_json::from_str(clean).map_err(|_| RouteRefusal::ConfigDamaged)?;
+                    out = extract_ssh_object(&parsed)?;
+                } else {
+                    return Err(RouteRefusal::ConfigDamaged);
                 }
             }
-            Some("computers") => {
-                if let Some(t_indent) = in_transport
-                    && indent <= t_indent
-                {
-                    in_transport = None;
-                }
-                if trimmed == "-" || trimmed.starts_with("- ") {
-                    in_transport = None;
-                    cur_id = None;
-                    cur_list_indent = Some(indent);
-                    let list = comp_list.get_or_insert_with(Vec::new);
-                    let mut entry = Map::new();
-                    if let Some(rest) = trimmed.strip_prefix("- ").map(str::trim)
-                        && let Some((key, val)) = rest.split_once(':')
-                    {
-                        let key = key.trim();
-                        if key == "transport" && val.trim().is_empty() {
-                            in_transport = Some(indent + 2);
-                        } else {
-                            set_field(&mut entry, key, parse_yaml_scalar(val), false);
-                        }
-                    }
-                    list.push(Value::Object(entry));
-                    continue;
-                }
-                if let Some(list_indent) = cur_list_indent
-                    && indent > list_indent
-                    && let Some(list) = comp_list.as_mut()
-                    && let Some(entry) = list.last_mut().and_then(Value::as_object_mut)
-                {
-                    if let Some((key, val)) = trimmed.split_once(':') {
-                        let key = key.trim();
-                        if in_transport.is_some() {
-                            set_field(entry, key, parse_yaml_scalar(val), true);
-                        } else if key == "transport" && val.trim().is_empty() {
-                            in_transport = Some(indent);
-                        } else {
-                            set_field(entry, key, parse_yaml_scalar(val), false);
-                        }
-                    }
-                    continue;
-                }
-                if let Some((_, c_indent)) = &cur_id
-                    && indent <= *c_indent
-                {
-                    cur_id = None;
-                    in_transport = None;
-                }
-                if cur_id.is_none() {
-                    if let Some((key, rest)) = trimmed.split_once(':')
-                        && rest.trim().is_empty()
-                    {
-                        let id = key.trim().trim_matches(['"', '\'']).to_owned();
-                        comp_map
-                            .get_or_insert_with(Map::new)
-                            .entry(id.clone())
-                            .or_insert_with(|| Value::Object(Map::new()));
-                        cur_id = Some((id, indent));
-                    }
-                } else if let Some((ref id, _)) = cur_id
-                    && let Some(entry) = comp_map
-                        .as_mut()
-                        .and_then(|m| m.get_mut(id))
-                        .and_then(Value::as_object_mut)
-                    && let Some((key, val)) = trimmed.split_once(':')
-                {
-                    let key = key.trim();
-                    if in_transport.is_some() {
-                        set_field(entry, key, parse_yaml_scalar(val), true);
-                    } else if key == "transport" && val.trim().is_empty() {
-                        in_transport = Some(indent);
-                    } else {
-                        set_field(entry, key, parse_yaml_scalar(val), false);
-                    }
-                }
+        } else if in_ssh_section && let Some((key, val)) = yaml_mapping_pair(trimmed) {
+            match key {
+                "identityFile" => out.identity_file = parse_yaml_string(val),
+                "knownHostsFile" => out.known_hosts_file = parse_yaml_string(val),
+                _ => {}
             }
-            _ => {}
         }
     }
-    out.computers = comp_list.map(Value::Array).or_else(|| comp_map.map(Value::Object));
     Ok(out)
 }
 
-fn to_computer_map(value: Value) -> Result<Map<String, Value>, &'static str> {
-    if let Some(map) = value.as_object() {
-        let mut out = Map::new();
-        for (id, fields) in map {
-            let obj = fields.as_object().ok_or("computers-damaged")?.clone();
-            out.insert(id.clone(), Value::Object(obj));
-        }
-        return Ok(out);
-    }
-    if let Some(rows) = value.as_array() {
-        let mut out = Map::new();
-        for row in rows {
-            let obj = row.as_object().ok_or("computers-damaged")?.clone();
-            let id = obj
-                .get("id")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .ok_or("computers-damaged")?
-                .to_owned();
-            if out.insert(id, Value::Object(obj)).is_some() {
-                return Err("computers-damaged");
-            }
-        }
-        return Ok(out);
-    }
-    Err("computers-damaged")
+fn looks_like_ipv6(value: &str) -> bool {
+    value.contains(':') || value.contains('[') || value.contains(']')
 }
 
-fn valid_ssh_host(value: &str) -> bool {
+fn valid_plain_ssh_alias(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 128
-        && !value.starts_with('-')
         && value.as_bytes()[0].is_ascii_alphanumeric()
-        && value.bytes().all(|c| c.is_ascii_alphanumeric() || b".:_-".contains(&c))
+        && value.bytes().all(|c| c.is_ascii_alphanumeric() || b".-".contains(&c))
 }
 
-fn valid_ssh_user(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 128
-        && !value.starts_with('-')
-        && value.bytes().all(|c| c.is_ascii_alphanumeric() || b"_.-".contains(&c))
+fn normalize_os(raw: &str) -> Option<&'static str> {
+    match raw {
+        "linux" => Some("linux"),
+        "mac" | "macos" => Some("mac"),
+        "windows" => Some("windows"),
+        _ => None,
+    }
 }
 
-/// Resolve the effective SSH route for stable computer `id` through the single effective computer
-/// configuration (`<ccs>/computers.json` or packaged `computers.json`, overlaid with
-/// `<ccs>/config.yaml` `computers` and `agentTransportSsh`). Requires an admitted SSH route.
-pub fn resolve_ssh_route(ccs: &Path, id: &str) -> Result<EffectiveSshRoute, &'static str> {
-    let base_value = match read_hardened(&ccs.join("computers.json"), 1024 * 1024) {
-        Ok(Some(bytes)) => serde_json::from_slice::<Value>(&bytes).map_err(|_| "computers-damaged")?,
-        Ok(None) => COMPUTERS.clone(),
-        Err(()) => return Err("computers-damaged"),
-    };
-    let overlay = match read_hardened(&ccs.join("config.yaml"), 4 * 1024 * 1024) {
-        Ok(Some(bytes)) => parse_config_overlay(&bytes)?,
-        Ok(None) => ConfigOverlay::default(),
-        Err(()) => return Err("config-damaged"),
-    };
+fn validate_plain_alias(raw: &str) -> Result<String, RouteRefusal> {
+    let alias = raw.trim();
+    if alias.is_empty() {
+        return Err(RouteRefusal::NoSshRoute);
+    }
+    if looks_like_ipv6(alias) {
+        return Err(RouteRefusal::Ipv6Unsupported);
+    }
+    if !valid_plain_ssh_alias(alias) {
+        return Err(RouteRefusal::InvalidSshAlias);
+    }
+    Ok(alias.to_owned())
+}
 
-    let effective_map = match overlay.computers {
-        None => to_computer_map(base_value)?,
-        Some(Value::Array(rows)) => to_computer_map(Value::Array(rows))?,
-        Some(Value::Object(explicit)) => {
-            if explicit.values().any(|v| !v.is_object()) {
-                return Err("computers-damaged");
+fn verify_renewal_alias(ccs: &Path, id: &str, expected_os: &str, expected_alias: &str) -> Result<(), RouteRefusal> {
+    let bytes = match read_hardened(&ccs.join("claude-renew").join("config.json"), 1024 * 1024) {
+        Ok(Some(bytes)) => bytes,
+        Ok(None) => return Ok(()),
+        Err(()) => return Err(RouteRefusal::RenewalConfigDamaged),
+    };
+    let doc: Value = serde_json::from_slice(&bytes).map_err(|_| RouteRefusal::RenewalConfigDamaged)?;
+    let Some(hosts) = doc.get("hosts").and_then(Value::as_array) else {
+        return Err(RouteRefusal::RenewalConfigDamaged);
+    };
+    let mut matched = None;
+    for host in hosts {
+        let Some(obj) = host.as_object() else {
+            return Err(RouteRefusal::RenewalConfigDamaged);
+        };
+        if obj.get("name").and_then(Value::as_str) == Some(id) {
+            if matched.is_some() {
+                return Err(RouteRefusal::RenewalConfigDamaged);
             }
-            let partial = !explicit.is_empty()
-                && explicit
-                    .values()
-                    .any(|v| v.get("label").is_none() || v.get("os").is_none());
-            if partial {
-                let mut merged = to_computer_map(base_value)?;
-                for (entry_id, patch) in explicit {
-                    let patch_obj = patch.as_object().ok_or("computers-damaged")?;
-                    match merged.get_mut(&entry_id).and_then(Value::as_object_mut) {
-                        Some(existing) => {
-                            for (key, val) in patch_obj {
-                                if key == "transport"
-                                    && let (Some(dst), Some(src)) = (
-                                        existing.get_mut("transport").and_then(Value::as_object_mut),
-                                        val.as_object(),
-                                    )
-                                    && src.get("kind").and_then(Value::as_str) != Some("local")
-                                {
-                                    for (tk, tv) in src {
-                                        dst.insert(tk.clone(), tv.clone());
-                                    }
-                                } else {
-                                    existing.insert(key.clone(), val.clone());
-                                }
-                            }
-                        }
-                        None => {
-                            merged.insert(entry_id, patch);
-                        }
-                    }
-                }
-                merged
-            } else {
-                to_computer_map(Value::Object(explicit))?
-            }
+            matched = Some(obj);
         }
-        Some(_) => return Err("computers-damaged"),
+    }
+    let Some(entry) = matched else {
+        return Ok(());
     };
+    if let Some(os_raw) = entry.get("os").and_then(Value::as_str)
+        && normalize_os(os_raw) != Some(expected_os)
+    {
+        return Err(RouteRefusal::RenewalAliasMismatch);
+    }
+    let renewal_alias = match entry.get("ssh") {
+        None | Some(Value::Null) => return Err(RouteRefusal::RenewalAliasMismatch),
+        Some(Value::String(s)) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                return Err(RouteRefusal::RenewalAliasMismatch);
+            }
+            validate_plain_alias(trimmed)?
+        }
+        Some(_) => return Err(RouteRefusal::RenewalConfigDamaged),
+    };
+    if renewal_alias != expected_alias {
+        return Err(RouteRefusal::RenewalAliasMismatch);
+    }
+    Ok(())
+}
 
-    let row = effective_map
+/// Resolve the single accepted plain SSH route for stable computer `id` off-host.
+///
+/// Refuses any `config.yaml` `computers` override (including YAML sequences/mappings), any
+/// `transport` / `Hostname` override, any IPv6 route, any unparseable computer table, and any
+/// mismatch with `<ccs>/claude-renew/config.json`.
+pub fn resolve_ssh_route(ccs: &Path, id: &str) -> Result<EffectiveSshRoute, RouteRefusal> {
+    let global_ssh = match read_hardened(&ccs.join("config.yaml"), 4 * 1024 * 1024) {
+        Ok(Some(bytes)) => read_config_ssh_settings(&bytes)?,
+        Ok(None) => GlobalSshSettings::default(),
+        Err(()) => return Err(RouteRefusal::ConfigDamaged),
+    };
+    let table = match read_hardened(&ccs.join("computers.json"), 1024 * 1024) {
+        Ok(Some(bytes)) => serde_json::from_slice::<Value>(&bytes).map_err(|_| RouteRefusal::ComputersDamaged)?,
+        Ok(None) => COMPUTERS.clone(),
+        Err(()) => return Err(RouteRefusal::ComputersDamaged),
+    };
+    let Some(map) = table.as_object() else {
+        return Err(RouteRefusal::ComputersDamaged);
+    };
+    // Match `aac-config` validation on the computer map so damaged tables fail closed everywhere.
+    for row in map.values() {
+        let Some(obj) = row.as_object() else {
+            return Err(RouteRefusal::ComputersDamaged);
+        };
+        let label_ok = obj
+            .get("label")
+            .and_then(Value::as_str)
+            .is_some_and(|l| !l.is_empty() && l.len() <= 160 && !l.chars().any(char::is_control));
+        let os_ok = obj.get("os").and_then(Value::as_str).and_then(normalize_os).is_some();
+        if !label_ok || !os_ok {
+            return Err(RouteRefusal::ComputersDamaged);
+        }
+    }
+    let row = map
         .get(id)
         .and_then(Value::as_object)
-        .ok_or("computer-not-found")?;
-    let os = match row.get("os").and_then(Value::as_str) {
-        Some("linux") => "linux".to_owned(),
-        Some("mac" | "macos") => "mac".to_owned(),
-        Some("windows") => "windows".to_owned(),
-        _ => return Err("computers-damaged"),
-    };
-    let ssh_alias = row
-        .get("sshAlias")
+        .ok_or(RouteRefusal::ComputerNotFound)?;
+    let os = row
+        .get("os")
         .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned);
-
-    let (target, host, user, port, key) = if let Some(transport) = row.get("transport") {
+        .and_then(normalize_os)
+        .ok_or(RouteRefusal::ComputersDamaged)?
+        .to_owned();
+    if let Some(transport) = row.get("transport")
+        && !transport.is_null()
+    {
         let Some(t) = transport.as_object() else {
-            return Err("no-ssh-route");
+            return Err(RouteRefusal::ComputersDamaged);
         };
-        match t.get("kind").and_then(Value::as_str) {
-            None | Some("ssh") => {}
-            Some(_) => return Err("no-ssh-route"),
+        if t.get("kind").and_then(Value::as_str) == Some("local") {
+            return Err(RouteRefusal::NoSshRoute);
         }
-        let host = t
-            .get("host")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned);
-        let user = t
-            .get("user")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned);
-        let port = match t.get("port") {
-            None | Some(Value::Null) => None,
-            Some(v) => {
-                let p = v
-                    .as_u64()
-                    .and_then(|n| u16::try_from(n).ok())
-                    .filter(|n| *n > 0)
-                    .ok_or("ssh-policy-refused")?;
-                Some(p)
-            }
-        };
-        let key = t
-            .get("key")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned);
-        let target = host.clone().or(ssh_alias).ok_or("no-ssh-route")?;
-        (target, host, user, port, key)
-    } else {
-        let target = ssh_alias.ok_or("no-ssh-route")?;
-        (target, None, None, None, None)
+        if t.get("host").and_then(Value::as_str).is_some_and(looks_like_ipv6) {
+            return Err(RouteRefusal::Ipv6Unsupported);
+        }
+        return Err(RouteRefusal::HostnameOverride);
+    }
+    if row.get("hostname").is_some_and(|v| !v.is_null()) || row.get("host").is_some_and(|v| !v.is_null()) {
+        return Err(RouteRefusal::HostnameOverride);
+    }
+    let alias = match row.get("sshAlias") {
+        None | Some(Value::Null) => return Err(RouteRefusal::NoSshRoute),
+        Some(Value::String(s)) => validate_plain_alias(s)?,
+        Some(_) => return Err(RouteRefusal::ComputersDamaged),
     };
-
-    if !valid_ssh_host(&target) {
-        return Err("ssh-policy-refused");
-    }
-    if let Some(ref h) = host
-        && !valid_ssh_host(h)
-    {
-        return Err("ssh-policy-refused");
-    }
-    if let Some(ref u) = user
-        && !valid_ssh_user(u)
-    {
-        return Err("ssh-policy-refused");
-    }
+    verify_renewal_alias(ccs, id, &os, &alias)?;
 
     Ok(EffectiveSshRoute {
         id: id.to_owned(),
         os,
-        target,
-        host,
-        user,
-        port,
-        key,
-        identity_file: overlay.identity_file,
-        known_hosts_file: overlay.known_hosts_file,
+        alias,
+        identity_file: global_ssh.identity_file,
+        known_hosts_file: global_ssh.known_hosts_file,
     })
 }
 
@@ -606,9 +613,9 @@ mod tests {
         let packaged = resolve_ssh_route(ccs, t3_codex_computer_id()).unwrap();
         assert_eq!(packaged.id, "ubuntu");
         assert_eq!(packaged.os, "linux");
-        assert_eq!(packaged.target, "ubuntu-vm");
+        assert_eq!(packaged.alias, "ubuntu-vm");
 
-        // 2. Private <ccs>/computers.json replaces packaged endpoint.
+        // 2. Private <ccs>/computers.json plain alias replaces packaged endpoint.
         std::fs::write(
             ccs.join("computers.json"),
             serde_json::json!({
@@ -623,32 +630,178 @@ mod tests {
         )
         .unwrap();
         let from_private = resolve_ssh_route(ccs, "ubuntu").unwrap();
-        assert_eq!(from_private.target, "replacement-vm");
+        assert_eq!(from_private.alias, "replacement-vm");
 
-        // 3. Partial YAML config.yaml override overlays private computers.json and sets transport/ssh.
+        // 3. Global agentTransportSsh settings in config.yaml (without computers override) work.
         std::fs::write(
             ccs.join("config.yaml"),
-            "agentTransportSsh:\n  identityFile: /keys/id\n  knownHostsFile: /keys/known_hosts\ncomputers:\n  ubuntu:\n    sshAlias: yaml-renamed-vm\n    transport:\n      user: ops\n      port: 2222\n",
+            "agentTransportSsh:\n  identityFile: /keys/id\n  knownHostsFile: /keys/known_hosts\n",
         )
         .unwrap();
-        let from_yaml = resolve_ssh_route(ccs, "ubuntu").unwrap();
-        assert_eq!(from_yaml.target, "yaml-renamed-vm");
-        assert_eq!(from_yaml.user.as_deref(), Some("ops"));
-        assert_eq!(from_yaml.port, Some(2222));
-        assert_eq!(from_yaml.identity_file.as_deref(), Some("/keys/id"));
-        assert_eq!(from_yaml.known_hosts_file.as_deref(), Some("/keys/known_hosts"));
+        let with_ssh = resolve_ssh_route(ccs, "ubuntu").unwrap();
+        assert_eq!(with_ssh.alias, "replacement-vm");
+        assert_eq!(with_ssh.identity_file.as_deref(), Some("/keys/id"));
+        assert_eq!(with_ssh.known_hosts_file.as_deref(), Some("/keys/known_hosts"));
 
-        // 4. Local transport or null sshAlias refuses off-host with no-ssh-route.
+        // 4. Any computers override in config.yaml refuses cleanly.
         std::fs::write(
             ccs.join("config.yaml"),
-            "computers:\n  ubuntu:\n    sshAlias: null\n    transport:\n      kind: local\n",
+            "computers:\n  ubuntu:\n    sshAlias: yaml-renamed-vm\n",
         )
         .unwrap();
-        assert_eq!(resolve_ssh_route(ccs, "ubuntu").err(), Some("no-ssh-route"));
+        assert_eq!(
+            resolve_ssh_route(ccs, "ubuntu").err(),
+            Some(RouteRefusal::ComputerTableOverride)
+        );
 
-        // 5. Damaged private computers.json refuses fail-closed instead of falling back to packaged.
+        // 5. Null sshAlias or local transport refuses off-host with NoSshRoute.
         let _ = std::fs::remove_file(ccs.join("config.yaml"));
+        std::fs::write(
+            ccs.join("computers.json"),
+            serde_json::json!({"ubuntu": {"label": "Ubuntu", "os": "linux", "sshAlias": null}}).to_string(),
+        )
+        .unwrap();
+        assert_eq!(resolve_ssh_route(ccs, "ubuntu").err(), Some(RouteRefusal::NoSshRoute));
+
+        // 6. Damaged private computers.json refuses fail-closed instead of falling back to packaged.
         std::fs::write(ccs.join("computers.json"), b"{not json").unwrap();
-        assert_eq!(resolve_ssh_route(ccs, "ubuntu").err(), Some("computers-damaged"));
+        assert_eq!(
+            resolve_ssh_route(ccs, "ubuntu").err(),
+            Some(RouteRefusal::ComputersDamaged)
+        );
+    }
+
+    #[test]
+    fn resolve_ssh_route_refuses_yaml_sequence_hostname_override_ipv6_and_renewal_mismatch() {
+        // 1. Review Finding 2: column-zero YAML sequence replacement table in config.yaml -> refuse.
+        let d1 = tempfile::tempdir().unwrap();
+        std::fs::write(
+            d1.path().join("config.yaml"),
+            "computers:\n- id: ubuntu\n  label: Replacement VM\n  os: linux\n  transport:\n    kind: ssh\n    host: replacement-vm\n    key: /keys/id\n",
+        )
+        .unwrap();
+        assert_eq!(
+            resolve_ssh_route(d1.path(), "ubuntu").err(),
+            Some(RouteRefusal::ComputerTableOverride),
+            "YAML sequence table in config.yaml must be refused"
+        );
+
+        // 2. Hostname / transport override in private computers.json -> refuse.
+        let d2 = tempfile::tempdir().unwrap();
+        std::fs::write(
+            d2.path().join("computers.json"),
+            serde_json::json!({
+                "ubuntu": {
+                    "label": "Replacement VM",
+                    "os": "linux",
+                    "sshAlias": "ubuntu-vm",
+                    "transport": {"kind": "ssh", "host": "replacement-vm", "key": "/keys/id"}
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            resolve_ssh_route(d2.path(), "ubuntu").err(),
+            Some(RouteRefusal::HostnameOverride),
+            "Hostname / transport override in computers.json must be refused"
+        );
+
+        // 3. IPv6 routes (unbracketed, bracketed, and in transport.host) -> refuse.
+        for ipv6 in ["2001:db8::1", "[::1]"] {
+            let d3 = tempfile::tempdir().unwrap();
+            std::fs::write(
+                d3.path().join("computers.json"),
+                serde_json::json!({
+                    "ubuntu": {"label": "Ubuntu", "os": "linux", "sshAlias": ipv6}
+                })
+                .to_string(),
+            )
+            .unwrap();
+            assert_eq!(
+                resolve_ssh_route(d3.path(), "ubuntu").err(),
+                Some(RouteRefusal::Ipv6Unsupported),
+                "IPv6 route {ipv6} must be refused"
+            );
+        }
+        let d3t = tempfile::tempdir().unwrap();
+        std::fs::write(
+            d3t.path().join("computers.json"),
+            serde_json::json!({
+                "ubuntu": {"label": "Ubuntu", "os": "linux", "transport": {"kind": "ssh", "host": "[::1]"}}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            resolve_ssh_route(d3t.path(), "ubuntu").err(),
+            Some(RouteRefusal::Ipv6Unsupported),
+        );
+
+        // 4. Review Finding 3: Claude renewal alias != dashboard alias -> refuse.
+        let d4 = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d4.path().join("claude-renew")).unwrap();
+        std::fs::write(
+            d4.path().join("computers.json"),
+            serde_json::json!({
+                "ubuntu": {"label": "Replacement VM", "os": "linux", "sshAlias": "replacement-vm"}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            d4.path().join("claude-renew/config.json"),
+            r#"{"hosts":[{"name":"ubuntu","os":"linux","ssh":"ubuntu-vm"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            resolve_ssh_route(d4.path(), "ubuntu").err(),
+            Some(RouteRefusal::RenewalAliasMismatch),
+            "renewal alias differing from dashboard alias must be refused"
+        );
+
+        // 4b. Damaged renewal config refuses fail-closed; array computers.json refuses.
+        std::fs::write(d4.path().join("claude-renew/config.json"), b"{bad").unwrap();
+        assert_eq!(
+            resolve_ssh_route(d4.path(), "ubuntu").err(),
+            Some(RouteRefusal::RenewalConfigDamaged)
+        );
+        let d_arr = tempfile::tempdir().unwrap();
+        std::fs::write(
+            d_arr.path().join("computers.json"),
+            r#"[{"id":"ubuntu","label":"Ubuntu","os":"linux","sshAlias":"ubuntu-vm"}]"#,
+        )
+        .unwrap();
+        assert_eq!(
+            resolve_ssh_route(d_arr.path(), "ubuntu").err(),
+            Some(RouteRefusal::ComputersDamaged)
+        );
+
+        // 5. Plain matching case (packaged ubuntu-vm == renewal ubuntu-vm, and private matching) -> works.
+        let d5 = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d5.path().join("claude-renew")).unwrap();
+        std::fs::write(
+            d5.path().join("claude-renew/config.json"),
+            r#"{"hosts":[{"name":"ubuntu","os":"linux","ssh":"ubuntu-vm"}]}"#,
+        )
+        .unwrap();
+        let ok = resolve_ssh_route(d5.path(), "ubuntu").expect("plain matching alias must succeed");
+        assert_eq!(ok.alias, "ubuntu-vm");
+
+        std::fs::write(
+            d5.path().join("computers.json"),
+            serde_json::json!({
+                "ubuntu": {"label": "Replacement VM", "os": "linux", "sshAlias": "replacement-vm"}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            d5.path().join("claude-renew/config.json"),
+            r#"{"hosts":[{"name":"ubuntu","os":"linux","ssh":"replacement-vm"}]}"#,
+        )
+        .unwrap();
+        let ok2 = resolve_ssh_route(d5.path(), "ubuntu").expect("matching private plain alias must succeed");
+        assert_eq!(ok2.alias, "replacement-vm");
     }
 }

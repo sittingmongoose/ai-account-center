@@ -116,6 +116,211 @@ fn executable_identity(candidate: &Path) -> Result<(PathBuf, String), &'static s
     Ok((file, identity))
 }
 
+const STDERR_CAP: usize = 128 * 1024;
+
+#[cfg(unix)]
+fn set_nonblocking(fd: std::os::fd::RawFd) -> bool {
+    // SAFETY: `fd` is an open pipe file descriptor owned by this process.
+    #[allow(unsafe_code)]
+    unsafe {
+        let flags = libc::fcntl(fd, libc::F_GETFL);
+        flags >= 0 && libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) == 0
+    }
+}
+
+#[cfg(unix)]
+fn poll_readable(fd: std::os::fd::RawFd, wait: Duration) {
+    let ms = i32::try_from(wait.as_millis()).unwrap_or(i32::MAX).max(1);
+    let mut pfd = libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: `pfd` points to one valid `pollfd` struct for an open pipe fd.
+    #[allow(unsafe_code)]
+    unsafe {
+        let _ = libc::poll(&mut pfd, 1, ms);
+    }
+}
+
+#[cfg(unix)]
+fn drain_nonblocking(pipe: &mut Option<std::process::ChildStderr>, out: &mut Vec<u8>) {
+    let Some(stderr) = pipe.as_mut() else {
+        return;
+    };
+    let mut buf = [0u8; 4096];
+    loop {
+        match stderr.read(&mut buf) {
+            Ok(0) => {
+                *pipe = None;
+                break;
+            }
+            Ok(n) => {
+                if out.len() < STDERR_CAP {
+                    let keep = (STDERR_CAP - out.len()).min(n);
+                    out.extend_from_slice(&buf[..keep]);
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => break,
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => {
+                *pipe = None;
+                break;
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+fn run_probe_option(
+    mut child: std::process::Child,
+    opt_deadline: Instant,
+) -> Result<(std::process::ExitStatus, String), ()> {
+    use std::os::fd::AsRawFd;
+    let mut stderr_pipe = child.stderr.take();
+    if let Some(ref pipe) = stderr_pipe
+        && !set_nonblocking(pipe.as_raw_fd())
+    {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(());
+    }
+    let mut stderr_bytes = Vec::new();
+    let status = loop {
+        drain_nonblocking(&mut stderr_pipe, &mut stderr_bytes);
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                let now = Instant::now();
+                if now >= opt_deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    drop(stderr_pipe);
+                    return Err(());
+                }
+                let step = opt_deadline
+                    .saturating_duration_since(now)
+                    .min(Duration::from_millis(5));
+                if let Some(ref pipe) = stderr_pipe {
+                    poll_readable(pipe.as_raw_fd(), step);
+                } else {
+                    std::thread::sleep(step);
+                }
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                drop(stderr_pipe);
+                return Err(());
+            }
+        }
+    };
+    if status.success() {
+        drop(stderr_pipe);
+        return Ok((status, String::new()));
+    }
+    // Child is reaped. Drain remaining stderr ONLY until EOF, known downgrade text, or the
+    // same `opt_deadline`, so a descendant inheriting stderr can never outlive the probe bound.
+    loop {
+        drain_nonblocking(&mut stderr_pipe, &mut stderr_bytes);
+        let Some(ref pipe) = stderr_pipe else {
+            break;
+        };
+        if String::from_utf8_lossy(&stderr_bytes)
+            .to_ascii_lowercase()
+            .contains("bad configuration option:")
+        {
+            break;
+        }
+        let now = Instant::now();
+        if now >= opt_deadline {
+            break;
+        }
+        let step = opt_deadline
+            .saturating_duration_since(now)
+            .min(Duration::from_millis(20));
+        poll_readable(pipe.as_raw_fd(), step);
+    }
+    drop(stderr_pipe);
+    Ok((status, String::from_utf8_lossy(&stderr_bytes).into_owned()))
+}
+
+#[cfg(not(unix))]
+fn run_probe_option(
+    mut child: std::process::Child,
+    opt_deadline: Instant,
+) -> Result<(std::process::ExitStatus, String), ()> {
+    let rx = child.stderr.take().map(|mut pipe| {
+        let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 4096];
+            let mut total = 0usize;
+            loop {
+                match pipe.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        if total < STDERR_CAP {
+                            let keep = (STDERR_CAP - total).min(n);
+                            total += keep;
+                            if tx.send(buf[..keep].to_vec()).is_err() {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        });
+        rx
+    });
+    let mut stderr_bytes = Vec::new();
+    let status = loop {
+        if let Some(ref rx) = rx {
+            while let Ok(chunk) = rx.try_recv() {
+                stderr_bytes.extend_from_slice(&chunk);
+            }
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < opt_deadline => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(());
+            }
+        }
+    };
+    if status.success() {
+        return Ok((status, String::new()));
+    }
+    if let Some(rx) = rx {
+        loop {
+            let now = Instant::now();
+            if now >= opt_deadline {
+                break;
+            }
+            let step = opt_deadline
+                .saturating_duration_since(now)
+                .min(Duration::from_millis(20));
+            match rx.recv_timeout(step) {
+                Ok(chunk) => {
+                    stderr_bytes.extend_from_slice(&chunk);
+                    if String::from_utf8_lossy(&stderr_bytes)
+                        .to_ascii_lowercase()
+                        .contains("bad configuration option:")
+                    {
+                        break;
+                    }
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            }
+        }
+    }
+    Ok((status, String::from_utf8_lossy(&stderr_bytes).into_owned()))
+}
+
 fn probe(
     file: &Path,
     path_env: &OsStr,
@@ -134,38 +339,15 @@ fn probe(
         }
         let mut command = Command::new(file);
         ssh_environment(&mut command, Some(path_env));
-        let mut child = command
+        let child = command
             .args(["-G", "-F", "none", "-o", option, "--", "localhost"])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|_| ())?;
-        let stderr_reader = child.stderr.take().map(|pipe| {
-            std::thread::spawn(move || {
-                let mut text = String::new();
-                let _ = pipe.take(128 * 1024).read_to_string(&mut text);
-                text
-            })
-        });
         let opt_deadline = Instant::now() + budget;
-        let status = loop {
-            match child.try_wait() {
-                Ok(Some(status)) => break status,
-                Ok(None) if Instant::now() < opt_deadline => {
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-                _ => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    if let Some(reader) = stderr_reader {
-                        let _ = reader.join();
-                    }
-                    return Err(());
-                }
-            }
-        };
-        let stderr = stderr_reader.and_then(|reader| reader.join().ok()).unwrap_or_default();
+        let (status, stderr) = run_probe_option(child, opt_deadline)?;
         if status.success() {
             args.extend(["-o".to_owned(), option.to_owned()]);
         } else if stderr.to_ascii_lowercase().contains("bad configuration option:") {
@@ -291,5 +473,81 @@ mod tests {
         .unwrap_err();
         assert_eq!(err, "ssh-unavailable");
         assert!(start.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn bounded_probe_does_not_block_when_descendant_holds_stderr_open() {
+        let kill_pid = |pid_file: &Path| {
+            if let Ok(text) = std::fs::read_to_string(pid_file)
+                && let Ok(pid) = text.trim().parse::<i32>()
+                && pid > 0
+            {
+                // SAFETY: sending SIGKILL to the test's own spawned `sleep` descendant.
+                #[allow(unsafe_code)]
+                unsafe {
+                    libc::kill(pid, libc::SIGKILL);
+                }
+            }
+        };
+
+        // Case (a): wrapper hangs until killed at deadline while its background descendant holds
+        // the inherited stderr pipe open for 8 seconds.
+        let d1 = tempfile::tempdir().unwrap();
+        let pid1 = d1.path().join("child.pid");
+        let ssh1 = d1.path().join("ssh");
+        std::fs::write(
+            &ssh1,
+            format!(
+                "#!/bin/sh\n/bin/sleep 8 </dev/null >/dev/null &\necho $! > '{}'\n/bin/sleep 8\n",
+                pid1.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&ssh1, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path1 = std::env::join_paths([d1.path(), Path::new("/usr/bin"), Path::new("/bin")]).unwrap();
+        let start1 = Instant::now();
+        let err1 = capabilities(
+            path1.as_os_str(),
+            Some(Instant::now() + Duration::from_millis(250)),
+            |_| {},
+        )
+        .unwrap_err();
+        let elapsed1 = start1.elapsed();
+        kill_pid(&pid1);
+        assert_eq!(err1, "ssh-unavailable");
+        assert!(
+            elapsed1 < Duration::from_secs(2),
+            "Finding 4: timeout probe must stop reading stderr at deadline (took {elapsed1:?})"
+        );
+
+        // Case (b): wrapper exits non-zero immediately while its background descendant keeps the
+        // inherited stderr pipe open for 8 seconds.
+        let d2 = tempfile::tempdir().unwrap();
+        let pid2 = d2.path().join("child.pid");
+        let ssh2 = d2.path().join("ssh");
+        std::fs::write(
+            &ssh2,
+            format!(
+                "#!/bin/sh\n/bin/sleep 8 </dev/null >/dev/null &\necho $! > '{}'\nexit 1\n",
+                pid2.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&ssh2, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path2 = std::env::join_paths([d2.path(), Path::new("/usr/bin"), Path::new("/bin")]).unwrap();
+        let start2 = Instant::now();
+        let err2 = capabilities(
+            path2.as_os_str(),
+            Some(Instant::now() + Duration::from_millis(250)),
+            |_| {},
+        )
+        .unwrap_err();
+        let elapsed2 = start2.elapsed();
+        kill_pid(&pid2);
+        assert_eq!(err2, "ssh-unavailable");
+        assert!(
+            elapsed2 < Duration::from_secs(2),
+            "Finding 4: exited probe must bound stderr read by deadline (took {elapsed2:?})"
+        );
     }
 }
