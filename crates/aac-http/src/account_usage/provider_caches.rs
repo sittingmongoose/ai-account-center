@@ -80,63 +80,6 @@ pub fn claude_snapshot(
         .filter(|v| !v.is_null()))
 }
 
-fn muse_identity(value: &Value, kinds: &[&str]) -> bool {
-    value.as_object().is_some_and(|row| row.len() == 2)
-        && value["kind"]
-            .as_str()
-            .is_some_and(|kind| kinds.contains(&kind))
-        && value["key"].as_str().is_some_and(|key| hex(key, 64))
-}
-
-/// The current explicit grant to use a native Muse peer for this workspace.
-/// Every peer on the grant must validate, and removing the grant revokes the cache.
-pub fn bound_muse_peer(
-    root: &Path,
-    key: &str,
-    primary: &Value,
-    peer: &Value,
-    host: &str,
-) -> Result<bool, Decline> {
-    if !hex(key, 64)
-        || !muse_identity(primary, &["muse-team", "muse-native-credential"])
-        || !muse_identity(peer, &["muse-native-credential"])
-    {
-        return Ok(false);
-    }
-    let Some(value) = load(
-        root,
-        "muse-usage-peer-links",
-        Some(&format!("{key}.muse-peers.json")),
-        true,
-    )?
-    else {
-        return Ok(false);
-    };
-    let Some(peers) = value["peers"]
-        .as_array()
-        .filter(|rows| (1..=8).contains(&rows.len()))
-    else {
-        return Ok(false);
-    };
-    if value.as_object().is_none_or(|o| o.len() != 4)
-        || value["version"] != 1
-        || value["key"] != key
-        || &value["identity"] != primary
-        || peers.iter().any(|p| {
-            p.as_object().is_none_or(|o| o.len() != 2)
-                || !p["host"]
-                    .as_str()
-                    .is_some_and(|h| aac_status::computers::registry().get(h).is_some())
-                || !muse_identity(&p["identity"], &["muse-native-credential"])
-        })
-    {
-        return Ok(false);
-    }
-    Ok(peers
-        .iter()
-        .any(|p| p["host"] == host && &p["identity"] == peer))
-}
-
 pub(crate) fn counter(value: &Value) -> Option<u64> {
     value.as_u64().filter(|n| *n <= 9_007_199_254_740_991)
 }

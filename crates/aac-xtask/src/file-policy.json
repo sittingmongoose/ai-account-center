@@ -150,8 +150,7 @@
     "crates/aac-http/src/claude_open/manifest.rs": {
       "reason": "Claude Open reads the existing launcher and the history-copy policy using its protocol-specific file admission.",
       "uses": [
-        "fs::read:363d53fc1b7b201a7db0f6168f8a7e97e07cf9027e866a3e98e8cd7c33394aec",
-        "fs::read:ce07fb4dd998943681b03a6168c584f7918fe8f2d60604449d1ab9560facb0ca"
+        "fs::read:363d53fc1b7b201a7db0f6168f8a7e97e07cf9027e866a3e98e8cd7c33394aec"
       ]
     },
     "crates/aac-http/src/claude_open/markers.rs": {

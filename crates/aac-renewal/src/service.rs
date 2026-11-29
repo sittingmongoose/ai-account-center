@@ -11,7 +11,7 @@ use crate::renewal::{
     get_codex_profile_renewal_status, renew_due_codex_profiles, renewal_enabled, system_now_ms,
     system_random,
 };
-use crate::types::{CODEX_RENEWAL_MESSAGES, CodexRenewalReason, CodexRenewalState};
+use crate::types::{CodexRenewalReason, CodexRenewalState};
 use serde_json::{Map, Value};
 use std::collections::HashMap;
 use std::future::Future;
@@ -415,15 +415,6 @@ impl CodexProfileRenewalService {
             }
         }
     }
-}
-
-/// The fixed disabled message, for parity exports.
-pub fn disabled_message() -> &'static str {
-    CODEX_RENEWAL_MESSAGES
-        .iter()
-        .find(|(code, _)| *code == "disabled")
-        .map(|(_, message)| *message)
-        .unwrap_or_default()
 }
 
 #[cfg(test)]

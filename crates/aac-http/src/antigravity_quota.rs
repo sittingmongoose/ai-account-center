@@ -9,7 +9,7 @@
 
 use crate::antigravity_runtime::{
     LiveIdentity, ProfileRecord, RegistryState, js_date, map_profiles, read_credential,
-    read_inventory, read_state,
+    read_inventory,
 };
 use aac_views::antigravity::{
     display_text_value, email_value, plan_at, pool_window_value, public_profile, timestamp_word,
@@ -875,44 +875,6 @@ pub(crate) fn public_quotas(accounts: &[Value], now: i64, clock: i64) -> Option<
     aac_views::antigravity::quotas_words(accounts, now as f64, clock as f64)
 }
 
-/// The wall clock for a route answer.
-fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
-}
-
-/// The process's one Antigravity quota state (TS keeps the same caches module-wide).
-fn shared() -> &'static std::sync::Mutex<(QuotaService, Cooldowns)> {
-    static SHARED: std::sync::OnceLock<std::sync::Mutex<(QuotaService, Cooldowns)>> =
-        std::sync::OnceLock::new();
-    SHARED.get_or_init(|| std::sync::Mutex::new((QuotaService::default(), Cooldowns::default())))
-}
-
-/// `GET /api/antigravity/profiles/quotas` for a caller that sends no TS input: the registry's
-/// profiles and the injected quota worker. `worker` returns one snapshot per profile id (`None`
-/// is the worker's safe failure). No live proof is wired yet, so `isActive` is false.
-pub fn quotas_now(
-    ccs: &Path,
-    live: Option<&LiveIdentity>,
-    refresh: bool,
-    worker: &mut dyn FnMut(&str) -> Option<Value>,
-) -> Option<Value> {
-    let now = now_ms();
-    let state = read_state(ccs)?;
-    let mut guard = shared().lock().ok()?;
-    let (service, cooldowns) = &mut *guard;
-    let read = Read {
-        ccs,
-        state: &state,
-        live,
-        now,
-    };
-    let accounts = service.get_accounts(&read, worker, cooldowns, refresh);
-    public_quotas(&accounts, now, now)
-}
-
 /// One `SavedQuotaRequest`: the immutable saved credential and the identity it was verified as.
 pub struct QuotaRequest<'a> {
     /// The saved profile id the answer must name.
@@ -935,6 +897,7 @@ pub struct QuotaRequest<'a> {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+    use crate::antigravity_runtime::read_state;
     use base64::Engine as _;
     use serde_json::Value;
 

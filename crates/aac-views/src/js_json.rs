@@ -189,14 +189,6 @@ impl Writer {
         }
     }
 
-    /// Text already written for both sides (a template's part, a serialized view without clock-only members).
-    pub fn raw_pair(&mut self, full: &[u8], identity: &[u8]) {
-        self.full.extend_from_slice(full);
-        if self.hidden == 0 {
-            self.identity.extend_from_slice(identity);
-        }
-    }
-
     /// Take what was written so far (both sides), leaving the writer empty: a template's static part.
     pub fn cut(&mut self) -> (Vec<u8>, Vec<u8>) {
         (

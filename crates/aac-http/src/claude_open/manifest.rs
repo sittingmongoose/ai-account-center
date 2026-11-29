@@ -7,7 +7,7 @@ use crate::claude_account_store::{
     is_js_space, parse_pending_launcher, pending_id, read_text, timestamp_shape,
 };
 use aac_files::read::Read;
-use serde_json::{Map, Value};
+use serde_json::Value;
 use std::fs;
 use std::path::Path;
 
@@ -320,12 +320,6 @@ pub fn windows_launcher_account_list(
     (ids.len() <= 64).then_some(ids)
 }
 
-/// The raw manifest entry fields the policy revalidation compares (no `readProfile` parse).
-pub fn raw_manifest(ccs_dir: &Path) -> Option<Value> {
-    let bytes = fs::read(ccs_dir.join("claude-desktop-profiles.json")).ok()?;
-    super::js::parse(&bytes)
-}
-
 /// The manifest object's `profiles` array, when shaped.
 pub fn manifest_rows(manifest: &Value) -> Option<&Vec<Value>> {
     if manifest.as_object()?.get("version")? != &serde_json::json!(1) {
@@ -341,11 +335,6 @@ pub fn launcher_field_matches(actual: &Value, expected: Option<&str>) -> bool {
         (Value::String(actual), Some(expected)) => actual == expected,
         _ => false,
     }
-}
-
-/// The entry's platform object, when it is one.
-pub fn entry_platform(entry: &Value, platform: &str) -> Option<Map<String, Value>> {
-    entry.as_object()?.get(platform)?.as_object().cloned()
 }
 
 /// One manifest row as the Open path reads it (the parity table feeds rows directly).

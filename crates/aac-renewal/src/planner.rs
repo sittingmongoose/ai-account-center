@@ -15,7 +15,7 @@ use crate::family::{
     find_profile_auth_files, fingerprint_codex_login, parse_auth_json, read_cliproxy_codex_sources,
     read_codex_login_source, same_account_or_unknown, scan_processes,
 };
-use crate::jsnum::{iso, parse_date_ms};
+use crate::jsnum::iso;
 use crate::procscan::{CodexProcessScan, ScanProcesses, home_dir, normalize};
 use crate::registry::{codex_instances_dir, list_registered_codex_profiles};
 use crate::status_store::{
@@ -695,13 +695,4 @@ pub fn message_for(code: &str) -> Option<&'static str> {
         .iter()
         .find(|(key, _)| *key == code)
         .map(|(_, message)| *message)
-}
-
-/// Whether a recorded outcome is a backoff that still applies (helper for tests).
-pub fn record_backoff(record: &CodexRenewalRecord, now: i64) -> bool {
-    record
-        .next_attempt_at
-        .as_deref()
-        .and_then(parse_date_ms)
-        .is_some_and(|retry| retry > now)
 }

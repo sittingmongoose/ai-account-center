@@ -614,16 +614,6 @@ pub struct StoredRunFact {
 }
 
 impl StoredRunFact {
-    /// Unit index: 0=record, 1=file, 2=item, 3=word, 4=task.
-    pub fn units_for(&self, unit_idx: usize) -> Option<u64> {
-        match self.task_size[unit_idx] {
-            Some(n) if n > 0 => Some(n),
-            Some(_) => None,
-            None if unit_idx == 4 => Some(1),
-            _ => None,
-        }
-    }
-
     pub fn scope_ratios(&self) -> (Option<f64>, Option<f64>, Option<f64>) {
         let files = self
             .scope_files

@@ -584,12 +584,6 @@ impl Resolver {
         }
         models
     }
-
-    /// `hasCustomPricing`.
-    pub fn has_custom_pricing(&mut self, model: &str, provider: Option<&str>) -> bool {
-        ccs_static_pricing(Table::get(), model).is_some()
-            || self.resolve_models_dev(model, provider).is_some()
-    }
 }
 
 #[cfg(test)]

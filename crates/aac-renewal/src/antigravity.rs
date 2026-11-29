@@ -7,29 +7,10 @@
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::future::Future;
-use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::LazyLock;
 
 const MAX_CREDENTIAL_BYTES: usize = 16_384;
-
-/// The native fallback credential file under the user's home.
-pub const ANTIGRAVITY_NATIVE_TOKEN: &str = ".gemini/antigravity-cli/antigravity-oauth-token";
-
-/// The live native login file path under a home.
-pub fn native_token_path(home: &Path) -> PathBuf {
-    home.join(ANTIGRAVITY_NATIVE_TOKEN)
-}
-
-/// Whether the live native login file exists under `home`; a check that cannot
-/// run is an error (the caller treats it as "leave it alone").
-pub fn live_login_file_exists(home: &Path) -> Result<bool, std::io::Error> {
-    match std::fs::symlink_metadata(native_token_path(home)) {
-        Ok(_) => Ok(true),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(error),
-    }
-}
 
 /// Driver-private native data. Never serialized into an HTTP response.
 #[derive(Debug, Clone)]

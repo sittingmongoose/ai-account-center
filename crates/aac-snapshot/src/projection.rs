@@ -7,9 +7,6 @@ use crate::js::{self, control_char, date_parse, finite, iso, member, text};
 use serde_json::{Value, json};
 use std::sync::LazyLock;
 
-/// The snapshot format version.
-pub const AGENT_USAGE_VERSION: u32 = 1;
-
 /// The provider order accounts keep (the TypeScript `PROVIDERS` list): the provider table's
 /// `snapshotOrder`, so the answer and the table cannot drift.
 static PROVIDERS: LazyLock<Vec<&'static str>> = LazyLock::new(|| {

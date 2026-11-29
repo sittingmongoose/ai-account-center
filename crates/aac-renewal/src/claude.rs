@@ -6,7 +6,7 @@
 //! Anything shaped like a link or a token is refused, so the dashboard can
 //! never echo one.
 
-use crate::jsnum::{iso, js_number, parse_date_ms};
+use crate::jsnum::{js_number, parse_date_ms};
 use crate::planner::insert_opt;
 use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
@@ -567,14 +567,10 @@ impl ClaudeSignInRenewalReader {
     }
 }
 
-/// The fixed generated-at spelling for parity exports.
-pub fn generated_at_iso(ms: i64) -> Option<String> {
-    iso(ms)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::jsnum::iso;
     use serde_json::json;
 
     const NOW: i64 = 1_793_707_200_000; // 2026-11-03T12:00:00Z

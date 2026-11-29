@@ -243,11 +243,6 @@ impl Engine {
         self.runs_file_rev.load(std::sync::atomic::Ordering::Acquire)
     }
 
-    /// Back-compat alias for [`Self::runs_file_rev`].
-    pub fn runs_write_seq(&self) -> u64 {
-        self.runs_file_rev()
-    }
-
     pub(crate) fn note_runs_file_rev(&self, rev: u64) {
         self.runs_file_rev.fetch_max(rev, std::sync::atomic::Ordering::AcqRel);
     }

@@ -3,7 +3,6 @@
 //! (`downgradeCrossedSignInRows`). A pace is published only for a current reading: not after a
 //! passed reset, not for a failed or sign-in-needed account, and not older than the stale limit.
 
-use crate::SNAPSHOT_JSON;
 use crate::history::{HistoryFile, LongBurn, QuotaHistory, usage_history};
 use crate::js::{self, burn_key, date_parse, long_burn_key, member};
 use crate::projection::{ProjectedAccount, ProjectedWindow, project_agent_usage};
@@ -230,9 +229,6 @@ pub fn sign_in_collection_failed_row(hostname: &str) -> Value {
         "error": "sign-in collection failed"
     })
 }
-
-/// The commit-point file name, re-exported for the publisher's convenience.
-pub const COMMIT_FILE: &str = SNAPSHOT_JSON;
 
 #[cfg(test)]
 mod tests {
