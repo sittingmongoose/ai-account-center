@@ -525,6 +525,10 @@ struct ShareRead {
 
 struct HeldRuns {
     key: (u64, String),
+    /// The owner's snapshot sequence (`ScoreboardOwned::held_seq`) this snapshot was published
+    /// under. Carried on the snapshot itself, so an answer composes and stamps over the one
+    /// snapshot it actually holds instead of a sequence read after the fact.
+    seq: u64,
     /// Each row compactly (see [`RunEntry`]), shared with the share scan cache.
     rows: Vec<Arc<RunEntry>>,
     problems: Vec<Json>,
@@ -563,6 +567,7 @@ impl HeldRuns {
     ) -> Self {
         Self {
             key,
+            seq: 0,
             rows,
             problems,
             accepted,
@@ -571,6 +576,12 @@ impl HeldRuns {
             store_incarnation: None,
             store_history: None,
         }
+    }
+
+    /// The sequence the owner published this snapshot under (see [`HeldRuns::seq`]).
+    fn with_seq(mut self, seq: u64) -> Self {
+        self.seq = seq;
+        self
     }
 
     fn with_store_history(
@@ -1065,20 +1076,16 @@ struct FactsKey {
 }
 
 impl FactsKey {
-    /// The facts generation id these facts are keyed by (feed word: short, no zone name,
-    /// which carries a `/`; the zone enters as its hash's first digits).
-    fn id(&self) -> String {
+    /// The newest-order memo's key: the facts generation without its catalog scan stamp. A
+    /// 30 s catalog tick moves only the stamp and the one patched date fact, and the order
+    /// ranks read neither, so the memo must survive the tick instead of reordering every row.
+    fn order_id(&self) -> String {
         let short: String = self.catalog_hash.chars().take(12).collect();
         let probs: String = self.runs_problems_hash.chars().take(8).collect();
         let zone: String = sha256_text(&self.time_zone).chars().take(8).collect();
         format!(
-            "{}:{}:{}:{}:{}:{}",
-            self.generation,
-            self.held_seq,
-            short,
-            self.catalog_scanned_at.unwrap_or(0),
-            probs,
-            zone
+            "{}:{}:{}:{}:{}",
+            self.generation, self.held_seq, short, probs, zone
         )
     }
 
@@ -1095,8 +1102,9 @@ impl FactsKey {
     }
 }
 
-/// The facts this owner computed itself, their completed text (kept for the scan-stamp
-/// patch) and their parsed presentation, once per key.
+/// The facts this owner computed itself, the completed text they were built from (the base a
+/// catalog-scan-stamp patch reads, never a patched copy, so each tick adds one date fact
+/// instead of chaining the last tick's) and their parsed presentation, once per key.
 struct ComputedFacts {
     key: FactsKey,
     facts_text: String,
@@ -1638,19 +1646,26 @@ impl ScoreboardOwned {
                 // File-derived `(endedAt, run id)` order so legacy composer tie-breaks match
                 // the aggregate composer regardless of internal dictionary ids.
                 rows.sort_by(|a, b| a.at().cmp(&b.at()).then_with(|| a.id().cmp(b.id())));
+                // The snapshot's own catalog hash: a catalog-only store transition moves it
+                // without moving the generation, and the facts and view caches key on it.
+                let store_catalog_hash = snapshot
+                    .catalog_hash()
+                    .filter(|hash| !hash.is_empty())
+                    .unwrap_or_else(|| key.1.clone());
+                let seq = self.held_seq.fetch_add(1, Ordering::SeqCst) + 1;
                 let held = Arc::new(
                     HeldRuns::from_entries(
-                        (snapshot.generation(), key.1.clone()),
+                        (snapshot.generation(), store_catalog_hash),
                         rows,
                         snapshot.problems().to_vec(),
                         None,
                     )
-                    .with_store_history(incarnation, snapshot),
+                    .with_store_history(incarnation, snapshot)
+                    .with_seq(seq),
                 );
                 // Held only when the snapshot is the one the owner names (an ingest may have landed).
                 if held.key == key {
                     *self.held_runs.lock().unwrap_or_else(|p| p.into_inner()) = Some(held.clone());
-                    self.held_seq.fetch_add(1, Ordering::SeqCst);
                 }
                 Ok(held)
             }
@@ -1789,12 +1804,13 @@ impl ScoreboardOwned {
                 self.share_scan_failed.store(false, Ordering::SeqCst);
                 self.share_fallback.store(true, Ordering::SeqCst);
                 self.share_held_at.store(now, Ordering::SeqCst);
+                let seq = self.held_seq.fetch_add(1, Ordering::SeqCst) + 1;
                 let held = Arc::new(
                     HeldRuns::from_entries(self.generation(), scan.rows, scan.problems, None)
-                        .with_share(scan.read),
+                        .with_share(scan.read)
+                        .with_seq(seq),
                 );
                 *self.held_runs.lock().unwrap_or_else(|p| p.into_inner()) = Some(held);
-                self.held_seq.fetch_add(1, Ordering::SeqCst);
                 true
             }
             Err(_) => {
@@ -2122,14 +2138,13 @@ impl ScoreboardOwned {
         Ok(made)
     }
 
-    /// The presentation for one answer, and the generation id it is held under (the
-    /// newest-order memo keys on it): a generation the caller pushed into the feed wins,
-    /// parsed once per id; otherwise the facts computed here over the held snapshot and
-    /// this answer's one catalog snapshot — the same values the front door computed over
-    /// `inputs`, without shipping the whole run set to it and back, and without the feed
-    /// body's transport cap. Computed once per [`FactsKey`], singleflight, on the
-    /// blocking pool; a catalog scan-stamp-only move patches the one new date fact into
-    /// the kept text instead of recomputing. Computed facts are held only under their
+    /// The presentation for one answer, and the newest-order memo's key: a generation the
+    /// caller pushed into the feed wins, parsed once per id; otherwise the facts computed here
+    /// over the held snapshot and this answer's one catalog snapshot — the same values the
+    /// front door computed over `inputs`, without shipping the whole run set to it and back,
+    /// and without the feed body's transport cap. Computed once per [`FactsKey`], singleflight,
+    /// on the blocking pool; a catalog scan-stamp-only move patches the one new date fact into
+    /// the kept base text instead of recomputing. Computed facts are held only under their
     /// own key-derived id, never under a caller-named one, and are no longer published
     /// into the feed (no reader remains, and the raw copy cost real memory).
     async fn presentation(
@@ -2161,7 +2176,7 @@ impl ScoreboardOwned {
             .unwrap_or_else(|p| p.into_inner())
             .clone();
         let key = FactsKey {
-            held_seq: self.held_seq.load(Ordering::SeqCst),
+            held_seq: held.seq,
             rows: held.rows.len(),
             generation: held.key.0,
             catalog_hash: held.key.1.clone(),
@@ -2178,7 +2193,7 @@ impl ScoreboardOwned {
             .as_ref()
             && computed.key == key
         {
-            return Ok((computed.presentation.clone(), key.id()));
+            return Ok((computed.presentation.clone(), key.order_id()));
         }
         let prepared = self
             .held_docs(held, catalog, &held.key.1)
@@ -2231,7 +2246,7 @@ impl ScoreboardOwned {
             .as_ref()
             && computed.key == key
         {
-            return Ok((computed.presentation.clone(), key.id()));
+            return Ok((computed.presentation.clone(), key.order_id()));
         }
         // A catalog tick that moved only the scan stamp patches its one date fact in.
         let patch_from = {
@@ -2262,16 +2277,16 @@ impl ScoreboardOwned {
             .map_err(|_| Decline::Internal)?;
             if let Ok(presentation) = parsed {
                 let presentation = Arc::new(presentation);
-                let id = key.id();
+                let order = key.order_id();
                 *self
                     .computed_facts
                     .lock()
                     .unwrap_or_else(|p| p.into_inner()) = Some(ComputedFacts {
                     key,
-                    facts_text: patched,
+                    facts_text,
                     presentation: presentation.clone(),
                 });
-                return Ok((presentation, id));
+                return Ok((presentation, order));
             }
         }
         let patch_words: Vec<Json> = prepared
@@ -2441,7 +2456,7 @@ impl ScoreboardOwned {
             .await
             .map_err(|_| Decline::Internal)??;
         let presentation = Arc::new(presentation);
-        let id = key.id();
+        let order = key.order_id();
         eprintln!(
             "aac-http: scoreboard facts computed in service ({} bytes)",
             facts_text.len()
@@ -2454,7 +2469,7 @@ impl ScoreboardOwned {
             facts_text,
             presentation: presentation.clone(),
         });
-        Ok((presentation, id))
+        Ok((presentation, order))
     }
 
     /// Refresh one stale view behind the answer that served it. The composing slot is taken
@@ -2613,7 +2628,9 @@ impl ScoreboardOwned {
             self.wait_share_scan_done().await;
             held = self.held(Some(now)).await?;
         }
-        let seq = self.held_seq.load(Ordering::SeqCst);
+        // The sequence of the snapshot this answer is composed from, not a later read: a
+        // rescan that lands after `held` returned must not stamp this view with its sequence.
+        let seq = held.seq;
         let catalog = self
             .catalog_state
             .lock()
@@ -4286,7 +4303,7 @@ impl Drop for HeldDocLiveGuard {
 #[cfg(test)]
 mod tests {
     use super::{
-        CACHE_BYTES, CACHE_ENTRIES, CachedView, HeldRuns, ScoreboardOwned, scan_share_runs,
+        CACHE_BYTES, CACHE_ENTRIES, CachedView, Feed, HeldRuns, ScoreboardOwned, scan_share_runs,
         scan_share_runs_cached,
     };
     use crate::compact_share::check::CompactReadersCheckWriter;
@@ -5771,6 +5788,175 @@ mod tests {
             .answer(&feed_text_bare(now + 20_000, "America/New_York"))
             .await
             .expect("answer after new runs problem must recompute facts and succeed");
+    }
+
+    /// The newest-order memo's key for the facts an answer composes with (the second value
+    /// [`ScoreboardOwned::presentation`] hands the compose; it opens with the generation and
+    /// the held snapshot's own sequence).
+    async fn facts_for(
+        owner: &ScoreboardOwned,
+        held: &Arc<HeldRuns>,
+        now: u64,
+        zone: &str,
+    ) -> String {
+        let offsets = crate::zone_facts::server_zone_facts(zone, i64::try_from(now).expect("now"))
+            .expect("zone");
+        let (clock, day) = offsets
+            .zone
+            .words(i64::try_from(now).expect("now"))
+            .expect("words");
+        let feed = Feed {
+            now: i64::try_from(now).expect("now"),
+            clock,
+            day,
+            time_zone: zone.to_string(),
+            from: None,
+            to: None,
+            source: "all".to_string(),
+            task_type: None,
+            from_ms: None,
+            to_ms: None,
+            generation: None,
+            catalog_hash: None,
+            facts: None,
+        };
+        let catalog = owner
+            .catalog_state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        let picked: Vec<usize> = (0..held.rows.len()).collect();
+        let runs = owner
+            .state_rows(held, &picked, now, false, false)
+            .await
+            .expect("runs state");
+        let (_presentation, order) = owner
+            .presentation(&feed, held, &catalog, &runs)
+            .await
+            .expect("presentation");
+        order
+    }
+
+    /// r3 L1: the facts an answer composes are keyed by the sequence of the snapshot it
+    /// actually holds. A rescan that lands after `held` returned must not stamp those facts
+    /// with the newer snapshot's sequence (which loses the cache entry and mixes two
+    /// snapshots' stamps on one answer).
+    #[tokio::test]
+    async fn facts_are_keyed_by_the_sequence_of_the_snapshot_they_compose() {
+        let now = large_now();
+        let root = tempfile::tempdir().expect("reports");
+        write_bench(root.path());
+        std::fs::create_dir_all(root.path().join("v1/catalog")).expect("catalog folder");
+        let owner = owner(root.path().to_path_buf(), None);
+        owner.seed().await;
+        owner.catalog_pass(now);
+        let held = held_after_scan(&owner, now).await;
+        let before = facts_for(&owner, &held, now, "UTC").await;
+        // A later share scan lands a newer snapshot while this caller still holds the old one.
+        let _newer = held_after_scan(&owner, now + 65_000).await;
+        let after = facts_for(&owner, &held, now + 65_000, "UTC").await;
+        assert_eq!(
+            before, after,
+            "facts for a held snapshot must not move when a newer snapshot lands"
+        );
+    }
+
+    /// r3 L2: a store-held snapshot carries the store's own catalog hash, not the hash the
+    /// owner's last pass named. A catalog-only store transition moves that hash without
+    /// moving the generation, and the facts and view caches key on it.
+    #[tokio::test]
+    async fn a_store_snapshot_is_held_under_its_own_catalog_hash() {
+        let now = large_now();
+        let root = tempfile::tempdir().expect("reports");
+        write_bench(root.path());
+        std::fs::create_dir_all(root.path().join("v1/catalog")).expect("catalog folder");
+        let ccs = tempfile::tempdir().expect("ccs");
+        let store_dir = ccs.path().join("store");
+        std::fs::create_dir_all(&store_dir).expect("store dir");
+        let store = StoreHost::new(boot(store_dir));
+        store.open_at_boot();
+        let owner = owner(root.path().to_path_buf(), Some(Arc::clone(&store)));
+        owner.seed().await;
+        owner.catalog_pass(now);
+        owner.ingest_pass(false).await;
+        let store_hash = store
+            .runs_history()
+            .await
+            .expect("history")
+            .1
+            .catalog_hash()
+            .expect("the store names its catalog");
+        // A catalog-only transition the owner's pass has not caught up with yet.
+        owner
+            .pass
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .catalog_hash = "00ff".repeat(8);
+        let held = owner.held(Some(now)).await.expect("held");
+        assert_eq!(
+            held.key.1, store_hash,
+            "the held snapshot must carry the store's catalog hash"
+        );
+    }
+
+    /// r3 L3a: a 30 s catalog tick patches its one date fact into the base facts text. Each
+    /// tick must patch from the text as computed, never from the previous tick's patched copy
+    /// (which piles a superseded stamp into the kept text on every tick), so the kept text
+    /// stays the computed one and holds no tick's stamp.
+    #[tokio::test]
+    async fn a_catalog_tick_patches_the_scan_stamp_from_the_base_facts_text() {
+        let now = large_now();
+        let root = tempfile::tempdir().expect("reports");
+        write_bench(root.path());
+        std::fs::create_dir_all(root.path().join("v1/catalog")).expect("catalog folder");
+        let owner = owner(root.path().to_path_buf(), None);
+        owner.seed().await;
+        owner.catalog_pass(now);
+        let held = held_after_scan(&owner, now).await;
+        facts_for(&owner, &held, now, "UTC").await;
+        for tick in 1..=2u64 {
+            owner.catalog_pass(now + tick * 30_000);
+            facts_for(&owner, &held, now + tick * 30_000, "UTC").await;
+        }
+        let text = owner
+            .computed_facts
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .expect("computed facts")
+            .facts_text
+            .clone();
+        assert!(
+            text.contains(&format!("\"{now}\":")),
+            "the kept text is the one the facts were computed from"
+        );
+        assert!(
+            !text.contains(&format!("\"{}\":", now + 30_000))
+                && !text.contains(&format!("\"{}\":", now + 60_000)),
+            "a tick's stamp must be patched into the kept base, never into a kept copy: {text}"
+        );
+    }
+
+    /// r3 L3b: the newest-order memo keys on the facts generation without its catalog scan
+    /// stamp, which the ranks read nowhere. A scan-stamp-only tick must not re-derive the
+    /// order over every row.
+    #[tokio::test]
+    async fn a_catalog_tick_keeps_the_newest_order_memo() {
+        let now = large_now();
+        let root = tempfile::tempdir().expect("reports");
+        write_bench(root.path());
+        std::fs::create_dir_all(root.path().join("v1/catalog")).expect("catalog folder");
+        let owner = owner(root.path().to_path_buf(), None);
+        owner.seed().await;
+        owner.catalog_pass(now);
+        let held = held_after_scan(&owner, now).await;
+        let before = facts_for(&owner, &held, now, "UTC").await;
+        owner.catalog_pass(now + 30_000);
+        let after = facts_for(&owner, &held, now + 30_000, "UTC").await;
+        assert_eq!(
+            before, after,
+            "a scan-stamp-only tick must keep the newest-order memo"
+        );
     }
 
     /// Live Nov 24: filtered reads carry `joinReviews` inside `data`, which `compose_fed_parts`
