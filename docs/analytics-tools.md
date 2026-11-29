@@ -94,3 +94,26 @@ WAL write queries are issued. SQLite may maintain its shared-memory index, as
 in the existing local reader. An explicit immutable scanner request remains
 supported and reports its unread WAL; fingerprints distinguish that read from
 a later WAL-visible read so unchanged file sizes do not suppress the upgrade.
+
+## Mistral Vibe sessions
+
+Vibe keeps one folder per session under `<vibe home>/logs/session/<bucket>/<id>/`
+(`$VIBE_HOME`, else `~/.vibe`; the `unified` bucket is the one Vibe writes today,
+and any bucket holding a `journal` folder is read too). The recovery journal's
+`core_input` records carry the answered call's usage (`input_tokens`,
+`output_tokens`, `cached_input_tokens`, `cache_write_tokens`) beside
+`determinism.time_unix_ms`, so each call is counted once, at the instant its
+result was fed back. The journal writes the same call again as an `action_result`
+(no time) and again in a `projection_delta`; neither is counted. `input_tokens`
+includes the cached ones, so a cache read is netted out of the input and counted
+as a cache read.
+
+A session's model is its `meta.json` (`config.active_model`, else
+`config.model_name`), reported as Vibe writes it (`deepseek-v4-1-flash-1017`,
+`mistral-large-4-0`, `zai-glm-5-3`). Rows are reported under `mistral`: a Vibe
+session spends Mistral's API, which is also the provider whose models.dev rates
+price it, so the cost is the listed rate for the reported model as for every
+other tool, and a model with no listed rate is "not logged", never zero. A
+session without a readable `meta.json` is left unread rather than attributed to
+a guessed model, and a session that switched models mid-way is attributed to the
+model its `meta.json` names.

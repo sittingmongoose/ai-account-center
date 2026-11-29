@@ -5,7 +5,7 @@ import { HOST_PAIRS } from './computers.mjs';
 // and the page state; every chart geometry is computed here and drawn by ui/pages/analytics/*.slint.
 //
 // Truthfulness: activity is the CLI usage logs the server reads (activity.sources says which tools on which
-// computers). Only Claude Code and Codex are providers on this page; OMP, Muse Code, zcode, Antigravity and generic JSONL logs
+// computers). Only Claude Code and Codex are providers on this page; OMP, Muse Code, zcode, Antigravity, Vibe and generic JSONL logs
 // merge into the model views and the totals and never become a filter, legend, row or header. The Tokens by tool line, the
 // trend readout and a model's detail say how much each tool logged and where a model's usage came from; models
 // stay the only division, and every model with usage is listed. Cost is an estimated API equivalent, not a bill; a cost that is neither logged nor priced at a listed rate is "not logged", never zero,
@@ -255,7 +255,7 @@ export const TYPES = [
 /**
  * The dashboard providers, in the dashboard's order, with its labels (the response's provider table overrides a
  * label). Every activity row (activity.providers[] / byHour[] / models[] `provider`) is the provider that served
- * the usage: the server groups each log under its route (Claude Code, Codex, the Muse Code CLI and Antigravity are
+ * the usage: the server groups each log under its route (Claude Code, Codex, the Muse Code CLI, Antigravity and the Vibe CLI are
  * their own provider; OMP and zcode record a route per call). "other" is a route no provider claims, never a guess.
  */
 export const PROVIDER_ORDER = ['claude', 'codex', 'antigravity', 'muse', 'cursor', 'kimi-code', 'qwen', 'zai', 'opencode-go', 'mistral', 'other'];
@@ -269,8 +269,8 @@ const ownSeries = p => p === 'claude' || p === 'codex';
 /** A provider mark exists for every dashboard provider; "other" has none. */
 const markOf = p => p === 'other' ? '' : p;
 /** The tools whose logs the server reads. Their names say where a model's usage came from, never a division. */
-export const TOOLS = ['claude', 'codex', 'omp', 'muse', 'zcode', 'jsonl', 'antigravity', 'cursor', 'devin'];
-export const TOOL_LABEL = { claude: 'Claude Code', codex: 'Codex', omp: 'OMP', muse: 'Muse Code', zcode: 'zcode', jsonl: 'Generic JSONL', antigravity: 'Antigravity', cursor: 'Cursor', devin: 'Devin CLI' };
+export const TOOLS = ['claude', 'codex', 'omp', 'muse', 'zcode', 'jsonl', 'antigravity', 'cursor', 'devin', 'vibe'];
+export const TOOL_LABEL = { claude: 'Claude Code', codex: 'Codex', omp: 'OMP', muse: 'Muse Code', zcode: 'zcode', jsonl: 'Generic JSONL', antigravity: 'Antigravity', cursor: 'Cursor', devin: 'Devin CLI', vibe: 'Vibe' };
 const toolNames = tools => andList(TOOLS.filter(t => tools.has(t)).map(t => TOOL_LABEL[t]));
 /** Add v to o[k] (per-provider sums over providers that are only known from the data). */
 const bump = (o, k, v) => { o[k] = (o[k] || 0) + v; };
@@ -1412,7 +1412,7 @@ export function calendarView(A, R, now, monthGrid = true) {
 }
 
 // ---------------------------------------------------------------- included usage (activity.sources)
-const SOURCE_TOOLS = [['claude-desktop', 'Claude desktop'], ['codex-app', 'Codex app'], ['cursor-ide', 'Cursor IDE'], ['windsurf', 'Windsurf'], ['claude', 'Claude Code'], ['codex', 'Codex'], ['omp', 'OMP'], ['muse', 'Muse Code'], ['zcode', 'zcode'], ['jsonl', 'Generic JSONL'], ['antigravity', 'Antigravity'], ['cursor', 'Cursor'], ['devin', 'Devin CLI'], ['gemini-cli', 'Gemini CLI'], ['opencode', 'OpenCode'], ['qwen', 'Qwen Code'], ['kimi', 'Kimi Code'], ['grok', 'Grok CLI'], ['kiro', 'Kiro CLI'], ['pi', 'Pi'], ['fx', 'fx']];
+const SOURCE_TOOLS = [['claude-desktop', 'Claude desktop'], ['codex-app', 'Codex app'], ['cursor-ide', 'Cursor IDE'], ['windsurf', 'Windsurf'], ['claude', 'Claude Code'], ['codex', 'Codex'], ['omp', 'OMP'], ['muse', 'Muse Code'], ['zcode', 'zcode'], ['jsonl', 'Generic JSONL'], ['antigravity', 'Antigravity'], ['vibe', 'Vibe'], ['cursor', 'Cursor'], ['devin', 'Devin CLI'], ['gemini-cli', 'Gemini CLI'], ['opencode', 'OpenCode'], ['qwen', 'Qwen Code'], ['kimi', 'Kimi Code'], ['grok', 'Grok CLI'], ['kiro', 'Kiro CLI'], ['pi', 'Pi'], ['fx', 'fx']];
 /** Tools Analytics has no usage reader for: a row only where a computer reports them present. */
 const NO_READER_TOOLS = new Set(['claude-desktop', 'codex-app', 'cursor-ide', 'windsurf', 'cursor', 'gemini-cli', 'opencode', 'qwen', 'kimi', 'grok', 'kiro', 'pi', 'fx']);
 /** Where discovery found a tool's logs, in plain words (DESIGN 2's origins). */
@@ -1600,8 +1600,8 @@ export function includedView(payload, now = Date.now()) {
 }
 
 // ---------------------------------------------------------------- loading and convergence progress
-/** The six tools every computer is scanned for; the progress counts only these. */
-const PROGRESS_TOOLS = ['claude', 'codex', 'omp', 'muse', 'zcode', 'antigravity'];
+/** The tools every computer is scanned for; the progress counts only these. */
+const PROGRESS_TOOLS = ['claude', 'codex', 'omp', 'muse', 'zcode', 'antigravity', 'vibe'];
 /**
  * Per-host scan progress for the loading screen and the header pill, derived from the same sources
  * grid the disclosure shows: how many of the six tools have settled (read, no usage in range, not
@@ -1773,7 +1773,7 @@ export function usageView(payload, state, opts = {}) {
     ready,
     head: headOf(A, R, state, now, zone, progress),
     scope: [
-      { icon: 'terminal', text: 'Usage from the CLI logs listed under Included usage, grouped by the provider that served it: Claude Code, Codex, Muse Code and Antigravity are their own provider, OMP and zcode record the route of every call, and generic JSONL logs count under the provider their model names, else Other. A route no provider claims is under Other. Tokens by provider, under the totals, says how much each served; pick one to see its usage by model.' },
+      { icon: 'terminal', text: 'Usage from the CLI logs listed under Included usage, grouped by the provider that served it: Claude Code, Codex, Muse Code, Antigravity and Vibe are their own provider, OMP and zcode record the route of every call, and generic JSONL logs count under the provider their model names, else Other. A route no provider claims is under Other. Tokens by provider, under the totals, says how much each served; pick one to see its usage by model.' },
       { icon: 'wallet', text: 'Cost is an estimated API equivalent at the rates CCS prices each model at, or the cost the log recorded; it is not a bill. Cost with neither shows as not logged, and totals without it say partial.' },
       { icon: 'users', text: 'Activity covers all accounts together; it cannot be attributed to one account.' },
       { icon: 'layers', text: unrec.length || noRate ? [

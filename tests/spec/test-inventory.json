@@ -2741,6 +2741,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "native/aac-usage/tests/vibe_history.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "native/shared/run_corrections.rs",
       "kind": "internal",
       "evidence": [],

@@ -6,7 +6,8 @@
     "omp": { "label": "OMP", "experiment": false, "extraRoots": true },
     "muse": { "label": "Muse Code", "experiment": true, "extraRoots": true },
     "zcode": { "label": "zcode", "experiment": true, "extraRoots": true },
-    "antigravity": { "label": "Antigravity", "experiment": false, "extraRoots": false }
+    "antigravity": { "label": "Antigravity", "experiment": false, "extraRoots": false },
+    "vibe": { "label": "Vibe", "experiment": false, "extraRoots": false }
   },
   "scannerOnlyKinds": {
     "cursor": { "label": "Cursor" },
@@ -21,7 +22,7 @@
     "jsonl": { "label": "Generic JSONL" }
   },
   "genericUsageLogTool": "jsonl",
-  "activitySources": ["claude", "codex", "omp", "muse", "zcode", "jsonl", "antigravity"],
+  "activitySources": ["claude", "codex", "omp", "muse", "zcode", "jsonl", "antigravity", "vibe"],
   "cliTargets": [
     "claude",
     "codex",
@@ -38,7 +39,8 @@
     "codex": "codex",
     "muse": "muse",
     "antigravity": "antigravity",
-    "cursor": "cursor"
+    "cursor": "cursor",
+    "vibe": "mistral"
   },
   "appInventory": [
     "antigravity-cli",

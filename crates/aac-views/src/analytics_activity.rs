@@ -2860,7 +2860,8 @@ mod tests {
                 "muse",
                 "zcode",
                 "jsonl",
-                "antigravity"
+                "antigravity",
+                "vibe"
             ]
         );
         assert_eq!(
@@ -2873,6 +2874,7 @@ mod tests {
                 "zcode",
                 "jsonl",
                 "antigravity",
+                "vibe",
                 "cursor",
                 "devin"
             ]
@@ -2882,6 +2884,13 @@ mod tests {
         assert_eq!(route_provider(Some("opencode-zen")), Some("opencode-go"));
         assert_eq!(route_provider(None), None);
         assert_eq!(usage_provider_for("muse", None, None), "muse");
+        // A Vibe session's logs are Mistral's own usage: the tool names the provider, so a row
+        // without a route still counts under Mistral Vibe rather than under Other.
+        assert_eq!(usage_provider_for("vibe", None, None), "mistral");
+        assert_eq!(
+            usage_provider_for("vibe", None, Some("mistral-large-4-0")),
+            "mistral"
+        );
         assert_eq!(usage_provider_for("omp", None, None), "other");
         assert_eq!(leak_provider("qwen".to_owned()), "qwen");
         assert_eq!(leak_provider("omp".to_owned()), "omp");

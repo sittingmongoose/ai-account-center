@@ -362,7 +362,8 @@ mod tests {
                 "muse",
                 "zcode",
                 "jsonl",
-                "antigravity"
+                "antigravity",
+                "vibe"
             ]
         );
         assert_eq!(
@@ -375,6 +376,7 @@ mod tests {
                 "zcode",
                 "jsonl",
                 "antigravity",
+                "vibe",
                 "cursor",
                 "devin"
             ]
@@ -401,11 +403,13 @@ mod tests {
                 ("codex", "codex"),
                 ("muse", "muse"),
                 ("antigravity", "antigravity"),
-                ("cursor", "cursor")
+                ("cursor", "cursor"),
+                ("vibe", "mistral")
             ]
         );
         assert_eq!(tool_provider("omp"), None);
         assert_eq!(tool_provider("cursor"), Some("cursor"));
+        assert_eq!(tool_provider("vibe"), Some("mistral"));
         assert_eq!(
             APP_INVENTORY.to_vec(),
             [
