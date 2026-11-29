@@ -213,6 +213,7 @@ fn a_proven_no_send_keeps_its_allowlisted_reason_in_the_receipt() {
     // answer through to the receipt; unknown words are omitted, never provider text.
     for (reason, expected) in [
         (Some("identity-unconfirmed"), json!("identity-unconfirmed")),
+        (Some("step3-reset-renewal-due"), json!("step3-reset-renewal-due")),
         (Some("provider text is never allowed"), Value::Null),
         (None, Value::Null),
     ] {

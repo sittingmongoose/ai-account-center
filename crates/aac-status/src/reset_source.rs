@@ -28,14 +28,48 @@ impl Drop for Rpc {
         let _ = self.child.wait();
     }
 }
+/// Non-auth environment variables forwarded to a step-3 isolated Codex child. Everything else
+/// (including workload identity `OPENAI_FEDERATION_*` / `OPENAI_IDENTITY_*` / `OPENAI_SPIFFE_*` /
+/// `SPIFFE_*`, ambient `OPENAI_*` / `CODEX_*` / `AWS_*`, `XDG_*`, and `CCS_*`) is cleared.
+const ISOLATED_ENV_ALLOWLIST: &[&str] = &[
+    "PATH",
+    "USER",
+    "LOGNAME",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "TZ",
+    "TMPDIR",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "NO_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "no_proxy",
+    #[cfg(windows)]
+    "SYSTEMROOT",
+    #[cfg(windows)]
+    "WINDIR",
+];
+
 impl Rpc {
-    fn start(home: &str, binary: &Path) -> Result<Self> {
-        let mut child = Command::new(binary)
-            .arg("app-server")
-            .env("CODEX_HOME", home)
-            .env_remove("OPENAI_API_KEY")
-            .env_remove("CODEX_API_KEY")
-            .env_remove("CODEX_ACCESS_TOKEN")
+    fn start(home: &str, binary: &Path, isolated_env: bool) -> Result<Self> {
+        let mut cmd = Command::new(binary);
+        cmd.arg("app-server");
+        if isolated_env {
+            cmd.env_clear();
+            for name in ISOLATED_ENV_ALLOWLIST {
+                if let Some(value) = std::env::var_os(name) {
+                    cmd.env(name, value);
+                }
+            }
+            cmd.env("HOME", home).env("CODEX_HOME", home);
+        } else {
+            cmd.env("CODEX_HOME", home);
+        }
+        let mut child = cmd
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -213,10 +247,30 @@ fn observed_now() -> Result<i64> {
         .map_err(|_| "clock")
 }
 
+struct CodexTarget<'a> {
+    home: &'a str,
+    expected_account: Option<&'a str>,
+    profile: &'a str,
+    host: &'a str,
+    binary: &'a Path,
+    isolated_env: bool,
+}
+
 /// Offline fixtures supply their own executable; the Node ABI never accepts one.
 /// Unticketed transport reads cannot establish Store inventory authority.
 pub fn codex_with_binary(home: &str, profile: &str, host: &str, write: Option<&Value>, binary: &Path) -> Result<Value> {
-    codex_inner(home, None, profile, host, write, binary, None)
+    codex_inner(
+        CodexTarget {
+            home,
+            expected_account: None,
+            profile,
+            host,
+            binary,
+            isolated_env: false,
+        },
+        write,
+        None,
+    )
 }
 
 /// The production capture boundary also serves fake-process source regressions.
@@ -227,7 +281,18 @@ pub fn codex_read_with_binary(
     binary: &Path,
     context: &ReadContext<'_>,
 ) -> Result<Value> {
-    codex_inner(home, None, profile, host, None, binary, Some(context))
+    codex_inner(
+        CodexTarget {
+            home,
+            expected_account: None,
+            profile,
+            host,
+            binary,
+            isolated_env: false,
+        },
+        None,
+        Some(context),
+    )
 }
 
 /// Ticketed read pinned to `expected_account` BEFORE Codex launches or any route binding commits.
@@ -239,18 +304,91 @@ pub fn codex_read_for_account_with_binary(
     binary: &Path,
     context: &ReadContext<'_>,
 ) -> Result<Value> {
-    codex_inner(home, Some(expected_account), profile, host, None, binary, Some(context))
+    codex_inner(
+        CodexTarget {
+            home,
+            expected_account: Some(expected_account),
+            profile,
+            host,
+            binary,
+            isolated_env: false,
+        },
+        None,
+        Some(context),
+    )
 }
 
-fn codex_inner(
+/// Ticketed read for a step-3 sanitized temporary home: pins `expected_account` before launch
+/// and starts Codex with an explicit minimal non-auth environment.
+pub fn codex_isolated_read_with_binary(
     home: &str,
-    expected_account: Option<&str>,
+    expected_account: &str,
     profile: &str,
     host: &str,
-    write: Option<&Value>,
     binary: &Path,
-    context: Option<&ReadContext<'_>>,
+    context: &ReadContext<'_>,
 ) -> Result<Value> {
+    if expected_account.is_empty() {
+        return Err("identity-unconfirmed");
+    }
+    let result = codex_inner(
+        CodexTarget {
+            home,
+            expected_account: Some(expected_account),
+            profile,
+            host,
+            binary,
+            isolated_env: true,
+        },
+        None,
+        Some(context),
+    )?;
+    if result["identity"]["account"] != expected_account {
+        return Err("identity-changed");
+    }
+    Ok(result)
+}
+
+/// Approved consume for a step-3 sanitized temporary home: verifies `expected_account` and
+/// `write["identity"]` before launch and starts Codex with an explicit minimal non-auth
+/// environment.
+pub fn codex_isolated_send_with_binary(
+    home: &str,
+    expected_account: &str,
+    profile: &str,
+    host: &str,
+    write: &Value,
+    binary: &Path,
+) -> Result<Value> {
+    if expected_account.is_empty() {
+        return Err("identity-unconfirmed");
+    }
+    if write["identity"]["account"] != expected_account {
+        return Err("identity-changed");
+    }
+    codex_inner(
+        CodexTarget {
+            home,
+            expected_account: Some(expected_account),
+            profile,
+            host,
+            binary,
+            isolated_env: true,
+        },
+        Some(write),
+        None,
+    )
+}
+
+fn codex_inner(target: CodexTarget<'_>, write: Option<&Value>, context: Option<&ReadContext<'_>>) -> Result<Value> {
+    let CodexTarget {
+        home,
+        expected_account,
+        profile,
+        host,
+        binary,
+        isolated_env,
+    } = target;
     let capture = || -> Result<_> {
         let captured = auth(home)?;
         if let Some(expected) = expected_account
@@ -290,15 +428,15 @@ fn codex_inner(
             return Err("identity-changed");
         }
     }
-    let mut rpc = Rpc::start(home, binary)?;
-    let login = rpc.call_with_auth_errors("account/read", json!({"refreshToken":false}), true)?;
+    let mut rpc = Rpc::start(home, binary, isolated_env)?;
+    let login = rpc.call_with_auth_errors("account/read", json!({"refreshToken":false}), isolated_env)?;
     if login["account"]["type"] != "chatgpt" || login["account"]["email"].as_str() != Some(email.as_str()) {
         return Err("identity-changed");
     }
     let usage = rpc.call_with_auth_errors(
         "account/rateLimits/read",
         json!({"excludeResetCreditDetails":false}),
-        true,
+        isolated_env,
     )?;
     if usage["accountId"].as_str() != Some(account.as_str()) {
         return Err("identity-unconfirmed");
@@ -462,12 +600,15 @@ pub fn dispatch(args: &str) -> Result<Value> {
         )?
     } else {
         codex_inner(
-            &a.home,
-            Some(&a.expected_account),
-            &a.profile,
-            &a.host,
+            CodexTarget {
+                home: &a.home,
+                expected_account: Some(&a.expected_account),
+                profile: &a.profile,
+                host: &a.host,
+                binary: Path::new("codex"),
+                isolated_env: false,
+            },
             a.write.as_ref(),
-            Path::new("codex"),
             None,
         )?
     };

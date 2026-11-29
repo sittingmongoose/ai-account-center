@@ -73,8 +73,9 @@ async fn read_json(resp: reqwest::Response) -> Value {
 }
 
 struct ResetServer {
-    _dir: tempfile::TempDir,
+    _dir: Option<tempfile::TempDir>,
     ccs: PathBuf,
+    xdg: PathBuf,
     child: Child,
     base: String,
     origin: String,
@@ -92,8 +93,33 @@ impl Drop for ResetServer {
 
 impl ResetServer {
     async fn start(fake_codex_script: Option<&str>, setup_before_boot: impl FnOnce(&Path)) -> Self {
+        Self::start_with_env(fake_codex_script, &[], setup_before_boot).await
+    }
+
+    async fn start_with_env(
+        fake_codex_script: Option<&str>,
+        extra_env: &[(&str, &str)],
+        setup_before_boot: impl FnOnce(&Path),
+    ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let root = fs::canonicalize(dir.path()).unwrap();
+        Self::start_in_root(
+            Some(dir),
+            root,
+            fake_codex_script,
+            extra_env,
+            setup_before_boot,
+        )
+        .await
+    }
+
+    async fn start_in_root(
+        dir: Option<tempfile::TempDir>,
+        root: PathBuf,
+        fake_codex_script: Option<&str>,
+        extra_env: &[(&str, &str)],
+        setup_before_boot: impl FnOnce(&Path),
+    ) -> Self {
         let ccs = root.join("home/.ccs");
         let bin_dir = root.join("bin");
         let xdg = root.join("xdg");
@@ -103,18 +129,20 @@ impl ResetServer {
         fs::set_permissions(&ccs, fs::Permissions::from_mode(0o700)).unwrap();
         fs::set_permissions(&xdg, fs::Permissions::from_mode(0o700)).unwrap();
 
-        write_private(
-            &ccs.join("config.yaml"),
-            &serde_yaml::to_string(&json!({
-                "version": 2,
-                "dashboard_auth": {
-                    "enabled": true,
-                    "username": USERNAME,
-                    "password_hash": bcrypt::hash(PASSWORD, 4).unwrap()
-                }
-            }))
-            .unwrap(),
-        );
+        if !ccs.join("config.yaml").exists() {
+            write_private(
+                &ccs.join("config.yaml"),
+                &serde_yaml::to_string(&json!({
+                    "version": 2,
+                    "dashboard_auth": {
+                        "enabled": true,
+                        "username": USERNAME,
+                        "password_hash": bcrypt::hash(PASSWORD, 4).unwrap()
+                    }
+                }))
+                .unwrap(),
+            );
+        }
 
         if let Some(script) = fake_codex_script {
             let codex_bin = bin_dir.join("codex");
@@ -129,8 +157,8 @@ impl ResetServer {
         let port = probe.local_addr().unwrap().port();
         drop(probe);
 
-        let mut child = Command::new(env!("CARGO_BIN_EXE_aac-http"))
-            .arg("--public")
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_aac-http"));
+        cmd.arg("--public")
             .env_clear()
             .env("PATH", path_env)
             .env("HOME", root.join("home"))
@@ -140,9 +168,11 @@ impl ResetServer {
             .env("AAC_RUST_PUBLIC_LISTEN", format!("127.0.0.1:{port}"))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
+            .stderr(Stdio::null());
+        for (k, v) in extra_env {
+            cmd.env(k, v);
+        }
+        let mut child = cmd.spawn().unwrap();
 
         let stdout = child.stdout.take().unwrap();
         let mut lines = BufReader::new(stdout).lines();
@@ -203,6 +233,7 @@ impl ResetServer {
         Self {
             _dir: dir,
             ccs,
+            xdg,
             child,
             base,
             origin,
@@ -1076,7 +1107,13 @@ for line in sys.stdin:
     elif method == 'account/rateLimitResetCredit/consume':
         with open({consume_path:?}, 'a') as f:
             f.write('1\n')
-        print(json.dumps({{'id': req['id'], 'result': {{'outcome': 'reset'}}}}), flush=True)
+        if mode.get('fail_consume'):
+            print(json.dumps({{
+                'id': req['id'],
+                'error': {{'code': -32603, 'message': 'consume unauthorized (401)'}}
+            }}), flush=True)
+        else:
+            print(json.dumps({{'id': req['id'], 'result': {{'outcome': 'reset'}}}}), flush=True)
     else:
         print(json.dumps({{'id': req['id'], 'result': {{}}}}), flush=True)
 "#,
@@ -1211,7 +1248,7 @@ for line in sys.stdin:
     )
     .await;
     let token = prep["confirmationToken"].as_str().unwrap().to_owned();
-    let _claim = srv
+    let claim = srv
         .client
         .post(format!(
             "{}/api/accounts/codex:freshacct/reset-claims",
@@ -1223,6 +1260,20 @@ for line in sys.stdin:
         .send()
         .await
         .unwrap();
+    assert_eq!(claim.status(), StatusCode::OK);
+    let claim_json = read_json(claim).await;
+    assert_eq!(
+        claim_json["outcome"], "not-sent",
+        "401 before consume must settle as not-sent: {claim_json}"
+    );
+    assert_eq!(
+        claim_json["pending"], false,
+        "401 before consume must release the pending hold: {claim_json}"
+    );
+    assert_eq!(
+        claim_json["refusalReason"], "step3-reset-renewal-due",
+        "401 before consume must preserve step3-reset-renewal-due: {claim_json}"
+    );
 
     assert_eq!(
         oauth_hits.load(Ordering::SeqCst),
@@ -1237,6 +1288,88 @@ for line in sys.stdin:
     assert!(
         !consume_path.exists(),
         "401 on send's account/read must never submit consume"
+    );
+
+    // Once the login recovers (no longer 401), no pending hold blocks a subsequent prepare.
+    fs::write(
+        &mode_path,
+        json!({"fail_all": false, "fail_on_launch": null, "spent": false}).to_string(),
+    )
+    .unwrap();
+    let inv_after = read_json(
+        srv.client
+            .get(format!(
+                "{}/api/accounts/codex:freshacct/reset-claims",
+                srv.base
+            ))
+            .header(header::COOKIE, &srv.cookie_a)
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(inv_after["status"], "ok", "{inv_after}");
+    assert!(
+        inv_after["pendingAttempt"].is_null(),
+        "cleared hold must leave no pendingAttempt: {inv_after}"
+    );
+    let prep_again = srv
+        .client
+        .post(format!(
+            "{}/api/accounts/codex:freshacct/reset-claims/prepare",
+            srv.base
+        ))
+        .header(header::COOKIE, &srv.cookie_a)
+        .header(header::ORIGIN, &srv.origin)
+        .json(&json!({"grantKey": grant_key}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        prep_again.status(),
+        StatusCode::OK,
+        "prepare after pre-consume 401 must succeed without check-again-required"
+    );
+    let prep_again_json = read_json(prep_again).await;
+    let tok_after = prep_again_json["confirmationToken"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // 3. Once the consume RPC itself can go out, even an unauthorized/401 error on consume must
+    // remain ambiguous (`claimed-unconfirmed`, `pending: true`) rather than `not-sent`.
+    fs::write(
+        &mode_path,
+        json!({"fail_all": false, "fail_on_launch": null, "fail_consume": true, "spent": false})
+            .to_string(),
+    )
+    .unwrap();
+    let consume_err = srv
+        .client
+        .post(format!(
+            "{}/api/accounts/codex:freshacct/reset-claims",
+            srv.base
+        ))
+        .header(header::COOKIE, &srv.cookie_a)
+        .header(header::ORIGIN, &srv.origin)
+        .json(&json!({"grantKey": grant_key, "confirmationToken": tok_after}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(consume_err.status(), StatusCode::OK);
+    let consume_err_json = read_json(consume_err).await;
+    assert_eq!(
+        consume_err_json["outcome"], "claimed-unconfirmed",
+        "failure once consume RPC could go out must remain ambiguous: {consume_err_json}"
+    );
+    assert_eq!(
+        consume_err_json["pending"], true,
+        "failure once consume RPC could go out must keep pending hold: {consume_err_json}"
+    );
+    assert_eq!(
+        fs::read_to_string(&consume_path).unwrap().lines().count(),
+        1,
+        "consume RPC was actually attempted once"
     );
 
     // Inspect every Codex launch: never ran in T3's live home, always private 0700 sanitized temp
@@ -1279,6 +1412,393 @@ for line in sys.stdin:
             seen.display()
         );
     }
+}
+
+/// Recheck M2: the step-3 Codex child receives an explicit minimal environment so inherited
+/// workload identity / ambient auth env vars cannot override the captured pin, while the
+/// saved-copy (switch off) child keeps its existing inherited environment.
+#[tokio::test]
+async fn step3_codex_child_uses_minimal_env_blocking_workload_identity_while_saved_copy_keeps_env()
+{
+    let env_dir = tempfile::tempdir().unwrap();
+    let step3_env_log = env_dir.path().join("step3-env.jsonl");
+    let step3_state = env_dir.path().join("step3-state.json");
+    fs::write(
+        &step3_state,
+        json!({"primary": 12, "secondary": 75, "spent": false}).to_string(),
+    )
+    .unwrap();
+
+    let env_probe_codex = format!(
+        r#"#!/usr/bin/python3
+import json, os, sys
+home = os.environ['CODEX_HOME']
+who = json.load(open(os.path.join(home, 'auth.json')))['tokens']['account_id']
+keys = sorted(os.environ.keys())
+with open({env_log:?}, 'a') as f:
+    f.write(json.dumps({{
+        'keys': keys,
+        'home_eq_codex_home': os.environ.get('HOME') == home,
+        'account_id': who,
+    }}) + '\n')
+# Simulate Codex 0.172.0 workload identity bootstrap: if workload identity env vars reach
+# the child, it switches to account B instead of the pinned account.
+if 'OPENAI_FEDERATION_RULE_ID' in os.environ or 'OPENAI_IDENTITY_TOKEN_FILE' in os.environ:
+    who = 'acct-workload-b'
+for line in sys.stdin:
+    req = json.loads(line)
+    if 'id' not in req:
+        continue
+    m = req['method']
+    if m == 'initialize':
+        res = {{}}
+    elif m == 'account/read':
+        res = {{'account': {{'type': 'chatgpt', 'email': 'fixture-' + who + '@example.invalid'}}}}
+    elif m == 'account/rateLimits/read':
+        st = json.load(open({state:?}))
+        res = {{
+            'accountId': who,
+            'rateLimits': {{'primary': {{'usedPercent': st['primary']}}, 'secondary': {{'usedPercent': st['secondary']}}}},
+            'rateLimitResetCredits': {{
+                'availableCount': 0 if st['spent'] else 1,
+                'credits': [{{'id': 'c-env', 'resetType': 'codexRateLimits', 'status': 'redeemed' if st['spent'] else 'available'}}]
+            }}
+        }}
+    elif m == 'account/rateLimitResetCredit/consume':
+        st = json.load(open({state:?}))
+        st['primary'] = 0
+        st['secondary'] = 0
+        st['spent'] = True
+        with open({state:?}, 'w') as f:
+            json.dump(st, f)
+        res = {{'outcome': 'reset'}}
+    else:
+        res = {{}}
+    print(json.dumps({{'id': req['id'], 'result': res}}), flush=True)
+"#,
+        env_log = step3_env_log.to_string_lossy(),
+        state = step3_state.to_string_lossy(),
+    );
+
+    let ambient = [
+        ("OPENAI_FEDERATION_RULE_ID", "fed-rule-b"),
+        ("OPENAI_IDENTITY_TOKEN_FILE", "/tmp/synthetic-id-token-b"),
+        ("OPENAI_IDENTITY_TOKEN_SOURCE", "file"),
+        ("OPENAI_WORKLOAD_IDENTITY_CONTEXT", "ctx-b"),
+        ("OPENAI_SPIFFE_AUDIENCE", "aud-b"),
+        ("OPENAI_SPIFFE_ID", "spiffe://example/b"),
+        (
+            "SPIFFE_ENDPOINT_SOCKET",
+            "unix:///tmp/synthetic-spiffe.sock",
+        ),
+        ("OPENAI_API_KEY", "sk-synthetic-ambient"),
+        ("CODEX_API_KEY", "sk-synthetic-codex"),
+        ("CODEX_ACCESS_TOKEN", "synthetic-access"),
+        ("AWS_ACCESS_KEY_ID", "synthetic-aws"),
+        ("AAC_TEST_INHERITED_MARKER", "present-in-parent"),
+    ];
+
+    let srv_step3 = ResetServer::start_with_env(Some(&env_probe_codex), &ambient, |ccs| {
+        let home = ccs.parent().unwrap();
+        let (_, key) = seed_t3_login(home, "envacct", "acct-env-a", "user-env-a");
+        let profile = json!({"type":"codex","created":"2026-11-01T00:00:00.000Z","last_used":null});
+        write_private(
+            &ccs.join("codex-profiles.yaml"),
+            &serde_yaml::to_string(&json!({"profiles": {"envacct": profile}})).unwrap(),
+        );
+        write_private(
+            &ccs.join("logins-step3.json"),
+            &json!({"version":1,"since":"2026-11-27T18:00:00Z","codex":{
+                "envacct":{"identity":key,"email":"fixture-acct-env-a@example.invalid"}
+            }})
+            .to_string(),
+        );
+    })
+    .await;
+
+    let inv = read_json(
+        srv_step3
+            .client
+            .get(format!(
+                "{}/api/accounts/codex:envacct/reset-claims",
+                srv_step3.base
+            ))
+            .header(header::COOKIE, &srv_step3.cookie_a)
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(inv["status"], "ok", "{inv}");
+    let grant_key = inv["grants"][0]["grantKey"].as_str().unwrap().to_owned();
+    let prep = read_json(
+        srv_step3
+            .client
+            .post(format!(
+                "{}/api/accounts/codex:envacct/reset-claims/prepare",
+                srv_step3.base
+            ))
+            .header(header::COOKIE, &srv_step3.cookie_a)
+            .header(header::ORIGIN, &srv_step3.origin)
+            .json(&json!({"grantKey": grant_key}))
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    let tok = prep["confirmationToken"].as_str().unwrap().to_owned();
+    let claim = read_json(
+        srv_step3
+            .client
+            .post(format!(
+                "{}/api/accounts/codex:envacct/reset-claims",
+                srv_step3.base
+            ))
+            .header(header::COOKIE, &srv_step3.cookie_a)
+            .header(header::ORIGIN, &srv_step3.origin)
+            .json(&json!({"grantKey": grant_key, "confirmationToken": tok}))
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(claim["outcome"], "claimed", "{claim}");
+
+    let step3_entries: Vec<Value> = fs::read_to_string(&step3_env_log)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert!(
+        step3_entries.len() >= 4,
+        "expected read+prepare+claim+send entries"
+    );
+    for entry in &step3_entries {
+        let keys: Vec<&str> = entry["keys"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|k| k.as_str().unwrap())
+            .collect();
+        for (forbidden, _) in ambient {
+            assert!(
+                !keys.contains(&forbidden),
+                "step-3 child must not inherit {forbidden}: {keys:?}"
+            );
+        }
+        for internal in ["CCS_HOME", "CCS_DIR", "XDG_RUNTIME_DIR"] {
+            assert!(
+                !keys.contains(&internal),
+                "step-3 child must not inherit {internal}: {keys:?}"
+            );
+        }
+        assert_eq!(
+            entry["home_eq_codex_home"], true,
+            "step-3 child HOME must point to its isolated CODEX_HOME: {entry}"
+        );
+    }
+
+    // Switch off (saved-copy path): child preserves its existing inherited environment.
+    let saved_env_log = env_dir.path().join("saved-env.jsonl");
+    let saved_codex = format!(
+        r#"#!/usr/bin/python3
+import json, os, sys
+home = os.environ['CODEX_HOME']
+who = json.load(open(os.path.join(home, 'auth.json')))['tokens']['account_id']
+with open({env_log:?}, 'a') as f:
+    f.write(json.dumps({{'keys': sorted(os.environ.keys())}}) + '\n')
+for line in sys.stdin:
+    req = json.loads(line)
+    if 'id' not in req:
+        continue
+    m = req['method']
+    if m == 'initialize':
+        res = {{}}
+    elif m == 'account/read':
+        res = {{'account': {{'type': 'chatgpt', 'email': 'fixture-' + who + '@example.invalid'}}}}
+    elif m == 'account/rateLimits/read':
+        res = {{
+            'accountId': who,
+            'rateLimits': {{'primary': {{'usedPercent': 10}}, 'secondary': {{'usedPercent': 50}}}},
+            'rateLimitResetCredits': {{
+                'availableCount': 1,
+                'credits': [{{'id': 'c-saved', 'resetType': 'codexRateLimits', 'status': 'available'}}]
+            }}
+        }}
+    else:
+        res = {{}}
+    print(json.dumps({{'id': req['id'], 'result': res}}), flush=True)
+"#,
+        env_log = saved_env_log.to_string_lossy(),
+    );
+    let srv_saved = ResetServer::start_with_env(
+        Some(&saved_codex),
+        &[("AAC_TEST_INHERITED_MARKER", "present-in-parent")],
+        |ccs| {
+            seed_codex_profile(
+                ccs,
+                "savedenv",
+                "acct-saved-1",
+                json!({"primary": 10, "secondary": 50, "spent": false}),
+            );
+        },
+    )
+    .await;
+    let saved_inv = read_json(
+        srv_saved
+            .client
+            .get(format!(
+                "{}/api/accounts/codex:savedenv/reset-claims",
+                srv_saved.base
+            ))
+            .header(header::COOKIE, &srv_saved.cookie_a)
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(saved_inv["status"], "ok", "{saved_inv}");
+    let saved_entry: Value = serde_json::from_str(
+        fs::read_to_string(&saved_env_log)
+            .unwrap()
+            .lines()
+            .next()
+            .unwrap(),
+    )
+    .unwrap();
+    let saved_keys: Vec<&str> = saved_entry["keys"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|k| k.as_str().unwrap())
+        .collect();
+    assert!(
+        saved_keys.contains(&"AAC_TEST_INHERITED_MARKER"),
+        "saved-copy child must keep its existing inherited environment: {saved_keys:?}"
+    );
+}
+
+/// Recheck L1: when a dashboard is SIGKILLed mid-read after creating a sanitized CODEX_HOME,
+/// the orphaned directory lives inside the reset service's owner-only runtime location and is
+/// securely reclaimed when the dashboard restarts, without touching non-prefix entries or
+/// following symlinks.
+#[tokio::test]
+async fn step3_killed_dashboard_orphaned_codex_home_is_reclaimed_on_restart() {
+    let shared_dir = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(shared_dir.path()).unwrap();
+    let seen_home_file = root.join("seen-home.txt");
+    let child_pid_file = root.join("child-pid.txt");
+
+    // Stalling fake codex: records its CODEX_HOME and PID, then waits so SIGKILL hits
+    // dashboard #1 while the sanitized temp home is live on disk.
+    let stall_codex = format!(
+        r#"#!/usr/bin/python3
+import os, time
+with open({pid_file:?}, 'w') as f:
+    f.write(str(os.getpid()))
+with open({seen_file:?}, 'w') as f:
+    f.write(os.environ['CODEX_HOME'])
+time.sleep(30)
+"#,
+        pid_file = child_pid_file.to_string_lossy(),
+        seen_file = seen_home_file.to_string_lossy(),
+    );
+
+    let mut srv1 = ResetServer::start_in_root(None, root.clone(), Some(&stall_codex), &[], |ccs| {
+        let home = ccs.parent().unwrap();
+        let (_, key) = seed_t3_login(home, "killacct", "acct-kill-1", "user-kill-1");
+        let profile = json!({"type":"codex","created":"2026-11-01T00:00:00.000Z","last_used":null});
+        write_private(
+            &ccs.join("codex-profiles.yaml"),
+            &serde_yaml::to_string(&json!({"profiles": {"killacct": profile}})).unwrap(),
+        );
+        write_private(
+            &ccs.join("logins-step3.json"),
+            &json!({"version":1,"since":"2026-11-27T18:00:00Z","codex":{
+                "killacct":{"identity":key,"email":"fixture-acct-kill-1@example.invalid"}
+            }})
+            .to_string(),
+        );
+    })
+    .await;
+
+    let req_client = srv1.client.clone();
+    let req_url = format!("{}/api/accounts/codex:killacct/reset-claims", srv1.base);
+    let req_cookie = srv1.cookie_a.clone();
+    let inflight = tokio::spawn(async move {
+        let _ = req_client
+            .get(req_url)
+            .header(header::COOKIE, req_cookie)
+            .send()
+            .await;
+    });
+
+    // Wait until the sanitized CODEX_HOME has been created and Codex is running in it.
+    let orphan_home = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let Ok(text) = fs::read_to_string(&seen_home_file)
+                && !text.trim().is_empty()
+            {
+                return PathBuf::from(text.trim());
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("fake codex started and wrote CODEX_HOME");
+
+    // SIGKILL dashboard #1 mid-read so TempDir::drop never runs.
+    srv1.child.kill().await.unwrap();
+    let _ = inflight.await;
+    if let Ok(pid_text) = fs::read_to_string(&child_pid_file)
+        && let Ok(pid) = pid_text.trim().parse::<u32>()
+    {
+        let _ = std::process::Command::new("kill")
+            .args(["-9", &pid.to_string()])
+            .status();
+    }
+
+    assert!(
+        orphan_home.join("auth.json").exists(),
+        "SIGKILL leaves the sanitized temp home behind before restart: {}",
+        orphan_home.display()
+    );
+    assert!(
+        orphan_home.starts_with(&srv1.xdg),
+        "sanitized temp home must live inside the owner-only runtime dir {}, got {}",
+        srv1.xdg.display(),
+        orphan_home.display()
+    );
+
+    // Place a non-prefix dir and a symlink decoy inside the same runtime parent dir.
+    let runtime_parent = orphan_home.parent().unwrap();
+    let keep_dir = runtime_parent.join("unrelated-keep-me");
+    fs::create_dir_all(&keep_dir).unwrap();
+    fs::write(keep_dir.join("keep.txt"), b"ok").unwrap();
+    let outside_target = root.join("outside-target");
+    fs::create_dir_all(&outside_target).unwrap();
+    fs::write(outside_target.join("sentinel.txt"), b"untouched").unwrap();
+    let symlink_decoy = runtime_parent.join("aac-codex-reset-symlink-decoy");
+    std::os::unix::fs::symlink(&outside_target, &symlink_decoy).unwrap();
+
+    // Restart dashboard #2 on the same ccs + xdg root: startup reclaims the orphaned home!
+    let _srv2 = ResetServer::start_in_root(None, root.clone(), None, &[], |_| {}).await;
+
+    assert!(
+        !orphan_home.exists(),
+        "restarted dashboard must reclaim orphaned sanitized CODEX_HOME {}",
+        orphan_home.display()
+    );
+    assert!(
+        keep_dir.join("keep.txt").exists(),
+        "startup cleanup must never remove unrelated non-prefix entries"
+    );
+    assert!(
+        outside_target.join("sentinel.txt").exists(),
+        "startup cleanup must never follow symlinks"
+    );
+    let _ = fs::remove_file(&symlink_decoy);
+    drop(srv1);
 }
 
 #[tokio::test]

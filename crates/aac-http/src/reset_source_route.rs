@@ -5,9 +5,12 @@
 //! `usage-failover-transport.ts`, `ssh-policy.ts`, `dashboard-hosts.ts`) and the transactions and
 //! host programs are the existing native ones (`aac_status::reset_source`, `reset_claude_source`).
 //!
-//! Send rules, exactly as the adapter: a Codex failure is an error (the route records the attempt
-//! ambiguous). A Claude failure before the host command is dispatched proves nothing was sent and
-//! answers `not-sent`; after that point every failure is an error, never a retry.
+//! Send rules, exactly as the adapter: a saved-copy Codex failure is an error (the route records
+//! the attempt ambiguous). A step-3 Codex renewal-due refusal before `consume` (expired/stale
+//! lookup or 401 on `account/read` / `account/rateLimits/read`) proves nothing was sent and
+//! answers `not-sent` with `step3-reset-renewal-due`; once `consume` can go out, every failure is
+//! an error (ambiguous). A Claude failure before the host command is dispatched proves nothing was
+//! sent and answers `not-sent`; after that point every failure is an error, never a retry.
 use aac_status::reset_claude_source::HelperCommand;
 use serde_json::{Map, Value, json};
 use std::{
@@ -82,6 +85,9 @@ pub(crate) struct SourceContext {
     /// `HOME`: where the quota inventory finds the tool-owned Codex logins (the agent's rule),
     /// which step 3 reset claims use.
     pub user_home: Option<PathBuf>,
+    /// `XDG_RUNTIME_DIR`: owner-private runtime directory for step-3 ephemeral `CODEX_HOME`
+    /// snapshots, falling back to `<ccs>/run/reset-codex` when absent or not owner-private.
+    pub runtime_dir: Option<PathBuf>,
     log: Option<Arc<aac_log::Log>>,
 }
 
@@ -102,6 +108,9 @@ impl SourceContext {
             hostname: aac_files::process::hostname().unwrap_or_default(),
             path: std::env::var_os("PATH").unwrap_or_default(),
             user_home: std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute()),
+            runtime_dir: std::env::var_os("XDG_RUNTIME_DIR")
                 .map(PathBuf::from)
                 .filter(|p| p.is_absolute()),
             log: None,
@@ -313,17 +322,196 @@ fn sanitized_auth_bytes(login: &aac_agent::ToolCodexLogin) -> Res<Vec<u8>> {
     serde_json::to_vec(&doc).map_err(|_| "unsafe-profile")
 }
 
+const SANITIZED_HOME_PREFIX: &str = "aac-codex-reset-";
+
+#[cfg(unix)]
+fn current_uid() -> u32 {
+    // SAFETY: `geteuid` has no preconditions and cannot fail.
+    #[allow(unsafe_code)]
+    unsafe {
+        libc::geteuid()
+    }
+}
+
+/// True when `path` is an existing real directory (never a symlink) owned by the current user
+/// with no group/world permission bits (`mode & 0o077 == 0`).
+fn is_owner_private_dir(path: &Path) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        meta.uid() == current_uid() && (meta.permissions().mode() & 0o077) == 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+/// Stable 12-hex-digit tag binding a runtime temp subdirectory to one canonical `ccs` root so
+/// startup reclamation never touches another AAC instance's live homes.
+fn root_tag(ccs: &Path) -> String {
+    let canonical = std::fs::canonicalize(ccs).unwrap_or_else(|_| ccs.to_path_buf());
+    #[cfg(unix)]
+    let bytes = {
+        use std::os::unix::ffi::OsStrExt;
+        canonical.as_os_str().as_bytes().to_vec()
+    };
+    #[cfg(not(unix))]
+    let bytes = canonical.to_string_lossy().as_bytes().to_vec();
+    aac_core::sha256_hex(&bytes)[..12].to_owned()
+}
+
+fn ensure_owner_private_dir(path: &Path) -> Res<()> {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => {
+            if !is_owner_private_dir(path) {
+                return Err("unsafe-profile");
+            }
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            #[cfg(unix)]
+            let created = {
+                use std::os::unix::fs::DirBuilderExt;
+                let mut builder = std::fs::DirBuilder::new();
+                builder.mode(0o700);
+                builder.create(path)
+            };
+            #[cfg(not(unix))]
+            let created = std::fs::create_dir(path);
+            match created {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(_) => return Err("unsafe-profile"),
+            }
+            if !is_owner_private_dir(path) {
+                return Err("unsafe-profile");
+            }
+        }
+        Err(_) => return Err("unsafe-profile"),
+    }
+    Ok(())
+}
+
+/// Owner-only runtime parent directory for step-3 ephemeral `CODEX_HOME` dirs:
+/// prefers `$XDG_RUNTIME_DIR/aac-reset-codex-<root_tag>` when `$XDG_RUNTIME_DIR` is an existing
+/// owner-private (`0700`) directory, and falls back to `<ccs>/run/reset-codex` otherwise.
+fn sanitized_codex_parent(ccs: &Path, runtime_dir: Option<&Path>) -> Res<PathBuf> {
+    if let Some(rt) = runtime_dir
+        && rt.is_absolute()
+        && is_owner_private_dir(rt)
+    {
+        let candidate = rt.join(format!("aac-reset-codex-{}", root_tag(ccs)));
+        if ensure_owner_private_dir(&candidate).is_ok() {
+            return Ok(candidate);
+        }
+    }
+    let run = ccs.join("run");
+    ensure_owner_private_dir(&run)?;
+    let fallback = run.join("reset-codex");
+    ensure_owner_private_dir(&fallback)?;
+    Ok(fallback)
+}
+
+/// Recursively remove an AAC-owned directory tree without ever following symlinks.
+fn remove_owned_tree_no_follow(path: &Path, depth: u8) {
+    if depth > 8 {
+        return;
+    }
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if meta.uid() != current_uid() {
+            return;
+        }
+    }
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        let _ = std::fs::remove_file(path);
+        return;
+    }
+    if let Ok(entries) = std::fs::read_dir(path) {
+        for entry in entries.flatten() {
+            remove_owned_tree_no_follow(&entry.path(), depth + 1);
+        }
+    }
+    let _ = std::fs::remove_dir(path);
+}
+
+/// Securely reclaim orphaned `aac-codex-reset-*` directories left behind by a SIGKILLed reset
+/// service, strictly scoped to this `ccs` root's own owner-private runtime directories.
+pub(crate) fn reclaim_orphaned_codex_homes(ccs: &Path, runtime_dir: Option<&Path>) {
+    let mut parents = Vec::with_capacity(2);
+    if let Some(rt) = runtime_dir
+        && rt.is_absolute()
+        && is_owner_private_dir(rt)
+    {
+        parents.push(rt.join(format!("aac-reset-codex-{}", root_tag(ccs))));
+    }
+    if is_owner_private_dir(&ccs.join("run")) {
+        parents.push(ccs.join("run").join("reset-codex"));
+    }
+    for parent in parents {
+        if !is_owner_private_dir(&parent) {
+            continue;
+        }
+        let Ok(entries) = std::fs::read_dir(&parent) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            if !name.starts_with(SANITIZED_HOME_PREFIX) {
+                continue;
+            }
+            let child = entry.path();
+            let Ok(meta) = std::fs::symlink_metadata(&child) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                continue;
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                if meta.uid() != current_uid() {
+                    continue;
+                }
+            }
+            remove_owned_tree_no_follow(&child, 0);
+        }
+    }
+}
+
+/// Convenience wrapper for service startup using the process's `XDG_RUNTIME_DIR`.
+pub(crate) fn reclaim_orphaned_codex_homes_from_env(ccs: &Path) {
+    let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute());
+    reclaim_orphaned_codex_homes(ccs, runtime_dir.as_deref());
+}
+
 /// Private (0700) temporary `CODEX_HOME` containing only a sanitized `auth.json` and a file-store
-/// `config.toml`. Deleted automatically on drop in every exit path (normal return, error, unwind).
+/// `config.toml`, placed inside an owner-only runtime directory. Deleted automatically on drop in
+/// every exit path (normal return, error, unwind) and reclaimed on startup if SIGKILLed.
 struct SanitizedCodexHome {
     dir: tempfile::TempDir,
 }
 
 impl SanitizedCodexHome {
-    fn create(auth_bytes: &[u8]) -> Res<Self> {
+    fn create(ccs: &Path, runtime_dir: Option<&Path>, auth_bytes: &[u8]) -> Res<Self> {
+        let parent = sanitized_codex_parent(ccs, runtime_dir)?;
         let dir = tempfile::Builder::new()
-            .prefix("aac-codex-reset-")
-            .tempdir()
+            .prefix(SANITIZED_HOME_PREFIX)
+            .tempdir_in(&parent)
             .map_err(|_| "unsafe-profile")?;
         #[cfg(unix)]
         {
@@ -1344,25 +1532,16 @@ fn read_codex_target(
             pinned_email,
         } => {
             let sanitized = sanitized_auth_bytes(login)?;
-            let temp = SanitizedCodexHome::create(&sanitized)?;
+            let temp =
+                SanitizedCodexHome::create(&ctx.ccs, ctx.runtime_dir.as_deref(), &sanitized)?;
             let path = temp.path_str()?.to_owned();
             (Some((temp, path)), "", Some(pinned_email.as_str()))
         }
     };
     let home = _temp_home.as_ref().map_or(home, |(_, path)| path.as_str());
-    let snapshot_result = match binary {
-        None => {
-            let body = json!({
-                "op": "sourceCodexRead",
-                "routeAccount": account,
-                "home": home,
-                "expectedAccount": expected,
-                "profile": profile,
-                "host": host,
-            });
-            aac_status::reset::service_call(db, body.to_string().as_bytes())
-        }
-        Some(bin) => aac_status::reset_source::codex_read_for_account_with_binary(
+    let snapshot_result = if pinned_email.is_some() {
+        let bin = binary.unwrap_or_else(|| Path::new("codex"));
+        aac_status::reset_source::codex_isolated_read_with_binary(
             home,
             expected,
             profile,
@@ -1372,7 +1551,32 @@ fn read_codex_target(
                 db_path: db,
                 route_account: account,
             },
-        ),
+        )
+    } else {
+        match binary {
+            None => {
+                let body = json!({
+                    "op": "sourceCodexRead",
+                    "routeAccount": account,
+                    "home": home,
+                    "expectedAccount": expected,
+                    "profile": profile,
+                    "host": host,
+                });
+                aac_status::reset::service_call(db, body.to_string().as_bytes())
+            }
+            Some(bin) => aac_status::reset_source::codex_read_for_account_with_binary(
+                home,
+                expected,
+                profile,
+                &host,
+                bin,
+                &aac_status::reset_source::ReadContext {
+                    db_path: db,
+                    route_account: account,
+                },
+            ),
+        }
     };
     let snapshot = match snapshot_result {
         Ok(snapshot) => snapshot,
@@ -1448,30 +1652,42 @@ fn send_codex_target(
             {
                 return Err("identity-changed");
             }
-            let temp = SanitizedCodexHome::create(&sanitized)?;
+            let temp =
+                SanitizedCodexHome::create(&ctx.ccs, ctx.runtime_dir.as_deref(), &sanitized)?;
             let path = temp.path_str()?.to_owned();
             (Some((temp, path)), "", true)
         }
     };
     let home = _temp_home.as_ref().map_or(home, |(_, path)| path.as_str());
-    let result = match binary {
-        None => aac_status::reset_source::dispatch(
-            &json!({
-                "home": home,
-                "expectedAccount": expected,
-                "profile": profile,
-                "host": host,
-                "write": write,
-            })
-            .to_string(),
-        ),
-        Some(bin) => {
-            aac_status::reset_source::codex_with_binary(home, profile, &host, Some(write), bin)
+    let result = if step3 {
+        let bin = binary.unwrap_or_else(|| Path::new("codex"));
+        aac_status::reset_source::codex_isolated_send_with_binary(
+            home, expected, profile, &host, write, bin,
+        )
+    } else {
+        match binary {
+            None => aac_status::reset_source::dispatch(
+                &json!({
+                    "home": home,
+                    "expectedAccount": expected,
+                    "profile": profile,
+                    "host": host,
+                    "write": write,
+                })
+                .to_string(),
+            ),
+            Some(bin) => {
+                aac_status::reset_source::codex_with_binary(home, profile, &host, Some(write), bin)
+            }
         }
     };
     match result {
         Ok(value) => Ok(value),
-        Err("signed-out") if step3 => Err(STEP3_RENEWAL_DUE),
+        // Step-3 pre-consume 401/unauthorized on `account/read` or `account/rateLimits/read`
+        // (consume never maps unauthorized -> signed-out) proves nothing was sent.
+        Err("signed-out") if step3 => {
+            Ok(json!({"outcome": "not-sent", "reason": STEP3_RENEWAL_DUE}))
+        }
         Err(err) => Err(err),
     }
 }
@@ -1540,7 +1756,13 @@ pub(crate) fn send(ctx: &SourceContext, db: &Path, write: &Value) -> Res<Value> 
         return aac_status::reset_claude_source::run(&command, input, CLAIM_TIMEOUT)
             .map_err(|_| "host-unconfirmed");
     }
-    let target = resolve(ctx, account)?;
+    let target = match resolve(ctx, account) {
+        Ok(target) => target,
+        Err(STEP3_RENEWAL_DUE) if account.starts_with("codex:") => {
+            return Ok(json!({"outcome": "not-sent", "reason": STEP3_RENEWAL_DUE}));
+        }
+        Err(err) => return Err(err),
+    };
     send_codex_target(ctx, db, account, &target, write, None)
 }
 
@@ -1760,6 +1982,7 @@ mod tests {
             hostname: "ubuntuserver".to_owned(),
             path: bin_dir.as_os_str().to_os_string(),
             user_home: Some(root.to_path_buf()),
+            runtime_dir: None,
             log: None,
         }
     }
@@ -2075,6 +2298,7 @@ elif action == 'claim':
         fn ctx(&self) -> SourceContext {
             let mut ctx = SourceContext::from_env(&self.ccs(), None);
             ctx.user_home = Some(self.root.path().to_path_buf());
+            ctx.runtime_dir = None;
             ctx
         }
 
@@ -2400,5 +2624,75 @@ for line in sys.stdin:
             "M1: send with a rotated credential must fail binding check BEFORE launching Codex"
         );
         assert!(!consume_log.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn step3_runtime_home_and_startup_reclamation_stay_owner_private_and_scoped() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = tempfile::tempdir().unwrap();
+        let ccs = root.path().join(".ccs");
+        let xdg = root.path().join("xdg");
+        let loose_xdg = root.path().join("loose-xdg");
+        for d in [&ccs, &xdg, &loose_xdg] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::set_permissions(&ccs, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::set_permissions(&xdg, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::set_permissions(&loose_xdg, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        // 1. Owner-private XDG_RUNTIME_DIR is preferred; temp home lives under its root-tagged dir.
+        let home_in_xdg = SanitizedCodexHome::create(&ccs, Some(&xdg), b"{}").unwrap();
+        let xdg_parent = home_in_xdg.dir.path().parent().unwrap().to_path_buf();
+        assert!(xdg_parent.starts_with(&xdg));
+        assert_eq!(
+            std::fs::symlink_metadata(&xdg_parent)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
+        );
+        // Simulate SIGKILL by leaking the TempDir path via keep().
+        let leaked_xdg_orphan = home_in_xdg.dir.keep();
+        assert!(leaked_xdg_orphan.join("auth.json").exists());
+
+        // 2. Loose-mode XDG_RUNTIME_DIR (e.g. 0755) is refused and falls back to <ccs>/run/reset-codex.
+        let home_in_fallback = SanitizedCodexHome::create(&ccs, Some(&loose_xdg), b"{}").unwrap();
+        let fallback_parent = ccs.join("run/reset-codex");
+        assert_eq!(
+            home_in_fallback.dir.path().parent().unwrap(),
+            fallback_parent.as_path()
+        );
+        let leaked_fallback_orphan = home_in_fallback.dir.keep();
+        assert!(leaked_fallback_orphan.join("auth.json").exists());
+
+        // Plant unrelated non-prefix dirs and symlink decoys in both parents.
+        let outside = root.path().join("outside-sentinel");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("keep.txt"), b"safe").unwrap();
+        let unrelated_xdg = xdg_parent.join("keep-other");
+        let unrelated_fb = fallback_parent.join("keep-other");
+        std::fs::create_dir_all(&unrelated_xdg).unwrap();
+        std::fs::create_dir_all(&unrelated_fb).unwrap();
+        let symlink_decoy = xdg_parent.join("aac-codex-reset-symlink");
+        std::os::unix::fs::symlink(&outside, &symlink_decoy).unwrap();
+
+        // Startup reclamation removes both leaked AAC-owned orphans and touches nothing else.
+        reclaim_orphaned_codex_homes(&ccs, Some(&xdg));
+        assert!(!leaked_xdg_orphan.exists());
+        assert!(!leaked_fallback_orphan.exists());
+        assert!(unrelated_xdg.exists());
+        assert!(unrelated_fb.exists());
+        assert!(outside.join("keep.txt").exists());
+        assert!(std::fs::symlink_metadata(&symlink_decoy).is_ok());
+
+        // Loose-mode parent is never entered during reclamation.
+        let loose_parent = loose_xdg.join(format!("aac-reset-codex-{}", root_tag(&ccs)));
+        let loose_orphan = loose_parent.join("aac-codex-reset-skipme");
+        std::fs::create_dir_all(&loose_orphan).unwrap();
+        reclaim_orphaned_codex_homes(&ccs, Some(&loose_xdg));
+        assert!(loose_orphan.exists());
     }
 }

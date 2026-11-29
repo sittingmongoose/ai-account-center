@@ -95,6 +95,7 @@ pub(super) fn mount(
     events: DashboardEvents,
     log: Arc<aac_log::Log>,
 ) -> Router {
+    reset_source_route::reclaim_orphaned_codex_homes_from_env(&root);
     let owner = Arc::new(ResetRoutes {
         root,
         claims: reset_claims::ResetClaims::default(),
@@ -465,7 +466,11 @@ impl ResetRoutes {
                 };
                 drop(send_slot);
                 if work.sent() && result["outcome"] == "not-sent" {
-                    if account.starts_with("claude:") || account.starts_with("zai:") {
+                    if account.starts_with("claude:")
+                        || account.starts_with("zai:")
+                        || (account.starts_with("codex:")
+                            && result["reason"].as_str() == Some("step3-reset-renewal-due"))
+                    {
                         work.set_sent(false);
                     } else {
                         result = json!({"outcome":"ambiguous"});
@@ -510,7 +515,12 @@ mod tests {
     #[test]
     fn not_sent_refusals_keep_their_public_reasons() {
         // The reasons a proven no-send can carry into the finish ledger and receipt.
-        for reason in ["identity-unconfirmed", "signed-out", "rate-limited"] {
+        for reason in [
+            "identity-unconfirmed",
+            "signed-out",
+            "rate-limited",
+            "step3-reset-renewal-due",
+        ] {
             assert_eq!(safe_reason(reason), Some(reason));
         }
         assert_eq!(safe_reason("provider said no"), None);

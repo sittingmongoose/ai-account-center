@@ -2061,6 +2061,7 @@ async fn serve_inner(
             )
         });
     let (lifecycle, lifecycle_jobs) = lifecycle.unzip();
+    crate::reset_source_route::reclaim_orphaned_codex_homes_from_env(&boot.ccs_dir);
     let state = AppState(Arc::new(Shared {
         owners,
         cache_writes: Arc::default(),
