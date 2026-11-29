@@ -1774,4 +1774,35 @@ export const tests = {
       [exactNote]
     );
   },
+  // r50 device pass, shot 44: a quiet thread's long title ("Continue Flash Research Workflow (Phase 15)") ran into its
+  // "updated ..." time on the same line. The title wraps beside the time and never runs under it.
+  async 'status pinned titles never run into their time'(t) {
+    const view = { ...fixture('status-design-view.json'), spendByStream: fixture('spend-by-stream.json') };
+    for (const f of FORMATS.filter((f) => ['iphone', 'duo-folded', 'duo-landscape', 'desktop'].includes(f.name))) {
+      await t.newContext({ viewport: { width: f.w, height: f.h }, isMobile: f.mobile, hasTouch: f.mobile, deviceScaleFactor: 1 });
+      await openStatus(t, view, `?safe=${f.safe}`);
+      await t.page.waitForSelector('.c2-row .c2-title');
+      const rows = await t.page.evaluate(() => [...document.querySelectorAll('.c2-row')].map((row) => {
+        const title = row.querySelector('.c2-title');
+        const ages = row.querySelector('.c2-ages');
+        const range = document.createRange();
+        range.selectNodeContents(title);
+        const words = [...range.getClientRects()].filter((r) => r.width > 0).map((r) => ({ left: r.left, right: r.right, top: r.top, bottom: r.bottom }));
+        const a = ages?.getBoundingClientRect();
+        const box = row.getBoundingClientRect();
+        return { title: title.textContent, quiet: row.classList.contains('quiet'), words, ages: a && a.width > 0 ? { left: a.left, right: a.right, top: a.top, bottom: a.bottom } : null, right: box.right };
+      }));
+      await t.check(`${f.name}: pinned rows drawn`, rows.length > 3, `${rows.length}`);
+      await t.check(`${f.name}: the long quiet title is drawn`, rows.some((r) => r.quiet && /Phase 15/.test(r.title)), rows.map((r) => r.title).join(' | '));
+      for (const r of rows) {
+        const clash = r.ages ? r.words.filter((w) => w.right > r.ages.left + 0.5 && w.left < r.ages.right - 0.5 && w.top < r.ages.bottom - 0.5 && r.ages.top < w.bottom - 0.5) : [];
+        await t.check(`${f.name} "${r.title}": the title never runs under its time`, clash.length === 0, JSON.stringify({ clash, ages: r.ages }));
+        await t.check(`${f.name} "${r.title}": the title stays inside its row`, r.words.every((w) => w.right <= r.right + 0.5));
+      }
+      if (f.name === 'iphone') {
+        await t.page.evaluate(() => [...document.querySelectorAll('.c2-row.quiet')].find((r) => /Phase 15/.test(r.textContent))?.scrollIntoView({ block: 'center' }));
+        await t.crop('status-quiet-title-iphone', '.c2-item:has(.c2-row.quiet)', 'iPhone: the quiet thread\'s long title wraps beside "updated ..."');
+      }
+    }
+  },
 };

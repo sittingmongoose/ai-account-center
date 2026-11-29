@@ -440,51 +440,87 @@ pub(crate) fn tip_rendered_box(centre: f64, w: f64, lo: f64, hi: f64) -> (f64, f
     (x - w / 2.0, x + w / 2.0)
 }
 
-/// TipLayer's clamped centre once the card's width and the content bounds are known.
-fn tip_layer_clamped_pos(
-    centre_x: f64,
-    y: f64,
-    below: bool,
-    w: f64,
-    lo: f64,
-    hi: f64,
-) -> (f64, f64, bool) {
-    let (left, right) = tip_rendered_box(centre_x, w, lo, hi);
+/// What TipLayer measures once the card shows its words: the card's rendered width and height, the content's
+/// horizontal bounds and the vertical band a tip may use (below the sticky header, above the tab bar or bottom inset).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct TipMeasure {
+    pub w: f64,
+    pub h: f64,
+    pub bounds: (f64, f64),
+    pub band: (f64, f64),
+}
+
+/// The tip's vertical place from its element's top and bottom edges, the card's height `h` and the band
+/// (`top`, `bottom`) it may use. Above the element when the whole card fits there, else below when it fits there;
+/// a card that fits on neither side keeps its top edge inside the band (never under the header or status bar).
+/// Returns (y, below): with `below` false, `y` is the card's bottom edge; with `below` true, its top edge.
+pub(crate) fn tip_vertical(
+    anchor_top: f64,
+    anchor_bottom: f64,
+    h: f64,
+    band: (f64, f64),
+) -> (f64, bool) {
+    const GAP: f64 = 8.0;
+    let (top, bottom) = band;
+    // An element partly under the header or the tab bar still gets its card inside the band.
+    let above_edge = (anchor_top - GAP).min(bottom);
+    let below_edge = (anchor_bottom + GAP).max(top);
+    let room_above = above_edge - top;
+    let room_below = bottom - below_edge;
+    if h <= room_above {
+        return (above_edge, false);
+    }
+    if h <= room_below {
+        return (below_edge, true);
+    }
+    let wanted = if room_below >= room_above {
+        below_edge
+    } else {
+        above_edge - h
+    };
+    (wanted.min(bottom - h).max(top), true)
+}
+
+/// TipLayer's clamped place once the card's size, the content bounds and the vertical band are known.
+/// `at` is the tipped element's (centre x, top, bottom).
+fn tip_layer_clamped_pos(at: (f64, f64, f64), m: TipMeasure) -> (f64, f64, bool) {
+    let (centre_x, anchor_top, anchor_bottom) = at;
+    let (lo, hi) = m.bounds;
+    let (left, right) = tip_rendered_box(centre_x, m.w, lo, hi);
+    let (y, below) = tip_vertical(anchor_top, anchor_bottom, m.h, m.band);
     ((left + right) / 2.0, y, below)
 }
 
 /// TipLayer's Effect body: an empty card reads nothing from the page (no layout or style read) and places
-/// nothing; with words in it, it measures once (`measure` = the card's rendered width and the content
-/// bounds) and places the clamped card. `at` is tracked first, as before, so a moved tip re-runs it.
+/// nothing; with words in it, it measures once (the card's rendered size, the content bounds and the vertical band)
+/// and places the clamped card. `at` is tracked first, as before, so a moved tip re-runs it.
 pub(crate) fn place_tip_if_worded(
-    at: RwSignal<(f64, f64, bool)>,
+    at: RwSignal<(f64, f64, f64)>,
     text: RwSignal<String>,
     pos: RwSignal<(f64, f64, bool)>,
-    measure: impl FnOnce() -> (f64, (f64, f64)),
+    measure: impl FnOnce() -> TipMeasure,
 ) {
     at.track();
     if text.with(|t| t.is_empty()) {
         return;
     }
-    let (w, bounds) = measure();
-    place_tip_after_layout(at, text, w, bounds, pos);
+    let m = measure();
+    place_tip_after_layout(at, text, m, pos);
 }
 
-/// TipLayer's Effect body: with the card's words in it, its measured width (`w`) and the page's content
-/// bounds known, place the clamped centre. The test drives the same body through `at`, `text` and `pos`.
+/// TipLayer's Effect body: with the card's words in it and its measure known, place the clamped card.
+/// The test drives the same body through `at`, `text` and `pos`.
 pub(crate) fn place_tip_after_layout(
-    at: RwSignal<(f64, f64, bool)>,
+    at: RwSignal<(f64, f64, f64)>,
     text: RwSignal<String>,
-    w: f64,
-    bounds: (f64, f64),
+    m: TipMeasure,
     pos: RwSignal<(f64, f64, bool)>,
 ) {
-    let (centre_x, y, below) = at.get();
+    let anchor = at.get();
     if text.with(|t| t.is_empty()) {
         return;
     }
-    let (lo, hi) = bounds;
-    pos.set(tip_layer_clamped_pos(centre_x, y, below, w, lo, hi));
+    pos.set(tip_layer_clamped_pos(anchor, m));
 }
 
 /// The anchored panel's max heights (below, above), each cleared of the bottom inset (review N3).
@@ -507,6 +543,33 @@ pub(super) fn page_safe(name: &str) -> f64 {
 
 fn page_safe_bottom() -> f64 {
     page_safe("--safe-bottom")
+}
+
+/// The vertical band a floating tip may use: below whichever sticky header is drawn at the top (the phone's top bar,
+/// the Duo band head, the desk chrome) or the top inset, and above the phone's tab bar or the bottom inset.
+pub(super) fn page_band(vh: f64) -> (f64, f64) {
+    const PAD: f64 = 4.0;
+    let doc = document();
+    let mut top = page_safe("--safe-top");
+    let mut bottom = vh - page_safe_bottom();
+    for sel in [".topbar", ".band-head", ".chrome"] {
+        if let Ok(Some(el)) = doc.query_selector(sel) {
+            let r = el.get_bounding_client_rect();
+            if r.height() > 0.0 && r.top() <= 1.0 {
+                top = top.max(r.bottom());
+            }
+        }
+    }
+    if let Ok(Some(el)) = doc.query_selector(".tabbar") {
+        let r = el.get_bounding_client_rect();
+        if r.height() > 0.0 && r.top() < vh {
+            bottom = bottom.min(r.top());
+        }
+    }
+    if bottom - top <= 2.0 * PAD {
+        return (0.0, vh);
+    }
+    (top + PAD, bottom - PAD)
 }
 
 /// Reads the content bounds from the page's chrome (`data-chrome`, `data-rail-side`, `--rail-w`).
@@ -554,8 +617,8 @@ pub(crate) fn within_safe(
 pub fn TipLayer(children: Children) -> impl IntoView {
     let text = RwSignal::new(String::new());
     let pos = RwSignal::new((0.0f64, 0.0f64, false));
-    // Where the tipped element asks for the card (its centre x), before the card's own width is applied.
-    let at = RwSignal::new((0.0f64, 0.0f64, false));
+    // The tipped element's centre x, top and bottom, before the card's own size is applied.
+    let at = RwSignal::new((0.0f64, 0.0f64, 0.0f64));
     let card = NodeRef::<leptos::html::Div>::new();
     let scope = NodeRef::<leptos::html::Div>::new();
     // The element whose explanation is open: a live update to it refreshes or dismisses the card (Sol max 6 L1).
@@ -573,13 +636,7 @@ pub fn TipLayer(children: Children) -> impl IntoView {
     let place = move |tip: String, tipped: web_sys::Element| {
         let rect = tipped.get_bounding_client_rect();
         source.set_value(Some(tipped));
-        let below = rect.top() < 120.0;
-        let y = if below {
-            rect.bottom() + 8.0
-        } else {
-            rect.top() - 8.0
-        };
-        at.set((rect.left() + rect.width() / 2.0, y, below));
+        at.set((rect.left() + rect.width() / 2.0, rect.top(), rect.bottom()));
         text.set(tip);
     };
     let pending_frame = StoredValue::new_local(None::<(i32, Closure<dyn FnMut()>)>);
@@ -589,7 +646,8 @@ pub fn TipLayer(children: Children) -> impl IntoView {
         }
     };
     // The card is placed once it has rendered its words: its measured width keeps the whole box between the content
-    // bounds, so a wide tip at the content edge never draws under the rail. Measure on the animation frame after the
+    // bounds, so a wide tip at the content edge never draws under the rail, and its measured height picks above or
+    // below inside the band between the header and the tab bar, so a tall tip never runs under the status bar. Measure on the animation frame after the
     // view's RenderEffects clear `hidden` and write the new words (before paint), so `offset_width()` never reads 0
     // or a previous tip's width.
     Effect::new(move |_| {
@@ -608,11 +666,21 @@ pub fn TipLayer(children: Children) -> impl IntoView {
                     .ok()
                     .and_then(|v| v.as_f64())
                     .unwrap_or(1024.0);
-                let w = card
+                let vh = window()
+                    .inner_height()
+                    .ok()
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(768.0);
+                let (w, h) = card
                     .get_untracked()
-                    .map(|c| c.offset_width() as f64)
-                    .unwrap_or(0.0);
-                (w, page_bounds(vw))
+                    .map(|c| (c.offset_width() as f64, c.offset_height() as f64))
+                    .unwrap_or((0.0, 0.0));
+                TipMeasure {
+                    w,
+                    h,
+                    bounds: page_bounds(vw),
+                    band: page_band(vh),
+                }
             });
         });
         if let Ok(id) = window().request_animation_frame(cb.as_ref().unchecked_ref()) {
@@ -977,26 +1045,37 @@ mod tests {
         assert_eq!(tip_centre(100.0, 340.0, lo, hi), 182.0);
     }
 
+    /// A measure with the whole window as the vertical band (no header), so only the horizontal clamp shows.
+    fn wide_band(w: f64, bounds: (f64, f64)) -> TipMeasure {
+        TipMeasure {
+            w,
+            h: 40.0,
+            bounds,
+            band: (0.0, 2000.0),
+        }
+    }
+
     #[test]
     fn a_tip_stays_inside_the_card_after_position_and_text_change() {
         let owner = Owner::new();
         owner.set();
         let vw = 951.0;
         let (lo, hi) = content_bounds(vw, "rail", "right", 84.0);
-        let at = RwSignal::new((0.0f64, 0.0f64, false));
+        let at = RwSignal::new((0.0f64, 0.0f64, 0.0f64));
         let text = RwSignal::new(String::new());
         let pos = RwSignal::new((0.0f64, 0.0f64, false));
         // no words yet: the card stays unplaced
-        at.set((900.0, 10.0, true));
-        place_tip_after_layout(at, text, 340.0, (lo, hi), pos);
+        at.set((900.0, 10.0, 30.0));
+        place_tip_after_layout(at, text, wide_band(340.0, (lo, hi)), pos);
         assert_eq!(pos.get(), (0.0, 0.0, false));
         let inside = |centre: f64, w: f64, words: &str| {
             // the tip's position and text change, then the same Effect body places the card
             text.set(words.to_string());
-            at.set((centre, 10.0, true));
-            place_tip_after_layout(at, text, w, (lo, hi), pos);
+            at.set((centre, 10.0, 30.0));
+            place_tip_after_layout(at, text, wide_band(w, (lo, hi)), pos);
             let (x, y, below) = pos.get();
-            assert_eq!((y, below), (10.0, true));
+            // no room above an element at y 10: the card opens below it
+            assert_eq!((y, below), (38.0, true));
             let (left, right) = (x - w / 2.0, x + w / 2.0);
             assert!(
                 left >= lo && right <= hi,
@@ -1015,11 +1094,35 @@ mod tests {
         // a phone (no rail, 402 wide): the same whole-box clamp at the window edge
         let (lo, hi) = content_bounds(402.0, "phone", "", 0.0);
         text.set("a long tip on a phone".to_string());
-        at.set((100.0, 10.0, true));
-        place_tip_after_layout(at, text, 340.0, (lo, hi), pos);
+        at.set((100.0, 10.0, 30.0));
+        place_tip_after_layout(at, text, wide_band(340.0, (lo, hi)), pos);
         let (x, _, _) = pos.get();
         assert_eq!((x - 170.0, x + 170.0), (12.0, 352.0));
         assert!(x - 170.0 >= lo && x + 170.0 <= hi);
+    }
+
+    #[test]
+    fn a_tall_tip_under_the_header_opens_below_and_never_under_the_clock() {
+        // iPhone 17 Pro portrait (402x874): the top bar ends at 110, the tab bar starts at 792 (band 114..788).
+        let band = (114.0, 788.0);
+        // shot 36: the Input cost (i) dot at y 128..142; a 5-line card (95 px) cannot fit above it, so it opens below
+        assert_eq!(tip_vertical(128.0, 142.0, 95.0, band), (150.0, true));
+        // the same card lower on the page (Output cost) still opens above, as before
+        assert_eq!(tip_vertical(400.0, 414.0, 95.0, band), (392.0, false));
+        // a short card just under the header fits above it only when its whole height clears the band's top
+        assert_eq!(tip_vertical(150.0, 164.0, 20.0, band), (142.0, false));
+        assert_eq!(tip_vertical(140.0, 154.0, 20.0, band), (162.0, true));
+        // near the tab bar with no room below: above
+        assert_eq!(tip_vertical(760.0, 774.0, 95.0, band), (752.0, false));
+        // a card taller than either side: its top edge is clamped inside the band, never above 114
+        let (y, below) = tip_vertical(300.0, 314.0, 600.0, band);
+        assert!(below && y >= 114.0 && y + 600.0 <= 788.0, "{y}");
+        // a card taller than the band starts at the band's top
+        assert_eq!(tip_vertical(300.0, 314.0, 900.0, band), (114.0, true));
+        // an element scrolled under the header: the card still starts below the header
+        assert_eq!(tip_vertical(60.0, 74.0, 95.0, band), (114.0, true));
+        // an element partly under the tab bar: the card's bottom edge stays above the tab bar
+        assert_eq!(tip_vertical(800.0, 814.0, 95.0, band), (788.0, false));
     }
 
     #[test]
@@ -1028,34 +1131,34 @@ mod tests {
         let owner = Owner::new();
         owner.set();
         let (lo, hi) = content_bounds(951.0, "rail", "right", 84.0);
-        let at = RwSignal::new((900.0f64, 10.0f64, true));
+        let at = RwSignal::new((900.0f64, 10.0f64, 30.0f64));
         let text = RwSignal::new(String::new());
         let pos = RwSignal::new((0.0f64, 0.0f64, false));
         let measures = Cell::new(0u32);
         // no words: no layout or computed-style read, and nothing placed
         place_tip_if_worded(at, text, pos, || {
             measures.set(measures.get() + 1);
-            (340.0, (lo, hi))
+            wide_band(340.0, (lo, hi))
         });
         assert_eq!(measures.get(), 0, "an empty tip must not measure the page");
         assert_eq!(pos.get(), (0.0, 0.0, false));
         // words in the card: measured once, then placed clamped
-        at.set((437.0, 10.0, true));
+        at.set((437.0, 300.0, 320.0));
         text.set("mid".to_string());
         place_tip_if_worded(at, text, pos, || {
             measures.set(measures.get() + 1);
-            (120.0, (lo, hi))
+            wide_band(120.0, (lo, hi))
         });
         assert_eq!(measures.get(), 1);
-        assert_eq!(pos.get(), (437.0, 10.0, true));
+        assert_eq!(pos.get(), (437.0, 292.0, false));
         // words removed again: back to no measuring
         text.set(String::new());
         place_tip_if_worded(at, text, pos, || {
             measures.set(measures.get() + 1);
-            (120.0, (lo, hi))
+            wide_band(120.0, (lo, hi))
         });
         assert_eq!(measures.get(), 1);
-        assert_eq!(pos.get(), (437.0, 10.0, true));
+        assert_eq!(pos.get(), (437.0, 292.0, false));
     }
 
     #[test]

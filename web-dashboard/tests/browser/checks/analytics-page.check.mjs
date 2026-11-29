@@ -4,6 +4,7 @@
 // (../device/analytics-fixture.mjs), that the controls reach bridge.js and come back drawn, that the charts' labels
 // never overlap (DOM measurement), and the layout in each format with no sideways scroll.
 import { analyticsFixture } from '../device/analytics-fixture.mjs';
+import { dashboard as richDashboard } from '../accounts-fixture.mjs';
 
 const at = (minutes) => new Date(Date.now() + minutes * 60_000).toISOString();
 const quota = (key, label, used, minutes, reset) => ({ key, label, usedPercent: used, remainingPercent: 100 - used, resetAt: at(reset), windowMinutes: minutes });
@@ -688,6 +689,200 @@ export const tests = {
 						`${f.name} ${edge} edge tip-card [${box.left.toFixed(1)}, ${box.right.toFixed(1)}] stays inside content [${box.lo.toFixed(1)}, ${box.hi.toFixed(1)}]`,
 						box.left >= box.lo - 0.5 && box.right <= box.hi + 0.5
 					);
+				}
+			});
+		}
+	},
+	// r50 device pass, shot 36: a tall tip on an element just under the phone's sticky top bar opened upward, under the
+	// status bar and the clock. The card now picks above or below from its measured height, inside the band between the
+	// header and the tab bar (or the insets), wherever the element sits.
+	async 'analytics: a tall tip stays between the header and the tab bar'(t) {
+		for (const f of [
+			// the installed app under the status bar and clock (shot 36), and with no top inset
+			{ name: 'iphone', width: 402, height: 874, safe: '62,0,34,0', mobile: true },
+			{ name: 'iphone-no-inset', width: 402, height: 874, safe: '0,0,34,0', mobile: true },
+			{ name: 'duo-folded', width: 466, height: 678, safe: '0,84,34,0', mobile: true },
+			{ name: 'duo-landscape', width: 951, height: 669, safe: '0,84,34,0', mobile: true },
+			{ name: 'desktop-1024', width: 1024, height: 800, safe: '0,0,0,0', mobile: false },
+		]) {
+			await t.step(f.name, async () => {
+				await t.newContext({ viewport: { width: f.width, height: f.height }, isMobile: f.mobile, hasTouch: f.mobile, deviceScaleFactor: 1, serviceWorkers: 'block' });
+				await t.app.signIn();
+				await stubData(t);
+				await openAnalytics(t, f.safe);
+				const dots = await t.page.evaluate(() => document.querySelectorAll('.ax-page .info-dot[data-tip]').length);
+				await t.check(`${f.name}: the KPI (i) tips are drawn`, dots > 0, `${dots}`);
+				// each (i) dot, scrolled to just under the header (the shot: about 14 px below it), a little lower (where a
+				// card that opened upward still reached the header), mid-page and near the tab bar
+				for (let i = 0; i < dots; i++) {
+					for (const spot of ['under-header', 'header+40', 'header+78', 'middle', 'bottom']) {
+						const placed = await t.page.evaluate(([i, spot]) => {
+							const dot = document.querySelectorAll('.ax-page .info-dot[data-tip]')[i];
+							const head = [...document.querySelectorAll('.topbar, .band-head, .chrome')].map((e) => e.getBoundingClientRect()).filter((r) => r.height > 0 && r.top <= 1);
+							const top = Math.max(0, ...head.map((r) => r.bottom));
+							const tab = [...document.querySelectorAll('.tabbar')].map((e) => e.getBoundingClientRect()).filter((r) => r.height > 0);
+							const bottom = Math.min(innerHeight, ...tab.map((r) => r.top));
+							const want = spot === 'under-header' ? top + 14 : spot.startsWith('header+') ? top + Number(spot.slice(7)) : spot === 'middle' ? (top + bottom) / 2 : bottom - 40;
+							window.scrollBy(0, dot.getBoundingClientRect().top - want);
+							const r = dot.getBoundingClientRect();
+							return { x: r.left + r.width / 2, y: r.top + r.height / 2, top: r.top, visible: r.top >= top && r.bottom <= bottom };
+						}, [i, spot]);
+						if (!placed.visible) continue;
+						await t.page.waitForTimeout(150);
+						await t.page.mouse.move(0, 0);
+						await t.page.mouse.move(placed.x, placed.y);
+						await t.page.waitForSelector('.route:not([hidden]) .tip-card:not([hidden])', { timeout: 5000 });
+						await t.page.waitForTimeout(120);
+						const box = await t.page.evaluate(() => {
+							const card = document.querySelector('.route:not([hidden]) .tip-card:not([hidden])');
+							const r = card.getBoundingClientRect();
+							const st = getComputedStyle(document.documentElement);
+							const px = (name) => parseFloat(st.getPropertyValue(name)) || 0;
+							const head = [...document.querySelectorAll('.topbar, .band-head, .chrome')].map((e) => e.getBoundingClientRect()).filter((h) => h.height > 0 && h.top <= 1);
+							const tab = [...document.querySelectorAll('.tabbar')].map((e) => e.getBoundingClientRect()).filter((h) => h.height > 0);
+							return {
+								top: r.top, bottom: r.bottom, height: r.height,
+								bandTop: Math.max(px('--safe-top'), ...head.map((h) => h.bottom)),
+								bandBottom: Math.min(innerHeight - px('--safe-bottom'), ...tab.map((h) => h.top)),
+							};
+						});
+						await t.check(
+							`${f.name} dot ${i} ${spot} (at y ${placed.top.toFixed(0)}): tip [${box.top.toFixed(1)}, ${box.bottom.toFixed(1)}] stays inside [${box.bandTop.toFixed(1)}, ${box.bandBottom.toFixed(1)}]`,
+							box.height > 20 && box.top >= box.bandTop - 0.5 && box.bottom <= box.bandBottom + 0.5,
+						);
+						if (spot === 'under-header' && f.name === 'iphone' && i === dots - 1) await t.shot(`analytics-tip-under-header-${f.name}`, 'iPhone: the (i) tip on a KPI just under the top bar opens below it, clear of the clock');
+					}
+				}
+			});
+		}
+	},
+
+	// r50 device pass, shots 19, 63, 64, 66: phones keep the 340 px reading width; a wide window lets a long tip use
+	// up to 560 px, so a one- or two-line explanation is not wrapped to three or four; no word sits alone on a last line.
+	async 'analytics: tips are wider on wide windows and leave no orphaned word'(t) {
+		for (const f of [
+			{ name: 'iphone', width: 402, height: 874, safe: '0,0,34,0', mobile: true, cap: 340 },
+			{ name: 'duo-folded', width: 466, height: 678, safe: '0,84,34,0', mobile: true, cap: 340 },
+			{ name: 'duo-landscape', width: 951, height: 669, safe: '0,84,34,0', mobile: true, cap: 560 },
+			{ name: 'desktop-1440', width: 1440, height: 900, safe: '0,0,0,0', mobile: false, cap: 560 },
+		]) {
+			await t.step(f.name, async () => {
+				await t.newContext({ viewport: { width: f.width, height: f.height }, isMobile: f.mobile, hasTouch: f.mobile, deviceScaleFactor: 1, serviceWorkers: 'block' });
+				await t.app.signIn();
+				await stubData(t);
+				await openAnalytics(t, f.safe);
+				// the long tips on screen at the top of the page and in the provider row (Kimi Code, Qwen in shot 63)
+				const count = await t.page.evaluate(() => [...document.querySelectorAll('.ax-page .prov-item[data-tip], .ax-page .info-dot[data-tip]')].length);
+				await t.check(`${f.name}: long tips found`, count > 0, `${count}`);
+				let wide = 0;
+				for (let i = 0; i < count; i++) {
+					const at = await t.page.evaluate((i) => {
+						const el = [...document.querySelectorAll('.ax-page .prov-item[data-tip], .ax-page .info-dot[data-tip]')][i];
+						el.scrollIntoView({ block: 'center' });
+						const r = el.getBoundingClientRect();
+						return { x: r.left + r.width / 2, y: r.top + r.height / 2, tip: el.getAttribute('data-tip') };
+					}, i);
+					await t.page.waitForTimeout(150);
+					await t.page.mouse.move(0, 0);
+					await t.page.mouse.move(at.x, at.y);
+					await t.page.waitForSelector('.route:not([hidden]) .tip-card:not([hidden])', { timeout: 5000 });
+					await t.page.waitForTimeout(120);
+					const m = await t.page.evaluate(() => {
+						const card = document.querySelector('.route:not([hidden]) .tip-card:not([hidden])');
+						const st = getComputedStyle(card);
+						const inner = card.clientWidth - parseFloat(st.paddingLeft) - parseFloat(st.paddingRight);
+						// the words on one line, in the card's own font
+						const probe = document.createElement('span');
+						probe.style.cssText = `position:fixed;left:-9999px;top:0;white-space:nowrap;font:${st.font};letter-spacing:${st.letterSpacing}`;
+						probe.textContent = card.textContent;
+						document.body.append(probe);
+						const natural = probe.getBoundingClientRect().width;
+						probe.remove();
+						const lineH = parseFloat(st.lineHeight);
+						const lines = Math.round((card.clientHeight - parseFloat(st.paddingTop) - parseFloat(st.paddingBottom)) / lineH);
+						// the last word's line against the word before it
+						const node = card.firstChild;
+						let orphan = false;
+						if (node && node.nodeType === 3 && lines > 1) {
+							const text = node.textContent.trimEnd();
+							const last = text.lastIndexOf(' ');
+							const prev = text.lastIndexOf(' ', last - 1);
+							if (last > 0 && prev > 0) {
+								const rect = (a, b) => { const range = document.createRange(); range.setStart(node, a); range.setEnd(node, b); return range.getClientRects()[0]; };
+								const lastR = rect(last + 1, text.length);
+								const prevR = rect(prev + 1, last);
+								orphan = !!lastR && !!prevR && lastR.top > prevR.top + 2;
+							}
+						}
+						return { width: card.getBoundingClientRect().width, inner, natural, lines, maxWidth: parseFloat(st.maxWidth), orphan, text: card.textContent };
+					});
+					await t.check(`${f.name} tip ${i}: max width ${m.maxWidth}px is ${f.cap}px or less`, m.maxWidth <= f.cap + 0.5);
+					if (f.cap > 340) {
+						await t.check(`${f.name} tip ${i}: a wide window allows ${f.cap}px (max width ${m.maxWidth}px)`, m.maxWidth >= f.cap - 0.5);
+						// a tip with two lines' worth of words or less is never wrapped to three or four
+						if (m.natural <= 2 * (f.cap - 18) - 24) await t.check(`${f.name} tip ${i}: ${m.lines} line(s) for ${m.natural.toFixed(0)} px of words ("${m.text.slice(0, 60)}...")`, m.lines <= 2);
+						if (m.width > 340.5) wide++;
+					}
+					await t.check(`${f.name} tip ${i}: no word alone on the last line ("${m.text.slice(-40)}")`, !m.orphan);
+				}
+				if (f.cap > 340) await t.check(`${f.name}: at least one long tip uses more than 340 px`, wide > 0, `${wide}`);
+			});
+		}
+	},
+
+	// r50 device pass, shot 29: the Quota history row's no-history note ran into "Unavailable" and onto the next
+	// provider's header, and the "Max 5-hour" chips broke as "5-/hour" on the long-named Claude row.
+	async 'analytics: quota history rows keep their words inside the row'(t) {
+		const rich = richDashboard({ rich: true });
+		for (const f of [
+			{ name: 'iphone', width: 402, height: 874, safe: '0,0,34,0', mobile: true },
+			{ name: 'duo-folded', width: 466, height: 678, safe: '0,84,34,0', mobile: true },
+			{ name: 'duo-landscape', width: 951, height: 669, safe: '0,84,34,0', mobile: true },
+			{ name: 'desktop-1440', width: 1440, height: 900, safe: '0,0,0,0', mobile: false },
+		]) {
+			await t.step(f.name, async () => {
+				await t.newContext({ viewport: { width: f.width, height: f.height }, isMobile: f.mobile, hasTouch: f.mobile, deviceScaleFactor: 1, serviceWorkers: 'block' });
+				await t.app.signIn();
+				await t.app.stub('/api/accounts/dashboard', rich);
+				await t.page.route((u) => new URL(u).pathname === '/api/accounts/analytics', (r) => {
+					const url = new URL(r.request().url());
+					return r.fulfill({ json: analyticsFixture({ range: url.searchParams.get('range') || '7d', accounts: rich.accounts }) });
+				});
+				await openAnalytics(t, f.safe);
+				const rows = await t.page.evaluate(() => [...document.querySelectorAll('.ax-page button.qh-row')].map((row) => {
+					const box = row.getBoundingClientRect();
+					const textRects = (el) => {
+						if (!el) return [];
+						const range = document.createRange();
+						range.selectNodeContents(el);
+						return [...range.getClientRects()].filter((r) => r.width > 0 && r.height > 0).map((r) => ({ left: r.left, right: r.right, top: r.top, bottom: r.bottom }));
+					};
+					const parts = {
+						acct: textRects(row.querySelector('.qh-acct')),
+						na: textRects(row.querySelector('.qh-na')),
+						used: textRects(row.querySelector('.qh-used')),
+						next: textRects(row.querySelector('.qh-next')),
+					};
+					const chips = [...row.querySelectorAll('.qh-acct > .q3')].map((c) => ({ text: c.textContent, lines: textRects(c).length }));
+					return { label: row.querySelector('.qh-label')?.textContent ?? '', na: row.querySelector('.qh-na')?.textContent ?? '', box: { top: box.top, bottom: box.bottom, left: box.left, right: box.right }, parts, chips };
+				}));
+				await t.check(`${f.name}: quota rows drawn`, rows.length > 3, `${rows.length}`);
+				await t.check(`${f.name}: a row with a long no-history note is drawn`, rows.some((r) => r.na.length > 30), rows.map((r) => r.na).join(' | '));
+				const hit = (a, b) => a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5;
+				for (const r of rows) {
+					const all = Object.entries(r.parts).flatMap(([k, rs]) => rs.map((x) => ({ k, ...x })));
+					const out = all.filter((x) => x.top < r.box.top - 0.5 || x.bottom > r.box.bottom + 0.5);
+					await t.check(`${f.name} ${r.label}: every word stays inside its row`, out.length === 0, JSON.stringify(out));
+					const clashes = [];
+					const keys = Object.keys(r.parts);
+					for (let i = 0; i < keys.length; i++) for (let j = i + 1; j < keys.length; j++)
+						for (const a of r.parts[keys[i]]) for (const b of r.parts[keys[j]]) if (hit(a, b)) clashes.push(`${keys[i]}/${keys[j]}`);
+					await t.check(`${f.name} ${r.label}: no words overlap (note, use, next reset, account)`, clashes.length === 0, clashes.join(', '));
+					for (const c of r.chips) await t.check(`${f.name} ${r.label}: chip "${c.text}" on one line`, c.lines <= 1, `${c.lines} lines`);
+				}
+				if (f.name === 'iphone') {
+					await t.page.evaluate(() => [...document.querySelectorAll('.ax-page button.qh-row')].find((r) => (r.querySelector('.qh-na')?.textContent ?? '').length > 30)?.scrollIntoView({ block: 'center' }));
+					await t.crop('analytics-quota-rows-iphone', '.ax-page .quota-card', 'iPhone: Quota history rows, the long no-history note and the Max 5-hour chips inside their rows');
 				}
 			});
 		}
