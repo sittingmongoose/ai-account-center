@@ -24,7 +24,7 @@ The panel is 760 logical pixels wide (850 tall), clamped to the monitor's work a
 
 Click any row to expand its usage details and available actions. Nested buttons handle their own clicks. Hover tints a row, brightens its tracks and shows a chevron.
 
-Each account row heads with the account's own Label (the name it has in the dashboard, "Jared work") and gives its
+Each account row heads with the account's own Label (the name it has in the dashboard, "Work account") and gives its
 second line to the account's email, which leaves that 170 px line no room for this PC, the plan and the reading time
 (those stay in the row's tooltip and details, and the timestamp stays on rows without an address). A label that is the
 address is drawn once, a blank label falls back to the email, and a provider card (OpenCode Go's own account rows

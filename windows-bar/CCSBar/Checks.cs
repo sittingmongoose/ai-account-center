@@ -45,12 +45,12 @@ public static partial class Checks
         report.Checks["empty_or_invalid_windows_are_not_usable"] = !new DashboardAccount { Status = "cached", Windows = new List<QuotaWindow> { new(), new() { UsedPercent = double.NaN, Remaining = double.PositiveInfinity } } }.HasUsableUsage;
         report.Checks["remaining_quota_converted_to_used"] = new QuotaWindow { RemainingPercent = 20 }.DisplayPercent == 80;
         // Bars name each account by its Label, then its email (AAC-FOLLOWUPS bars-name-heading).
-        var namedAccount = new DashboardAccount { Id = "codex:named", Provider = "codex", Label = "Jared work", Email = "jared@example.invalid" };
+        var namedAccount = new DashboardAccount { Id = "codex:named", Provider = "codex", Label = "Work account", Email = "named@example.invalid" };
         var namelessAccount = new DashboardAccount { Id = "codex:nameless", Provider = "codex", Label = "", Email = "only@example.invalid" };
         var addressLabel = new DashboardAccount { Id = "codex:same", Provider = "codex", Label = "same@example.invalid", Email = "same@example.invalid" };
         var keyAccount = new DashboardAccount { Id = "opencode-go:usage:cdae4b3e", Provider = "opencode-go", Label = "Key cdae4b3e" };
-        report.Checks["account_heading_is_the_label_and_the_email_follows"] = Formatting.AccountHeading(namedAccount) == "Jared work"
-            && Formatting.AccountEmailLine(namedAccount) == "jared@example.invalid";
+        report.Checks["account_heading_is_the_label_and_the_email_follows"] = Formatting.AccountHeading(namedAccount) == "Work account"
+            && Formatting.AccountEmailLine(namedAccount) == "named@example.invalid";
         report.Checks["blank_label_falls_back_to_the_email_once"] = Formatting.AccountHeading(namelessAccount) == "only@example.invalid"
             && Formatting.AccountEmailLine(namelessAccount) is null;
         report.Checks["a_label_that_is_the_address_is_not_drawn_twice"] = Formatting.AccountHeading(addressLabel) == "same@example.invalid"

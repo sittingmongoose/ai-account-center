@@ -1177,9 +1177,9 @@ private func checkAccountHeading() throws {
     if let email { object["email"] = email }
     return try JSONDecoder().decode(DashboardAccount.self, from: JSONSerialization.data(withJSONObject: object))
   }
-  let named = try account("Jared work", "jared@example.invalid")
-  try expect(named.heading == "Jared work" && named.emailLine == "jared@example.invalid"
-    && named.identity == "jared@example.invalid",
+  let named = try account("Work account", "named@example.invalid")
+  try expect(named.heading == "Work account" && named.emailLine == "named@example.invalid"
+    && named.identity == "named@example.invalid",
     "The row heading is the Label; the email keeps its own line and stays the full identity")
   let nameless = try account("", "only@example.invalid")
   try expect(nameless.heading == "only@example.invalid" && nameless.emailLine == nil,

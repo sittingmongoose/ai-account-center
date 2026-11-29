@@ -21,7 +21,7 @@ its threshold notch) was removed on 2026-11-14: the tray reads usage and opens C
 - **Usage is never invented.** A missing reading reads "Unavailable" (or "Not reported yet"), never 0. Values keep at
   most two decimals. Codex Chat pass windows, the Qwen subscription row and empty Z.ai reset-pack summaries stay
   hidden; a Codex account gets a 5-hour cell only when its exact `five_hour` window is reported.
-- **Each account is named by its Label.** An account row heads with the account's own name (its `label`, "Jared work")
+- **Each account is named by its Label.** An account row heads with the account's own name (its `label`, "Work account")
   and gives its second line to the account's email, the address leaving that 168 pt line no room for the plan, the
   computer and the reading time (those stay in the row's tooltip and Details, and the timestamp stays on rows without an
   address). A label that is the address is drawn once, a blank label falls back to the email, and a provider row

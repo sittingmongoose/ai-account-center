@@ -34,7 +34,7 @@ enum ReviewR2Check {
 
       // The heading rule (AAC-FOLLOWUPS bars-name-heading): the Label leads the row and the email follows it, drawn.
       var named = account("named")
-      named["label"] = "Jared work"
+      named["label"] = "Work account"
       var same = account("same")
       same["label"] = same["email"]
       let namedSample = try dashboard([named, same])
@@ -42,7 +42,7 @@ enum ReviewR2Check {
       let (namedHost, _, namedWindow) = PreviewRenderer.host(namedSample, options: PreviewRenderer.Options([]))
       defer { namedWindow.orderOut(nil) }
       let namedText = try PreviewRenderer.recognizedText(namedHost).joined(separator: " ")
-      check(namedText.contains("Jared work") && namedText.contains("named@example.com"),
+      check(namedText.contains("Work account") && namedText.contains("named@example.com"),
         "a row draws the Label as its heading and the email on its second line: \(namedText)")
       check(namedText.components(separatedBy: "same@example.com").count == 2,
         "a Label that is the address is drawn once, not twice: \(namedText)")
