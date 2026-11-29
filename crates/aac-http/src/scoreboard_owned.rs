@@ -1416,13 +1416,33 @@ impl ScoreboardOwned {
         let mut catalog = self.catalog.lock().unwrap_or_else(|p| p.into_inner());
         let changed = catalog.scan(&fs, now);
         let mut state = self.catalog_state.lock().unwrap_or_else(|p| p.into_inner());
+        let was_unhealthy = !state.is_null()
+            && (state["state"].as_str() != Some("ok")
+                || !state["problems"].as_array().is_none_or(Vec::is_empty)
+                || !state["missingFiles"].as_array().is_none_or(Vec::is_empty));
+        let mut health_changed = false;
         if changed || state.is_null() {
             *state = catalog.snapshot_json();
+            let is_unhealthy = state["state"].as_str() != Some("ok")
+                || !state["problems"].as_array().is_none_or(Vec::is_empty)
+                || !state["missingFiles"].as_array().is_none_or(Vec::is_empty);
+            health_changed = changed && (was_unhealthy || is_unhealthy);
         } else if let Some(obj) = state.as_object_mut() {
             obj.insert(
                 "scannedAt".to_owned(),
                 catalog.scanned_at().map(Json::from).unwrap_or(Json::Null),
             );
+        }
+        drop(state);
+        drop(catalog);
+        if changed {
+            self.views.lock().unwrap_or_else(|p| p.into_inner()).clear();
+            if health_changed {
+                self.last_good
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .clear();
+            }
         }
     }
 
@@ -1472,6 +1492,7 @@ impl ScoreboardOwned {
             let mut safe_paths = self.safe_paths.lock().unwrap_or_else(|p| p.into_inner());
             ingest_request(&scan, now, &mut safe_paths)
         };
+        let prev_file_rev = store.runs_file_rev();
         let has_writes = !request.record["files"].as_array().is_none_or(Vec::is_empty)
             || !request.record["refused"]
                 .as_array()
@@ -1489,28 +1510,48 @@ impl ScoreboardOwned {
             Ok(text) => serde_json::from_str(&text).unwrap_or(Json::Null),
             Err(_) => return,
         };
+        let next_file_rev = store.runs_file_rev();
         let (problems, more) = (request.problems, request.more);
         let generation = record["generation"].as_u64().unwrap_or(0);
         let catalog_hash = record["catalogHash"]
             .as_str()
             .unwrap_or_default()
             .to_string();
-        let changed = {
+        let new_state = scan["state"].as_str().unwrap_or("error").to_string();
+        let file_rev_changed = next_file_rev != prev_file_rev;
+        let refused_now = record["refused"].as_u64().unwrap_or(0) > 0;
+        let (changed, health_changed) = {
             let mut pass = self.pass.lock().unwrap_or_else(|p| p.into_inner());
-            let changed = pass.generation != generation || pass.catalog_hash != catalog_hash;
             // A folder problem that continues keeps its first observed time; a successful
             // listing drops it, and a new problem starts at this pass (M3).
             let problems = merge_pass_problems(&pass.problems, problems);
+            let health_changed = refused_now
+                || (file_rev_changed && pass.generation == generation)
+                || pass.state != new_state
+                || pass.problems != problems;
+            let changed = pass.generation != generation
+                || pass.catalog_hash != catalog_hash
+                || file_rev_changed
+                || pass.state != new_state
+                || pass.more != more
+                || pass.problems != problems;
             *pass = PassState {
-                state: scan["state"].as_str().unwrap_or("error").to_string(),
+                state: new_state,
                 more,
                 generation,
                 catalog_hash: catalog_hash.clone(),
                 problems,
             };
-            changed
+            (changed, health_changed)
         };
         if changed {
+            self.views.lock().unwrap_or_else(|p| p.into_inner()).clear();
+            if health_changed {
+                self.last_good
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .clear();
+            }
             self.feeds.publish_event(json!({
                 "event": "scoreboard-changed",
                 "generation": generation,
@@ -3751,6 +3792,8 @@ fn scan_share_runs_cached(
                             },
                         },
                     );
+                } else {
+                    cache.remove(&rel);
                 }
                 problems.push(share_problem(rel, reason, now));
             }
@@ -8209,5 +8252,234 @@ mod tests {
             String::from_utf8_lossy(&legacy_bytes)
         );
         assert_eq!(agg_etag, legacy_etag);
+    }
+
+    /// Regression (scoreboard-stale): overwriting an already-ingested run file in place leaves
+    /// its parent date folder's mtime unchanged on POSIX. A regular 2-minute ingest pass
+    /// (`force_full = false`) must still re-check file health, record the refusal, invalidate
+    /// the cached view, and trace `sourceState: "unreadable"` to the affected row; repairing
+    /// the exact bytes must clear it on the next regular pass.
+    #[tokio::test]
+    async fn in_place_unreadable_run_invalidates_cached_view_on_regular_ingest_pass() {
+        use super::{Json, PASS_MS};
+        let now = large_now();
+        let root = tempfile::tempdir().expect("reports");
+        write_bench(root.path());
+        std::fs::create_dir_all(root.path().join("v1/catalog")).expect("catalog");
+        let run_path = root
+            .path()
+            .join("v1/writers/vm.lead/runs/2026-11-04/vm.lead--bench.json");
+        let original = std::fs::read(&run_path).expect("original run");
+
+        let ccs = tempfile::tempdir().expect("ccs");
+        let store_dir = ccs.path().join("store");
+        std::fs::create_dir_all(&store_dir).expect("store dir");
+        let store = StoreHost::new(boot(store_dir));
+        store.open_at_boot();
+        let own = owner(root.path().to_path_buf(), Some(Arc::clone(&store)));
+        own.seed().await;
+        own.catalog_pass(now);
+        // Initial production-like pass (`force_full = false`).
+        own.ingest_pass_at(false, now).await;
+
+        let (raw0, etag0) = own
+            .answer(&feed_text_bare(now + 1_000, "UTC"))
+            .await
+            .expect("initial answer");
+        let view0: Json = serde_json::from_slice(&raw0).expect("view0");
+        assert_eq!(own.compose_count.load(Ordering::Relaxed), 1);
+        assert_eq!(view0["sources"][0]["state"], json!("ok"));
+        let bench_row = |view: &Json| -> Json {
+            view["uses"]
+                .as_array()
+                .expect("uses")
+                .iter()
+                .flat_map(|u| u["taskTypes"].as_array().into_iter().flatten())
+                .filter(|tt| tt["id"] == json!("build"))
+                .flat_map(|tt| tt["rows"].as_array().into_iter().flatten())
+                .next()
+                .cloned()
+                .expect("build row")
+        };
+        assert!(
+            bench_row(&view0).get("sourceState").is_none(),
+            "healthy row has no sourceState"
+        );
+
+        // Damage the file in place (NUL bytes, parent directory mtime unchanged).
+        std::fs::write(&run_path, b"{\"schema\":\0\0\0").expect("damage run file");
+        let t_fail = now + PASS_MS;
+        own.catalog_pass(t_fail);
+        own.ingest_pass_at(false, t_fail).await;
+
+        let (raw1, etag1) = own
+            .answer(&feed_text_bare(t_fail + 1_000, "UTC"))
+            .await
+            .expect("post-damage answer");
+        let view1: Json = serde_json::from_slice(&raw1).expect("view1");
+        assert_eq!(
+            view1["refreshing"],
+            json!(false),
+            "source failure must invalidate cached view instead of serving stale ok"
+        );
+        assert_ne!(
+            etag1, etag0,
+            "etag must change when source turns unreadable"
+        );
+        assert_eq!(
+            view1["sources"][0]["state"],
+            json!("unreadable"),
+            "runs source must report unreadable: {}",
+            view1["sources"][0]
+        );
+        assert_eq!(
+            view1["unscored"]["unreadable"],
+            json!(0),
+            "retained run file refusal is traced to its row, not counted unscored"
+        );
+        let row1 = bench_row(&view1);
+        assert_eq!(
+            row1["sourceState"],
+            json!("unreadable"),
+            "affected row must carry sourceState=unreadable: {row1}"
+        );
+        assert_eq!(row1["ageSeconds"], json!(1));
+        assert_eq!(
+            row1["asOf"].as_str(),
+            aac_num::ecma::to_iso_string(t_fail as i64).as_deref()
+        );
+
+        // Exact-byte repair clears the refusal on the next regular ingest pass.
+        std::fs::write(&run_path, &original).expect("repair run file");
+        let t_fix = now + 2 * PASS_MS;
+        own.catalog_pass(t_fix);
+        own.ingest_pass_at(false, t_fix).await;
+
+        let (raw2, _) = own
+            .answer(&feed_text_bare(t_fix + 1_000, "UTC"))
+            .await
+            .expect("post-repair answer");
+        let view2: Json = serde_json::from_slice(&raw2).expect("view2");
+        assert_eq!(view2["refreshing"], json!(false));
+        assert_eq!(
+            view2["sources"][0]["state"],
+            json!("ok"),
+            "repaired file must restore runs source to ok: {}",
+            view2["sources"][0]
+        );
+        assert!(
+            bench_row(&view2).get("sourceState").is_none(),
+            "repaired row must clear sourceState: {}",
+            bench_row(&view2)
+        );
+    }
+
+    /// Regression (scoreboard-stale): permission-only unreadability (`chmod 0o000`) on an
+    /// already-ingested run file or its date folder leaves mtime/size unchanged; a regular
+    /// ingest pass (`force_full = false`) must still mark and clear source health honestly.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn chmod_unreadable_run_and_folder_detected_on_regular_ingest_pass() {
+        use super::{Json, PASS_MS};
+        use std::os::unix::fs::PermissionsExt;
+
+        let now = large_now();
+        let root = tempfile::tempdir().expect("reports");
+        write_bench(root.path());
+        std::fs::create_dir_all(root.path().join("v1/catalog")).expect("catalog");
+        let day_dir = root.path().join("v1/writers/vm.lead/runs/2026-11-04");
+        let run_path = day_dir.join("vm.lead--bench.json");
+
+        let ccs = tempfile::tempdir().expect("ccs");
+        let store_dir = ccs.path().join("store");
+        std::fs::create_dir_all(&store_dir).expect("store dir");
+        let store = StoreHost::new(boot(store_dir));
+        store.open_at_boot();
+        let own = owner(root.path().to_path_buf(), Some(Arc::clone(&store)));
+        own.seed().await;
+        own.catalog_pass(now);
+        own.ingest_pass_at(false, now).await;
+
+        let bench_row = |view: &Json| -> Json {
+            view["uses"]
+                .as_array()
+                .expect("uses")
+                .iter()
+                .flat_map(|u| u["taskTypes"].as_array().into_iter().flatten())
+                .filter(|tt| tt["id"] == json!("build"))
+                .flat_map(|tt| tt["rows"].as_array().into_iter().flatten())
+                .next()
+                .cloned()
+                .expect("build row")
+        };
+
+        let (raw0, _) = own
+            .answer(&feed_text_bare(now + 1_000, "UTC"))
+            .await
+            .expect("initial");
+        let view0: Json = serde_json::from_slice(&raw0).expect("view0");
+        assert_eq!(view0["sources"][0]["state"], json!("ok"));
+
+        // 1. File becomes chmod 0o000 (size and mtime unchanged).
+        let orig_file_perm = std::fs::metadata(&run_path)
+            .expect("file meta")
+            .permissions();
+        std::fs::set_permissions(&run_path, std::fs::Permissions::from_mode(0o000))
+            .expect("chmod file 000");
+        let t1 = now + PASS_MS;
+        own.catalog_pass(t1);
+        own.ingest_pass_at(false, t1).await;
+        let (raw1, _) = own
+            .answer(&feed_text_bare(t1 + 1_000, "UTC"))
+            .await
+            .expect("after file chmod 000");
+        let view1: Json = serde_json::from_slice(&raw1).expect("view1");
+        let unreadable_enforced = std::fs::read(&run_path).is_err();
+        std::fs::set_permissions(&run_path, orig_file_perm).expect("restore file perm");
+        // Skip assertion only when running as root (UID 0 can still read mode 000 files).
+        if unreadable_enforced {
+            let t2 = now + 2 * PASS_MS;
+            own.catalog_pass(t2);
+            own.ingest_pass_at(false, t2).await;
+            let (raw2, _) = own
+                .answer(&feed_text_bare(t2 + 1_000, "UTC"))
+                .await
+                .expect("after file perm restore");
+            let view2: Json = serde_json::from_slice(&raw2).expect("view2");
+            assert_eq!(view1["sources"][0]["state"], json!("unreadable"));
+            assert_eq!(bench_row(&view1)["sourceState"], json!("unreadable"));
+            assert_eq!(view2["sources"][0]["state"], json!("ok"));
+            assert!(bench_row(&view2).get("sourceState").is_none());
+        }
+
+        // 2. Date folder becomes chmod 0o000 (folder mtime unchanged).
+        let orig_dir_perm = std::fs::metadata(&day_dir).expect("dir meta").permissions();
+        std::fs::set_permissions(&day_dir, std::fs::Permissions::from_mode(0o000))
+            .expect("chmod dir 000");
+        let dir_unreadable_enforced = std::fs::read_dir(&day_dir).is_err();
+        let t3 = now + 3 * PASS_MS;
+        own.catalog_pass(t3);
+        own.ingest_pass_at(false, t3).await;
+        let (raw3, _) = own
+            .answer(&feed_text_bare(t3 + 1_000, "UTC"))
+            .await
+            .expect("after dir chmod 000");
+        let view3: Json = serde_json::from_slice(&raw3).expect("view3");
+        std::fs::set_permissions(&day_dir, orig_dir_perm).expect("restore dir perm");
+        if dir_unreadable_enforced {
+            assert_eq!(view3["sources"][0]["state"], json!("unreadable"));
+            assert_eq!(bench_row(&view3)["sourceState"], json!("unreadable"));
+
+            let t4 = now + 4 * PASS_MS;
+            own.catalog_pass(t4);
+            own.ingest_pass_at(false, t4).await;
+            let (raw4, _) = own
+                .answer(&feed_text_bare(t4 + 1_000, "UTC"))
+                .await
+                .expect("after dir perm restore");
+            let view4: Json = serde_json::from_slice(&raw4).expect("view4");
+            assert_eq!(view4["sources"][0]["state"], json!("ok"));
+            assert!(bench_row(&view4).get("sourceState").is_none());
+        }
     }
 }

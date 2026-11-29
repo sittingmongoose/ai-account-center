@@ -42,7 +42,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, LazyLock};
 
 type Bytes = TableDefinition<'static, &'static [u8], &'static [u8]>;
 
@@ -1161,10 +1161,6 @@ pub fn computer_of(machine: &str) -> Option<String> {
 // ---------------------------------------------------------------------------------------------
 // Scan (read-only: lists the share and reads new or changed files)
 
-/// Folder mtimes seen by earlier passes: an unchanged folder is not listed again until the
-/// next full pass.
-static FOLDERS: LazyLock<Mutex<HashMap<PathBuf, u64>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
-
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScanArgs {
@@ -1179,6 +1175,17 @@ fn mtime_ms(meta: &fs::Metadata) -> u64 {
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+#[cfg(unix)]
+fn meta_readable(meta: &fs::Metadata) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    (meta.permissions().mode() & 0o444) != 0
+}
+
+#[cfg(not(unix))]
+fn meta_readable(_meta: &fs::Metadata) -> bool {
+    true
 }
 
 fn is_date_folder(name: &str) -> bool {
@@ -1209,7 +1216,7 @@ pub fn scan(engine: &Engine, args: &ScanArgs) -> Result<Json> {
     let root = PathBuf::from(&args.root).join("v1");
     let writers_dir = root.join("writers");
     let budget = args.budget.unwrap_or(SCAN_BUDGET).max(1);
-    let full = args.full.unwrap_or(false);
+    let _full = args.full.unwrap_or(false);
     let machines_owned = machine_ids();
     let machines: Vec<&str> = machines_owned.iter().map(String::as_str).collect();
     let mut problems: Vec<Json> = Vec::new();
@@ -1233,13 +1240,14 @@ pub fn scan(engine: &Engine, args: &ScanArgs) -> Result<Json> {
         .filter(|n| !n.starts_with('.') && run_schema::is_writer_name(n, &machines))
         .collect();
     writers.sort();
-    // (day, rel path, absolute path, size, mtime)
-    let mut candidates: Vec<(String, String, PathBuf, u64, u64)> = Vec::new();
-    let mut folders = FOLDERS.lock().unwrap_or_else(|p| p.into_inner());
-    if full {
-        folders.clear();
-    }
-    let (mut listed_folders, mut skipped_folders) = (0usize, 0usize);
+    // (day, rel path, absolute path, size, mtime, readable_hint)
+    let mut candidates: Vec<(String, String, PathBuf, u64, u64, bool)> = Vec::new();
+    let mut refused = Vec::new();
+    let mut listed_folders = 0usize;
+    // Always list date folders and stat their files: in-place file overwrites and chmod changes
+    // leave the parent directory's mtime unchanged on POSIX, so mtime-based folder skipping
+    // hides damaged or unreadable run files until a full pass. Unchanged files still skip reads
+    // via `RUN_FILE` below.
     for writer in &writers {
         let runs_dir = writers_dir.join(writer).join("runs");
         // A writer that never wrote a run has no `runs` folder: that is ordinary absence. Any
@@ -1263,13 +1271,19 @@ pub fn scan(engine: &Engine, args: &ScanArgs) -> Result<Json> {
                 continue;
             }
             let dir = day.path();
-            let Ok(meta) = fs::metadata(&dir) else { continue };
+            let meta = match fs::metadata(&dir) {
+                Ok(meta) => meta,
+                Err(error) => {
+                    if error.kind() != std::io::ErrorKind::NotFound {
+                        problems.push(json!({
+                            "file": format!("writers/{writer}/runs/{name}"),
+                            "reason": "folder could not be listed"
+                        }));
+                    }
+                    continue;
+                }
+            };
             if !meta.is_dir() {
-                continue;
-            }
-            let mtime = mtime_ms(&meta);
-            if folders.get(&dir) == Some(&mtime) {
-                skipped_folders += 1;
                 continue;
             }
             let files = match fs::read_dir(&dir) {
@@ -1280,7 +1294,6 @@ pub fn scan(engine: &Engine, args: &ScanArgs) -> Result<Json> {
                 }
             };
             listed_folders += 1;
-            folders.insert(dir.clone(), mtime);
             for file in files.flatten() {
                 let file_name = file.file_name().to_string_lossy().into_owned();
                 if file_name.starts_with('.')
@@ -1289,56 +1302,73 @@ pub fn scan(engine: &Engine, args: &ScanArgs) -> Result<Json> {
                 {
                     continue;
                 }
-                let Ok(meta) = file.metadata() else { continue };
+                let rel = format!("writers/{writer}/runs/{name}/{file_name}");
+                let meta = match file.metadata() {
+                    Ok(meta) => meta,
+                    Err(error) => {
+                        if error.kind() != std::io::ErrorKind::NotFound {
+                            refused.push(json!({
+                                "path": rel,
+                                "size": 0u64,
+                                "mtimeMs": 0u64,
+                                "reason": "could not be read",
+                            }));
+                        }
+                        continue;
+                    }
+                };
                 if !meta.is_file() {
                     continue;
                 }
                 candidates.push((
                     name.clone(),
-                    format!("writers/{writer}/runs/{name}/{file_name}"),
+                    rel,
                     file.path(),
                     meta.len(),
                     mtime_ms(&meta),
+                    meta_readable(&meta),
                 ));
             }
         }
     }
     let listed = candidates.len();
-    // Unchanged files (same size and mtime as stored) are not read again.
-    let known: HashMap<[u8; 16], FileRow> = engine.with_db(|db| {
+    // Unchanged files (same size, mtime, and readability as stored) are not read again.
+    engine.with_db(|db| {
         let read = db.begin_read()?;
         let table = read.open_table(RUN_FILE)?;
-        let mut out = HashMap::new();
-        for c in &candidates {
+        let dict_table = read.open_table(RUN_DICT)?;
+        let mut dict = Dict::new(&dict_table);
+        let mut keep = Vec::new();
+        for c in candidates.drain(..) {
             let key = path_key(&c.1);
-            if let Some(v) = table.get(key.as_slice())? {
-                out.insert(key, FileRow::decode(v.value())?);
+            let unchanged = if let Some(v) = table.get(key.as_slice())? {
+                let row = FileRow::decode(v.value())?;
+                if row.size != c.3 || row.mtime_ms != c.4 || (row.state == 1 && !c.5) {
+                    false
+                } else {
+                    !(row.state == 2
+                        && c.5
+                        && dict.text(kind::REASON, row.reason)?.as_deref() == Some("could not be read"))
+                }
+            } else {
+                false
+            };
+            if !unchanged {
+                keep.push(c);
             }
         }
-        Ok(out)
+        candidates = keep;
+        Ok(())
     })?;
-    candidates.retain(|c| {
-        known
-            .get(&path_key(&c.1))
-            .is_none_or(|row| row.size != c.3 || row.mtime_ms != c.4)
-    });
     let unchanged = listed - candidates.len();
     candidates.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
     let more = candidates.len() > budget;
     if more {
-        // The cut folders are listed again next pass.
-        for c in &candidates[budget..] {
-            if let Some(parent) = c.2.parent() {
-                folders.remove(parent);
-            }
-        }
         candidates.truncate(budget);
     }
-    drop(folders);
     let mut files = Vec::new();
-    let mut refused = Vec::new();
     let mut touched: HashSet<String> = HashSet::new();
-    for (_, rel, abs, size, mtime) in &candidates {
+    for (_, rel, abs, size, mtime, _) in &candidates {
         match read_capped(abs, RUN_CAP_BYTES as u64) {
             Ok(text) => {
                 touched.insert(rel.split('/').nth(1).unwrap_or("").to_string());
@@ -1369,7 +1399,7 @@ pub fn scan(engine: &Engine, args: &ScanArgs) -> Result<Json> {
         "writers": writers.len(),
         "listed": listed,
         "unchanged": unchanged,
-        "folders": { "listed": listed_folders, "skipped": skipped_folders },
+        "folders": { "listed": listed_folders, "skipped": 0usize },
         "more": more,
         "problems": problems,
     }))

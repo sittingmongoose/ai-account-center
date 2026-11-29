@@ -3386,3 +3386,61 @@ fn deep_m1_history_interner_evicts_strings_from_retired_revisions() {
     fs::remove_dir_all(db).unwrap();
     fs::remove_dir_all(share.root).unwrap();
 }
+
+#[test]
+fn regular_scan_detects_in_place_corrupted_run_without_full_flag() {
+    let share = Share::new("runs-in-place-corrupt");
+    let rel = share.run(
+        "vm.lead",
+        "r1",
+        1,
+        T0 + 2 * DAY,
+        "openai/gpt-6.1-sol",
+        Some("high"),
+        Some("codex"),
+        Some("worknode-build"),
+    );
+    let abs = share.root.join("v1").join(&rel);
+    let original = fs::read(&abs).unwrap();
+
+    let db = temp_dir("runs-in-place-store");
+    let engine = open(&db);
+
+    let (_, rec0) = pass(&engine, &share, T0 + 3 * DAY, 100, false);
+    assert_eq!(rec0["recorded"], json!(1));
+    assert_eq!(rec0["refused"], json!(0));
+
+    // Overwrite in place (parent date folder mtime does not change on POSIX).
+    fs::write(&abs, b"{\"schema\":\0\0\0").unwrap();
+    let (scan1, rec1) = pass(&engine, &share, T0 + 3 * DAY + 120_000, 100, false);
+    assert_eq!(
+        scan1["refused"].as_array().unwrap().len(),
+        1,
+        "non-full scan must detect in-place damaged file: {scan1}"
+    );
+    assert_eq!(
+        rec1["refused"],
+        json!(1),
+        "damaged file must be recorded refused: {rec1}"
+    );
+
+    // Restore original bytes in place: next non-full pass clears the refusal.
+    fs::write(&abs, &original).unwrap();
+    let (scan2, _) = pass(&engine, &share, T0 + 3 * DAY + 240_000, 100, false);
+    assert_eq!(
+        scan2["files"].as_array().unwrap().len(),
+        1,
+        "non-full scan must detect in-place repair: {scan2}"
+    );
+    let refused_after = call(&engine, "runsRefused", json!({}));
+    assert_eq!(
+        refused_after.as_array().unwrap().len(),
+        0,
+        "repaired file must clear refusal: {refused_after}"
+    );
+
+    engine.close().unwrap();
+    drop(engine);
+    fs::remove_dir_all(db).unwrap();
+    fs::remove_dir_all(share.root).unwrap();
+}

@@ -47,6 +47,8 @@ async function withUnreadableRun(t, corruptId, use) {
 		const view = await response.json();
 		return Array.isArray(view.uses) && view.uses.length > 0 && (view.history?.runs ?? 0) > 0 && !!view.byModel;
 	}, null, { timeout: 60000, hard: true });
+	const before = await serverView(t);
+	const beforeAsOf = opusXhigh(before)?.asOf ?? null;
 	const file = newestRunFile(t.state.reports, corruptId);
 	const original = fs.readFileSync(file);
 	const failedAt = Date.now();
@@ -60,8 +62,12 @@ async function withUnreadableRun(t, corruptId, use) {
 		const deadline = Date.now() + 300_000;
 		while (Date.now() < deadline && !view) {
 			const read = await serverView(t);
-			seen.push(read ? `${read.refreshing ? 'R' : '-'}${opusXhigh(read)?.sourceState ?? 'ok'}/${read.sources?.[0]?.state}/${Math.round(read.cacheAgeSeconds ?? -1)}` : 'null');
-			if (read && read.refreshing !== true && opusXhigh(read)?.sourceState === 'unreadable') view = read;
+			const row = opusXhigh(read);
+			seen.push(read ? `${read.refreshing ? 'R' : '-'}${row?.sourceState ?? 'ok'}/${read.sources?.[0]?.state}/${Math.round(read.cacheAgeSeconds ?? -1)}` : 'null');
+			const freshFailure = row?.sourceState === 'unreadable'
+				&& Date.parse(row.asOf) >= failedAt - 2000
+				&& row.asOf !== beforeAsOf;
+			if (read && read.refreshing !== true && freshFailure) view = read;
 			else await t.page.waitForTimeout(1000);
 		}
 		await t.check(`the live server reports ${corruptId} unreadable on ${OPUS_XHIGH}`, !!view, `no settled view with the failure within 300 s: ${seen.slice(0, 6).join(' ')} ... ${seen.slice(-6).join(' ')}`, { hard: true });
@@ -146,6 +152,56 @@ const matrixLines = (t) => t.page.evaluate(() => [...document.querySelectorAll('
 	if (tr.classList.contains('sb-mod')) return `= ${tr.textContent.trim()}`;
 	return `${tr.classList.contains('sub') ? '  ' : ''}${tr.querySelector('td .t').textContent.replace(/\s+/g, ' ').trim()}`;
 }));
+
+/** Locates a desktop matrix row by model name and optional effort, whether grouped (.sb-mod + .sub) or flat. */
+async function findMatrixRow(t, model, effort = null) {
+	const index = await t.page.evaluate(({ model, effort }) => {
+		let currentModel = '';
+		let rowIdx = 0;
+		for (const tr of document.querySelectorAll('.sb-matrix tbody tr')) {
+			if (tr.classList.contains('sb-fam')) continue;
+			if (tr.classList.contains('sb-mod')) {
+				currentModel = tr.textContent.trim();
+				continue;
+			}
+			if (!tr.matches('tr[data-row]')) continue;
+			const text = tr.querySelector('td .t')?.textContent.replace(/\s+/g, ' ').trim() ?? '';
+			const isSub = tr.classList.contains('sub');
+			const rowModel = isSub ? currentModel : text.split(' · ')[0].trim();
+			const rowEffort = isSub ? text : (text.split(' · ')[1] ?? '').trim();
+			if (rowModel === model && (!effort || rowEffort === effort)) return rowIdx;
+			rowIdx += 1;
+		}
+		return -1;
+	}, { model, effort });
+	await t.check(`found matrix row ${model}${effort ? ` · ${effort}` : ''}`, index >= 0, 'not found in .sb-matrix', { hard: true });
+	return t.page.locator('.sb-matrix tbody tr[data-row]').nth(index);
+}
+
+/** Locates a phone model card by model name and optional effort, whether grouped (.sbm-mod + .sub) or flat. */
+async function findModelCard(t, model, effort = null) {
+	const index = await t.page.evaluate(({ model, effort }) => {
+		let currentModel = '';
+		let cardIdx = 0;
+		for (const el of document.querySelectorAll('.sb-models > *')) {
+			if (el.classList.contains('sbm-fam')) continue;
+			if (el.classList.contains('sbm-mod')) {
+				currentModel = el.textContent.trim();
+				continue;
+			}
+			if (!el.classList.contains('sbm')) continue;
+			const text = el.querySelector('.sbm-head .t')?.textContent.replace(/\s+/g, ' ').trim() ?? '';
+			const isSub = el.classList.contains('sub');
+			const cardModel = isSub ? currentModel : text.split(' · ')[0].trim();
+			const cardEffort = isSub ? text : (text.split(' · ')[1] ?? '').trim();
+			if (cardModel === model && (!effort || cardEffort === effort)) return cardIdx;
+			cardIdx += 1;
+		}
+		return -1;
+	}, { model, effort });
+	await t.check(`found model card ${model}${effort ? ` · ${effort}` : ''}`, index >= 0, 'not found in .sb-models', { hard: true });
+	return t.page.locator('.sb-models .sbm').nth(index);
+}
 
 export const tests = {
 	async 'scoreboard disclosures stay open through a refresh'(t) {
@@ -608,17 +664,18 @@ export const tests = {
 			await t.page.waitForSelector('.seg button[aria-selected="true"]:has-text("Our pipeline")');
 			await t.equal('page is not marked stale when the fetch succeeded', await t.page.locator('.page').getAttribute('data-stale'), null);
 			await t.count('.sb-matrix .sb-src-state', 1);
-			const opusRow = t.page.locator('.sb-matrix tbody tr[data-row]').filter({ hasText: 'Opus 5.5' }).filter({ hasText: 'xhigh' }).first();
+			const opusRow = await findMatrixRow(t, 'Opus 5.5', 'xhigh');
 			await t.text(opusRow.locator('.v-rec').first(), 'Recommended');
 			await t.equal('desktop shows the tag once per traced row, not in every job column', await opusRow.locator('.sb-src-state').count(), 1);
 			await t.text(opusRow.locator('.sb-src-state').first(), CACHED_CHIP);
 			await t.equal('row chip carries the source state', await opusRow.locator('.sb-src-state').first().getAttribute('data-source-state'), 'unreadable');
-			const opusHighRow = t.page.locator('.sb-matrix tbody tr[data-row]').filter({ hasText: 'Opus 5.5' }).filter({ hasText: '· high' }).first();
+			const opusHighRow = await findMatrixRow(t, 'Opus 5.5', 'high');
 			await t.equal('sibling effort of the same model renders no source chip', await opusHighRow.locator('.sb-src-state').count(), 0);
-			const solRow = t.page.locator('.sb-matrix tbody tr[data-row]').filter({ hasText: 'Sol 6.1' }).first();
+			const solRow = await findMatrixRow(t, 'Sol 6.1', 'high');
 			await t.equal('unrelated model row renders no source chip', await solRow.locator('.sb-src-state').count(), 0);
-			const glmRow = t.page.locator('.sb-matrix tbody tr[data-row]').filter({ hasText: 'GLM 5.3' }).first();
+			const glmRow = await findMatrixRow(t, 'GLM 5.3');
 			await t.equal('second unrelated row renders no source chip', await glmRow.locator('.sb-src-state').count(), 0);
+			await opusRow.click();
 			await t.equal('the model heading carries the aggregate chip', await t.page.locator('.plate-head .sb-src-state').count(), 1);
 			await t.text('.plate-head .sb-src-state', CACHED_CHIP);
 			await t.count('.detail-grid .sb-src-state', 1);
@@ -634,13 +691,13 @@ export const tests = {
 				await t.page.click('.seg button >> nth=0');
 				await t.page.waitForSelector('.seg button[aria-selected="true"]:has-text("Our pipeline")');
 				await t.equal(`${f.name}: the card heading and the failing job carry one chip each`, await t.page.locator('.sb-models .sb-src-state').count(), 2);
-				const opusCard = t.page.locator('.sb-models .sbm').filter({ hasText: 'Opus 5.5' }).filter({ hasText: 'xhigh' }).first();
+				const opusCard = await findModelCard(t, 'Opus 5.5', 'xhigh');
 				await t.text(opusCard.locator('.v-rec').first(), 'Recommended');
 				await t.text(opusCard.locator('.sbm-head .sb-src-state'), CACHED_CHIP);
 				await t.equal(`${f.name}: the card heading carries the model-wide chip`, await opusCard.locator('.sbm-head .sb-src-state').count(), 1);
 				await t.equal(`${f.name}: the failing job carries its own chip`, await opusCard.locator('.sbm-jobs .sb-src-state').count(), 1);
 				await t.text(opusCard.locator('.sbm-job:has-text("WorkNode build") .sb-src-state'), CACHED_CHIP);
-				const solCard = t.page.locator('.sb-models .sbm').filter({ hasText: 'Sol 6.1' }).first();
+				const solCard = await findModelCard(t, 'Sol 6.1', 'high');
 				await t.equal(`${f.name}: healthy card renders no source chip`, await solCard.locator('.sb-src-state').count(), 0);
 				await t.check(`${f.name}: source chip stays single-line and unclipped`, await t.page.evaluate(() => {
 					const chips = [...document.querySelectorAll('.sb-models .sb-src-state')];
@@ -704,9 +761,10 @@ export const tests = {
 			await t.page.waitForSelector('.picks');
 			await t.page.click('.seg button >> nth=0');
 			await t.page.waitForSelector('.seg button[aria-selected="true"]:has-text("Our pipeline")');
-			const opusRow = t.page.locator('.sb-matrix tbody tr[data-row]').filter({ hasText: 'Opus 5.5' }).filter({ hasText: 'xhigh' }).first();
+			const opusRow = await findMatrixRow(t, 'Opus 5.5', 'xhigh');
 			await t.text(opusRow.locator('.sb-src-state').first(), CACHED_CHIP);
 			await t.equal('the model row name carries the aggregate chip', await opusRow.locator('.sb-src-state').count(), 1);
+			await opusRow.click();
 			await t.equal('the desktop detail jobs stay clear', await t.page.locator('.detail-grid .sb-src-state').count(), 0);
 			await t.text('.plate-head .sb-src-state', CACHED_CHIP);
 			await t.audit('scoreboard aggregate-only health 1440');
@@ -717,7 +775,7 @@ export const tests = {
 			await t.page.waitForSelector('.picks');
 			await t.page.click('.seg button >> nth=0');
 			await t.page.waitForSelector('.seg button[aria-selected="true"]:has-text("Our pipeline")');
-			const card = t.page.locator('.sb-models .sbm').filter({ hasText: 'Opus 5.5' }).filter({ hasText: 'xhigh' }).first();
+			const card = await findModelCard(t, 'Opus 5.5', 'xhigh');
 			await t.text(card.locator('.sbm-head .sb-src-state'), CACHED_CHIP);
 			await t.equal('the card heading carries the aggregate chip', await card.locator('.sbm-head .sb-src-state').count(), 1);
 			await t.equal('no card job carries it', await card.locator('.sbm-jobs .sb-src-state').count(), 0);
