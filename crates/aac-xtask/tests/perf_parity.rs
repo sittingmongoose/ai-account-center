@@ -275,10 +275,10 @@ fn fixture_is_byte_identical_to_js_oracle_and_has_no_personal_details() {
     assert_eq!(manifest_a.counts.registry_entries, 15);
     assert_eq!(manifest_a.counts.providers, 3);
     assert_eq!(manifest_a.counts.accounts, 9);
-    assert_eq!(manifest_a.counts.legacy_source_accounts, 7);
+    assert_eq!(manifest_a.counts.legacy_source_accounts, 8);
     assert_eq!(manifest_a.counts.days, 3);
-    assert_eq!(manifest_a.counts.quota_observations, 96);
-    assert_eq!(manifest_a.counts.activity_events, 568);
+    assert_eq!(manifest_a.counts.quota_observations, 102);
+    assert_eq!(manifest_a.counts.activity_events, 572);
     assert_eq!(manifest_a.counts.activity_sessions, 8);
     assert_eq!(manifest_a.counts.pricing_providers, 7);
     assert_eq!(manifest_a.counts.pricing_models, 25);
@@ -324,7 +324,7 @@ fn fixture_is_byte_identical_to_js_oracle_and_has_no_personal_details() {
     }
 
     // Verify exact individual key oracle file digests, which do not follow the Scoreboard
-    // catalog, from `node scripts/perf/memory-fixture.mjs` at origin/main bc96aecf5:
+    // catalog, from `node scripts/perf/memory-fixture.mjs` (updated for Mistral as 8th additionalProvider):
     assert_eq!(
         hashes["home/.ccs/status/answer-key.pem"].as_str(),
         Some("c3e6a7f3d4a367bef9dd68a4541d5cf2579aad93b495fd8fc4d38f94dbdfda3b")
@@ -343,11 +343,11 @@ fn fixture_is_byte_identical_to_js_oracle_and_has_no_personal_details() {
     );
     assert_eq!(
         hashes["usage-logs/quota-history/quota-day-001.json"].as_str(),
-        Some("8cc8fe67a9ff85922173b38021d16ada46c27030de3a775e823244be6a221056")
+        Some("1a3ea5da710f0d3f8a72b2e203f9795ac3b40431c60125300df466ba3859a23c")
     );
     assert_eq!(
         hashes["usage-logs/activity-claude.jsonl"].as_str(),
-        Some("ce22a4ea066e84d70da50244d59de7a015aa8af744d1a47b6e1e50f28f9c41ce")
+        Some("53015abfed3ea7a07e02a547e03266efb5b4f6ad614eaf6e80232dc67e9b5927")
     );
     // The fixture follows the live Scoreboard catalog (docs/agent-reports/catalog), which
     // changes with every model pin, so a frozen whole-fixture digest goes stale on each catalog
