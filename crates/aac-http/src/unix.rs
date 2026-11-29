@@ -2002,6 +2002,7 @@ async fn serve_inner(
             store: boot.store.clone(),
             owned: boot.owned.clone(),
             files: boot.files.clone(),
+            agents: Some(agents.clone()),
         },
         feeds.clone(),
     )?;

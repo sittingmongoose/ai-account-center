@@ -276,20 +276,40 @@ impl CompactReadersCheckWriter {
 
     /// Replaces the status-side rows (thread.json, tasks.json, status.json, cards) directly
     /// from the compact snapshots without materializing JSON trees.
+    #[cfg(test)]
     pub(crate) fn record_status_scan(
         &mut self,
         reports: &CompactAgentReportsState,
         statuses: &CompactStatusDocsState,
         pins: &[(String, String)],
     ) {
-        let norm_pins: Vec<(String, &str, &str)> = pins
-            .iter()
-            .map(|(pin_id, title)| (normalise_thread_id(pin_id), pin_id.as_str(), title.as_str()))
-            .collect();
+        self.record_status_scan_optional(reports, statuses, Some(pins));
+    }
+
+    /// Replaces the status-side rows. When `pins` is `None` (no pins collect has landed yet),
+    /// `thread.json` and `status.json` omit `"pin"` (`CheckPin::Absent`) instead of writing
+    /// `"pin": null`, so `agent-report check` never tells writers their thread is unpinned
+    /// before pins have been read.
+    pub(crate) fn record_status_scan_optional(
+        &mut self,
+        reports: &CompactAgentReportsState,
+        statuses: &CompactStatusDocsState,
+        pins: Option<&[(String, String)]>,
+    ) {
+        let norm_pins: Option<Vec<(String, &str, &str)>> = pins.map(|pins| {
+            pins.iter()
+                .map(|(pin_id, title)| {
+                    (normalise_thread_id(pin_id), pin_id.as_str(), title.as_str())
+                })
+                .collect()
+        });
         let mut current: HashSet<String> = HashSet::new();
 
         for row in &reports.threads {
-            let pin = self.match_pin_compact(row.thread_t3_thread(), &norm_pins);
+            let pin = match &norm_pins {
+                Some(norm_pins) => self.match_pin_compact(row.thread_t3_thread(), norm_pins),
+                None => CheckPin::Absent,
+            };
             let check_row = CompactCheckRow {
                 file: CheckFile::Thread,
                 seq: Some(row.seq()),
@@ -333,7 +353,10 @@ impl CompactReadersCheckWriter {
         for entry in &statuses.docs {
             let t3_thread =
                 (!entry.doc.t3_thread.is_empty()).then_some(entry.doc.t3_thread.as_ref());
-            let pin = self.match_pin_compact(t3_thread, &norm_pins);
+            let pin = match &norm_pins {
+                Some(norm_pins) => self.match_pin_compact(t3_thread, norm_pins),
+                None => CheckPin::Absent,
+            };
             let check_row = CompactCheckRow {
                 file: CheckFile::Status,
                 seq: Some(entry.doc.seq),
@@ -348,11 +371,16 @@ impl CompactReadersCheckWriter {
 
         let problems = reports.problems.iter().chain(statuses.problems.iter());
         for problem in problems {
-            self.record_status_problem(problem, &mut current);
+            self.record_status_problem(problem, &mut current, norm_pins.is_some());
         }
     }
 
-    fn record_status_problem(&mut self, problem: &CompactProblem, current: &mut HashSet<String>) {
+    fn record_status_problem(
+        &mut self,
+        problem: &CompactProblem,
+        current: &mut HashSet<String>,
+        pins_collected: bool,
+    ) {
         let Some((writer, rest)) = writer_and_file(&problem.file) else {
             return;
         };
@@ -363,7 +391,7 @@ impl CompactReadersCheckWriter {
         if current.contains(&key) {
             return;
         }
-        let pin = if rest == "thread.json" || rest == "status.json" {
+        let pin = if pins_collected && (rest == "thread.json" || rest == "status.json") {
             CheckPin::Null
         } else {
             CheckPin::Absent
@@ -444,16 +472,17 @@ impl CompactReadersCheckWriter {
     /// writer. Unchanged writers (`!dirty && written.is_some()`) perform zero allocations
     /// and zero serialization; dirty writers stream compact JSON into one reused scratch
     /// buffer to check the exact SHA-256 digest before formatting pretty JSON.
-    pub(crate) fn flush(&mut self, owners: &Owners, now: u64) {
+    /// Returns `true` when every dirty writer flushed cleanly.
+    pub(crate) fn flush(&mut self, owners: &Owners, now: u64) -> bool {
         if owners.owner("readers-check") != Some(Role::RustService) {
-            return;
+            return false;
         }
         if !aac_files::read::stat(&self.root).is_ok_and(|stat| stat.dir) {
-            return;
+            return false;
         }
         let rows = match registry::rows() {
             Ok(rows) => rows,
-            Err(_) => return,
+            Err(_) => return false,
         };
         let written_at = iso(now);
         let mut failed = false;
@@ -477,7 +506,7 @@ impl CompactReadersCheckWriter {
             name_buf.clear();
             name_buf.push_str(writer);
             name_buf.push_str(".json");
-            match owners.claim(rows, "readers-check", &self.root, Some(&name_buf)) {
+            match claim_readers_check(owners, rows, &self.root, &name_buf) {
                 Ok(store) => {
                     if store.write(pretty_buf.as_bytes()).is_err() {
                         failed = true;
@@ -492,7 +521,28 @@ impl CompactReadersCheckWriter {
         if failed {
             tracing_check_failure();
         }
+        !failed
     }
+}
+
+/// Claim one writer's readers-check store, retrying briefly on transient `Busy` (for example a
+/// concurrent subprocess `fork`/`exec` transiently sharing the `flock` open file description
+/// before `O_CLOEXEC` closes it).
+fn claim_readers_check(
+    owners: &Owners,
+    rows: &[registry::Row],
+    root: &std::path::Path,
+    name: &str,
+) -> Result<aac_files::OwnedStore, aac_core::Failure> {
+    for delay_ms in [5_u64, 10, 20, 40, 80] {
+        match owners.claim(rows, "readers-check", root, Some(name)) {
+            Err(err) if err.cause == aac_core::Cause::Busy => {
+                std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+            }
+            other => return other,
+        }
+    }
+    owners.claim(rows, "readers-check", root, Some(name))
 }
 
 /// Write `files` in exact `serde_json::to_string` compact format so the SHA-256 matches

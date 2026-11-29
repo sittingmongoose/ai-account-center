@@ -42,6 +42,7 @@ struct OwnedState {
     registry: Arc<CompactRegistrySnapshot>,
     docs_rows: Option<Arc<CompactStatusDocsState>>,
     times: ScanTimes,
+    last_pins_generation: Option<String>,
 }
 
 /// G16c: one pass's snapshots for the producers. The front door's `GET
@@ -119,6 +120,7 @@ impl StatusOwned {
                 docs_rows: None,
                 generation: 0,
                 times: ScanTimes::default(),
+                last_pins_generation: None,
             }),
             accepted: Mutex::new(IndexMap::new()),
             store,
@@ -277,20 +279,20 @@ impl StatusOwned {
     }
 
     /// The readers-check rows, when the R4 groups own that row: the status scan's rows with
-    /// the pins the front door last pushed (`owned-pins`), written through the leased writer.
+    /// the pins last pushed (`owned-pins`), written through the leased writer. When no pins
+    /// generation exists yet, `pin` is omitted instead of written as `null`.
     fn flush_check(
         &self,
         reports: &CompactAgentReportsState,
         docs: &CompactStatusDocsState,
         now: u64,
-    ) {
+    ) -> bool {
         if self.owners.owner("readers-check") != Some(Role::RustService) {
-            return;
+            return false;
         }
-        let pins: Vec<(String, String)> = self
-            .feeds
-            .latest("owned-pins")
-            .ok()
+        let latest = self.feeds.latest("owned-pins").ok();
+        let pins_gen = latest.as_ref().map(|generation| generation.id.clone());
+        let pins: Option<Vec<(String, String)>> = latest
             .and_then(|generation| serde_json::from_str::<Json>(generation.data_text()?).ok())
             .and_then(|value| {
                 value.as_array().map(|rows| {
@@ -303,15 +305,52 @@ impl StatusOwned {
                         })
                         .collect()
                 })
-            })
-            .unwrap_or_default();
+            });
         let mut check = self.check.lock().unwrap_or_else(|p| p.into_inner());
-        check.record_status_scan(reports, docs, &pins);
+        check.record_status_scan_optional(reports, docs, pins.as_deref());
         if self.flushing.swap(true, Ordering::Relaxed) {
-            return;
+            return false;
         }
-        check.flush(&self.owners, now);
+        let ok = check.flush(&self.owners, now);
         self.flushing.store(false, Ordering::Relaxed);
+        if ok && pins.is_some() {
+            self.state
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .last_pins_generation = pins_gen;
+        }
+        ok
+    }
+
+    /// Cheap check on quiet ticks: whether `owned-pins` advanced since the last readers-check
+    /// flush.
+    fn pins_changed(&self) -> bool {
+        if self.owners.owner("readers-check") != Some(Role::RustService) {
+            return false;
+        }
+        let Ok(latest) = self.feeds.latest("owned-pins") else {
+            return false;
+        };
+        let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        state.reports_rows.is_some()
+            && state.docs_rows.is_some()
+            && state.last_pins_generation.as_deref() != Some(latest.id.as_str())
+    }
+
+    /// Re-record and flush readers-check files when `owned-pins` advanced on a quiet tick
+    /// (for example after the first boot pins collect lands or when a thread is pinned/unpinned).
+    pub(crate) fn flush_if_pins_changed(&self, now: u64) -> bool {
+        if !self.pins_changed() {
+            return false;
+        }
+        let (reports, docs) = {
+            let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            (state.reports_rows.clone(), state.docs_rows.clone())
+        };
+        let (Some(reports), Some(docs)) = (reports, docs) else {
+            return false;
+        };
+        self.flush_check(&reports, &docs, now)
     }
 
     /// Report captures into the hosted store (`StatusService.captureReportHistory`): check
@@ -551,10 +590,18 @@ pub(crate) async fn jobs(
             if tick == 0 || outcome.changed {
                 owner.finish_pass(outcome, now).await;
             }
-        } else if registry_due && let Some(produce) = &produce {
-            // A signed answer can arrive without a report revision. The answer owner
-            // checks it independently and republishes only if the feed actually changes.
-            produce.poll_answers();
+        } else {
+            if owner.pins_changed() {
+                let owner_pins = Arc::clone(&owner);
+                let now = now_ms();
+                let _ = tokio::task::spawn_blocking(move || owner_pins.flush_if_pins_changed(now))
+                    .await;
+            }
+            if registry_due && let Some(produce) = &produce {
+                // A signed answer can arrive without a report revision. The answer owner
+                // checks it independently and republishes only if the feed actually changes.
+                produce.poll_answers();
+            }
         }
         tick = tick.wrapping_add(1);
         tokio::time::sleep(std::time::Duration::from_millis(SCAN_EVERY_MS)).await;
@@ -680,5 +727,125 @@ mod tests {
             first.times.registry.load(Ordering::Acquire),
             1_790_000_010_000
         );
+    }
+
+    /// Before pins have ever been collected (`owned-pins` absent from Feeds), readers-check
+    /// receipts omit `pin` instead of telling every writer "no pinned T3 thread has this id".
+    /// Once `owned-pins` arrives (even on a quiet tick with no report file changes), the
+    /// affected check file is flushed with the matched pin; a later empty `[]` pin list writes
+    /// `"pin": null`.
+    #[test]
+    fn uncollected_pins_omit_pin_field_and_collected_pins_re_flush_readers_check() {
+        let root = tempfile::tempdir().expect("share");
+        let reports_root = root.path().join("reports");
+        let registry_dir = root.path().join("registry");
+        let writer_dir = reports_root.join("v1/writers/vm.aac-status-lead");
+        std::fs::create_dir_all(&writer_dir).expect("writer dir");
+        std::fs::create_dir_all(&registry_dir).expect("registry dir");
+        let thread_doc = json!({
+            "schema": "agent-reports/thread@1",
+            "writer": "vm.aac-status-lead",
+            "seq": 1,
+            "writtenAt": "2026-11-29T02:00:00.000Z",
+            "project": "aac",
+            "stream": "status",
+            "state": "working",
+            "doing": "Unraid pins lead",
+            "blockedOn": null,
+            "ttlSeconds": 3600,
+            "links": [],
+            "agent": {
+                "harness": "claude-code",
+                "machine": "vm",
+                "name": "aac-status-lead",
+                "t3Thread": "8a4a1848-6fd0-46c4-b738-1179bd002b58"
+            }
+        });
+        std::fs::write(
+            writer_dir.join("thread.json"),
+            serde_json::to_vec(&thread_doc).expect("serialize thread fixture"),
+        )
+        .expect("write thread fixture");
+
+        let rows = aac_files::registry::rows().expect("registry rows");
+        let files: std::collections::BTreeMap<String, String> = rows
+            .iter()
+            .map(|row| {
+                let role = if row.id == "readers-check" {
+                    Role::RustService
+                } else {
+                    row.owner
+                };
+                (row.id.clone(), role.word().to_owned())
+            })
+            .collect();
+        let owners = Owners::from_boot(rows, &files).expect("owners");
+        let feeds = Feeds::new();
+        let owner = StatusOwned::new(
+            reports_root.clone(),
+            registry_dir,
+            None,
+            feeds.clone(),
+            owners,
+            Arc::new(Mutex::new(CompactReadersCheckWriter::new(
+                reports_root.clone(),
+            ))),
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        // 1. Initial scan before `owned-pins` exists: check file must omit `pin`.
+        let first = owner
+            .scan_blocking(1_795_831_688_000, true)
+            .expect("first scan");
+        owner.flush_check(&first.reports, &first.docs, 1_795_831_688_000);
+        let check_path = reports_root.join("v1/readers/aac/vm.aac-status-lead.json");
+        let before: Json =
+            serde_json::from_str(&std::fs::read_to_string(&check_path).expect("read before check"))
+                .expect("parse before check");
+        let row = &before["files"][0];
+        assert_eq!(row["file"], "thread.json");
+        assert_eq!(row["result"], "accepted");
+        assert!(
+            row.get("pin").is_none(),
+            "before pins are collected, `pin` must be omitted rather than null: {row}"
+        );
+
+        // 2. `owned-pins` arrives on Feeds while no report files change on disk.
+        let body = r#"{"generation":"1795831690000000","data":[{"id":"8a4a1848-6fd0-46c4-b738-1179bd002b58","title":"AAC Status Lead"}],"facts":null}"#;
+        feeds
+            .put("owned-pins", body.as_bytes())
+            .expect("put owned-pins");
+        assert!(
+            owner.scan_blocking(1_795_831_698_000, false).is_none(),
+            "report files did not change"
+        );
+        assert!(
+            owner.flush_if_pins_changed(1_795_831_698_000),
+            "quiet tick must re-flush readers-check when owned-pins updated"
+        );
+        let after: Json =
+            serde_json::from_str(&std::fs::read_to_string(&check_path).expect("read after check"))
+                .expect("parse after check");
+        assert_eq!(
+            after["files"][0]["pin"],
+            json!({
+                "t3Thread": "8a4a1848-6fd0-46c4-b738-1179bd002b58",
+                "title": "AAC Status Lead"
+            })
+        );
+        // Unchanged pins generation on the next quiet tick is a no-op.
+        assert!(!owner.flush_if_pins_changed(1_795_831_708_000));
+
+        // 3. Thread unpinned (`owned-pins` becomes empty `[]`): now `"pin": null` is honest.
+        let empty = r#"{"generation":"1795831710000000","data":[],"facts":null}"#;
+        feeds
+            .put("owned-pins", empty.as_bytes())
+            .expect("put empty owned-pins");
+        assert!(owner.flush_if_pins_changed(1_795_831_718_000));
+        let unpinned: Json = serde_json::from_str(
+            &std::fs::read_to_string(&check_path).expect("read unpinned check"),
+        )
+        .expect("parse unpinned check");
+        assert_eq!(unpinned["files"][0].get("pin"), Some(&Json::Null));
     }
 }

@@ -366,6 +366,7 @@ pub(crate) struct Produce {
     feeds: Feeds,
     answers: Arc<AnswersOwned>,
     ccs_dir: PathBuf,
+    agents: Option<Arc<crate::agent_transport::Agents>>,
     state: Mutex<State>,
     publisher: Mutex<PublisherCache>,
     published: Mutex<Option<PublishedState>>,
@@ -375,7 +376,11 @@ pub(crate) struct Produce {
     clock: AtomicU64,
     last_demand: AtomicU64,
     last_collect: AtomicU64,
+    last_pins_collect: AtomicU64,
     collecting: AtomicBool,
+    collecting_pins: AtomicBool,
+    pins_read_lock: tokio::sync::Mutex<()>,
+    last_owned_pins_hash: Mutex<Option<[u8; 32]>>,
     publish_requested: AtomicBool,
     publish_running: AtomicBool,
     zone_checked_day: AtomicU64,
@@ -393,16 +398,31 @@ pub(crate) struct Produce {
     jobs_now_override: Arc<AtomicU64>,
     #[cfg(test)]
     zone_walk_threads: Arc<Mutex<Vec<std::thread::ThreadId>>>,
+    #[cfg(test)]
+    pins_reader_override: Mutex<Option<Arc<dyn Fn() -> Pins + Send + Sync>>>,
+    #[cfg(test)]
+    skip_background_pins: AtomicBool,
 }
 
 impl Produce {
+    #[cfg(test)]
     pub(crate) fn new(feeds: Feeds, answers: Arc<AnswersOwned>, ccs_dir: PathBuf) -> Arc<Self> {
+        Self::with_agents(feeds, answers, ccs_dir, None)
+    }
+
+    pub(crate) fn with_agents(
+        feeds: Feeds,
+        answers: Arc<AnswersOwned>,
+        ccs_dir: PathBuf,
+        agents: Option<Arc<crate::agent_transport::Agents>>,
+    ) -> Arc<Self> {
         let default_zone = default_request_zone(&ccs_dir, now_ms());
         let (published_tx, published_rx) = tokio::sync::watch::channel(0u64);
         let produce = Arc::new(Self {
             feeds,
             answers,
             ccs_dir,
+            agents,
             state: Mutex::new(State::new(default_zone)),
             publisher: Mutex::new(PublisherCache::default()),
             published: Mutex::new(None),
@@ -412,7 +432,11 @@ impl Produce {
             clock: AtomicU64::new(0),
             last_demand: AtomicU64::new(0),
             last_collect: AtomicU64::new(0),
+            last_pins_collect: AtomicU64::new(0),
             collecting: AtomicBool::new(false),
+            collecting_pins: AtomicBool::new(false),
+            pins_read_lock: tokio::sync::Mutex::new(()),
+            last_owned_pins_hash: Mutex::new(None),
             publish_requested: AtomicBool::new(false),
             publish_running: AtomicBool::new(false),
             #[cfg(test)]
@@ -430,6 +454,10 @@ impl Produce {
             jobs_now_override: Arc::new(AtomicU64::new(0)),
             #[cfg(test)]
             zone_walk_threads: Arc::new(Mutex::new(Vec::new())),
+            #[cfg(test)]
+            pins_reader_override: Mutex::new(None),
+            #[cfg(test)]
+            skip_background_pins: AtomicBool::new(false),
         });
         // Publish the honest empty/starting state now, without touching the answers store. A
         // producer is readable from construction; startup cannot lose this invariant by
@@ -595,6 +623,20 @@ impl Produce {
             if wanted {
                 let owner = Arc::clone(&self);
                 tokio::spawn(async move { owner.collect().await });
+            } else {
+                #[cfg(test)]
+                let skip_pins = self.skip_background_pins.load(Ordering::Acquire);
+                #[cfg(not(test))]
+                let skip_pins = false;
+                let pins_collected = self.last_pins_collect.load(Ordering::Relaxed);
+                let pins_due = !skip_pins
+                    && now.saturating_sub(pins_collected) >= COLLECT_EVERY_MS
+                    && !self.collecting.load(Ordering::Acquire)
+                    && !self.collecting_pins.load(Ordering::Acquire);
+                if pins_due {
+                    let owner = Arc::clone(&self);
+                    tokio::spawn(async move { owner.collect_pins().await });
+                }
             }
             tokio::time::sleep(Duration::from_millis(5_000)).await;
         }
@@ -637,6 +679,67 @@ impl Produce {
         self.collect_running().await;
     }
 
+    /// Read pinned threads across every computer without requiring an active Status page view
+    /// (at boot and every 60 s while idle), so `owned-pins` and `agent-report check` stay current.
+    async fn collect_pins(self: &Arc<Self>) {
+        if self
+            .collecting_pins
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return;
+        }
+        let _guard = CollectingGuard(&self.collecting_pins);
+        let rows = computers_rows();
+        let local = local_machine();
+        let now = now_ms();
+        self.last_pins_collect.store(now, Ordering::Relaxed);
+        self.collect_pins_locked(&rows, &local, now).await;
+        let owner = Arc::clone(self);
+        let _ = tokio::task::spawn_blocking(move || owner.publish_once_and_hint(true)).await;
+    }
+
+    async fn collect_pins_locked(
+        &self,
+        rows: &[(String, String, Option<String>)],
+        local: &str,
+        now: u64,
+    ) {
+        let _lock = self.pins_read_lock.lock().await;
+        let previous_pins = self.state().pins.machines.clone();
+        let pins = self
+            .read_pins_for_collect(rows, local.to_owned(), previous_pins)
+            .await;
+        self.last_pins_collect.store(now, Ordering::Relaxed);
+        self.push_owned_pins(&pins, now);
+        {
+            let mut state = self.state();
+            state.pins = Arc::new(pins);
+            state.pinned_dirty = true;
+            state.sources_dirty = true;
+            state.pinned_gen = state.pinned_gen.wrapping_add(1);
+            state.sources_gen = state.sources_gen.wrapping_add(1);
+        }
+    }
+
+    async fn read_pins_for_collect(
+        &self,
+        rows: &[(String, String, Option<String>)],
+        local: String,
+        previous_pins: BTreeMap<String, PinMachine>,
+    ) -> Pins {
+        #[cfg(test)]
+        if let Some(reader) = self
+            .pins_reader_override
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+        {
+            return reader();
+        }
+        read_pins(rows, local, previous_pins, self.agents.as_ref()).await
+    }
+
     async fn collect_running(self: &Arc<Self>) {
         let _guard = CollectingGuard(&self.collecting);
         let rows = computers_rows();
@@ -670,7 +773,6 @@ impl Produce {
             });
         }
         let cached_workers = self.state().simlock_workers.clone();
-        let previous_pins = self.state().pins.machines.clone();
         // Machines, simlock+browsers, and pins are independent I/O groups; run them together.
         let machines_fut = futures_util::future::join_all(pending);
         let browser_local = local.clone();
@@ -689,8 +791,8 @@ impl Produce {
             .await;
             (simlock_result, browsers_result)
         };
-        let pins_fut = read_pins(&rows, local.clone(), previous_pins);
-        let (results, (simlock_result, browsers_result), pins) =
+        let pins_fut = self.collect_pins_locked(&rows, &local, now);
+        let (results, (simlock_result, browsers_result), ()) =
             tokio::join!(machines_fut, simlock_and_browsers_fut, pins_fut);
         let now_i64 = clamp_i64(now);
         {
@@ -736,10 +838,7 @@ impl Produce {
                     state.simlock = before.failed(&reason, now_i64, missing);
                 }
             }
-            state.pins = Arc::new(pins);
-            state.pinned_dirty = true;
             state.sources_dirty = true;
-            state.pinned_gen = state.pinned_gen.wrapping_add(1);
             state.sources_gen = state.sources_gen.wrapping_add(1);
         }
         let owner = Arc::clone(self);
@@ -794,19 +893,31 @@ impl Produce {
     }
 
     /// The pins the readers-check writer matches reports against (`owned-pins`).
+    /// Deduplicated by serialized bytes so unchanged pin lists never churn `owned-pins`
+    /// generations or wake quiet `StatusOwned` check flushes.
     fn push_owned_pins(&self, pins: &Pins, now: u64) {
         let rows: Vec<Json> = pins
             .merged
             .iter()
             .map(|pin| json!({"id": pin.id, "title": pin.title}))
             .collect();
-        let generation = self.next_generation(now);
         let data = aac_views::js_json::write(&Json::Array(rows));
+        let digest: [u8; 32] = sha2::Sha256::digest(&data).into();
+        let mut last = self
+            .last_owned_pins_hash
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if *last == Some(digest) {
+            return;
+        }
+        let generation = self.next_generation(now);
         let body = format!(
             "{{\"generation\":\"{generation}\",\"data\":{},\"facts\":null}}",
             String::from_utf8_lossy(&data)
         );
-        let _ = self.feeds.put(OWNED_PINS, body.as_bytes());
+        if self.feeds.put(OWNED_PINS, body.as_bytes()).is_ok() {
+            *last = Some(digest);
+        }
     }
 
     fn current_published(&self) -> Option<PublishedState> {
@@ -1925,12 +2036,45 @@ async fn read_pins(
     rows: &[(String, String, Option<String>)],
     local: String,
     machines: BTreeMap<String, PinMachine>,
+    agents: Option<&Arc<crate::agent_transport::Agents>>,
 ) -> Pins {
+    read_pins_with(
+        rows,
+        &local,
+        machines,
+        || async {
+            tokio::task::spawn_blocking(local_pins)
+                .await
+                .unwrap_or_else(|_| Err("io".to_owned()))
+        },
+        |machine, host, alias| {
+            let agents = agents.cloned();
+            async move { remote_pins(&machine, host, &alias, agents.as_ref()).await }
+        },
+    )
+    .await
+}
+
+async fn read_pins_with<FL, LFut, FR, RFut>(
+    rows: &[(String, String, Option<String>)],
+    local: &str,
+    machines: BTreeMap<String, PinMachine>,
+    read_local: FL,
+    read_remote: FR,
+) -> Pins
+where
+    FL: Fn() -> LFut + Send + Sync,
+    LFut: std::future::Future<Output = Result<aac_status::pins::PinsRead, String>> + Send,
+    FR: Fn(String, HostOs, String) -> RFut + Send + Sync,
+    RFut: std::future::Future<Output = Result<aac_status::pins::PinsRead, String>> + Send,
+{
     let mut pins = Pins {
         machines,
         ..Pins::default()
     };
     let now = now_ms();
+    let read_local = &read_local;
+    let read_remote = &read_remote;
     let mut pending = Vec::with_capacity(rows.len());
     for (machine, os, alias) in rows {
         let machine = machine.clone();
@@ -1939,12 +2083,10 @@ async fn read_pins(
         let local_machine = machine == local;
         pending.push(async move {
             let outcome = if local_machine {
-                tokio::task::spawn_blocking(local_pins)
-                    .await
-                    .unwrap_or_else(|_| Err("io".to_owned()))
+                read_local().await
             } else {
                 match (os, alias) {
-                    (Some(host), Some(alias)) => remote_pins(&machine, host, &alias).await,
+                    (Some(host), Some(alias)) => read_remote(machine.clone(), host, alias).await,
                     _ => Err("did_not_answer".to_owned()),
                 }
             };
@@ -2031,13 +2173,70 @@ async fn remote_pins(
     machine: &str,
     host: HostOs,
     alias: &str,
+    agents: Option<&Arc<crate::agent_transport::Agents>>,
 ) -> Result<aac_status::pins::PinsRead, String> {
-    let args = ssh_argv(alias, &remote_pins_command(host), Some((5, 2)));
-    let result = run(Path::new("ssh"), &args, 30_000, 1024 * 1024).await;
-    if result.code != Some(0) {
-        return Err("did_not_answer".to_owned());
+    remote_pins_with(
+        machine,
+        host,
+        alias,
+        |platform, alias| {
+            let agents = agents.cloned();
+            async move {
+                let agents = agents?;
+                agents
+                    .call_value(
+                        "t3-pins",
+                        crate::agent_transport::Selector::usage(platform, Some(&alias)),
+                        json!({}),
+                        25_000,
+                        30_000,
+                        1024 * 1024,
+                    )
+                    .await
+            }
+        },
+        |host, alias| async move {
+            let args = ssh_argv(&alias, &remote_pins_command(host), Some((5, 2)));
+            let result = run(Path::new("ssh"), &args, 30_000, 1024 * 1024).await;
+            if result.code != Some(0) {
+                return Err("did_not_answer".to_owned());
+            }
+            Ok(result.stdout)
+        },
+    )
+    .await
+}
+
+/// One remote pins read: tries the pinned `aac-agent` (`t3-pins` verb, embedded read-only
+/// SQLite) first over the transport's SSH mux socket, and falls back to the read-only `ssh`
+/// `sqlite3 -json` command when the agent is unavailable or delegates (e.g. Unicode titles or
+/// past the agent row budget).
+async fn remote_pins_with<FA, AFut, FS, SFut>(
+    machine: &str,
+    host: HostOs,
+    alias: &str,
+    try_agent: FA,
+    try_ssh: FS,
+) -> Result<aac_status::pins::PinsRead, String>
+where
+    FA: FnOnce(&'static str, String) -> AFut,
+    AFut: std::future::Future<Output = Option<Json>>,
+    FS: FnOnce(HostOs, String) -> SFut,
+    SFut: std::future::Future<Output = Result<String, String>>,
+{
+    let platform = match host {
+        HostOs::Linux => "ubuntu",
+        HostOs::Mac => "mac",
+        HostOs::Windows => "windows",
+    };
+    if let Some(value) = try_agent(platform, alias.to_owned()).await
+        && value.is_array()
+    {
+        let text = serde_json::to_string(&value).map_err(|_| "shape".to_owned())?;
+        return aac_status::pins::parse_remote_pins(machine, &text).map_err(|_| "shape".to_owned());
     }
-    aac_status::pins::parse_remote_pins(machine, &result.stdout).map_err(|_| "shape".to_owned())
+    let stdout = try_ssh(host, alias.to_owned()).await?;
+    aac_status::pins::parse_remote_pins(machine, &stdout).map_err(|_| "shape".to_owned())
 }
 
 /// `PINNED_THREADS_QUERY`, the same predicate and order the local reader uses.
@@ -2058,7 +2257,7 @@ fn remote_pins_command(host: HostOs) -> String {
         return format!("powershell.exe -NoProfile -NonInteractive -EncodedCommand {encoded}");
     }
     format!(
-        "for s in /usr/bin/sqlite3 /usr/local/bin/sqlite3 /opt/homebrew/bin/sqlite3 \"$(command -v sqlite3)\"; do [ -n \"$s\" ] && [ -x \"$s\" ] && exec \"$s\" -readonly -json \"file:$HOME/.t3/userdata/statev2.sqlite?mode=ro\" \"{PINNED_THREADS_QUERY}\"; done; exit 127"
+        "for s in /usr/bin/sqlite3 /usr/local/bin/sqlite3 /opt/homebrew/bin/sqlite3 \"$HOME/Android/Sdk/platform-tools/sqlite3\" \"$(command -v sqlite3)\"; do [ -n \"$s\" ] && [ -x \"$s\" ] && exec \"$s\" -readonly -json \"file:$HOME/.t3/userdata/statev2.sqlite?mode=ro\" \"{PINNED_THREADS_QUERY}\"; done; exit 127"
     )
 }
 
@@ -2650,6 +2849,7 @@ mod low_tests {
         let worker_ids = worker_ids.lock().unwrap().clone();
         assert_eq!(worker_ids.len(), 2, "expected both runtime workers");
         // A fixed clock inside one UTC day: three ticks, no day change, so one walk.
+        produce.skip_background_pins.store(true, Ordering::Release);
         produce
             .jobs_now_override
             .store(1_795_000_000_000, Ordering::SeqCst);
@@ -2971,5 +3171,305 @@ mod dashboard_host_tests {
             .find(|row| row.0 == "vm")
             .expect("the VM row");
         assert_eq!(vm.2, Some("ubuntu-vm"), "the VM has an ssh route");
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod pins_tests {
+    use super::*;
+
+    fn fixture_t3_db(path: &Path) {
+        let conn = rusqlite::Connection::open(path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE orchestration_v2_projection_threads (
+                thread_id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                archived_at TEXT,
+                deleted_at TEXT,
+                payload_json TEXT NOT NULL
+            );",
+        )
+        .unwrap();
+        let insert = |id: &str, title: &str, archived: Option<&str>, payload: Json| {
+            conn.execute(
+                "INSERT INTO orchestration_v2_projection_threads
+                 (thread_id, title, archived_at, deleted_at, payload_json)
+                 VALUES (?1, ?2, ?3, NULL, ?4)",
+                rusqlite::params![id, title, archived, payload.to_string()],
+            )
+            .unwrap();
+        };
+        insert(
+            "8a4a1848-6fd0-46c4-b738-1179bd002b58",
+            "AAC Status Lead",
+            None,
+            json!({
+                "pinnedAt": "2026-11-28T01:00:00.000Z",
+                "pinOrderKey": "a0",
+                "createdAt": "2026-11-26T00:00:00.000Z"
+            }),
+        );
+        insert(
+            "unpinned-thread-1",
+            "Not pinned",
+            None,
+            json!({"pinnedAt": null, "createdAt": "2026-11-28T00:00:00.000Z"}),
+        );
+        insert(
+            "archived-pin-1",
+            "Archived",
+            Some("2026-11-28T02:00:00.000Z"),
+            json!({"pinnedAt": "2026-11-28T01:00:00.000Z", "pinOrderKey": "a1"}),
+        );
+        // Auto-pinned delegated child (< 60s after creation) must be skipped.
+        insert(
+            "auto-child-1",
+            "Delegated worker",
+            None,
+            json!({
+                "pinnedAt": "2026-11-28T01:00:05.000Z",
+                "createdAt": "2026-11-28T01:00:00.000Z",
+                "lineage": {"parentThreadId": "8a4a1848-6fd0-46c4-b738-1179bd002b58"}
+            }),
+        );
+    }
+
+    #[tokio::test]
+    async fn remote_pins_uses_t3_pins_agent_first_and_falls_back_to_ssh_sqlite3() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("statev2.sqlite");
+        fixture_t3_db(&db);
+        let agent_rows = aac_status::pins::read_remote_rows(&db).unwrap();
+        assert_eq!(agent_rows.len(), 1);
+
+        // 1. Pinned agent (`t3-pins`) succeeds: raw ssh sqlite3 is never invoked.
+        let agent_seen = Arc::new(Mutex::new(Vec::<(&'static str, String)>::new()));
+        let ssh_called = Arc::new(AtomicBool::new(false));
+        let agent_seen_c = Arc::clone(&agent_seen);
+        let ssh_called_c = Arc::clone(&ssh_called);
+        let agent_rows_c = agent_rows.clone();
+        let read = remote_pins_with(
+            "vm",
+            HostOs::Linux,
+            "ubuntu-vm",
+            move |platform, alias| {
+                agent_seen_c.lock().unwrap().push((platform, alias));
+                async move { Some(Json::Array(agent_rows_c)) }
+            },
+            move |_host, _alias| {
+                ssh_called_c.store(true, Ordering::SeqCst);
+                async { Err("did_not_answer".to_owned()) }
+            },
+        )
+        .await
+        .expect("t3-pins agent answer should parse as remote pins");
+        assert_eq!(
+            *agent_seen.lock().unwrap(),
+            vec![("ubuntu", "ubuntu-vm".to_owned())]
+        );
+        assert!(
+            !ssh_called.load(Ordering::SeqCst),
+            "ssh sqlite3 fallback must not run when t3-pins succeeded"
+        );
+        assert_eq!(read.pinned.len(), 1);
+        assert_eq!(read.pinned[0].id, "8a4a1848-6fd0-46c4-b738-1179bd002b58");
+        assert_eq!(read.pinned[0].title, "AAC Status Lead");
+
+        // 2. Agent delegates / unavailable (e.g. non-ASCII title fallback): falls back to ssh sqlite3.
+        let unicode_row = json!([{
+            "thread_id": "8a4a1848-6fd0-46c4-b738-1179bd002b58",
+            "title": "AAC — Status Lead",
+            "pinnedAt": "2026-11-28T01:00:00.000Z",
+            "pinnedType": "text",
+            "pinOrderKey": "a0",
+            "orderType": "text",
+            "rootType": "object",
+            "lineageType": null,
+            "parentType": null,
+            "createdAt": "2026-11-26T00:00:00.000Z",
+            "createdType": "text"
+        }])
+        .to_string();
+        let ssh_fallback = remote_pins_with(
+            "vm",
+            HostOs::Linux,
+            "ubuntu-vm",
+            |_platform, _alias| async { None },
+            |host, alias| {
+                assert_eq!(host, HostOs::Linux);
+                assert_eq!(alias, "ubuntu-vm");
+                let body = unicode_row.clone();
+                async move { Ok(body) }
+            },
+        )
+        .await
+        .expect("ssh sqlite3 fallback parses Unicode title");
+        assert_eq!(ssh_fallback.pinned[0].title, "AAC — Status Lead");
+
+        // 3. Bad-shape array from the agent refuses cleanly as "shape" without masking.
+        let bad = remote_pins_with(
+            "vm",
+            HostOs::Linux,
+            "ubuntu-vm",
+            |_platform, _alias| async { Some(json!([{"unexpected": 1}])) },
+            |_host, _alias| async { Ok("[]".to_owned()) },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(bad, "shape");
+
+        // 4. Linux SSH fallback stays read-only and checks the Android SDK sqlite3 path too.
+        let cmd = remote_pins_command(HostOs::Linux);
+        assert!(cmd.contains("-readonly"), "{cmd}");
+        assert!(cmd.contains("?mode=ro"), "{cmd}");
+        assert!(
+            cmd.contains("$HOME/Android/Sdk/platform-tools/sqlite3"),
+            "Linux fallback must find Android SDK sqlite3 even without bashrc PATH: {cmd}"
+        );
+    }
+
+    #[tokio::test]
+    async fn read_pins_queries_vm_over_ssh_when_dashboard_computer_is_none_and_locally_on_vm() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("statev2.sqlite");
+        fixture_t3_db(&db);
+        let vm_rows = aac_status::pins::read_remote_rows(&db).unwrap();
+        let vm_json = serde_json::to_string(&vm_rows).unwrap();
+        let rows = computers_rows();
+
+        // Unraid container (`AAC_DASHBOARD_COMPUTER=none`): local_machine is empty,
+        // so the VM is queried remotely via `ubuntu-vm` like the other six hosts.
+        let none_local = local_machine_at(crate::dashboard_host::resolve(Some("none"), "linux"));
+        assert_eq!(none_local, "");
+        let local_calls = Arc::new(AtomicU64::new(0));
+        let remote_seen = Arc::new(Mutex::new(Vec::<(String, HostOs, String)>::new()));
+        let lc = Arc::clone(&local_calls);
+        let rs = Arc::clone(&remote_seen);
+        let vm_json_c = vm_json.clone();
+        let pins = read_pins_with(
+            &rows,
+            &none_local,
+            BTreeMap::new(),
+            move || {
+                lc.fetch_add(1, Ordering::SeqCst);
+                async { Err("missing".to_owned()) }
+            },
+            move |machine, host, alias| {
+                rs.lock().unwrap().push((machine.clone(), host, alias));
+                let json = if machine == "vm" {
+                    vm_json_c.clone()
+                } else {
+                    "[]".to_owned()
+                };
+                async move {
+                    aac_status::pins::parse_remote_pins(&machine, &json)
+                        .map_err(|_| "shape".to_owned())
+                }
+            },
+        )
+        .await;
+        assert_eq!(local_calls.load(Ordering::SeqCst), 0);
+        {
+            let seen = remote_seen.lock().unwrap();
+            assert_eq!(seen.len(), rows.len());
+            assert!(seen.contains(&("vm".to_owned(), HostOs::Linux, "ubuntu-vm".to_owned())));
+        }
+        assert!(pins.collected);
+        assert!(pins.problems.is_empty(), "{:?}", pins.problems);
+        assert_eq!(pins.merged.len(), 1);
+        assert_eq!(pins.merged[0].machine, "vm");
+        assert_eq!(pins.merged[0].id, "8a4a1848-6fd0-46c4-b738-1179bd002b58");
+
+        // On the VM (unset `AAC_DASHBOARD_COMPUTER`): today's behaviour, VM read locally.
+        let vm_local = local_machine_at(crate::dashboard_host::resolve(None, "linux"));
+        assert_eq!(vm_local, "vm");
+        let local_calls2 = Arc::new(AtomicU64::new(0));
+        let remote_seen2 = Arc::new(Mutex::new(Vec::<String>::new()));
+        let lc2 = Arc::clone(&local_calls2);
+        let rs2 = Arc::clone(&remote_seen2);
+        let db_c = db.clone();
+        let local_pins_res =
+            read_pins_with(
+                &rows,
+                &vm_local,
+                BTreeMap::new(),
+                move || {
+                    lc2.fetch_add(1, Ordering::SeqCst);
+                    let db = db_c.clone();
+                    async move {
+                        aac_status::pins::read_pinned_threads(&db).map_err(|e| e.code.to_owned())
+                    }
+                },
+                move |machine, _host, _alias| {
+                    rs2.lock().unwrap().push(machine);
+                    async {
+                        Ok(aac_status::pins::PinsRead {
+                            pinned: Vec::new(),
+                            not_shown: 0,
+                        })
+                    }
+                },
+            )
+            .await;
+        assert_eq!(local_calls2.load(Ordering::SeqCst), 1);
+        assert!(!remote_seen2.lock().unwrap().contains(&"vm".to_owned()));
+        assert_eq!(local_pins_res.merged.len(), 1);
+        assert_eq!(local_pins_res.merged[0].machine, "vm");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn jobs_collects_pins_at_boot_without_status_page_demand() {
+        let scratch = tempfile::tempdir().unwrap();
+        let ccs = scratch.path().join("ccs");
+        let reports = scratch.path().join("reports");
+        std::fs::create_dir_all(&ccs).unwrap();
+        std::fs::create_dir_all(&reports).unwrap();
+
+        let feeds = Feeds::new();
+        let produce = Produce::new(feeds.clone(), AnswersOwned::new(ccs.clone(), reports), ccs);
+        // No Status page read has occurred (`last_demand == 0`).
+        assert_eq!(produce.last_demand.load(Ordering::Relaxed), 0);
+        *produce.pins_reader_override.lock().unwrap() = Some(Arc::new(|| Pins {
+            machines: BTreeMap::new(),
+            merged: vec![aac_status::pins::MergedPin {
+                machine: "vm".to_owned(),
+                id: "8a4a1848-6fd0-46c4-b738-1179bd002b58".to_owned(),
+                title: "AAC Status Lead".to_owned(),
+                pinned_at: json!("2026-11-28T01:00:00.000Z"),
+                pin_order_key: json!("a0"),
+            }],
+            problems: Vec::new(),
+            collected: true,
+        }));
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let jobs = tokio::spawn(Produce::jobs(Arc::clone(&produce), Arc::clone(&stop)));
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        while feeds.latest(OWNED_PINS).is_err() && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        stop.store(true, Ordering::Release);
+        jobs.abort();
+
+        let owned = feeds.latest(OWNED_PINS).expect(
+            "Produce::jobs must publish owned-pins at boot even without /api/status demand",
+        );
+        let rows: Json = serde_json::from_str(owned.data_text().unwrap()).unwrap();
+        assert_eq!(
+            rows,
+            json!([{"id": "8a4a1848-6fd0-46c4-b738-1179bd002b58", "title": "AAC Status Lead"}])
+        );
+
+        // Wait for the boot collect pass to drop its guard, then re-run and prove identical
+        // pins do not advance the owned-pins generation.
+        while produce.collecting_pins.load(Ordering::Acquire)
+            && tokio::time::Instant::now() < deadline
+        {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let first_gen = owned.id.clone();
+        produce.collect_pins().await;
+        assert_eq!(feeds.latest(OWNED_PINS).unwrap().id, first_gen);
     }
 }

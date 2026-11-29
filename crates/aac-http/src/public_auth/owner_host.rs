@@ -62,6 +62,8 @@ pub(super) struct OwnerHost {
     cursor: std::sync::Arc<crate::account_usage::cursor::Reader>,
     #[cfg(not(unix))]
     analytics_cache: std::sync::Arc<crate::analytics_saved::Saved>,
+    #[cfg(not(unix))]
+    agents: Mutex<Option<std::sync::Arc<crate::agent_transport::Agents>>>,
 }
 
 struct PublicOwners {
@@ -119,6 +121,8 @@ impl OwnerHost {
             cursor: std::sync::Arc::default(),
             #[cfg(not(unix))]
             analytics_cache: std::sync::Arc::default(),
+            #[cfg(not(unix))]
+            agents: Mutex::new(None),
         })
     }
 
@@ -237,6 +241,11 @@ impl OwnerHost {
                     scoreboard: true,
                 }),
                 files: None,
+                agents: self
+                    .agents
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .clone(),
             };
             let owners = std::sync::Arc::new(
                 crate::owners::Owners::start(config, crate::feed::Feeds::new()).ok()?,
@@ -297,6 +306,10 @@ impl OwnerHost {
         events: DashboardEvents,
         agents: std::sync::Arc<crate::agent_transport::Agents>,
     ) -> std::io::Result<()> {
+        #[cfg(not(unix))]
+        {
+            *self.agents.lock().unwrap_or_else(|p| p.into_inner()) = Some(agents.clone());
+        }
         let (native, jobs) = native_owners::NativeOwners::start(
             self.root.clone(),
             groups,
@@ -1137,6 +1150,7 @@ mod tests {
                     scoreboard: true,
                 }),
                 files: None,
+                agents: None,
             },
             crate::feed::Feeds::new(),
         )

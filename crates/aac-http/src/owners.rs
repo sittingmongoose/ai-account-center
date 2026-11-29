@@ -48,6 +48,8 @@ pub(crate) struct Config {
     pub owned: Option<OwnedBoot>,
     /// Each registry row's writer, when the caller resolved it (the service's boot does).
     pub files: Option<BTreeMap<String, String>>,
+    /// The boot's shared agent pool for read-only remote collectors (such as `t3-pins`).
+    pub agents: Option<Arc<crate::agent_transport::Agents>>,
 }
 
 /// The owners, built once.
@@ -125,10 +127,11 @@ impl Owners {
         // G16c: the producers of the fed Status generations (the owned Status group).
         let scoreboard_feeds = feeds.clone();
         let status_produce = match (&config.owned, &answers_owned) {
-            (Some(owned), Some(answers)) if owned.status => Some(Produce::new(
+            (Some(owned), Some(answers)) if owned.status => Some(Produce::with_agents(
                 feeds.clone(),
                 Arc::clone(answers),
                 config.ccs_dir.clone(),
+                config.agents.clone(),
             )),
             _ => None,
         };

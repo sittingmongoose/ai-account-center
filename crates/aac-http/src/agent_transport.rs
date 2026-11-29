@@ -934,9 +934,17 @@ impl Agents {
         response(Body::from_stream(stream))
     }
 
-    /// In-process verb call for the Open orchestrator: the terminal result value, or None
-    /// when the agent falls back, fails or cannot be reached. The same admission as `call`,
-    /// without the streaming control channel these verbs do not use.
+    /// Verbs admitted through [`Self::call_value`].
+    pub(crate) fn call_value_allowed(verb: &str) -> bool {
+        matches!(
+            verb,
+            "claude-host" | "claude-history" | "signin-session" | "muse-login-identity" | "t3-pins"
+        )
+    }
+
+    /// In-process verb call for the Open orchestrator and Status pin collector: the terminal
+    /// result value, or None when the agent falls back, fails or cannot be reached. The same
+    /// admission as `call`, without the streaming control channel these verbs do not use.
     pub(crate) async fn call_value(
         &self,
         verb: &str,
@@ -946,10 +954,8 @@ impl Agents {
         timeout_ms: u64,
         max_bytes: usize,
     ) -> Option<Value> {
-        if !matches!(
-            verb,
-            "claude-host" | "claude-history" | "signin-session" | "muse-login-identity"
-        ) || deadline_ms == 0
+        if !Self::call_value_allowed(verb)
+            || deadline_ms == 0
             || deadline_ms > aac_protocol::MAX_DEADLINE_MS
             || timeout_ms == 0
             || timeout_ms > deadline_ms + 5000
@@ -1635,5 +1641,17 @@ mod tests {
             "distinct instances do not share the slot"
         );
         drop(held);
+    }
+
+    #[test]
+    fn call_value_accepts_t3_pins_verb() {
+        assert!(
+            super::Agents::call_value_allowed("t3-pins"),
+            "Status remote pins must be able to call the pinned agent's t3-pins verb"
+        );
+        assert!(
+            !super::Agents::call_value_allowed("login-copy"),
+            "unrelated internal mutation verbs stay rejected"
+        );
     }
 }
