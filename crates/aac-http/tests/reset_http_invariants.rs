@@ -3565,3 +3565,599 @@ sys.stdout.buffer.write(b''.join(chunks))
         let _ = bridge.join();
     }
 }
+
+/// Astra Max Finding 1 (HTTP end-to-end, off-host):
+/// Prepare and the claim's fresh read succeed over SSH; just before the claim's successful
+/// fresh-read reply returns, a hook damages, makes unreadable, removes, or drops the selected
+/// profile from `<ccs>/codex-profiles.yaml` (or damages `<ccs>/logins-step3.json`).
+/// `send_claim`'s local lookup fails strictly before SSH or Codex start, so the claim must
+/// settle as `not-sent` with `pending: false`, zero SSH `send` requests, zero `consume` calls,
+/// and `prepare` succeeds right after restoring the metadata. Post-dispatch errors still remain
+/// ambiguous (`claimed-unconfirmed`, `pending: true`), and switch-off keeps legacy behavior.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn step3_offhost_local_registry_lookup_failure_settles_not_sent_without_ssh_send() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    };
+
+    #[derive(Clone, Copy, Debug)]
+    enum LookupFault {
+        DamageRegistry,
+        UnreadableRegistrySymlink,
+        RemoveRegistry,
+        DropSelectedProfile,
+        DamageSwitch,
+    }
+
+    let work = tempfile::tempdir().unwrap();
+    let work_root = fs::canonicalize(work.path()).unwrap();
+    let pkg = work_root.join("pkg");
+    let ssh_dir = work_root.join("ssh");
+    let vm_home = work_root.join("vm-home");
+    let vm_xdg = work_root.join("vm-xdg");
+    let vm_bin = vm_home.join(".local/bin");
+    for d in [&pkg.join("config"), &ssh_dir, &vm_home, &vm_xdg, &vm_bin] {
+        fs::create_dir_all(d).unwrap();
+    }
+    for private in [&vm_home, &vm_xdg] {
+        fs::set_permissions(private, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let known_hosts = ssh_dir.join("known_hosts");
+    fs::write(&known_hosts, "").unwrap();
+    fs::write(
+        pkg.join("config/agent-artifacts.json"),
+        json!({"artifacts": [{
+            "target": "x86_64-unknown-linux-gnu",
+            "version": "0.1.0",
+            "sha256": "d".repeat(64),
+            "file": "dist/agent/x86_64-unknown-linux-gnu/aac-agent"
+        }]})
+        .to_string(),
+    )
+    .unwrap();
+
+    let account_id_1 = "acct-astra-f1";
+    let email_1 = "fixture-acct-astra-f1@example.invalid";
+    let (_folder_1, pin_key_1) = seed_t3_login(&vm_home, "astraf1", account_id_1, "user-astra-f1");
+    let account_id_2 = "acct-astra-f2";
+    let email_2 = "fixture-acct-astra-f2@example.invalid";
+    let (_folder_2, pin_key_2) = seed_t3_login(&vm_home, "astraf2", account_id_2, "user-astra-f2");
+
+    let mode_file = work_root.join("mode.txt");
+    let consume_log = work_root.join("consume.log");
+    fs::write(&mode_file, "ok").unwrap();
+    let fake_codex_bin = vm_bin.join("codex");
+    fs::write(
+        &fake_codex_bin,
+        format!(
+            r#"#!/usr/bin/python3
+import json, os, sys
+home = os.environ['CODEX_HOME']
+who = json.load(open(os.path.join(home, 'auth.json')))['tokens']['account_id']
+mode = open({mode:?}).read().strip()
+err = {{'code': -32000, 'message': 'transient upstream backend error'}}
+for line in sys.stdin:
+    req = json.loads(line)
+    if 'id' not in req:
+        continue
+    m = req['method']
+    if m == 'initialize':
+        print(json.dumps({{'id': req['id'], 'result': {{}}}}), flush=True)
+    elif m == 'account/read':
+        print(json.dumps({{'id': req['id'], 'result': {{'account': {{'type': 'chatgpt', 'email': 'fixture-' + who + '@example.invalid'}}}}}}), flush=True)
+    elif m == 'account/rateLimits/read':
+        print(json.dumps({{'id': req['id'], 'result': {{
+            'accountId': who,
+            'rateLimits': {{'primary': {{'usedPercent': 20}}, 'secondary': {{'usedPercent': 45}}}},
+            'rateLimitResetCredits': {{
+                'availableCount': 1,
+                'credits': [{{'id': 'credit-' + who, 'resetType': 'codexRateLimits', 'status': 'available'}}]
+            }}
+        }}}}), flush=True)
+    elif m == 'account/rateLimitResetCredit/consume':
+        with open({consume:?}, 'a') as f:
+            f.write('1\n')
+        if mode == 'fail-consume':
+            print(json.dumps({{'id': req['id'], 'error': err}}), flush=True)
+        else:
+            print(json.dumps({{'id': req['id'], 'result': {{'outcome': 'reset'}}}}), flush=True)
+"#,
+            mode = mode_file.to_string_lossy(),
+            consume = consume_log.to_string_lossy(),
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&fake_codex_bin, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let armed_fault: Arc<Mutex<Option<(PathBuf, LookupFault)>>> = Arc::new(Mutex::new(None));
+    let ssh_send_count = Arc::new(AtomicUsize::new(0));
+    let decoy_registry = work_root.join("decoy-registry.yaml");
+    fs::write(&decoy_registry, "profiles: {}\n").unwrap();
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_flag = stop.clone();
+    let vm_home_srv = vm_home.clone();
+    let vm_xdg_srv = vm_xdg.clone();
+    let vm_bin_srv = vm_bin.clone();
+    let armed_fault_srv = armed_fault.clone();
+    let ssh_send_count_srv = ssh_send_count.clone();
+    let decoy_registry_srv = decoy_registry.clone();
+    let bridge = std::thread::spawn(move || {
+        listener.set_nonblocking(true).unwrap();
+        while !stop_flag.load(Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let mut buf = Vec::new();
+                    let _ = stream.read_to_end(&mut buf);
+                    let payload: Value = serde_json::from_slice(&buf).unwrap_or(Value::Null);
+                    let req = &payload["request"];
+                    let action = req["action"].as_str().unwrap_or("");
+                    if action == "send" {
+                        ssh_send_count_srv.fetch_add(1, Ordering::SeqCst);
+                    }
+                    let now_ms = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap()
+                        .as_millis() as i64;
+                    let path_env = std::env::join_paths([
+                        vm_bin_srv.clone(),
+                        PathBuf::from("/usr/bin"),
+                        PathBuf::from("/bin"),
+                    ])
+                    .unwrap();
+                    let ans = aac_agent::codex_reset::handle_request_at(
+                        req,
+                        &vm_home_srv,
+                        Some(&vm_xdg_srv),
+                        Some(&path_env),
+                        now_ms,
+                    );
+                    // Hook: damage/remove the local registry (or switch) JUST BEFORE returning
+                    // the claim's successful fresh-read reply!
+                    if action == "read"
+                        && ans.get("snapshot").is_some()
+                        && let Some((ccs_dir, fault)) = armed_fault_srv.lock().unwrap().take()
+                    {
+                        let reg_path = ccs_dir.join("codex-profiles.yaml");
+                        match fault {
+                            LookupFault::DamageRegistry => {
+                                write_private(&reg_path, "profiles: [broken\n");
+                            }
+                            LookupFault::UnreadableRegistrySymlink => {
+                                let _ = fs::remove_file(&reg_path);
+                                std::os::unix::fs::symlink(&decoy_registry_srv, &reg_path).unwrap();
+                            }
+                            LookupFault::RemoveRegistry => {
+                                fs::remove_file(&reg_path).unwrap();
+                            }
+                            LookupFault::DropSelectedProfile => {
+                                write_private(
+                                    &reg_path,
+                                    &serde_yaml::to_string(&json!({
+                                        "profiles": {
+                                            "otheracct": {
+                                                "type": "codex",
+                                                "created": "2026-11-01T00:00:00.000Z",
+                                                "last_used": null
+                                            }
+                                        }
+                                    }))
+                                    .unwrap(),
+                                );
+                            }
+                            LookupFault::DamageSwitch => {
+                                write_private(
+                                    &ccs_dir.join("logins-step3.json"),
+                                    "{\"version\":2}",
+                                );
+                            }
+                        }
+                    }
+                    let mut out = serde_json::to_vec(&ans).unwrap();
+                    out.push(b'\n');
+                    let _ = stream.write_all(&out);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let fake_ssh = format!(
+        r#"#!/usr/bin/python3
+import socket, sys
+if '-G' in sys.argv[1:]:
+    sys.exit(0)
+data = sys.stdin.buffer.read()
+s = socket.create_connection(('127.0.0.1', {port}), timeout=20)
+s.sendall(data)
+s.shutdown(socket.SHUT_WR)
+chunks = []
+while True:
+    c = s.recv(65536)
+    if not c:
+        break
+    chunks.append(c)
+s.close()
+sys.stdout.buffer.write(b''.join(chunks))
+"#,
+        port = port,
+    );
+
+    let profile_entry = json!({
+        "type": "codex",
+        "created": "2026-11-01T00:00:00.000Z",
+        "last_used": null
+    });
+    let healthy_registry = serde_yaml::to_string(&json!({
+        "profiles": {
+            "astraf1": profile_entry,
+            "astraf2": profile_entry
+        }
+    }))
+    .unwrap();
+    let healthy_switch = json!({
+        "version": 1,
+        "since": "2026-11-29T14:00:00Z",
+        "codex": {
+            "astraf1": {"identity": pin_key_1, "email": email_1},
+            "astraf2": {"identity": pin_key_2, "email": email_2}
+        }
+    })
+    .to_string();
+
+    let pkg_str = pkg.to_string_lossy().into_owned();
+    let kh_str = known_hosts.to_string_lossy().into_owned();
+    let healthy_registry_boot = healthy_registry.clone();
+    let healthy_switch_boot = healthy_switch.clone();
+    let srv = ResetServer::start_with_env(
+        None,
+        &[
+            ("AAC_DASHBOARD_COMPUTER", "none"),
+            ("AAC_AGENT_PACKAGE_ROOT", &pkg_str),
+            ("AAC_AGENT_KNOWN_HOSTS_FILE", &kh_str),
+        ],
+        move |ccs| {
+            let bin_dir = ccs.parent().unwrap().parent().unwrap().join("bin");
+            let ssh_bin = bin_dir.join("ssh");
+            fs::write(&ssh_bin, &fake_ssh).unwrap();
+            fs::set_permissions(&ssh_bin, fs::Permissions::from_mode(0o755)).unwrap();
+            write_private(&ccs.join("codex-profiles.yaml"), &healthy_registry_boot);
+            write_private(&ccs.join("logins-step3.json"), &healthy_switch_boot);
+        },
+    )
+    .await;
+
+    let inv1 = read_json(
+        srv.client
+            .get(format!(
+                "{}/api/accounts/codex:astraf1/reset-claims",
+                srv.base
+            ))
+            .header(header::COOKIE, &srv.cookie_a)
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(inv1["status"], "ok", "{inv1}");
+    let gk1 = inv1["grants"][0]["grantKey"].as_str().unwrap().to_owned();
+
+    let inv2 = read_json(
+        srv.client
+            .get(format!(
+                "{}/api/accounts/codex:astraf2/reset-claims",
+                srv.base
+            ))
+            .header(header::COOKIE, &srv.cookie_a)
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(inv2["status"], "ok", "{inv2}");
+    let gk2 = inv2["grants"][0]["grantKey"].as_str().unwrap().to_owned();
+
+    // Split across two accounts to stay under the ledger's per-account 3 claims/min budget.
+    for (profile, gk, fault) in [
+        ("astraf1", gk1.as_str(), LookupFault::DamageRegistry),
+        (
+            "astraf1",
+            gk1.as_str(),
+            LookupFault::UnreadableRegistrySymlink,
+        ),
+        ("astraf1", gk1.as_str(), LookupFault::RemoveRegistry),
+        ("astraf2", gk2.as_str(), LookupFault::DropSelectedProfile),
+        ("astraf2", gk2.as_str(), LookupFault::DamageSwitch),
+    ] {
+        // Prepare while local metadata is healthy.
+        let prep_resp = srv
+            .client
+            .post(format!(
+                "{}/api/accounts/codex:{profile}/reset-claims/prepare",
+                srv.base
+            ))
+            .header(header::COOKIE, &srv.cookie_a)
+            .header(header::ORIGIN, &srv.origin)
+            .json(&json!({"grantKey": gk}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            prep_resp.status(),
+            StatusCode::OK,
+            "prepare before {fault:?} must succeed"
+        );
+        let prep = read_json(prep_resp).await;
+        let tok = prep["confirmationToken"].as_str().unwrap().to_owned();
+
+        // Arm the fault to fire just before the claim's successful fresh-read reply returns.
+        *armed_fault.lock().unwrap() = Some((srv.ccs.clone(), fault));
+        let claim_resp = srv
+            .client
+            .post(format!(
+                "{}/api/accounts/codex:{profile}/reset-claims",
+                srv.base
+            ))
+            .header(header::COOKIE, &srv.cookie_a)
+            .header(header::ORIGIN, &srv.origin)
+            .json(&json!({"grantKey": gk, "confirmationToken": tok}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(claim_resp.status(), StatusCode::OK, "{fault:?}");
+        let claim = read_json(claim_resp).await;
+        assert_eq!(
+            claim["outcome"], "not-sent",
+            "{fault:?}: local step-3 lookup failure before SSH must settle not-sent: {claim}"
+        );
+        assert_eq!(
+            claim["pending"], false,
+            "{fault:?}: local step-3 lookup failure before SSH must clear hold: {claim}"
+        );
+        assert_eq!(
+            ssh_send_count.load(Ordering::SeqCst),
+            0,
+            "{fault:?}: zero SSH send requests must be issued"
+        );
+        assert!(
+            !consume_log.exists(),
+            "{fault:?}: zero consume calls must be issued"
+        );
+        assert!(
+            armed_fault.lock().unwrap().is_none(),
+            "{fault:?}: fresh-read fault hook must have fired"
+        );
+
+        // Restore local registry and switch; verify hold is cleared.
+        let reg_path = srv.ccs.join("codex-profiles.yaml");
+        let _ = fs::remove_file(&reg_path);
+        write_private(&reg_path, &healthy_registry);
+        write_private(&srv.ccs.join("logins-step3.json"), &healthy_switch);
+
+        let inv_after = read_json(
+            srv.client
+                .get(format!(
+                    "{}/api/accounts/codex:{profile}/reset-claims",
+                    srv.base
+                ))
+                .header(header::COOKIE, &srv.cookie_a)
+                .send()
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(inv_after["status"], "ok", "{fault:?}: {inv_after}");
+        assert!(
+            inv_after["pendingAttempt"].is_null(),
+            "{fault:?}: cleared hold must leave no pendingAttempt: {inv_after}"
+        );
+    }
+
+    // Confirm prepare succeeds on both accounts after restoring metadata, and a post-dispatch
+    // consume error STILL remains ambiguous (`claimed-unconfirmed`, `pending: true`, 1 SSH send,
+    // 1 consume).
+    let prep_restored_1 = srv
+        .client
+        .post(format!(
+            "{}/api/accounts/codex:astraf1/reset-claims/prepare",
+            srv.base
+        ))
+        .header(header::COOKIE, &srv.cookie_a)
+        .header(header::ORIGIN, &srv.origin)
+        .json(&json!({"grantKey": gk1}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        prep_restored_1.status(),
+        StatusCode::OK,
+        "prepare on astraf1 after restoring registry must succeed"
+    );
+
+    let prep_post = srv
+        .client
+        .post(format!(
+            "{}/api/accounts/codex:astraf2/reset-claims/prepare",
+            srv.base
+        ))
+        .header(header::COOKIE, &srv.cookie_a)
+        .header(header::ORIGIN, &srv.origin)
+        .json(&json!({"grantKey": gk2}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        prep_post.status(),
+        StatusCode::OK,
+        "prepare on astraf2 after restoring registry must succeed"
+    );
+    let tok_post = read_json(prep_post).await["confirmationToken"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    fs::write(&mode_file, "fail-consume").unwrap();
+    let claim_post = read_json(
+        srv.client
+            .post(format!(
+                "{}/api/accounts/codex:astraf2/reset-claims",
+                srv.base
+            ))
+            .header(header::COOKIE, &srv.cookie_a)
+            .header(header::ORIGIN, &srv.origin)
+            .json(&json!({"grantKey": gk2, "confirmationToken": tok_post}))
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(
+        claim_post["outcome"], "claimed-unconfirmed",
+        "post-dispatch consume error must stay ambiguous: {claim_post}"
+    );
+    assert_eq!(claim_post["pending"], true, "{claim_post}");
+    assert_eq!(ssh_send_count.load(Ordering::SeqCst), 1);
+    assert_eq!(fs::read_to_string(&consume_log).unwrap().lines().count(), 1);
+    let blocked = srv
+        .client
+        .post(format!(
+            "{}/api/accounts/codex:astraf2/reset-claims/prepare",
+            srv.base
+        ))
+        .header(header::COOKIE, &srv.cookie_a)
+        .header(header::ORIGIN, &srv.origin)
+        .json(&json!({"grantKey": gk2}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(blocked.status(), StatusCode::CONFLICT);
+    assert_eq!(read_json(blocked).await["reason"], "check-again-required");
+
+    stop.store(true, Ordering::Relaxed);
+    let _ = bridge.join();
+
+    // Switch OFF (legacy saved-copy): removing `codex-profiles.yaml` between the claim's fresh
+    // read and `send_claim` preserves legacy ambiguous settlement unchanged.
+    let sw_off_dir = tempfile::tempdir().unwrap();
+    let sw_off_arm = sw_off_dir.path().join("remove-registry-path");
+    let sw_off_consume = sw_off_dir.path().join("consume.log");
+    let sw_off_codex = format!(
+        r#"#!/usr/bin/python3
+import json, os, sys
+home = os.environ['CODEX_HOME']
+who = json.load(open(os.path.join(home, 'auth.json')))['tokens']['account_id']
+for line in sys.stdin:
+    req = json.loads(line)
+    if 'id' not in req:
+        continue
+    m = req['method']
+    if m == 'initialize':
+        res = {{}}
+    elif m == 'account/read':
+        res = {{'account': {{'type': 'chatgpt', 'email': 'fixture-' + who + '@example.invalid'}}}}
+    elif m == 'account/rateLimits/read':
+        res = {{
+            'accountId': who,
+            'rateLimits': {{'primary': {{'usedPercent': 15}}, 'secondary': {{'usedPercent': 40}}}},
+            'rateLimitResetCredits': {{
+                'availableCount': 1,
+                'credits': [{{'id': 'credit-swoff', 'resetType': 'codexRateLimits', 'status': 'available'}}]
+            }}
+        }}
+        if os.path.exists({arm:?}):
+            target = open({arm:?}).read().strip()
+            os.unlink({arm:?})
+            os.unlink(target)
+    elif m == 'account/rateLimitResetCredit/consume':
+        with open({consume:?}, 'a') as f:
+            f.write('1\n')
+        res = {{'outcome': 'reset'}}
+    else:
+        res = {{}}
+    print(json.dumps({{'id': req['id'], 'result': res}}), flush=True)
+"#,
+        arm = sw_off_arm.to_string_lossy(),
+        consume = sw_off_consume.to_string_lossy(),
+    );
+    let srv_off = ResetServer::start(Some(&sw_off_codex), |ccs| {
+        seed_codex_profile(
+            ccs,
+            "swoffacct",
+            "acct-swoff-1",
+            json!({"primary": 15, "secondary": 40, "spent": false}),
+        );
+    })
+    .await;
+    let off_inv = read_json(
+        srv_off
+            .client
+            .get(format!(
+                "{}/api/accounts/codex:swoffacct/reset-claims",
+                srv_off.base
+            ))
+            .header(header::COOKIE, &srv_off.cookie_a)
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(off_inv["status"], "ok", "{off_inv}");
+    let off_gk = off_inv["grants"][0]["grantKey"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let off_prep = read_json(
+        srv_off
+            .client
+            .post(format!(
+                "{}/api/accounts/codex:swoffacct/reset-claims/prepare",
+                srv_off.base
+            ))
+            .header(header::COOKIE, &srv_off.cookie_a)
+            .header(header::ORIGIN, &srv_off.origin)
+            .json(&json!({"grantKey": off_gk}))
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    let off_tok = off_prep["confirmationToken"].as_str().unwrap().to_owned();
+    fs::write(
+        &sw_off_arm,
+        srv_off
+            .ccs
+            .join("codex-profiles.yaml")
+            .to_string_lossy()
+            .as_bytes(),
+    )
+    .unwrap();
+    let off_claim = read_json(
+        srv_off
+            .client
+            .post(format!(
+                "{}/api/accounts/codex:swoffacct/reset-claims",
+                srv_off.base
+            ))
+            .header(header::COOKIE, &srv_off.cookie_a)
+            .header(header::ORIGIN, &srv_off.origin)
+            .json(&json!({"grantKey": off_gk, "confirmationToken": off_tok}))
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(
+        off_claim["outcome"], "claimed-unconfirmed",
+        "switch-off saved-copy lookup error must preserve legacy behavior: {off_claim}"
+    );
+    assert_eq!(off_claim["pending"], true, "{off_claim}");
+    assert!(!sw_off_consume.exists());
+}

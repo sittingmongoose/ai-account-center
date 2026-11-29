@@ -6,12 +6,13 @@
 //! host programs are the existing native ones (`aac_status::reset_source`, `reset_claude_source`).
 //!
 //! Send rules, exactly as the adapter: a saved-copy Codex failure is an error (the route records
-//! the attempt ambiguous). Any step-3 Codex failure proven strictly before `consume` (expired or
-//! stale lookup, identity/grant mismatch, pre-consume app-server/read RPC error, or remote
-//! hash-pinned agent refusal before exec) proves nothing was sent and answers `not-sent`; once
-//! `consume` may have gone out, every failure is an error (ambiguous). A Claude failure before
-//! the host command is dispatched proves nothing was sent and answers `not-sent`; after that
-//! point every failure is an error, never a retry.
+//! the attempt ambiguous). Any step-3 Codex failure proven strictly before `consume` (local
+//! source/registry/switch lookup failure before SSH or Codex start, expired or stale lookup,
+//! identity/grant mismatch, pre-consume app-server/read RPC error, or remote hash-pinned agent
+//! refusal before exec) proves nothing was sent and answers `not-sent`; once `consume` may have
+//! gone out, every failure is an error (ambiguous). A Claude failure before the host command is
+//! dispatched proves nothing was sent and answers `not-sent`; after that point every failure is
+//! an error, never a retry.
 use aac_status::reset_claude_source::HelperCommand;
 use serde_json::{Map, Value, json};
 use std::{
@@ -179,9 +180,29 @@ pub(crate) enum Target {
     },
 }
 
+/// Resolution failure carrying whether a step-3 Codex local lookup failed strictly before any
+/// SSH or Codex process could start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ResolveError {
+    Step3PreSend(&'static str),
+    Legacy(&'static str),
+}
+
+impl ResolveError {
+    fn code(self) -> &'static str {
+        match self {
+            Self::Step3PreSend(code) | Self::Legacy(code) => code,
+        }
+    }
+}
+
 pub(crate) fn resolve(ctx: &SourceContext, account: &str) -> Res<Target> {
+    resolve_detailed(ctx, account).map_err(ResolveError::code)
+}
+
+fn resolve_detailed(ctx: &SourceContext, account: &str) -> Result<Target, ResolveError> {
     if let Some(name) = account.strip_prefix("codex:") {
-        let (source, account) = codex_profile(ctx, name)?;
+        let (source, account) = codex_profile_detailed(ctx, name)?;
         return Ok(Target::Codex {
             source,
             account,
@@ -189,39 +210,55 @@ pub(crate) fn resolve(ctx: &SourceContext, account: &str) -> Res<Target> {
         });
     }
     if account.starts_with("zai:") {
-        return zai::resolve(ctx, account);
+        return zai::resolve(ctx, account).map_err(ResolveError::Legacy);
     }
     if !account.starts_with("claude:") {
-        return Err("provider-read-only");
+        return Err(ResolveError::Legacy("provider-read-only"));
     }
-    claude_profile(&ctx.ccs, account)
+    claude_profile(&ctx.ccs, account).map_err(ResolveError::Legacy)
 }
 
 /// `codex-profiles.yaml` and the profile's `auth.json`, as `getCodexAuthProfilesSummary` reads
 /// them for the adapter: a registered profile with a decodable `chatgpt_account_id`. With
 /// Central Logins step 3 on, the saved copy is retired and the login is one verified in-memory
 /// snapshot of the tool-owned login (`step3_codex_login`), never T3's live home.
-fn codex_profile(ctx: &SourceContext, name: &str) -> Res<(CodexSource, String)> {
+fn codex_profile_detailed(
+    ctx: &SourceContext,
+    name: &str,
+) -> Result<(CodexSource, String), ResolveError> {
     let ccs = &ctx.ccs;
     let unavailable = "credential-host-unavailable";
     let pins = match aac_files::login_rollback::read_switch(ccs) {
         Ok(Some(switch)) => switch.codex,
         Ok(None) => None,
-        Err(_) => return Err(unavailable),
+        // Absent `logins-step3.json` returns `Ok(None)`; a damaged or non-private switch file is
+        // never switch-off and fails locally before SSH or Codex start.
+        Err(_) => return Err(ResolveError::Step3PreSend(unavailable)),
+    };
+    let lookup_err = |code: &'static str| {
+        if pins.is_some() {
+            ResolveError::Step3PreSend(code)
+        } else {
+            ResolveError::Legacy(code)
+        }
     };
     let registry = read_file(&ccs.join("codex-profiles.yaml"), 4 * 1024 * 1024)
-        .map_err(|()| "registry-unavailable")?;
+        .map_err(|()| lookup_err("registry-unavailable"))?;
     let profiles = match registry {
         None => Map::new(),
-        Some(bytes) => codex_registry_profiles(&bytes).ok_or("registry-unavailable")?,
+        Some(bytes) => {
+            codex_registry_profiles(&bytes).ok_or_else(|| lookup_err("registry-unavailable"))?
+        }
     };
     if !profiles.contains_key(name) {
-        return Err(unavailable);
+        return Err(lookup_err(unavailable));
     }
     if let Some(pins) = pins {
         if ctx.dashboard_computer.is_none() {
-            let pin = pins.get(name).ok_or(STEP3_NO_LOGIN)?;
-            let route = step3_remote_codex_route(ctx)?;
+            let pin = pins
+                .get(name)
+                .ok_or(ResolveError::Step3PreSend(STEP3_NO_LOGIN))?;
+            let route = step3_remote_codex_route(ctx).map_err(ResolveError::Step3PreSend)?;
             return Ok((
                 CodexSource::Step3Remote {
                     route,
@@ -230,12 +267,17 @@ fn codex_profile(ctx: &SourceContext, name: &str) -> Res<(CodexSource, String)> 
                 String::new(),
             ));
         }
-        return step3_codex_login(ctx, name, &pins, now_ms());
+        return step3_codex_login(ctx, name, &pins, now_ms()).map_err(ResolveError::Step3PreSend);
     }
     let home = ccs.join("codex-instances").join(name);
-    let account = codex_account_id(&home.join("auth.json")).ok_or(unavailable)?;
+    let account =
+        codex_account_id(&home.join("auth.json")).ok_or(ResolveError::Legacy(unavailable))?;
     Ok((
-        CodexSource::SavedHome(home.to_str().ok_or(unavailable)?.to_owned()),
+        CodexSource::SavedHome(
+            home.to_str()
+                .ok_or(ResolveError::Legacy(unavailable))?
+                .to_owned(),
+        ),
         account,
     ))
 }
@@ -1836,16 +1878,19 @@ pub(crate) fn send_claim(ctx: &SourceContext, db: &Path, write: &Value) -> Res<S
             .map(SendOutcome::Dispatched)
             .map_err(|_| "host-unconfirmed");
     }
-    let target = match resolve(ctx, account) {
+    let target = match resolve_detailed(ctx, account) {
         Ok(target) => target,
-        Err(reason @ (STEP3_RENEWAL_DUE | STEP3_NO_LOGIN | "identity-changed"))
-            if account.starts_with("codex:") =>
-        {
+        // Any local step-3 source lookup failure happens before SSH or Codex start, so it proves
+        // nothing was sent and settles `not-sent` (clearing the pending hold).
+        Err(ResolveError::Step3PreSend(code)) => {
             return Ok(SendOutcome::PreConsumeNotSent {
-                reason: Some(reason),
+                reason: match code {
+                    STEP3_RENEWAL_DUE | STEP3_NO_LOGIN | "identity-changed" => Some(code),
+                    _ => None,
+                },
             });
         }
-        Err(err) => return Err(err),
+        Err(ResolveError::Legacy(err)) => return Err(err),
     };
     send_codex_target(ctx, db, account, &target, write, None)
 }
@@ -3254,5 +3299,227 @@ print('{{"result": {{"outcome": "reset"}}}}')
             resolve(&ok_ctx, "codex:work").is_ok(),
             "plain matching dashboard and renewal alias must resolve"
         );
+    }
+
+    /// Astra Max Finding 1 (unit): every local step-3 source lookup failure during `send_claim`
+    /// (damaged/unreadable/absent `codex-profiles.yaml`, missing profile, damaged switch) occurs
+    /// before SSH or Codex start and must settle `PreConsumeNotSent` (not-sent), never `Err`
+    /// (ambiguous), while `read()` keeps its existing error codes and switch-off keeps `Err`.
+    #[cfg(unix)]
+    #[test]
+    fn step3_local_source_lookup_failures_settle_not_sent_while_switch_off_keeps_err() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let write_for = |host: &str| {
+            json!({
+                "routeAccount": "codex:work",
+                "method": "account/rateLimitResetCredit/consume",
+                "body": {"creditId": "c1", "idempotencyKey": "4".repeat(64)},
+                "identity": {
+                    "provider": "codex",
+                    "account": WORK.0,
+                    "organization": "",
+                    "profile": "work",
+                    "host": host,
+                },
+                "sourceBinding": "e".repeat(64),
+                "attemptKey": "9".repeat(64),
+            })
+        };
+
+        #[derive(Clone, Copy)]
+        enum Fault {
+            DamagedRegistry,
+            UnreadableRegistrySymlink,
+            AbsentRegistry,
+            MissingProfile,
+            DamagedSwitch,
+        }
+
+        let cases = [
+            (
+                "damaged-registry",
+                Fault::DamagedRegistry,
+                "registry-unavailable",
+            ),
+            (
+                "unreadable-registry-symlink",
+                Fault::UnreadableRegistrySymlink,
+                "registry-unavailable",
+            ),
+            (
+                "absent-registry",
+                Fault::AbsentRegistry,
+                "credential-host-unavailable",
+            ),
+            (
+                "missing-profile",
+                Fault::MissingProfile,
+                "credential-host-unavailable",
+            ),
+            (
+                "damaged-switch",
+                Fault::DamagedSwitch,
+                "credential-host-unavailable",
+            ),
+        ];
+
+        for offhost in [true, false] {
+            let mode_label = if offhost { "off-host" } else { "on-host" };
+            for (label, fault, expected_read_err) in cases {
+                let fixture = Step3::new(Some(vec![("work", WORK)]));
+                let now = now_ms();
+                if !offhost {
+                    fixture.t3_login("work", WORK, now + DAY_MS, Some(now));
+                }
+                let bin = fixture.ccs().join("bin");
+                std::fs::create_dir_all(&bin).unwrap();
+                let exec_log = fixture.ccs().join("exec-called.log");
+                for tool in ["ssh", "codex"] {
+                    let fake = bin.join(tool);
+                    std::fs::write(
+                        &fake,
+                        format!(
+                            "#!/usr/bin/python3\nopen({:?}, 'a').write({:?} + '\\n')\n",
+                            exec_log.to_string_lossy(),
+                            tool,
+                        ),
+                    )
+                    .unwrap();
+                    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755))
+                        .unwrap();
+                }
+
+                let reg_path = fixture.ccs().join("codex-profiles.yaml");
+                match fault {
+                    Fault::DamagedRegistry => {
+                        std::fs::write(&reg_path, b"profiles: [broken\n").unwrap();
+                    }
+                    Fault::UnreadableRegistrySymlink => {
+                        let decoy = fixture.root.path().join("decoy-registry.yaml");
+                        std::fs::write(&decoy, b"profiles: {}\n").unwrap();
+                        std::fs::remove_file(&reg_path).unwrap();
+                        std::os::unix::fs::symlink(&decoy, &reg_path).unwrap();
+                    }
+                    Fault::AbsentRegistry => {
+                        std::fs::remove_file(&reg_path).unwrap();
+                    }
+                    Fault::MissingProfile => {
+                        std::fs::write(
+                            &reg_path,
+                            b"version: '1'\ndefault: other\nprofiles:\n  other:\n    type: codex\n    created: '2026-11-01T00:00:00Z'\n    last_used: null\n",
+                        )
+                        .unwrap();
+                    }
+                    Fault::DamagedSwitch => {
+                        let sw = fixture.ccs().join("logins-step3.json");
+                        std::fs::write(&sw, b"{\"version\":2}").unwrap();
+                        std::fs::set_permissions(&sw, std::fs::Permissions::from_mode(0o600))
+                            .unwrap();
+                    }
+                }
+
+                let mut ctx = fixture.ctx();
+                if offhost {
+                    ctx.dashboard_computer = None;
+                    ctx.user_home = None;
+                }
+                ctx.path = bin.as_os_str().to_owned();
+                let db = fixture.ccs().join("claims.sqlite");
+                let host = if offhost {
+                    "ubuntu".to_owned()
+                } else {
+                    local_computer(&ctx.hostname)
+                };
+
+                // `read()` and `resolve()` preserve their exact error codes.
+                assert_eq!(
+                    read(&ctx, &db, "codex:work").as_ref().err(),
+                    Some(&expected_read_err),
+                    "{mode_label}/{label}: read() must keep its error code"
+                );
+                // `send_claim()` must settle `PreConsumeNotSent`, never `Err` (ambiguous).
+                assert_eq!(
+                    send_claim(&ctx, &db, &write_for(&host)),
+                    Ok(SendOutcome::PreConsumeNotSent { reason: None }),
+                    "{mode_label}/{label}: step-3 local lookup failure during send_claim must settle PreConsumeNotSent"
+                );
+                assert!(
+                    !exec_log.exists(),
+                    "{mode_label}/{label}: local lookup failure must never invoke ssh or codex"
+                );
+            }
+        }
+
+        // Switch OFF (no logins-step3.json): preserve legacy Err outcomes unchanged.
+        for (label, expected_err, mutate) in [
+            (
+                "switch-off-damaged-registry",
+                "registry-unavailable",
+                (|ccs: &Path| {
+                    std::fs::write(ccs.join("codex-profiles.yaml"), b"profiles: [broken\n")
+                        .unwrap();
+                }) as fn(&Path),
+            ),
+            (
+                "switch-off-absent-registry",
+                "credential-host-unavailable",
+                (|ccs: &Path| {
+                    std::fs::remove_file(ccs.join("codex-profiles.yaml")).unwrap();
+                }) as fn(&Path),
+            ),
+            (
+                "switch-off-missing-profile",
+                "credential-host-unavailable",
+                (|ccs: &Path| {
+                    std::fs::write(
+                        ccs.join("codex-profiles.yaml"),
+                        b"version: '1'\nprofiles:\n  other:\n    type: codex\n    created: '2026-11-01T00:00:00Z'\n    last_used: null\n",
+                    )
+                    .unwrap();
+                }) as fn(&Path),
+            ),
+            (
+                "switch-off-missing-saved-auth",
+                "credential-host-unavailable",
+                (|ccs: &Path| {
+                    std::fs::remove_file(ccs.join("codex-instances/work/auth.json")).unwrap();
+                }) as fn(&Path),
+            ),
+        ] {
+            let fixture = Step3::new(None);
+            mutate(&fixture.ccs());
+            let ctx = fixture.ctx();
+            let db = fixture.ccs().join("claims.sqlite");
+            assert_eq!(
+                send_claim(&ctx, &db, &write_for("ubuntu")),
+                Err(expected_err),
+                "{label}: switch-off send_claim must preserve Err({expected_err})"
+            );
+        }
+
+        // Switch file with only Claude renewal host (`codex: None`): Codex is still switch-off.
+        {
+            let fixture = Step3::new(None);
+            let sw = fixture.ccs().join("logins-step3.json");
+            std::fs::write(
+                &sw,
+                br#"{"version":1,"since":"2026-11-27T18:00:00Z","claudeRenewalHost":"windows"}"#,
+            )
+            .unwrap();
+            std::fs::set_permissions(&sw, std::fs::Permissions::from_mode(0o600)).unwrap();
+            std::fs::write(
+                fixture.ccs().join("codex-profiles.yaml"),
+                b"profiles: [broken\n",
+            )
+            .unwrap();
+            let ctx = fixture.ctx();
+            let db = fixture.ccs().join("claims.sqlite");
+            assert_eq!(
+                send_claim(&ctx, &db, &write_for("ubuntu")),
+                Err("registry-unavailable"),
+                "claude-only switch must preserve switch-off Err for Codex"
+            );
+        }
     }
 }
