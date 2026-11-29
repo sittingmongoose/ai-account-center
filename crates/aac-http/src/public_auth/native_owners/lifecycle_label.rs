@@ -1052,7 +1052,7 @@ mod tests {
             #[cfg(unix)]
             std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o600)).unwrap();
         }
-        let (native, _jobs) = NativeOwners::start(
+        let (native, jobs) = NativeOwners::start(
             root.clone(),
             super::super::Groups {
                 writes: true,
@@ -1068,6 +1068,12 @@ mod tests {
             )),
         )
         .unwrap();
+
+        // The boot maintenance sweep claims this root's own Antigravity `.transaction-lock`
+        // while it runs, and the rename answers 409 for as long as that claim lasts. Stop the
+        // sweep before the routes run: this test covers the route, and the busy answer it could
+        // otherwise produce is `lifecycle_antigravity`'s own held-lock case.
+        jobs.stop().await;
 
         let (status, body) = answer(&native, "claude:work", r#"{"label":"Work Claude"}"#).await;
         assert_eq!(
@@ -1096,9 +1102,11 @@ mod tests {
             r#"{"label":"Work Gemini"}"#,
         )
         .await;
+        // The answer names its own branch: a 409 says which lease refused the rename.
         assert_eq!(
             (status, &body["account"]["label"]),
-            (200, &json!("Work Gemini"))
+            (200, &json!("Work Gemini")),
+            "antigravity rename answered {status}: {body}"
         );
         let state = runtime::read_state(&root).unwrap();
         assert_eq!(
