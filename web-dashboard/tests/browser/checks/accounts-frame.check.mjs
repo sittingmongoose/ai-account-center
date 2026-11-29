@@ -286,7 +286,8 @@ export const tests = {
 			document.querySelectorAll('.prov').length === 10 && !!document.querySelector('[data-probe="signin-card"]') && !!document.querySelector('[data-probe="update-card"]')));
 		await t.check('no dashboard iframe, no bridge.js, no dashboard wasm', await t.page.evaluate(() => !document.querySelector('iframe.slint-frame') && !performance.getEntriesByType('resource').some((e) => /\/bridge\.js|ccs_account_dashboard/.test(e.name))));
 		await t.check('Update apps spans the page above the columns', await t.page.evaluate(() => document.querySelector('.ac-page .ac-card')?.dataset.probe === 'update-card' && !!document.querySelector('.ac-top [data-probe="update-card"]')));
-		await t.check('three columns at 1440', await t.page.evaluate(() => document.querySelectorAll('.ac-col').length === 3));
+		// a desktop column is at least 480 px (accounts/layout.rs), so 1440 has two (density lane 2026-11-29)
+		await t.check('two columns at 1440', await t.page.evaluate(() => document.querySelectorAll('.ac-col').length === 2));
 		await t.text(`${row('codex:one')} .acc-email`, 'codex.active@example.invalid');
 		await t.check('the live Codex account carries no Active mark', await t.page.evaluate(() =>
 			!document.querySelector('.acc-item[data-row="codex:one"] .active-mark, .acc-item[data-row="codex:one"].active')));
@@ -518,7 +519,8 @@ export const tests = {
 			return el ? { size: parseFloat(getComputedStyle(el).fontSize), height: el.getBoundingClientRect().height } : null;
 		}, sel);
 		await t.check('the rename field is 16px on a touch screen, so iOS never zooms', !!field && field.size >= 16, JSON.stringify(field));
-		await t.check('and the field stays a single short line', !!field && field.height <= 32, JSON.stringify(field));
+		// 36 px on touch, the height of the row's other buttons there (density lane 2026-11-29: 28 px was too small to read)
+		await t.check('and the field stays a single line a finger can hit', !!field && field.height >= 34 && field.height <= 40, JSON.stringify(field));
 		await t.snap('accounts-rename-open-402x874');
 		// an empty name is refused where it is typed, sending nothing
 		await t.page.fill(sel.input, '   ');
@@ -624,6 +626,74 @@ export const tests = {
 		await t.page.waitForTimeout(300);
 		await t.snap('name-heading-claude-renamed-402x874');
 		await t.noConsoleErrors('the page logged no errors');
+	},
+
+	async 'accounts: desktop density at Jared\'s widths: facts never squeezed, readable rename fields, tray marks clear of their names'(t) {
+		// Jared, 2026-11-29 (a 1760 px window at 90% zoom, 1955 CSS px): the name and email fields were tiny and wrapped,
+		// an OpenCode Go key's facts ran five lines in a narrow column beside its buttons, and the paired trays' marks
+		// touched their names. An OpenCode Go key without an email (Replace key and Paste wallet session) is the widest row.
+		const key = {
+			id: 'opencode-go:acct:0123abcd', provider: 'opencode-go', providerLabel: 'OpenCode Go', label: 'Account 2', email: null,
+			plan: 'go', platform: 'ubuntu', host: 'ubuntu', source: 'fixture', status: 'ok', message: null,
+			fetchedAt: new Date().toISOString(), sampledAt: new Date().toISOString(), isActive: false, hidden: false, trayHidden: false,
+			windows: [{ key: 'monthly', label: 'Monthly usage', usedPercent: 5, remainingPercent: 95, resetAt: new Date(Date.now() + 864e5 * 9).toISOString(), windowMinutes: 43200 }],
+			capabilities: {}, signInNeeded: [],
+		};
+		for (const [width, cols] of [[1440, 2], [1760, 3], [1955, 3]]) {
+			const server = fakeServer({ rich: true, extra: [key] });
+			await open(t, server, { width, height: 1100 });
+			await t.until(`${width}: the OpenCode Go key row is drawn`, (id) => !!document.querySelector(`.acc-item[data-row="${id}"]`), key.id, { timeout: 30000, hard: true });
+			const page = await t.page.evaluate(() => {
+				const cards = [...document.querySelectorAll('.ac-col .ac-card')].map((c) => Math.round(c.getBoundingClientRect().width));
+				const rows = [...document.querySelectorAll('.prov .acc-row')].map((row) => {
+					const cs = getComputedStyle(row);
+					const inner = row.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+					const info = row.querySelector('.acc-info');
+					const r = info.getBoundingClientRect();
+					const lh = parseFloat(getComputedStyle(info).lineHeight) || 18;
+					return { id: row.closest('.acc-item')?.dataset.row, inner: Math.round(inner), info: Math.round(r.width), lines: Math.round(r.height / lh), pad: parseFloat(cs.paddingLeft) };
+				});
+				// every name line is one line (an ellipsis when it must), never broken at the @
+				const names = [...document.querySelectorAll('.prov .acc-name-line .acc-email')].map((el) => ({ text: el.textContent, h: el.getBoundingClientRect().height, lh: parseFloat(getComputedStyle(el).lineHeight) || 19 }));
+				return { cols: document.querySelectorAll('.ac-col').length, cards, rows, names, sideways: document.documentElement.scrollWidth > innerWidth + 1 };
+			});
+			await t.equal(`${width}: ${cols} columns`, page.cols, cols);
+			await t.check(`${width}: every card in the columns is at least 480 px wide`, page.cards.every((w) => w >= 480), JSON.stringify(page.cards));
+			const squeezed = page.rows.filter((r) => r.info > 0 && r.info < r.inner * 0.5);
+			await t.check(`${width}: no row's facts are squeezed into less than half of its width`, squeezed.length === 0, JSON.stringify(squeezed));
+			const tall = page.rows.filter((r) => r.lines > 2);
+			await t.check(`${width}: every row's facts fit in two lines`, tall.length === 0, JSON.stringify(tall));
+			await t.check(`${width}: rows breathe like the plates on Home (20 px sides)`, page.rows.every((r) => r.pad >= 19), JSON.stringify(page.rows.map((r) => r.pad)));
+			const broken = page.names.filter((n) => n.h > n.lh * 1.5);
+			await t.check(`${width}: every account name is one line`, broken.length === 0, JSON.stringify(broken));
+			await t.check(`${width}: no sideways scroll`, !page.sideways);
+			// the rename fields of the key: full row width, readable, Save and Cancel together
+			const sel = { row: row(key.id), pencil: `${row(key.id)} [data-probe="rename:${key.id}"]`, name: `${row(key.id)} [data-probe="rename-input:${key.id}"]`, email: `${row(key.id)} [data-probe="rename-email:${key.id}"]`,
+				save: `${row(key.id)} [data-probe="rename-save:${key.id}"]`, cancel: `${row(key.id)} [data-probe="rename-cancel:${key.id}"]` };
+			await t.page.click(sel.pencil);
+			await t.page.waitForSelector(sel.email, { timeout: 5000 });
+			const f = await t.page.evaluate((s) => {
+				const box = (q) => { const el = document.querySelector(q); const r = el.getBoundingClientRect(); return { w: Math.round(r.width), h: Math.round(r.height), top: Math.round(r.top), left: Math.round(r.left), right: Math.round(r.right), size: parseFloat(getComputedStyle(el).fontSize) }; };
+				const card = document.querySelector(s.row).closest('.ac-card').getBoundingClientRect();
+				return { name: box(s.name), email: box(s.email), save: box(s.save), cancel: box(s.cancel), card: { left: Math.round(card.left), right: Math.round(card.right) } };
+			}, sel);
+			await t.check(`${width}: the Name field is readable (160 px or more, 13 px text, 30 px tall)`, f.name.w >= 160 && f.name.size >= 13 && f.name.h >= 30, JSON.stringify(f.name));
+			await t.check(`${width}: the Email field shows its whole placeholder (200 px or more, 13 px text)`, f.email.w >= 200 && f.email.size >= 13 && f.email.h >= 30, JSON.stringify(f.email));
+			await t.check(`${width}: Save and Cancel share one line`, f.save.top === f.cancel.top && f.cancel.left > f.save.right, JSON.stringify([f.save, f.cancel]));
+			await t.check(`${width}: the fields stay inside their card`, [f.name, f.email, f.save, f.cancel].every((b) => b.left >= f.card.left && b.right <= f.card.right), JSON.stringify(f));
+			if (width === 1955) await t.crop('density-opencode-rename-1955', '.prov[data-provider="opencode-go"]', 'Jared\'s width: OpenCode Go card with the rename open; facts on one or two lines beside the switches; Name and Email readable; Save and Cancel together');
+			await t.page.keyboard.press('Escape');
+			// the paired trays: each mark is drawn inside its box and clear of the name
+			const marks = await t.page.evaluate(() => [...document.querySelectorAll('.devices .dv-row')].map((r) => {
+				const g = r.querySelector('.glyph').getBoundingClientRect();
+				const svg = r.querySelector('.glyph svg').getBoundingClientRect();
+				const text = r.querySelector('.dv-text').getBoundingClientRect();
+				return { gap: Math.round(text.left - Math.max(g.right, svg.right)), spill: Math.round(svg.width - g.width), w: Math.round(svg.width) };
+			}));
+			await t.check(`${width}: two paired trays listed`, marks.length === 2, JSON.stringify(marks));
+			await t.check(`${width}: each tray's mark is drawn inside its box, 10 px or more from its name`, marks.every((m) => m.spill <= 0 && m.gap >= 10 && m.w >= 16), JSON.stringify(marks));
+			if (width === 1955) await t.crop('density-paired-trays-1955', '[data-probe="signin-card"] .devices', 'paired tray apps: Apple and Windows marks with a clear gap before each name');
+		}
 	},
 
 	async 'accounts: a refused control says why under its row and sends nothing'(t) {

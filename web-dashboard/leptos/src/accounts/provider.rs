@@ -285,14 +285,14 @@ fn RowItem(page: Page, row: Memo<Option<Row>>) -> impl IntoView {
         <div class="acc-item" class:sel=move || selected.get()
             class:gone=move || row.with(|r| r.as_ref().is_some_and(|r| r.gone))
             data-row=move || id.get()>
-            <div class="acc-row" role="button" tabindex="0"
+            <div class="acc-row" class:editing=move || editing.get() role="button" tabindex="0"
                 aria-label=move || format!("{}: details", row.with(|r| r.as_ref().map(|r| r.email.clone()).unwrap_or_default()))
                 data-probe=move || format!("row:{}", id.get())
                 on:click=move |_| { reason.set(String::new()); page.send("details", &id.get_untracked()); }
                 on:keydown=move |e: web_sys::KeyboardEvent| if e.key() == "Enter" { page.send("details", &id.get_untracked()); }>
                 <div class="acc-id" class:dim=move || row.with(|r| r.as_ref().is_some_and(|r| !r.shown_dash))>
                     <Show when=move || editing.get()>
-                        <span class="acc-rename" class:two=move || can_email.get() on:click=|e: web_sys::MouseEvent| e.stop_propagation()>
+                        <span class="acc-rename" on:click=|e: web_sys::MouseEvent| e.stop_propagation()>
                             <input class="acc-rename-input acc-rename-name" type="text" placeholder="Name" autocomplete="off"
                                 aria-label="Name"
                                 autocapitalize="off" spellcheck="false" maxlength="48" autofocus
@@ -311,17 +311,22 @@ fn RowItem(page: Page, row: Memo<Option<Row>>) -> impl IntoView {
                                     on:input=move |e| { draft_email.set(event_target_value(&e)); rename_error.set(String::new()); }
                                     on:keydown=move |e: web_sys::KeyboardEvent| field_keys(e, save_rename, rename_error, editing, page.busy)/>
                             })}
-                            <button type="button" class="btn sm" data-probe=move || format!("rename-save:{}", id.get())
-                                disabled=move || page.busy.get()
-                                on:click=move |e: web_sys::MouseEvent| { e.stop_propagation(); if !page.busy.get_untracked() { save_rename.run(()); } }>"Save"</button>
-                            <button type="button" class="btn sm ghost" data-probe=move || format!("rename-cancel:{}", id.get())
-                                on:click=move |e: web_sys::MouseEvent| cancel_rename.run(e)>"Cancel"</button>
+                            // Save and Cancel stay together at the line's right end, whichever line they land on.
+                            <span class="acc-rename-acts">
+                                <button type="button" class="btn sm" data-probe=move || format!("rename-save:{}", id.get())
+                                    disabled=move || page.busy.get()
+                                    on:click=move |e: web_sys::MouseEvent| { e.stop_propagation(); if !page.busy.get_untracked() { save_rename.run(()); } }>"Save"</button>
+                                <button type="button" class="btn sm ghost" data-probe=move || format!("rename-cancel:{}", id.get())
+                                    on:click=move |e: web_sys::MouseEvent| cancel_rename.run(e)>"Cancel"</button>
+                            </span>
                         </span>
                         {move || { let e = rename_error.get(); (!e.is_empty()).then(|| view! { <span class="acc-rename-err" role="note">{e}</span> }) }}
                     </Show>
                     <Show when=move || !editing.get()>
                         <span class="acc-name-line">
-                            <span class="acc-email" title=move || get().email>{move || email_parts(get().email)}</span>
+                            // Plain text: the line is one line with an ellipsis, and Chrome breaks at a <wbr> even
+                            // inside white-space: nowrap (it split "name@" from "domain" at 450 px, 2026-11-29).
+                            <span class="acc-email" title=move || get().email>{move || get().email}</span>
                             {move || (can_rename.get() && !gone.get()).then(|| view! {
                                 <button type="button" class="icon-btn bare acc-rename-btn"
                                     aria-label="Rename account" title="Rename"
@@ -405,17 +410,6 @@ fn field_keys(
         e.prevent_default();
         error.set(String::new());
         editing.set(false);
-    }
-}
-
-/// An email with a break chance after its `@`. The Accounts name line keeps it on one line and ends it in an ellipsis
-/// when it must (its full text is the title); other places may break it there.
-fn email_parts(email: String) -> impl IntoView {
-    match email.split_once('@') {
-        Some((local, domain)) => {
-            view! { {local.to_string()}<wbr/>{format!("@{domain}")} }.into_any()
-        }
-        None => view! { {email} }.into_any(),
     }
 }
 

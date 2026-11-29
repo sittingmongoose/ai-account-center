@@ -78,13 +78,15 @@ pub fn choose(
     best
 }
 
-/// How many columns fit: 420 px each on desktop widths, 310 px below (two on the Duo open, one on phones), at most 5.
+/// How many columns fit: 480 px each on desktop widths, 310 px below (two on the Duo open, one on phones), at most 5.
+/// A desktop card is at least 480 px wide, so its rows keep the name, the facts and the actions on readable lines
+/// (Jared 2026-11-29, at 90% zoom on a 1760 px window: four 450 px columns were cramped; now three).
 pub fn column_count(width: f64) -> usize {
     if width <= 0.0 {
         return 1;
     }
     let (min, gap) = if width >= 1200.0 {
-        (420.0, 20.0)
+        (480.0, 20.0)
     } else {
         (310.0, 10.0)
     };
@@ -103,9 +105,9 @@ pub fn cards(view: &AccountsView, width: f64) -> Vec<(CardKey, f64)> {
     let col = column_width(width);
     // A row is one line pair in a wide card, two in a medium one, three or four in a narrow one.
     let row_h = if col >= 720.0 {
-        52.0
-    } else if col >= 440.0 {
         58.0
+    } else if col >= 440.0 {
+        66.0
     } else {
         86.0
     };
@@ -217,7 +219,8 @@ mod tests {
     #[test]
     fn every_pose_gets_its_column_count() {
         // iPhone 17 Pro, Duo folded beside the rail, Duo folded on its side, Duo open upright and on its side,
-        // a 1024 tablet, and desktops at 1280, 1440, 1920 and 2560 (the page's inner widths).
+        // a 1024 tablet, and desktops at 1280, 1440, 1760, Jared's 1760 window at 90% zoom (1955 CSS px), 1920 and
+        // 2560 (the page's inner widths).
         let cases = [
             (386.0, 1),
             (366.0, 1),
@@ -226,8 +229,10 @@ mod tests {
             (843.0, 2),
             (1000.0, 3),
             (1216.0, 2),
-            (1376.0, 3),
-            (1856.0, 4),
+            (1376.0, 2),
+            (1681.0, 3),
+            (1876.0, 3),
+            (1856.0, 3),
             (2496.0, 5),
         ];
         for (w, n) in cases {
@@ -236,9 +241,17 @@ mod tests {
     }
 
     #[test]
+    fn a_desktop_column_is_never_narrower_than_480_px() {
+        for w in (1200..=3000).step_by(7) {
+            let w = w as f64;
+            assert!(column_width(w) >= 480.0, "width {w}: {}", column_width(w));
+        }
+    }
+
+    #[test]
     fn columns_keep_reading_order_and_balance() {
         let cards = keys(9);
-        let cols = columns(&cards, 1376.0);
+        let cols = columns(&cards, 1856.0);
         assert_eq!(cols.len(), 3);
         assert!(cols.iter().all(|c| c.len() == 3));
         let flat: Vec<CardKey> = cols.into_iter().flatten().collect();
@@ -250,20 +263,20 @@ mod tests {
     fn one_tall_card_gets_its_own_column() {
         let mut cards = keys(6);
         cards.insert(3, (CardKey::Signin, 600.0));
-        let cols = columns(&cards, 1376.0);
+        let cols = columns(&cards, 1856.0);
         assert!(cols.iter().any(|c| c == &vec![CardKey::Signin]));
     }
 
     #[test]
     fn a_cut_on_screen_stays_unless_a_new_one_is_clearly_better() {
         let mut cards = keys(6);
-        let first = columns(&cards, 1376.0);
+        let first = columns(&cards, 1856.0);
         // a card grows a little: the cut on screen stays
         cards[0].1 = 140.0;
-        assert_eq!(choose(Some(&first), &cards, 1376.0), first);
+        assert_eq!(choose(Some(&first), &cards, 1856.0), first);
         // a card grows a lot: the columns are cut again
         cards[0].1 = 600.0;
-        assert_ne!(choose(Some(&first), &cards, 1376.0), first);
+        assert_ne!(choose(Some(&first), &cards, 1856.0), first);
     }
 
     #[test]
