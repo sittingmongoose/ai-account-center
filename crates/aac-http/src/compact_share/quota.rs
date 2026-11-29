@@ -5,14 +5,193 @@
 //! inside the reader.
 
 use super::primitives::{CompactSha, CompactTransientMisses, StatStamp};
-use aac_status::share::quota::{QUOTA_REPORT_CAP, parse_quota_report};
+use aac_status::share::quota::QUOTA_REPORT_CAP;
 use aac_status::share::{
-    MISSING_GRACE_MS, PERSISTENT_SHARE_ERROR, ReadError, ShareFs, is_transient, js_text,
+    MISSING_GRACE_MS, PERSISTENT_SHARE_ERROR, ReadError, ShareFs, is_transient, js_text, sha256_hex,
 };
-use serde_json::{Value as Json, json};
+use aac_status::validate::{
+    self, Invalid, Valid, count, fail, is_writer_name, iso, list, obj, one_of, opt_iso, opt_text,
+    text,
+};
+use serde_json::{Map, Value as Json, json};
 use std::path::PathBuf;
 
 const REPORT: &str = "quota/report.json";
+const QUOTA_REPORT_SCHEMA: &str = "quota-report@1";
+
+fn num(value: Option<&Json>, field: &str) -> Valid<Option<f64>> {
+    match value {
+        None | Some(Json::Null) => Ok(None),
+        Some(Json::Number(number)) => Ok(number.as_f64()),
+        _ => Err(fail(field)),
+    }
+}
+
+fn share(value: Option<&Json>, field: &str) -> Valid<Option<f64>> {
+    let n = num(value, field)?;
+    if let Some(n) = n
+        && !(0.0..=1.0).contains(&n)
+    {
+        return Err(fail(field));
+    }
+    Ok(n)
+}
+
+fn unit(value: Option<&Json>, field: &str) -> Valid<String> {
+    one_of(value, field, &["credits", "percent"])
+}
+
+fn estimate(value: Option<&Json>) -> bool {
+    value != Some(&Json::Bool(false))
+}
+
+/// Validate a row array container strictly (type + max length), but skip and count individual
+/// malformed rows rather than rejecting the whole report.
+fn list_resilient<T>(
+    value: Option<&Json>,
+    field: &str,
+    max: usize,
+    skipped: &mut u64,
+    each: impl Fn(&Json, &str) -> Valid<T>,
+) -> Valid<Vec<T>> {
+    match value {
+        None | Some(Json::Null) => Ok(Vec::new()),
+        Some(Json::Array(items)) if items.len() <= max => {
+            let mut out = Vec::with_capacity(items.len());
+            for (index, item) in items.iter().enumerate() {
+                match each(item, &format!("{field}[{index}]")) {
+                    Ok(row) => out.push(row),
+                    Err(_) => *skipped += 1,
+                }
+            }
+            Ok(out)
+        }
+        _ => Err(fail(field)),
+    }
+}
+
+fn period_resilient(value: Option<&Json>, field: &str, skipped: &mut u64) -> Valid<Json> {
+    let Some(value) = value.filter(|value| !value.is_null()) else {
+        return Ok(Json::Null);
+    };
+    let p = obj(Some(value), field)?;
+    Ok(json!({
+        "period": opt_text(p.get("period"), &format!("{field}.period"), 80)?,
+        "start": opt_iso(p.get("start"), &format!("{field}.start"))?,
+        "end": opt_iso(p.get("end"), &format!("{field}.end"))?,
+        "coverage": share(p.get("coverage"), &format!("{field}.coverage"))?,
+        "rows": list_resilient(p.get("rows"), &format!("{field}.rows"), 2000, skipped, |row, at| {
+            let r = obj(Some(row), at)?;
+            Ok(json!({
+                "stream": text(r.get("stream"), &format!("{at}.stream"), 120)?,
+                "account": text(r.get("account"), &format!("{at}.account"), 120)?,
+                "meter": text(r.get("meter"), &format!("{at}.meter"), 80)?,
+                "unit": unit(r.get("unit"), &format!("{at}.unit"))?,
+                "value": num(r.get("value"), &format!("{at}.value"))?,
+                "estimate": estimate(r.get("estimate")),
+            }))
+        })?,
+    }))
+}
+
+fn project_resilient(raw: &Json) -> Valid<(Json, u64)> {
+    let doc = obj(Some(raw), "document")?;
+    if doc.get("schema").and_then(Json::as_str) != Some(QUOTA_REPORT_SCHEMA) {
+        return Err(fail("schema"));
+    }
+    let writer = doc.get("writer").and_then(Json::as_str).unwrap_or_default();
+    if !is_writer_name(writer) {
+        return Err(fail("writer"));
+    }
+    if doc.get("estimate") != Some(&Json::Bool(true)) {
+        return Err(fail("estimate"));
+    }
+    let stream_estimates = match doc.get("streamEstimates") {
+        None | Some(Json::Null) => Map::new(),
+        other => obj(other, "streamEstimates")?.clone(),
+    };
+    let mut skipped = 0_u64;
+    let projected = json!({
+        "writer": writer,
+        "seq": count(doc.get("seq"), "seq")?,
+        "writtenAt": iso(doc.get("writtenAt"), "writtenAt")?,
+        "generatedAt": opt_iso(doc.get("generatedAt"), "generatedAt")?,
+        "methodId": opt_text(doc.get("methodId"), "methodId", 80)?,
+        "method": opt_text(doc.get("method"), "method", 2000)?,
+        "periods": {
+            "day": period_resilient(stream_estimates.get("day"), "streamEstimates.day", &mut skipped)?,
+            "week": period_resilient(stream_estimates.get("week"), "streamEstimates.week", &mut skipped)?,
+            "window": period_resilient(stream_estimates.get("window"), "streamEstimates.window", &mut skipped)?,
+        },
+        "budgets": list_resilient(doc.get("budgetRows"), "budgetRows", 500, &mut skipped, |row, at| {
+            let r = obj(Some(row), at)?;
+            let known = match r.get("known") {
+                Some(Json::Bool(known)) => *known,
+                _ => return Err(fail(&format!("{at}.known"))),
+            };
+            Ok(json!({
+                "stream": text(r.get("stream"), &format!("{at}.stream"), 120)?,
+                "desc": opt_text(r.get("desc"), &format!("{at}.desc"), 200)?,
+                "accounts": list(r.get("accounts"), &format!("{at}.accounts"), 50, |a, w| {
+                    text(Some(a), w, 120)
+                })?,
+                "unit": unit(r.get("unit"), &format!("{at}.unit"))?,
+                "meter": text(r.get("meter"), &format!("{at}.meter"), 80)?,
+                "per": opt_text(r.get("per"), &format!("{at}.per"), 40)?,
+                "limit": num(r.get("limit"), &format!("{at}.limit"))?,
+                "use": num(r.get("use"), &format!("{at}.use"))?,
+                "known": known,
+                "percent": num(r.get("percent"), &format!("{at}.percent"))?,
+                "period": opt_text(r.get("period"), &format!("{at}.period"), 80)?,
+                "coverage": share(r.get("coverage"), &format!("{at}.coverage"))?,
+                "estimate": estimate(r.get("estimate")),
+            }))
+        })?,
+        "unattributed": list_resilient(doc.get("unattributedRows"), "unattributedRows", 500, &mut skipped, |row, at| {
+            let r = obj(Some(row), at)?;
+            Ok(json!({
+                "account": text(r.get("account"), &format!("{at}.account"), 120)?,
+                "meter": text(r.get("meter"), &format!("{at}.meter"), 80)?,
+                "unit": match r.get("unit") {
+                    None | Some(Json::Null) => Json::Null,
+                    other => json!(unit(other, &format!("{at}.unit"))?),
+                },
+                "amount": num(r.get("amount"), &format!("{at}.amount"))?,
+                "reason": text(r.get("reason"), &format!("{at}.reason"), 120)?,
+                "why": opt_text(r.get("why"), &format!("{at}.why"), 500)?,
+                "estimate": estimate(r.get("estimate")),
+            }))
+        })?,
+        "machinesNotScanned": list_resilient(doc.get("machinesNotScanned"), "machinesNotScanned", 20, &mut skipped, |row, at| {
+            let r = obj(Some(row), at)?;
+            Ok(json!({
+                "name": text(r.get("name"), &format!("{at}.name"), 80)?,
+                "thisPass": match r.get("thisPass") {
+                    Some(Json::Bool(this_pass)) => json!(this_pass),
+                    _ => Json::Null,
+                },
+                "error": opt_text(r.get("error"), &format!("{at}.error"), 500)?,
+                "runsMissed": match r.get("runsMissed") {
+                    None | Some(Json::Null) => Json::Null,
+                    other => json!(count(other, &format!("{at}.runsMissed"))?),
+                },
+                "runsInWindow": match r.get("runsInWindow") {
+                    None | Some(Json::Null) => Json::Null,
+                    other => json!(count(other, &format!("{at}.runsInWindow"))?),
+                },
+            }))
+        })?,
+    });
+    Ok((projected, skipped))
+}
+
+fn parse_quota_report_resilient(bytes: &[u8]) -> Result<(Json, String, u64), String> {
+    let raw = validate::share_json_from_bytes(bytes, QUOTA_REPORT_CAP)?;
+    match project_resilient(&raw) {
+        Ok((doc, skipped)) => Ok((doc, sha256_hex(bytes), skipped)),
+        Err(Invalid(reason)) => Err(reason),
+    }
+}
 
 #[derive(Clone, Debug)]
 struct CompactQuotaGood {
@@ -21,6 +200,7 @@ struct CompactQuotaGood {
     sha256: CompactSha,
     first_seen_at: u64,
     written_at_ms: i64,
+    skipped_rows: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -162,7 +342,7 @@ impl CompactQuotaReader {
         };
         self.misses.clear(REPORT);
         self.stamp = Some(stamp);
-        let (doc, sha_hex) = match parse_quota_report(&bytes) {
+        let (doc, sha_hex, skipped_rows) = match parse_quota_report_resilient(&bytes) {
             Ok(parsed) => parsed,
             Err(reason) => {
                 self.set_problem(&reason, now);
@@ -190,6 +370,7 @@ impl CompactQuotaReader {
                 sha256: sha,
                 first_seen_at: now,
                 written_at_ms,
+                skipped_rows,
             });
         }
         self.scanned_at = Some(now);
@@ -209,12 +390,16 @@ impl CompactQuotaReader {
             None => Json::Null,
             Some(good) => {
                 let doc: Json = serde_json::from_slice(&good.doc_json).unwrap_or(Json::Null);
-                json!({
+                let mut obj = json!({
                     "doc": doc,
                     "sha256": good.sha256.to_hex_string(),
                     "firstSeenAt": good.first_seen_at,
                     "writtenAtMs": good.written_at_ms,
-                })
+                });
+                if good.skipped_rows > 0 {
+                    obj["skippedRows"] = json!(good.skipped_rows);
+                }
+                obj
             }
         };
         let problem = match &self.problem {

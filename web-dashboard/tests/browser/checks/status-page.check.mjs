@@ -333,7 +333,7 @@ export const tests = {
       for (let attempt = 0; attempt < 30; attempt += 1) {
         const response = await route.fetch();
         view = await response.json();
-        if (view.sources?.find((s) => s.id === 'agent-reports')?.detail.includes(writer)) break;
+        if (view.reportProblems?.some((p) => p.file === `writers/${writer}/thread.json`)) break;
         await new Promise((resolve) => setTimeout(resolve, 500));
       }
       view.pinned = {
@@ -352,7 +352,12 @@ export const tests = {
     await t.goto('/app/status', { settleMs: 300 });
     const view = await (await answer).json();
     const source = view.sources.find((s) => s.id === 'agent-reports');
-    await t.check('the real reader refused the malformed thread', source?.state === 'unreadable' && source.detail.includes(`${writer}/thread.json`));
+    await t.check(
+      'the real reader refused the malformed thread without marking agent-reports unreadable',
+      source?.state === 'ok'
+        && /\b1 file unreadable\b/.test(source.detail ?? '')
+        && !!view.reportProblems?.some((p) => p.file === `writers/${writer}/thread.json`),
+    );
     const drawer = t.page.locator('.c2-report-problems');
     await t.text('.c2-report-problems summary', '6 report problems');
     await drawer.locator('summary').click();

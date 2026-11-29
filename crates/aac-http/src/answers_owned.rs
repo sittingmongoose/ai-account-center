@@ -50,6 +50,164 @@ impl AnswerHost for ServiceHost {
             Err(_) => CardRead::TimedOut,
         }
     }
+
+    fn ring(&mut self, to: &str, subject: &str, body: &str, timeout: Duration) -> RingResult {
+        ring_with(
+            crate::dashboard_host::this_computer(),
+            to,
+            subject,
+            body,
+            timeout.min(Duration::from_secs(30)),
+            local_pm_mail_ring,
+            pm_mail_ring_over_ssh,
+        )
+    }
+}
+
+fn local_pm_mail_ring(to: &str, subject: &str, body: &str, timeout: Duration) -> RingResult {
+    let bin = aac_status::answer_delivery::find_pm_mail(std::env::var_os("PATH").as_deref());
+    aac_status::answer_delivery::pm_mail_ring(&bin, to, subject, body, timeout)
+}
+
+fn doorbell_ssh_alias(here: Option<&str>) -> Option<&'static str> {
+    if here.is_some() {
+        return None;
+    }
+    aac_status::computers::computer("vm")?["sshAlias"].as_str()
+}
+
+fn ring_with<LF, SF>(
+    here: Option<&str>,
+    to: &str,
+    subject: &str,
+    body: &str,
+    timeout: Duration,
+    local_ring: LF,
+    ssh_ring: SF,
+) -> RingResult
+where
+    LF: FnOnce(&str, &str, &str, Duration) -> RingResult,
+    SF: FnOnce(&str, &str, &str, &str, Duration) -> RingResult,
+{
+    if let Some(alias) = doorbell_ssh_alias(here) {
+        ssh_ring(alias, to, subject, body, timeout)
+    } else {
+        local_ring(to, subject, body, timeout)
+    }
+}
+
+fn posix_single_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+fn pm_mail_ring_over_ssh(
+    alias: &str,
+    to: &str,
+    subject: &str,
+    body: &str,
+    timeout: Duration,
+) -> RingResult {
+    pm_mail_ring_over_ssh_with(
+        std::path::Path::new("ssh"),
+        alias,
+        to,
+        subject,
+        body,
+        timeout,
+    )
+}
+
+fn pm_mail_ring_over_ssh_with(
+    ssh_program: &std::path::Path,
+    alias: &str,
+    to: &str,
+    subject: &str,
+    body: &str,
+    timeout: Duration,
+) -> RingResult {
+    use std::io::{Read as _, Write as _};
+    use std::process::{Command, Stdio};
+    use std::time::Instant;
+
+    let failure = |detail: &str| RingResult {
+        ok: false,
+        detail: detail.to_owned(),
+    };
+    if !aac_status::validate::is_pm_mail_name(Some(&Json::String(to.to_owned())))
+        || subject.contains('\0')
+    {
+        return failure("pm-mail failed.");
+    }
+    let remote_cmd = format!(
+        "env -u CLAUDE_CODE_SESSION_ID -u T3CODE_THREAD_ID /mnt/Cursor/Inbox/pm-mail --as {} send {} {}",
+        posix_single_quote(aac_status::answer_delivery::DOORBELL_SENDER),
+        posix_single_quote(to),
+        posix_single_quote(subject),
+    );
+    let argv = crate::status_run::ssh_argv(alias, &remote_cmd, Some((5, 2)));
+    let mut command = Command::new(ssh_program);
+    command
+        .args(&argv)
+        .env_clear()
+        .envs(crate::status_run::child_env())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return failure("ssh is not installed here.");
+        }
+        Err(_) => return failure("pm-mail failed."),
+    };
+    if let Some(mut stdin) = child.stdin.take() {
+        let body = body.as_bytes().to_vec();
+        std::thread::spawn(move || {
+            let _ = stdin.write_all(&body);
+        });
+    }
+    let drain = |pipe: Option<Box<dyn std::io::Read + std::marker::Send>>| {
+        pipe.map(|mut p| {
+            std::thread::spawn(move || {
+                let mut sink = Vec::new();
+                let _ = (&mut p).take(64 * 1024 + 1).read_to_end(&mut sink);
+            })
+        })
+    };
+    let _out = drain(
+        child
+            .stdout
+            .take()
+            .map(|p| Box::new(p) as Box<dyn std::io::Read + std::marker::Send>),
+    );
+    let _err = drain(
+        child
+            .stderr
+            .take()
+            .map(|p| Box::new(p) as Box<dyn std::io::Read + std::marker::Send>),
+    );
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                return if status.success() {
+                    RingResult {
+                        ok: true,
+                        detail: format!("Rang {to} through pm-mail."),
+                    }
+                } else {
+                    failure("pm-mail failed.")
+                };
+            }
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return failure("pm-mail did not answer in time.");
+            }
+            Err(_) => return failure("pm-mail failed."),
+        }
+    }
 }
 
 pub(crate) struct AnswersOwned {
@@ -295,5 +453,145 @@ mod tests {
             .unwrap();
         owner.close();
         assert!(!ccs.join("status/answers.lock").exists());
+    }
+
+    #[test]
+    fn container_doorbell_routes_over_ubuntu_vm_ssh_while_local_host_stays_local() {
+        let mut local_calls = 0usize;
+        let mut ssh_calls: Vec<(String, String, String, String)> = Vec::new();
+        let none_result = ring_with(
+            crate::dashboard_host::resolve(Some("none"), "linux"),
+            "thinspec-fix",
+            "Answer on TS-Q1",
+            "Choice: A\n",
+            Duration::from_secs(10),
+            |_, _, _, _| {
+                local_calls += 1;
+                RingResult {
+                    ok: false,
+                    detail: "pm-mail failed.".to_owned(),
+                }
+            },
+            |alias, to, subject, body, _| {
+                ssh_calls.push((
+                    alias.to_owned(),
+                    to.to_owned(),
+                    subject.to_owned(),
+                    body.to_owned(),
+                ));
+                RingResult {
+                    ok: true,
+                    detail: format!("Rang {to} through pm-mail."),
+                }
+            },
+        );
+        assert!(none_result.ok, "{none_result:?}");
+        assert_eq!(local_calls, 0);
+        assert_eq!(
+            ssh_calls,
+            vec![(
+                "ubuntu-vm".to_owned(),
+                "thinspec-fix".to_owned(),
+                "Answer on TS-Q1".to_owned(),
+                "Choice: A\n".to_owned(),
+            )]
+        );
+
+        let mut local_calls2 = 0usize;
+        let mut ssh_calls2 = 0usize;
+        let vm_result = ring_with(
+            crate::dashboard_host::resolve(None, "linux"),
+            "thinspec-fix",
+            "Answer on TS-Q1",
+            "Choice: A\n",
+            Duration::from_secs(10),
+            |to, _, _, _| {
+                local_calls2 += 1;
+                RingResult {
+                    ok: true,
+                    detail: format!("Rang {to} through pm-mail."),
+                }
+            },
+            |_, _, _, _, _| {
+                ssh_calls2 += 1;
+                RingResult {
+                    ok: false,
+                    detail: "should not ring via ssh locally".to_owned(),
+                }
+            },
+        );
+        assert!(vm_result.ok);
+        assert_eq!(local_calls2, 1);
+        assert_eq!(ssh_calls2, 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pm_mail_ring_over_ssh_quotes_arguments_passes_body_on_stdin_and_rejects_bad_names() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let fake_ssh = temp.path().join("fake-ssh");
+        let args_out = temp.path().join("args.txt");
+        let stdin_out = temp.path().join("stdin.txt");
+        let script = format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\ncat > '{}'\nexit 0\n",
+            args_out.display(),
+            stdin_out.display()
+        );
+        std::fs::write(&fake_ssh, script).unwrap();
+        let mut perms = std::fs::metadata(&fake_ssh).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&fake_ssh, perms).unwrap();
+
+        let res = pm_mail_ring_over_ssh_with(
+            &fake_ssh,
+            "ubuntu-vm",
+            "thinspec-fix",
+            "Answer on 'TS-Q1' $(id)",
+            "Choice: A\nNote: ship it\n",
+            Duration::from_secs(5),
+        );
+        assert!(res.ok, "{res:?}");
+        assert_eq!(res.detail, "Rang thinspec-fix through pm-mail.");
+
+        let args = std::fs::read_to_string(&args_out).unwrap();
+        assert!(args.contains("BatchMode=yes"), "{args}");
+        assert!(args.contains("ubuntu-vm"), "{args}");
+        assert!(
+            args.contains("/mnt/Cursor/Inbox/pm-mail --as 'aac-answers' send 'thinspec-fix' 'Answer on '\\''TS-Q1'\\'' $(id)'"),
+            "{args}"
+        );
+        let stdin = std::fs::read_to_string(&stdin_out).unwrap();
+        assert_eq!(stdin, "Choice: A\nNote: ship it\n");
+
+        // Unsafe recipient names are refused before spawning ssh.
+        let bad_name = pm_mail_ring_over_ssh_with(
+            &fake_ssh,
+            "ubuntu-vm",
+            "bad;id",
+            "Answer",
+            "body",
+            Duration::from_secs(5),
+        );
+        assert!(!bad_name.ok);
+        assert_eq!(bad_name.detail, "pm-mail failed.");
+
+        // Non-zero exit from ssh/pm-mail reports failure honestly.
+        let fail_ssh = temp.path().join("fail-ssh");
+        std::fs::write(&fail_ssh, "#!/bin/sh\nexit 1\n").unwrap();
+        let mut fp = std::fs::metadata(&fail_ssh).unwrap().permissions();
+        fp.set_mode(0o755);
+        std::fs::set_permissions(&fail_ssh, fp).unwrap();
+        let failed = pm_mail_ring_over_ssh_with(
+            &fail_ssh,
+            "ubuntu-vm",
+            "thinspec-fix",
+            "Answer",
+            "body",
+            Duration::from_secs(5),
+        );
+        assert!(!failed.ok);
+        assert_eq!(failed.detail, "pm-mail failed.");
     }
 }

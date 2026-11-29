@@ -1186,3 +1186,461 @@ fn live_scale_compact_status_and_check_are_byte_identical_and_fast() {
         "CompactReadersCheckWriter files must match ReadersCheckWriter byte-for-byte"
     );
 }
+
+fn compose_status_for_test(
+    reports_state: Arc<CompactAgentReportsState>,
+    quota_json: &Json,
+    now: i64,
+) -> Json {
+    let now_u64 = now as u64;
+    let zone = ZoneFacts {
+        from: now - 30 * 86_400_000,
+        to: now + 30 * 86_400_000,
+        offsets: vec![[now - 30 * 86_400_000, -300]],
+    }
+    .zone()
+    .unwrap();
+    let (clock, day) = zone.words(now).unwrap();
+    let recent_iso = aac_num::ecma::to_iso_string(now - 5_000).unwrap();
+    let machine_ids: Vec<&'static str> = aac_status::computers::machine_ids();
+    let machine_labels: serde_json::Map<String, Json> = machine_ids
+        .iter()
+        .map(|id| {
+            let label = aac_status::computers::computer(id)
+                .and_then(|row| row["machineLabel"].as_str())
+                .unwrap_or(id);
+            ((*id).to_owned(), json!(label))
+        })
+        .collect();
+    let machines: serde_json::Map<String, Json> = machine_ids
+        .iter()
+        .map(|id| {
+            (
+                (*id).to_owned(),
+                json!({
+                    "data": {
+                        "cores": 8,
+                        "load1": 1.0,
+                        "busyPct": 12,
+                        "memAvailableBytes": 16.0 * 1024.0 * 1024.0 * 1024.0,
+                        "memTotalBytes": 32.0 * 1024.0 * 1024.0 * 1024.0,
+                        "disk": {
+                            "mount": "/",
+                            "freeBytes": 200.0 * 1024.0 * 1024.0 * 1024.0,
+                            "totalBytes": 500.0 * 1024.0 * 1024.0 * 1024.0
+                        },
+                        "cpuReadAt": now - 5_000,
+                        "diskReadAt": now - 5_000,
+                        "memoryReadAt": now - 5_000
+                    },
+                    "asOf": now - 5_000,
+                    "error": null,
+                    "problems": []
+                }),
+            )
+        })
+        .collect();
+    let machines_json = Json::Object(machines);
+    let browser_rows: Vec<Json> = machine_ids
+        .iter()
+        .map(|id| {
+            json!({
+                "machine": id,
+                "label": id,
+                "browsers": {"running": 0, "max": 4},
+                "recordings": {"running": 0, "max": 2},
+                "gpuPct": null,
+                "memGb": 16.0,
+                "sessions": [],
+                "error": null,
+                "readAt": now - 5_000,
+                "problem": null
+            })
+        })
+        .collect();
+    let browsers_json = json!({
+        "data": browser_rows,
+        "asOf": now - 5_000,
+        "error": null,
+        "problems": []
+    });
+    let simlock_json = json!({
+        "data": {"capacity": [], "leases": [], "problems": []},
+        "asOf": now - 5_000,
+        "error": null,
+        "problems": []
+    });
+    let usage_json = json!({
+        "sampledAt": recent_iso,
+        "staleAfterSeconds": 300,
+        "accounts": []
+    });
+    let registry_json = json!({
+        "data": [],
+        "asOf": now_u64 - 5_000,
+        "error": null,
+        "problems": []
+    });
+    let compact_registry = CompactRegistrySnapshot::from_json(&registry_json);
+    let pinned_json = json!({
+        "asOfMs": now - 5_000,
+        "head": "0 pinned in T3",
+        "counts": {"pinned": 0},
+        "machineProblems": [],
+        "statusProblems": [],
+        "updates": []
+    });
+    let spend_by_stream = spend_by_stream_compact(
+        quota_json,
+        &reports_state.tasks,
+        &zone,
+        now,
+        -300,
+        Vec::new(),
+    )
+    .unwrap();
+    let owned_reports = OwnedReportsView::new(reports_state, &HashSet::new());
+    let now_val = Json::from(now);
+    let machine_ids_json = json!(machine_ids);
+    let machine_labels_json = Json::Object(machine_labels);
+    let empty_arr = json!([]);
+    let null_val = Json::Null;
+    let hidden_names = json!(["aac-answers"]);
+    let parts: Vec<(&str, &Json)> = vec![
+        ("now", &now_val),
+        ("quota", quota_json),
+        ("spendByStream", &spend_by_stream),
+        ("pinned", &pinned_json),
+        ("machines", &machines_json),
+        ("browsers", &browsers_json),
+        ("simlock", &simlock_json),
+        ("usage", &usage_json),
+        ("answers", &empty_arr),
+        ("sends", &empty_arr),
+        ("answerHistoryProblem", &null_val),
+        ("machineIds", &machine_ids_json),
+        ("machineLabels", &machine_labels_json),
+        ("hiddenThreadNames", &hidden_names),
+    ];
+    let (view, _) = compose_compact(
+        parts,
+        ReportsInput::Compact(&owned_reports),
+        RegistryInput::Compact(&compact_registry),
+        &FactsSource::OwnedZone(zone),
+        now,
+        clock,
+        day,
+        [None, None],
+    )
+    .unwrap();
+    view
+}
+
+#[test]
+fn tasks_with_spaces_in_project_or_stream_are_accepted_while_invalid_files_stay_problems() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let writers = root.join("v1/writers");
+    for (writer, doc) in [
+        (
+            "vm.wizard-gaps",
+            json!({
+                "schema": "agent-reports/tasks@1",
+                "writer": "vm.wizard-gaps",
+                "seq": 3,
+                "writtenAt": "2026-11-29T20:41:57Z",
+                "project": "puppet-master",
+                "stream": "Planning Wizard",
+                "owner": "wizard-gaps",
+                "items": [
+                    {"id": "W-1", "title": "Fix wizard gap", "state": "in_progress"}
+                ]
+            }),
+        ),
+        (
+            "vm.c-fix79-reg-tmo",
+            json!({
+                "schema": "agent-reports/tasks@1",
+                "writer": "vm.c-fix79-reg-tmo",
+                "seq": 2,
+                "writtenAt": "2026-11-26T06:41:16Z",
+                "project": "Puppet Master",
+                "stream": "Closure audit",
+                "owner": "c-fix79-reg-tmo",
+                "items": [
+                    {"id": "C-1", "title": "Audit closure", "state": "done"}
+                ]
+            }),
+        ),
+        (
+            "vm.broken",
+            json!({
+                "schema": "agent-reports/tasks@1",
+                "writer": "vm.broken",
+                "seq": 1,
+                "writtenAt": "2026-11-29T20:00:00Z",
+                "project": "",
+                "stream": "S",
+                "items": []
+            }),
+        ),
+    ] {
+        let wdir = writers.join(writer);
+        std::fs::create_dir_all(&wdir).unwrap();
+        std::fs::write(wdir.join("tasks.json"), serde_json::to_vec(&doc).unwrap()).unwrap();
+    }
+
+    let mut reader = CompactAgentReportsReader::new(root.to_path_buf(), Limits::default());
+    let now = 1_795_985_000_000_u64;
+    assert!(reader.scan(&NodeFs, now));
+    let snap = reader.snapshot();
+    assert_eq!(
+        snap.tasks.len(),
+        2,
+        "schema-valid tasks.json with spaces in project/stream must be accepted: problems={:?}",
+        snap.problems
+    );
+    let streams: Vec<&str> = snap
+        .tasks
+        .iter()
+        .filter_map(|row| row.tasks().map(|t| t.stream.as_ref()))
+        .collect();
+    assert!(streams.contains(&"Planning Wizard"), "{streams:?}");
+    assert!(streams.contains(&"Closure audit"), "{streams:?}");
+    assert_eq!(snap.problems.len(), 1, "{:?}", snap.problems);
+    assert_eq!(
+        snap.problems[0].file.as_ref(),
+        "writers/vm.broken/tasks.json"
+    );
+}
+
+#[test]
+fn unreadable_files_from_other_threads_keep_agent_reports_current_and_listed() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let good_dir = root.join("v1/writers/vm.good-lead");
+    let bad_dir = root.join("v1/writers/windows.bad-worker");
+    std::fs::create_dir_all(&good_dir).unwrap();
+    std::fs::create_dir_all(&bad_dir).unwrap();
+    std::fs::write(
+        good_dir.join("thread.json"),
+        serde_json::to_vec(&json!({
+            "schema": "agent-reports/thread@1",
+            "writer": "vm.good-lead",
+            "seq": 1,
+            "writtenAt": "2026-11-29T20:40:00.000Z",
+            "ttlSeconds": 1800,
+            "agent": {"name": "good-lead", "machine": "vm"},
+            "project": "aac",
+            "stream": "status",
+            "state": "working",
+            "doing": "Checking status"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    std::fs::write(bad_dir.join("tasks.json"), "{not-valid-json").unwrap();
+
+    let now: i64 = 1_795_985_000_000;
+    let mut reader = CompactAgentReportsReader::new(root.to_path_buf(), Limits::default());
+    reader.scan(&NodeFs, (now - 5_000) as u64);
+    let snap = Arc::new(reader.snapshot());
+    assert_eq!(snap.threads.len(), 1);
+    assert_eq!(snap.problems.len(), 1);
+
+    let view = compose_status_for_test(Arc::clone(&snap), &Json::Null, now);
+    let reports_src = view["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == "agent-reports")
+        .unwrap();
+    assert_eq!(
+        reports_src["state"], "ok",
+        "bad file from another thread must not mark agent-reports not current: {reports_src}"
+    );
+    assert_eq!(view["headline"]["counts"]["staleSources"], 0);
+    let probs = view["reportProblems"].as_array().unwrap();
+    assert_eq!(probs.len(), 1);
+    assert_eq!(probs[0]["file"], "writers/windows.bad-worker/tasks.json");
+
+    // When nothing readable exists and a file is unreadable, the source stays unreadable.
+    let only_bad = tempfile::tempdir().unwrap();
+    let only_bad_dir = only_bad.path().join("v1/writers/windows.only-bad");
+    std::fs::create_dir_all(&only_bad_dir).unwrap();
+    std::fs::write(only_bad_dir.join("tasks.json"), "{broken").unwrap();
+    let mut reader2 =
+        CompactAgentReportsReader::new(only_bad.path().to_path_buf(), Limits::default());
+    reader2.scan(&NodeFs, (now - 5_000) as u64);
+    let view2 = compose_status_for_test(Arc::new(reader2.snapshot()), &Json::Null, now);
+    let reports_src2 = view2["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == "agent-reports")
+        .unwrap();
+    assert_eq!(reports_src2["state"], "unreadable");
+    assert_eq!(view2["headline"]["counts"]["staleSources"], 1);
+}
+
+#[test]
+fn quota_bad_unattributed_row_is_skipped_and_counted_without_rejecting_report() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let qdir = root.join("v1/quota");
+    std::fs::create_dir_all(&qdir).unwrap();
+    let report = json!({
+        "schema": "quota-report@1",
+        "writer": "vm.quota-watch",
+        "seq": 42,
+        "writtenAt": "2026-11-29T20:39:16.000Z",
+        "generatedAt": "2026-11-29T20:39:16.000Z",
+        "estimate": true,
+        "methodId": "token-share-at-list-price",
+        "method": "Each meter is split by token share.",
+        "streamEstimates": {
+            "day": {
+                "period": "day-2026-11-29",
+                "start": "2026-11-29T05:00:00.000Z",
+                "end": "2026-11-29T20:39:16.000Z",
+                "coverage": 0.9,
+                "rows": [
+                    {
+                        "stream": "STATUS",
+                        "account": "claude:me",
+                        "meter": "seven_day",
+                        "unit": "percent",
+                        "value": 2.5,
+                        "estimate": true
+                    }
+                ]
+            },
+            "week": null,
+            "window": null
+        },
+        "budgetRows": [
+            {
+                "stream": "STATUS",
+                "desc": "Claude weekly",
+                "accounts": ["claude:me"],
+                "unit": "percent",
+                "meter": "seven_day",
+                "per": "week",
+                "limit": 50,
+                "use": 12.0,
+                "known": true,
+                "percent": 24,
+                "period": "week-2026-11-23",
+                "coverage": 0.9
+            },
+            {
+                "stream": "",
+                "desc": "Malformed budget row",
+                "accounts": ["claude:me"],
+                "unit": "percent",
+                "meter": "seven_day",
+                "known": true
+            }
+        ],
+        "unattributedRows": [
+            {
+                "account": "codex:gmail",
+                "meter": "seven_day",
+                "unit": "percent",
+                "amount": 1.0,
+                "reason": "(no stream)",
+                "why": "threads no stream rule claims",
+                "estimate": true
+            },
+            {
+                "account": null,
+                "provider": "claude",
+                "meter": null,
+                "unit": "weight",
+                "amount": null,
+                "weight": 0.05871512,
+                "reason": "(account unknown)",
+                "why": "sessions whose account couldn't be told are in no account's split",
+                "estimate": true
+            }
+        ],
+        "machinesNotScanned": []
+    });
+    std::fs::write(
+        qdir.join("report.json"),
+        serde_json::to_vec(&report).unwrap(),
+    )
+    .unwrap();
+
+    let now: i64 = 1_795_985_000_000;
+    let mut reader = CompactQuotaReader::new(root.to_path_buf());
+    assert!(reader.scan(&NodeFs, (now - 5_000) as u64));
+    let state = reader.state_json();
+    assert_eq!(state["state"], "ok");
+    assert!(
+        state["problem"].is_null(),
+        "bad row must be skipped, not reject the report: {state}"
+    );
+    assert_eq!(
+        state["good"]["doc"]["unattributed"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(state["good"]["doc"]["budgets"].as_array().unwrap().len(), 1);
+    assert_eq!(state["good"]["skippedRows"], 2);
+
+    // Status compose keeps quota-watch current and counts the skipped rows.
+    let empty_reports = Arc::new(CompactAgentReportsState::from_agent_reports_state(
+        &AgentReportsState {
+            root: "/fixture".into(),
+            state: "ok",
+            scanned_at: Some((now - 5_000) as u64),
+            complete: true,
+            threads: Vec::new(),
+            tasks: Vec::new(),
+            cards: Vec::new(),
+            problems: Vec::new(),
+            boards: serde_json::Map::new(),
+        },
+    ));
+    let view = compose_status_for_test(empty_reports, &state, now);
+    let quota_src = view["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == "quota-watch")
+        .unwrap();
+    assert_eq!(quota_src["state"], "ok", "{quota_src}");
+    assert!(
+        quota_src["detail"]
+            .as_str()
+            .unwrap()
+            .contains("2 invalid rows skipped"),
+        "{quota_src}"
+    );
+    assert_eq!(view["spend"]["skippedRows"], 2);
+    assert_eq!(view["headline"]["counts"]["staleSources"], 0);
+
+    // Invalid top-level header (bad schema) is still refused and keeps the last good copy.
+    let broken_header = json!({
+        "schema": "quota-report@999",
+        "writer": "vm.quota-watch",
+        "seq": 43,
+        "writtenAt": "2026-11-29T20:49:16.000Z",
+        "estimate": true
+    });
+    std::fs::write(
+        qdir.join("report.json"),
+        serde_json::to_vec(&broken_header).unwrap(),
+    )
+    .unwrap();
+    assert!(reader.scan(&NodeFs, now as u64));
+    let refused = reader.state_json();
+    assert_eq!(
+        refused["problem"]["reason"],
+        "schema is missing or not valid"
+    );
+    assert_eq!(refused["good"]["doc"]["seq"], 42);
+}

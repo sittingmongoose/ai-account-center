@@ -1141,35 +1141,49 @@ fn reports_source(i: &Inputs) -> Option<V> {
                     format!(" {}", limits.join(" "))
                 };
                 if !files.is_empty() {
-                    let since = files
-                        .iter()
-                        .filter_map(|p| i.ctx.epoch_u64(p.since))
-                        .min()?;
-                    let shown = files
-                        .iter()
-                        .take(5)
-                        .map(|p| {
+                    let read_count = st.threads.len() + st.tasks.len() + st.cards.len();
+                    if read_count > 0 {
+                        (
+                            "ok",
                             format!(
-                                "{} ({})",
-                                p.file.strip_prefix("writers/").unwrap_or(&p.file),
-                                p.reason
-                            )
-                        })
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    let more = if files.len() > 5 {
-                        format!(", and {} more", files.len() - 5)
+                                "{} and {} read {} ({} unreadable).{limits}",
+                                plural(st.threads.len(), "thread"),
+                                plural(st.cards.len(), "card"),
+                                i.clock(at?),
+                                plural(files.len(), "file")
+                            ),
+                        )
                     } else {
-                        String::new()
-                    };
-                    (
-                        "unreadable",
-                        format!(
-                            "{} unreadable since {}: {shown}{more}.{limits}",
-                            plural(files.len(), "file"),
-                            i.clock(since)
-                        ),
-                    )
+                        let since = files
+                            .iter()
+                            .filter_map(|p| i.ctx.epoch_u64(p.since))
+                            .min()?;
+                        let shown = files
+                            .iter()
+                            .take(5)
+                            .map(|p| {
+                                format!(
+                                    "{} ({})",
+                                    p.file.strip_prefix("writers/").unwrap_or(&p.file),
+                                    p.reason
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        let more = if files.len() > 5 {
+                            format!(", and {} more", files.len() - 5)
+                        } else {
+                            String::new()
+                        };
+                        (
+                            "unreadable",
+                            format!(
+                                "{} unreadable since {}: {shown}{more}.{limits}",
+                                plural(files.len(), "file"),
+                                i.clock(since)
+                            ),
+                        )
+                    }
                 } else {
                     (
                         "ok",
@@ -1221,34 +1235,50 @@ fn reports_source(i: &Inputs) -> Option<V> {
                     format!(" {}", limits.join(" "))
                 };
                 if !files.is_empty() {
-                    let since = files.iter().filter_map(|p| i.at(&p["since"])).min()?;
-                    let shown = files
-                        .iter()
-                        .take(5)
-                        .map(|p| {
+                    let thread_count = rows(&r["threads"]).len();
+                    let task_count = rows(&r["tasks"]).len();
+                    let card_count = rows(&r["cards"]).len();
+                    if thread_count + task_count + card_count > 0 {
+                        (
+                            "ok",
                             format!(
-                                "{} ({})",
-                                s(&p["file"])
-                                    .strip_prefix("writers/")
-                                    .unwrap_or(s(&p["file"])),
-                                s(&p["reason"])
-                            )
-                        })
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    let more = if files.len() > 5 {
-                        format!(", and {} more", files.len() - 5)
+                                "{} and {} read {} ({} unreadable).{limits}",
+                                plural(thread_count, "thread"),
+                                plural(card_count, "card"),
+                                i.clock(at?),
+                                plural(files.len(), "file")
+                            ),
+                        )
                     } else {
-                        String::new()
-                    };
-                    (
-                        "unreadable",
-                        format!(
-                            "{} unreadable since {}: {shown}{more}.{limits}",
-                            plural(files.len(), "file"),
-                            i.clock(since)
-                        ),
-                    )
+                        let since = files.iter().filter_map(|p| i.at(&p["since"])).min()?;
+                        let shown = files
+                            .iter()
+                            .take(5)
+                            .map(|p| {
+                                format!(
+                                    "{} ({})",
+                                    s(&p["file"])
+                                        .strip_prefix("writers/")
+                                        .unwrap_or(s(&p["file"])),
+                                    s(&p["reason"])
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        let more = if files.len() > 5 {
+                            format!(", and {} more", files.len() - 5)
+                        } else {
+                            String::new()
+                        };
+                        (
+                            "unreadable",
+                            format!(
+                                "{} unreadable since {}: {shown}{more}.{limits}",
+                                plural(files.len(), "file"),
+                                i.clock(since)
+                            ),
+                        )
+                    }
                 } else {
                     (
                         "ok",
@@ -2730,12 +2760,21 @@ fn spend_source(i: &Inputs) -> Option<V> {
             ),
         )
     } else {
+        let skipped = q["good"]["skippedRows"].as_u64().unwrap_or(0);
         (
             "ok",
-            format!(
-                "Report from {}. Every number is an estimate.",
-                i.clock_or_now(at)
-            ),
+            if skipped > 0 {
+                format!(
+                    "Report from {}. Every number is an estimate ({} skipped).",
+                    i.clock_or_now(at),
+                    plural(skipped as usize, "invalid row")
+                )
+            } else {
+                format!(
+                    "Report from {}. Every number is an estimate.",
+                    i.clock_or_now(at)
+                )
+            },
         )
     };
     out["state"] = json!(state);
@@ -3038,7 +3077,7 @@ fn spend_compose_with_labels(
         .epoch(&good["writtenAtMs"])
         .map(|t| t.min(first))
         .unwrap_or(first);
-    Some(json!({
+    let mut out = json!({
         "source": "quota-watch",
         "estimate": true,
         "asOf": ctx.iso(Some(seen)),
@@ -3051,7 +3090,11 @@ fn spend_compose_with_labels(
         "unattributed": unattributed,
         "machinesNotScanned": doc["machinesNotScanned"],
         "overLimitBudgets": budgets.iter().filter(|b| b["overLimit"] == true).count()
-    }))
+    });
+    if let Some(skipped) = good["skippedRows"].as_u64().filter(|n| *n > 0) {
+        out["skippedRows"] = json!(skipped);
+    }
+    Some(out)
 }
 
 fn spend_compose(i: &Inputs) -> Option<V> {

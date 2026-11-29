@@ -205,6 +205,15 @@ fn weight(row: &Json) -> i64 {
         .unwrap_or(1)
 }
 
+/// Resolve one fleet entry (`name` plus `hostnames`) to its canonical computer registry id.
+pub(crate) fn fleet_computer(machine: &Json) -> Option<&'static str> {
+    let names = machine["hostnames"].as_array().into_iter().flatten();
+    std::iter::once(&machine["name"])
+        .chain(names)
+        .filter_map(Json::as_str)
+        .find_map(aac_status::computers::exact_computer)
+}
+
 fn phone_rows(simlock: Option<&Json>, local: &str) -> BTreeMap<String, Json> {
     let mut rows = BTreeMap::new();
     let Some(simlock) = simlock else {
@@ -223,7 +232,10 @@ fn phone_rows(simlock: Option<&Json>, local: &str) -> BTreeMap<String, Json> {
             }
         }
     }
-    if let Some(phones) = phone_capacity(simlock.get("capacity")) {
+    if !local.is_empty()
+        && !rows.contains_key(local)
+        && let Some(phones) = phone_capacity(simlock.get("capacity"))
+    {
         rows.insert(local.to_owned(), phones);
     }
     rows
@@ -327,22 +339,37 @@ fn browser_state_json(state: &BrowserState, now: f64, phones: Option<&Json>) -> 
     let p1000 = state.p1000
         && (state.browsers.iter().any(|row| row["fps"] == 120)
             || state.records.iter().any(|row| row["fps"] == 120));
-    json!({
-        "caps": caps,
-        "browsers": browsers.len(),
-        "recordings": recording_count,
-        "recording_weight": recording_weight,
-        "inventory": {"state":"fresh","retries":0},
-        "inventory_trace": [],
-        "gpu_util": state.gpu_util,
-        "mem_gb": state.mem_gb,
-        "display_problem": state.display_problem,
-        "snapshot": Json::Null,
-        "exclusive": state.browsers.iter().chain(state.records.iter()).any(|row| row["exclusive_gpu"] == true) || p1000,
-        "hevc_alone": state.intel && records.iter().any(|row| row["codec"] == "hevc"),
-        "phones": phones,
-        "sessions": sessions,
-    })
+    let mut out = Map::new();
+    out.insert("caps".to_owned(), Json::Object(caps));
+    out.insert("browsers".to_owned(), json!(browsers.len()));
+    out.insert("recordings".to_owned(), json!(recording_count));
+    out.insert("recording_weight".to_owned(), json!(recording_weight));
+    out.insert("inventory".to_owned(), json!({"state":"fresh","retries":0}));
+    out.insert("inventory_trace".to_owned(), json!([]));
+    out.insert("gpu_util".to_owned(), json!(state.gpu_util));
+    out.insert("mem_gb".to_owned(), json!(state.mem_gb));
+    out.insert("display_problem".to_owned(), json!(state.display_problem));
+    out.insert("snapshot".to_owned(), Json::Null);
+    out.insert(
+        "exclusive".to_owned(),
+        json!(
+            state
+                .browsers
+                .iter()
+                .chain(state.records.iter())
+                .any(|row| row["exclusive_gpu"] == true)
+                || p1000
+        ),
+    );
+    out.insert(
+        "hevc_alone".to_owned(),
+        json!(state.intel && records.iter().any(|row| row["codec"] == "hevc")),
+    );
+    if let Some(phones) = phones {
+        out.insert("phones".to_owned(), phones.clone());
+    }
+    out.insert("sessions".to_owned(), Json::Array(sessions));
+    Json::Object(out)
 }
 
 /// The browser-check fleet file, honoring the tool's environment overrides.
@@ -399,8 +426,7 @@ pub(crate) fn browser_slots_json(
         .into_iter()
         .flatten()
         .filter_map(|machine| {
-            let name = machine["name"].as_str()?;
-            let computer = aac_status::computers::exact_computer(name)?;
+            let computer = fleet_computer(machine)?;
             let state = match states.get(computer) {
                 Some(Ok(state)) => browser_state_json(state, now, phones.get(computer)),
                 Some(Err(reason)) => json!({"error": reason}),
@@ -863,6 +889,10 @@ fn agent_token_path(
         .ok_or("Simlock gateway credential directory is unavailable.")?;
     let name = hostname.unwrap_or("");
     let machine = aac_status::computers::exact_computer(name).unwrap_or(name);
+    let nested = directory.join("t3-tokens").join(format!("t3-{machine}"));
+    if !name.is_empty() && nested.is_file() {
+        return Ok(nested);
+    }
     let direct = directory.join(format!("t3-{machine}"));
     if name.is_empty() || !direct.is_file() {
         return Err(format!(
@@ -871,6 +901,80 @@ fn agent_token_path(
         ));
     }
     Ok(direct)
+}
+
+/// Read-only remote shell snippet that queries the Simlock gateway's loopback `/v1/status`
+/// directly on its host without copying any credential to the caller or placing the token in
+/// process argv (`curl -K -` reads the Authorization header from stdin).
+pub(crate) fn remote_simlock_command(machine: &str) -> Result<String, String> {
+    if machine.is_empty()
+        || !machine
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    {
+        return Err("Simlock gateway machine id is invalid.".to_owned());
+    }
+    Ok(format!(
+        r#"set -eu
+gw="${{SIMLOCK_HOME:-$HOME/.simlock}}/gateway"
+cfg="$gw/config.json"
+[ -f "$cfg" ] || exit 90
+tok=""
+for p in "$gw/t3-tokens/t3-{machine}" "$gw/t3-{machine}"; do
+  if [ -f "$p" ]; then tok=$(tr -d '\r\n' < "$p"); break; fi
+done
+[ -n "$tok" ] || exit 91
+host=$(jq -r '.http.host // "127.0.0.1"' "$cfg")
+case "$host" in ''|0.0.0.0|::) host=127.0.0.1 ;; esac
+port=$(jq -r '.http.port // 4700' "$cfg")
+case "$port" in ''|*[!0-9]*) exit 92 ;; esac
+printf 'header = "Authorization: Bearer %s"\n' "$tok" | curl -sS --fail --max-time 15 --noproxy '*' -H 'Accept: application/json' -K - "http://${{host}}:${{port}}/v1/status""#
+    ))
+}
+
+/// Read the Simlock gateway's live `/v1/status` JSON over one read-only SSH command.
+pub(crate) async fn read_remote_simlock_gateway(
+    alias: &str,
+    machine: &str,
+) -> Result<Json, String> {
+    read_remote_simlock_gateway_with(std::path::Path::new("ssh"), alias, machine).await
+}
+
+pub(crate) async fn read_remote_simlock_gateway_with(
+    ssh_program: &std::path::Path,
+    alias: &str,
+    machine: &str,
+) -> Result<Json, String> {
+    let command = remote_simlock_command(machine)?;
+    let result = crate::status_run::run(
+        ssh_program,
+        &crate::status_run::ssh_argv(alias, &command, Some((5, 2))),
+        25_000,
+        4 * 1024 * 1024,
+    )
+    .await;
+    if result.missing {
+        return Err("ssh is not installed here.".to_owned());
+    }
+    if result.timed_out {
+        return Err(format!("Simlock gateway on {alias} timed out over ssh."));
+    }
+    match result.code {
+        Some(0) => serde_json::from_str(&result.stdout)
+            .map_err(|error| format!("Simlock gateway state from {alias} is damaged: {error}")),
+        Some(90) => Err(format!(
+            "Simlock gateway config state file on {alias} is missing."
+        )),
+        Some(91) => Err(format!(
+            "Simlock gateway agent credential on {alias} is missing."
+        )),
+        Some(92) => Err(format!(
+            "Simlock gateway config state file on {alias} is damaged."
+        )),
+        _ => Err(format!(
+            "Simlock gateway on {alias} did not answer over ssh."
+        )),
+    }
 }
 
 #[cfg(test)]
@@ -1086,5 +1190,182 @@ mod tests {
         std::fs::write(gateway.join("t3-vm"), "fixture").unwrap();
         let path = agent_token_path(&gateway.join("admin.token"), Some("ubuntuserver")).unwrap();
         assert_eq!(path, gateway.join("t3-vm"));
+    }
+
+    #[test]
+    fn gateway_agent_token_finds_t3_tokens_subdir() {
+        let temp = tempfile::tempdir().unwrap();
+        let tokens = temp.path().join("gateway").join("t3-tokens");
+        std::fs::create_dir_all(&tokens).unwrap();
+        std::fs::write(tokens.join("t3-vm"), "fixture").unwrap();
+        let path = agent_token_path(
+            &temp.path().join("gateway/admin.token"),
+            Some("ubuntuserver"),
+        )
+        .unwrap();
+        assert_eq!(path, tokens.join("t3-vm"));
+    }
+
+    #[test]
+    fn fleet_maps_1070ti_and_omits_unknown_phones_without_error_tone() {
+        let sample = || BrowserState {
+            caps: json!({"max_browsers": 10, "max_recordings": 6}),
+            browsers: Vec::new(),
+            records: Vec::new(),
+            gpu_util: Some(12),
+            mem_gb: Some(18.5),
+            display_problem: None,
+            p1000: false,
+            intel: false,
+        };
+        let fleet = json!({"machines": [
+            {"name": "vm", "label": "Ubuntu VM", "hostnames": ["ubuntuserver"]},
+            {"name": "nas1", "label": "Nas1 VM", "hostnames": ["ubuntu-agent-nas1"]},
+            {"name": "mac", "label": "MacBook Air", "hostnames": ["Jareds-MacBook-Air-3.local"]},
+            {"name": "odroid", "label": "Odroid H2+", "hostnames": ["Odroid"]},
+            {"name": "gtx1070ti", "label": "1070ti (GTX 1070 Ti)", "hostnames": ["1070ti"]}
+        ]});
+        let states = BTreeMap::from([
+            ("vm".to_owned(), Ok(sample())),
+            ("nas1".to_owned(), Ok(sample())),
+            ("mac".to_owned(), Ok(sample())),
+            ("odroid".to_owned(), Ok(sample())),
+            ("1070ti".to_owned(), Ok(sample())),
+        ]);
+
+        // 1. When Simlock is unavailable (None), phones stay unknown (absent, not null) and
+        //    no machine gets an error note; 1070ti is still mapped from hostnames.
+        let raw = browser_slots_json(&fleet, "", states.clone(), None, 200.0);
+        let rows = aac_status::produce::browsers::parse_slots_with_workers(&raw, None).unwrap();
+        let ids: Vec<&str> = rows.iter().map(|r| r.machine.as_str()).collect();
+        assert_eq!(ids, vec!["vm", "nas1", "mac", "odroid", "1070ti"]);
+        for row in &rows {
+            assert_eq!(row.phones, None, "{} phones should be absent", row.machine);
+            assert_eq!(
+                row.notes.as_deref(),
+                Some(&[][..]),
+                "{} must not carry a phones:null error note: {:?}",
+                row.machine,
+                row.notes
+            );
+        }
+        let merged = aac_status::produce::browsers::merge_rows(None, rows, 200_000);
+        assert!(
+            aac_status::produce::browsers::problems(&merged).is_empty(),
+            "{:?}",
+            aac_status::produce::browsers::problems(&merged)
+        );
+
+        // 2. When Simlock gateway returns workers + fleet aggregate, each worker uses its own
+        //    capacity (fleet aggregate must not overwrite vm) and 1070ti gets its phone count.
+        let gateway = json!({
+            "capacity": {
+                "ios": {"running": 0, "reserved": 0, "maxRunning": 6},
+                "android": {"running": 0, "reserved": 0, "maxRunning": 5}
+            },
+            "workers": [
+                {
+                    "label": "vm",
+                    "capacity": {
+                        "ios": {"running": 0, "reserved": 0, "maxRunning": 1},
+                        "android": {"running": 0, "reserved": 0, "maxRunning": 1}
+                    }
+                },
+                {
+                    "label": "1070ti",
+                    "capacity": {
+                        "ios": {"running": 0, "reserved": 0, "maxRunning": 2},
+                        "android": {"running": 1, "reserved": 0, "maxRunning": 2}
+                    }
+                }
+            ]
+        });
+        let raw_with_gw = browser_slots_json(&fleet, "vm", states, Some(&gateway), 200.0);
+        let rows_with_gw = aac_status::produce::browsers::parse_slots_with_workers(
+            &raw_with_gw,
+            Some(&["vm", "1070ti"]),
+        )
+        .unwrap();
+        let by: std::collections::HashMap<_, _> = rows_with_gw
+            .iter()
+            .map(|r| (r.machine.as_str(), r))
+            .collect();
+        assert_eq!(
+            by["vm"]
+                .phones
+                .as_ref()
+                .and_then(Option::as_ref)
+                .and_then(|p| p.android.as_ref())
+                .and_then(|c| c.max),
+            Some(1),
+            "vm must keep its worker capacity (1), not fleet aggregate (5)"
+        );
+        assert_eq!(
+            by["1070ti"]
+                .phones
+                .as_ref()
+                .and_then(Option::as_ref)
+                .and_then(|p| p.android.as_ref())
+                .and_then(|c| c.running),
+            Some(1)
+        );
+        assert_eq!(by["odroid"].phones, None);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn remote_simlock_gateway_reads_json_over_ssh_without_passing_tokens() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let fake_ssh = temp.path().join("fake-ssh");
+        let args_out = temp.path().join("args.txt");
+        let script = format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\nprintf '%s' '{{\"daemon\":{{\"health\":\"running\",\"mode\":\"gateway\"}},\"capacity\":{{\"ios\":{{\"running\":0,\"reserved\":0,\"maxRunning\":2}},\"android\":{{\"running\":0,\"reserved\":0,\"maxRunning\":2}}}},\"workers\":[],\"devices\":[],\"leases\":[]}}'\n",
+            args_out.display()
+        );
+        std::fs::write(&fake_ssh, script).unwrap();
+        let mut perms = std::fs::metadata(&fake_ssh).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&fake_ssh, perms).unwrap();
+
+        let raw = read_remote_simlock_gateway_with(&fake_ssh, "ubuntu-vm", "vm")
+            .await
+            .unwrap();
+        assert_eq!(raw["daemon"]["mode"], "gateway");
+        let recorded = std::fs::read_to_string(&args_out).unwrap();
+        assert!(recorded.contains("BatchMode=yes"), "{recorded}");
+        assert!(recorded.contains("ubuntu-vm"), "{recorded}");
+        assert!(recorded.contains("t3-tokens/t3-vm"), "{recorded}");
+        assert!(recorded.contains("curl -sS --fail"), "{recorded}");
+        assert!(recorded.contains("-K -"), "{recorded}");
+
+        // Invalid machine id is rejected before spawning ssh.
+        assert!(remote_simlock_command("vm;id").is_err());
+
+        // Exit code 90/91 map to clean missing config/credential errors, while curl HTTP fail (22)
+        // stays a generic gateway error instead of being misclassified as damaged config.
+        let exit90 = temp.path().join("exit90");
+        std::fs::write(&exit90, "#!/bin/sh\nexit 90\n").unwrap();
+        let mut p90 = std::fs::metadata(&exit90).unwrap().permissions();
+        p90.set_mode(0o755);
+        std::fs::set_permissions(&exit90, p90).unwrap();
+        let err = read_remote_simlock_gateway_with(&exit90, "ubuntu-vm", "vm")
+            .await
+            .unwrap_err();
+        assert!(
+            err.contains("config state file on ubuntu-vm is missing"),
+            "{err}"
+        );
+
+        let exit22 = temp.path().join("exit22");
+        std::fs::write(&exit22, "#!/bin/sh\nexit 22\n").unwrap();
+        let mut p22 = std::fs::metadata(&exit22).unwrap().permissions();
+        p22.set_mode(0o755);
+        std::fs::set_permissions(&exit22, p22).unwrap();
+        let err22 = read_remote_simlock_gateway_with(&exit22, "ubuntu-vm", "vm")
+            .await
+            .unwrap_err();
+        assert!(err22.contains("did not answer over ssh"), "{err22}");
     }
 }

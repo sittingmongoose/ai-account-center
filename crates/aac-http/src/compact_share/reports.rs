@@ -1713,7 +1713,7 @@ impl CompactAgentReportsReader {
             }
         };
         self.misses.clear(rel);
-        match parse_report_file(kind.as_str(), &bytes, writer, card_id) {
+        match parse_report_for_compact(kind, &bytes, writer, card_id) {
             Err(reason) => self.set_problem(rel, kind, writer, &reason, Some(stamp), now),
             Ok((doc, sha_hex)) => {
                 let sha = CompactSha::from_hex_or_str(&sha_hex);
@@ -2141,4 +2141,73 @@ fn put_folder_problem(
         _ => since,
     };
     folder_problems.insert(file.into(), CompactProblem::new(file, reason, since));
+}
+
+fn valid_report_label_id(
+    value: Option<&Json>,
+    field: &str,
+    required: bool,
+) -> Result<Option<String>, String> {
+    let parsed = if required {
+        aac_status::validate::text(value, field, 120).map(Some)
+    } else {
+        aac_status::validate::opt_text(value, field, 120)
+    }
+    .map_err(|err| err.0)?;
+    if let Some(ref text) = parsed
+        && text.trim().is_empty()
+    {
+        return Err(aac_status::validate::fail(field).0);
+    }
+    Ok(parsed)
+}
+
+/// Parse an agent-report document, matching the published `agent-reports/{thread,tasks,card}@1`
+/// JSON schemas where `project` and `stream` are plain strings (without requiring slug syntax).
+/// All secret scanning, size caps, control-character checks, and every other field rule stay
+/// identical to `aac_status::share::report::parse_report_file`.
+fn parse_report_for_compact(
+    kind: ReportKind,
+    bytes: &[u8],
+    writer: &str,
+    card_id: &str,
+) -> Result<(Json, String), String> {
+    match parse_report_file(kind.as_str(), bytes, writer, card_id) {
+        Ok(parsed) => Ok(parsed),
+        Err(reason)
+            if reason == "project is missing or not valid"
+                || reason == "stream is missing or not valid" =>
+        {
+            let raw = aac_status::validate::share_json_from_bytes(bytes, kind.cap())?;
+            let obj = raw
+                .as_object()
+                .ok_or_else(|| "document is missing or not valid".to_owned())?;
+            let required = kind == ReportKind::Tasks;
+            let project = valid_report_label_id(obj.get("project"), "project", required)?;
+            let stream = valid_report_label_id(obj.get("stream"), "stream", required)?;
+            let mut normalized = obj.clone();
+            if project.is_some() {
+                normalized.insert("project".to_owned(), Json::String("a".to_owned()));
+            }
+            if stream.is_some() {
+                normalized.insert("stream".to_owned(), Json::String("a".to_owned()));
+            }
+            let mut doc = match kind {
+                ReportKind::Thread => aac_status::share::report::thread(&normalized, writer),
+                ReportKind::Tasks => aac_status::share::report::tasks(&normalized, writer),
+                ReportKind::Card => aac_status::share::report::card(&normalized, writer, card_id),
+            }
+            .map_err(|err| err.0)?;
+            if let Some(map) = doc.as_object_mut() {
+                if let Some(project) = project {
+                    map.insert("project".to_owned(), Json::String(project));
+                }
+                if let Some(stream) = stream {
+                    map.insert("stream".to_owned(), Json::String(stream));
+                }
+            }
+            Ok((doc, aac_status::share::sha256_hex(bytes)))
+        }
+        Err(reason) => Err(reason),
+    }
 }

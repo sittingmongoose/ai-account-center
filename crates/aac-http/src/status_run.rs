@@ -24,7 +24,7 @@ pub(crate) struct Run {
 
 /// The allowlist of the environment a child sees; `CLAUDE_*`/`T3*` session variables never
 /// reach it.
-fn child_env() -> Vec<(String, String)> {
+pub(crate) fn child_env() -> Vec<(String, String)> {
     let allowed = [
         "PATH",
         "HOME",

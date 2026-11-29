@@ -1849,10 +1849,7 @@ async fn read_browsers(
         >,
     > = Vec::new();
     for machine in machines {
-        let Some(name) = machine["name"].as_str() else {
-            continue;
-        };
-        let Some(computer) = aac_status::computers::exact_computer(name) else {
+        let Some(computer) = status_tools::fleet_computer(&machine) else {
             continue;
         };
         if let Some(reason) = fleet_error.clone() {
@@ -1905,6 +1902,75 @@ struct SimlockReading {
 }
 
 async fn read_simlock() -> Result<SimlockReading, (String, bool)> {
+    let local = if std::env::var_os("SIMLOCK_HOME").is_some() {
+        "local".to_owned()
+    } else {
+        local_machine()
+    };
+    let rows = computers_rows();
+    read_simlock_with(
+        &local,
+        &rows,
+        read_local_simlock,
+        |machine, alias| async move {
+            status_tools::read_remote_simlock_gateway(&alias, &machine)
+                .await
+                .map_err(|error| (error, false))
+        },
+    )
+    .await
+}
+
+async fn read_simlock_with<LF, LFut, RF, RFut>(
+    local: &str,
+    rows: &[(String, String, Option<String>)],
+    local_reader: LF,
+    remote_reader: RF,
+) -> Result<SimlockReading, (String, bool)>
+where
+    LF: FnOnce() -> LFut,
+    LFut: std::future::Future<Output = Result<(Json, bool), (String, bool)>>,
+    RF: FnOnce(String, String) -> RFut,
+    RFut: std::future::Future<Output = Result<Json, (String, bool)>>,
+{
+    let (raw, worker_only) = if local.is_empty() {
+        let Some((machine, _, Some(alias))) = rows.iter().find(|(id, _, _)| id == "vm") else {
+            return Err((
+                "No ssh host is configured for the Simlock gateway.".to_owned(),
+                false,
+            ));
+        };
+        let raw = remote_reader(machine.clone(), alias.clone()).await?;
+        (raw, false)
+    } else {
+        local_reader().await?
+    };
+    parse_simlock_reading(raw, worker_only)
+}
+
+fn parse_simlock_reading(raw: Json, worker_only: bool) -> Result<SimlockReading, (String, bool)> {
+    let status =
+        simlock::parse_status(&raw).map_err(|error| (error.message().to_owned(), false))?;
+    let workers = raw["workers"]
+        .as_array()
+        .filter(|_| !worker_only)
+        .map(|workers| {
+            workers
+                .iter()
+                .filter_map(|worker| {
+                    aac_status::computers::exact_computer(worker["label"].as_str()?)
+                })
+                .collect()
+        });
+    Ok(SimlockReading {
+        raw,
+        status,
+        worker_only,
+        workers,
+    })
+}
+
+async fn read_local_simlock() -> Result<(Json, bool), (String, bool)> {
     let home = if let Some(home) = std::env::var_os("SIMLOCK_HOME") {
         std::path::PathBuf::from(home)
     } else {
@@ -1919,7 +1985,7 @@ async fn read_simlock() -> Result<SimlockReading, (String, bool)> {
     };
     let gateway = home.join("gateway");
     let worker_home = home.clone();
-    let (raw, worker_only) = tokio::task::spawn_blocking(move || {
+    tokio::task::spawn_blocking(move || {
         let gateway_result = status_tools::read_simlock_gateway(
             &gateway.join("config.json"),
             &gateway.join("admin.token"),
@@ -1944,26 +2010,7 @@ async fn read_simlock() -> Result<SimlockReading, (String, bool)> {
         }
     })
     .await
-    .map_err(|_| ("Simlock state is unavailable.".to_owned(), false))??;
-    let status =
-        simlock::parse_status(&raw).map_err(|error| (error.message().to_owned(), false))?;
-    let workers = raw["workers"]
-        .as_array()
-        .filter(|_| !worker_only)
-        .map(|workers| {
-            workers
-                .iter()
-                .filter_map(|worker| {
-                    aac_status::computers::exact_computer(worker["label"].as_str()?)
-                })
-                .collect()
-        });
-    Ok(SimlockReading {
-        raw,
-        status,
-        worker_only,
-        workers,
-    })
+    .map_err(|_| ("Simlock state is unavailable.".to_owned(), false))?
 }
 
 fn simlock_problems(
@@ -3471,5 +3518,98 @@ mod pins_tests {
         let first_gen = owned.id.clone();
         produce.collect_pins().await;
         assert_eq!(feeds.latest(OWNED_PINS).unwrap().id, first_gen);
+    }
+
+    #[tokio::test]
+    async fn read_simlock_queries_vm_over_ssh_when_dashboard_computer_is_none_and_locally_on_vm() {
+        let rows = computers_rows();
+        let gateway_reply = json!({
+            "daemon": {"health": "running", "mode": "gateway"},
+            "capacity": {
+                "ios": {"running": 0, "reserved": 0, "maxRunning": 6},
+                "android": {"running": 0, "reserved": 0, "maxRunning": 5},
+                "global": {"running": 0, "reserved": 0, "maxRunning": 7}
+            },
+            "workers": [
+                {
+                    "id": "w-vm",
+                    "label": "vm",
+                    "connection": "connected",
+                    "capacity": {
+                        "ios": {"running": 0, "reserved": 0, "maxRunning": 1},
+                        "android": {"running": 0, "reserved": 0, "maxRunning": 1},
+                        "global": {"running": 0, "reserved": 0, "maxRunning": 1}
+                    }
+                },
+                {
+                    "id": "w-1070ti",
+                    "label": "1070ti",
+                    "connection": "connected",
+                    "capacity": {
+                        "ios": {"running": 0, "reserved": 0, "maxRunning": 2},
+                        "android": {"running": 0, "reserved": 0, "maxRunning": 2},
+                        "global": {"running": 0, "reserved": 0, "maxRunning": 2}
+                    }
+                }
+            ],
+            "devices": [],
+            "leases": []
+        });
+
+        // Container (`AAC_DASHBOARD_COMPUTER=none`): local_machine is empty -> read over SSH from ubuntu-vm.
+        let none_local = local_machine_at(crate::dashboard_host::resolve(Some("none"), "linux"));
+        assert_eq!(none_local, "");
+        let local_calls = Arc::new(AtomicU64::new(0));
+        let remote_seen = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+        let lc = Arc::clone(&local_calls);
+        let rs = Arc::clone(&remote_seen);
+        let reply_c = gateway_reply.clone();
+        let reading = read_simlock_with(
+            &none_local,
+            &rows,
+            move || {
+                lc.fetch_add(1, Ordering::SeqCst);
+                async { Err(("missing ~/.simlock/gateway/config.json".to_owned(), false)) }
+            },
+            move |machine, alias| {
+                rs.lock().unwrap().push((machine, alias));
+                async move { Ok(reply_c) }
+            },
+        )
+        .await
+        .expect("container must read Simlock gateway over SSH from ubuntu-vm");
+        assert_eq!(local_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            *remote_seen.lock().unwrap(),
+            vec![("vm".to_owned(), "ubuntu-vm".to_owned())]
+        );
+        assert!(!reading.worker_only);
+        assert_eq!(reading.workers, Some(vec!["vm", "1070ti"]));
+        assert!(reading.status.problems.is_empty());
+
+        // On Ubuntu VM (unset `AAC_DASHBOARD_COMPUTER`): keep local Simlock read.
+        let vm_local = local_machine_at(crate::dashboard_host::resolve(None, "linux"));
+        assert_eq!(vm_local, "vm");
+        let local_calls2 = Arc::new(AtomicU64::new(0));
+        let remote_calls2 = Arc::new(AtomicU64::new(0));
+        let lc2 = Arc::clone(&local_calls2);
+        let rc2 = Arc::clone(&remote_calls2);
+        let reading2 = read_simlock_with(
+            &vm_local,
+            &rows,
+            move || {
+                lc2.fetch_add(1, Ordering::SeqCst);
+                async move { Ok((gateway_reply, false)) }
+            },
+            move |_machine, _alias| {
+                rc2.fetch_add(1, Ordering::SeqCst);
+                async { Err(("should not use ssh on local vm".to_owned(), false)) }
+            },
+        )
+        .await
+        .expect("local VM must read Simlock locally");
+        assert_eq!(local_calls2.load(Ordering::SeqCst), 1);
+        assert_eq!(remote_calls2.load(Ordering::SeqCst), 0);
+        assert_eq!(reading2.workers, Some(vec!["vm", "1070ti"]));
     }
 }
