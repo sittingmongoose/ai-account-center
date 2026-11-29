@@ -504,7 +504,7 @@ impl Collector {
             self.read_failure(kind, key);
             return None;
         };
-        if self.store_incremental && matches!(kind, "claude" | "codex" | "muse" | "omp") {
+        if self.store_incremental && matches!(kind, "claude" | "codex" | "muse" | "omp" | "vibe") {
             current.path_key = Some(util::filekey(kind, path));
             current.file_identity = crate::fsx::identity(path).map(|(device, inode)| format!("{device:x}:{inode:x}"));
         }

@@ -20,13 +20,14 @@ use std::time::Duration;
 pub const VERSION: u64 = 2;
 pub const PROTOCOL: u64 = 3;
 pub const NAME: &str = "aac-usage-scan";
-pub const KINDS: [&str; 8] = [
+pub const KINDS: [&str; 9] = [
     "claude",
     "codex",
     "omp",
     "muse",
     "zcode",
     "antigravity",
+    "vibe",
     "cursor",
     "devin",
 ];
@@ -1089,7 +1090,10 @@ fn scan_inner(mut request: Request, home: &Path, env: &Env, index: Option<&Path>
             "zcode" => read::zcode::collect(&mut collector, home, env, request.immutable, &extras(&request, "zcode")),
             "cursor" => read::cursor::collect(&mut collector, home),
             "devin" => read::devin::collect(&mut collector, home, env),
-            _ => read::antigravity::collect(&mut collector, home, env),
+            "vibe" => read::vibe::collect(&mut collector, home, env),
+            "antigravity" => read::antigravity::collect(&mut collector, home, env),
+            // A kind this scanner does not read answers nothing, never another tool's logs.
+            _ => "not_installed",
         };
         ran_kinds.insert(kind.clone());
         let expired = collector.expired();

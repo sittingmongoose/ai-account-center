@@ -9,6 +9,7 @@ pub mod kimi;
 pub mod muse;
 pub mod omp;
 pub mod sqlite;
+pub mod vibe;
 pub mod zcode;
 
 use crate::collector::{self, Collector, MAX_FILES, MAX_LINE_BYTES};
