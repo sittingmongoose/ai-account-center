@@ -152,6 +152,60 @@ async fn signin_fixture_is_read_only_and_reports_existing_expiry() {
     );
 }
 
+/// Central Logins step 3: a profile left on a delivered static token reports that token's
+/// fingerprint, never the token, beside the sign-in file that is gone.
+#[tokio::test]
+async fn signin_reports_a_static_token_fingerprint_and_never_the_token() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join(".claude-t3/party");
+    std::fs::create_dir_all(&dir).unwrap();
+    let token = "sk-ant-oat01-FIXTURESTATICTOKEN";
+    std::fs::write(
+        dir.join("settings.json"),
+        json!({"env": {"CLAUDE_CODE_OAUTH_TOKEN": token, "OTHER": "kept"}}).to_string(),
+    )
+    .unwrap();
+    let payload = json!({"protocol":1,"verb":"signin-expiry","id":"static","deadlineMs":1000,
+        "args":{"home":home.path(),"nowMs":1800000000123_i64}})
+    .to_string()
+        + "\n";
+    let mut output = Vec::new();
+    let code = aac_agent::run(tokio::io::BufReader::new(payload.as_bytes()), &mut output)
+        .await
+        .unwrap();
+    assert_eq!(code, 0);
+    let text = String::from_utf8(output).unwrap();
+    assert!(!text.contains(token), "{text}");
+    let event: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let row = event["value"]["profiles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == "party")
+        .expect("party row");
+    assert_eq!(row["state"], "unavailable");
+    assert_eq!(row["error"], "credentials file missing or unreadable");
+    assert_eq!(
+        row["staticToken"], "sha256:b5d781900a1859d1",
+        "the dashboard's fingerprint of the delivered token"
+    );
+    // A profile with no token says nothing about one.
+    let plain = home.path().join(".claude-t3/me");
+    std::fs::create_dir_all(&plain).unwrap();
+    let mut output = Vec::new();
+    aac_agent::run(tokio::io::BufReader::new(payload.as_bytes()), &mut output)
+        .await
+        .unwrap();
+    let event: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    let me = event["value"]["profiles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == "me")
+        .expect("me row");
+    assert!(me.get("staticToken").is_none(), "{me}");
+}
+
 /// AR5b (LIVE r34): T3 Code's settings name instances in non-ASCII and Claude Code's
 /// credentials may carry floats. signin-expiry has no helper behind it, so neither may
 /// decline the verb.

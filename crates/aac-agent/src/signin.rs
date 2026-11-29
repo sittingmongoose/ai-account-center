@@ -816,7 +816,29 @@ fn profile(
     } else {
         row["error"] = "credentials file missing or unreadable".into();
     }
+    if let Some(fingerprint) = static_token(&dir, home, ccs) {
+        row["staticToken"] = json!(fingerprint);
+    }
     row
+}
+/// The delivered static token this profile's `settings.json` names, as the dashboard's own
+/// fingerprint (`sha256:` and the first 16 hex digits): Central Logins step 3 leaves a profile on a
+/// `setup-token` and no sign-in file, and the dashboard joins this to the login it delivered for the
+/// account and the end. Never the token. A settings file that is not one ordinary JSON object is no
+/// token and never a decline of the scan: a damaged profile must not hide the others.
+fn static_token(dir: &Path, home: &Path, ccs: &Path) -> Option<String> {
+    let file = dir.join("settings.json");
+    if !allowed(&file, home, ccs) {
+        return None;
+    }
+    let crate::files::Regular::Read(bytes, _) = crate::files::read_regular(&file, 65536) else {
+        return None;
+    };
+    let value = serde_json::from_slice::<Value>(&bytes).ok()?;
+    let token = value.get("env")?.get("CLAUDE_CODE_OAUTH_TOKEN")?.as_str()?;
+    let shape = token.as_bytes();
+    (!shape.is_empty() && shape.len() <= 4096 && shape.iter().all(u8::is_ascii_graphic))
+        .then(|| aac_files::credential::fingerprint(token))
 }
 fn service(root: &Root, suffix: &str) -> String {
     if root.kind == "default" || root.spelling.is_empty() {
