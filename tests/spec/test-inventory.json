@@ -2807,13 +2807,6 @@
       ]
     },
     {
-      "file": "tests/unit/flag-parsing-simple.test.js",
-      "kind": "table",
-      "evidence": [
-        "table"
-      ]
-    },
-    {
       "file": "tests/unit/foundation/npm-rust-files.test.ts",
       "kind": "internal",
       "evidence": [],
@@ -2821,12 +2814,6 @@
     },
     {
       "file": "tests/unit/foundation/to-posix.test.ts",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
-    },
-    {
-      "file": "tests/unit/mcp-manager.test.ts",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"

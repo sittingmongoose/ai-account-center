@@ -104,10 +104,6 @@ describe('run-test-bucket', () => {
     });
   });
 
-  test('keeps dist-independent javascript tests in the fast bucket', () => {
-    expect(bucket.shouldForceSlow('tests/unit/flag-parsing-simple.test.js')).toBe(false);
-  });
-
   test('keeps non-allowlisted javascript tests in the slow bucket', () => {
     expect(bucket.shouldForceSlow('tests/unit/scripts/run-test-bucket.test.js')).toBe(true);
   });
@@ -126,7 +122,7 @@ describe('run-test-bucket', () => {
       const bucket = require(${JSON.stringify(runnerPath)});
       const block = (letter) => (letter.repeat(99) + '\\n').repeat(10000);
       bucket.cli(['fast'], {
-        selectBucket: () => ['tests/unit/flag-parsing-simple.test.js'],
+        selectBucket: () => ['tests/unit/scripts/pre-commit.test.js'],
         spawnSync: () => ({
           status: 1,
           signal: null,
@@ -151,7 +147,7 @@ describe('run-test-bucket', () => {
     const lastLines = result.stderr.trimEnd().split('\n').slice(-3);
     expect(lastLines).toEqual([
       "[X] Bucket 'fast' failed:",
-      "    [X] Bun run 'tests/unit/flag-parsing-simple.test.js' failed with exit code 1.",
+      "    [X] Bun run 'tests/unit/scripts/pre-commit.test.js' failed with exit code 1.",
       '      (fail) hidden suite > the failure past 64 KB [1.00ms]',
     ]);
   });

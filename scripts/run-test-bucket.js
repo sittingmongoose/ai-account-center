@@ -27,7 +27,7 @@ const slowTests = [
 // CommonJS-heavy JS suites stay slow by default because many of them mutate
 // module cache or process state. Opt them into `test:fast` only after they are
 // proven stable in the mixed fast bucket.
-const fastJsTests = new Set(['tests/unit/flag-parsing-simple.test.js']);
+const fastJsTests = new Set([]);
 
 // Suites with sticky global mocks or strict wall-clock fixtures run alone; none remain today.
 const isolatedTests = new Set([]);
