@@ -116,6 +116,9 @@ const UNEXPECTED_QUERY_STATUS: &str = "This request does not take a query string
 const ORIGIN_REQUIRED: &str = "This change requires the dashboard origin.";
 const JSON_REQUIRED: &str = "This change requires application/json.";
 const BODY_TOO_LARGE: &str = "The request body is too large.";
+/// How long the cold Status read keeps retrying a declining service, in total: one service link
+/// deadline, so a page waits for at most one slow hop rather than six.
+const STATUS_RETRY_TOTAL: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// `true` for every path this module answers (the caller then never forwards the request).
 fn owns_route(method: &Method, path: &str) -> bool {
@@ -695,7 +698,10 @@ async fn status(
         return decline_because("service");
     }
     // The first owned Status request can beat the service's first report scan; retry a cold
-    // `unsupported`/`stale`/`busy` for a moment instead of declining to nobody.
+    // `unsupported`/`stale`/`busy` for a moment instead of declining to nobody. One hop may now
+    // wait up to the route's own budget, so the retries stop once a hop has had the whole
+    // service link's 10 s: a service still declining after that has no answer for this page.
+    let started = std::time::Instant::now();
     for attempt in 0..6 {
         match routes
             .request("GET", "/api/status", &principal, &headers, None)
@@ -711,7 +717,7 @@ async fn status(
                 if !matches!(reason, "unsupported" | "stale" | "busy" | "deadline") {
                     return decline_because("status");
                 }
-                if attempt < 5 {
+                if attempt < 5 && started.elapsed() < STATUS_RETRY_TOTAL {
                     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
                     continue;
                 }

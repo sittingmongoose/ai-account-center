@@ -13,7 +13,7 @@
   { "method": "GET", "path": "/api/usage/burn", "owner": "rust", "group": "store", "roles": ["admin", "device"], "budgetMs": 0, "handler": "usage-burn" },
   { "method": "GET", "path": "/api/store/status", "owner": "rust", "group": "store", "roles": ["admin", "device"], "budgetMs": 5000, "handler": "store-status" },
   { "method": "GET", "path": "/api/scoreboard", "owner": "rust", "group": "scoreboard", "roles": ["admin"], "budgetMs": 8000, "handler": "scoreboard" },
-  { "method": "GET", "path": "/api/status", "owner": "rust", "group": "status", "roles": ["admin"], "budgetMs": 400, "handler": "status" },
+  { "method": "GET", "path": "/api/status", "owner": "rust", "group": "status", "roles": ["admin"], "budgetMs": 8000, "handler": "status" },
   { "method": "GET", "path": "/api/status/files/{*path}", "owner": "rust", "group": "files", "roles": ["admin"], "budgetMs": 400, "handler": "files" },
   { "method": "GET", "path": "/api/status/deliverable", "owner": "rust", "group": "files", "roles": ["admin"], "budgetMs": 400, "handler": "files" },
   { "method": "GET", "path": "/api/accounts/visibility", "owner": "rust", "group": "accounts", "roles": ["admin"], "budgetMs": 400, "handler": "accounts" },

@@ -1,5 +1,5 @@
 {
-  "config/rust-service-routes.json": "b271655b6a46fd8b471bbc7fca329562f3be1d922089cc8d95ab2af051f37fe3",
+  "config/rust-service-routes.json": "df8f482a908d28cf7239ddffe9a0886714785f2e907f12406b6ffb5a1b08f330",
   "crates/aac-http/src/public_auth/analytics_routes.rs": "14c119602573f9492e4c8bb9ca68eba924f26257011ebf79f2d155510f130777",
   "crates/aac-http/src/public_auth/home_group.rs": "5a4a4046d3f0b74ae58a6a52740b1b8d3db176524c73338e02715a22e2b6ea92",
   "crates/aac-http/src/public_auth/native_group.rs": "e0b107ae6d00d86a5f5db8ccee985335661e1db09411ef84535ad6021488296f",

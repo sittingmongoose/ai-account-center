@@ -934,6 +934,30 @@ impl Produce {
         });
     }
 
+    /// A pass whose inputs could not be proved or committed. The zone keeps its last good
+    /// generation set, so readers answer from it (its own scan times say how old it is) while the
+    /// next pass tries again, instead of every read declining until one succeeds. Only a zone
+    /// with no good answer yet records the reason, and its cold reads decline by name.
+    fn decline_published(&self, zone: &RequestZone, reason: Decline) {
+        if matches!(
+            self.current_published(),
+            Some(PublishedState::Ready(published))
+                if published.zone_name == zone.name && published.zone == zone.zone
+        ) {
+            tracing::warn!(
+                reason = reason.as_str(),
+                zone = zone.name.as_str(),
+                "Status pass could not publish; serving the last good answer"
+            );
+            return;
+        }
+        self.set_published(PublishedState::Declined {
+            zone_name: zone.name.clone(),
+            zone: zone.zone.clone(),
+            reason,
+        });
+    }
+
     /// Rebuild every source from a snapshot of the state completely outside `self.state` and
     /// `self.published`, then commit to `Feeds` and swap `self.published` atomically.
     /// Readers keep answering from the last good generation throughout this pass.
@@ -1056,11 +1080,7 @@ impl Produce {
                     "date" | "facts" => Decline::Date,
                     _ => Decline::Unsupported,
                 };
-                self.set_published(PublishedState::Declined {
-                    zone_name: zone.name,
-                    zone: zone.zone,
-                    reason,
-                });
+                self.decline_published(&zone, reason);
                 let mut state = self.state();
                 if state.sources_gen == snap.sources_gen {
                     state.sources_dirty = false;
@@ -1232,11 +1252,7 @@ impl Produce {
             let prepared = match prepared {
                 Ok(generation) => generation,
                 Err(reason) => {
-                    self.set_published(PublishedState::Declined {
-                        zone_name: zone.name,
-                        zone: zone.zone,
-                        reason,
-                    });
+                    self.decline_published(&zone, reason);
                     let mut state = self.state();
                     if state.sources_gen == snap.sources_gen {
                         state.sources_dirty = false;
@@ -1263,11 +1279,7 @@ impl Produce {
             let committed = match self.feeds.commit_generations(&commit_input) {
                 Ok(committed) => committed,
                 Err(reason) => {
-                    self.set_published(PublishedState::Declined {
-                        zone_name: zone.name,
-                        zone: zone.zone,
-                        reason,
-                    });
+                    self.decline_published(&zone, reason);
                     let mut state = self.state();
                     if state.sources_gen == snap.sources_gen {
                         state.sources_dirty = false;
@@ -2724,6 +2736,134 @@ mod flicker_tests {
             text.contains("Waiting for the first scan."),
             "the starting view must name the missing scan honestly: {text}"
         );
+    }
+
+    /// A pass that cannot prove or commit its inputs must not leave readers with nothing: the
+    /// generation set that pass published last keeps answering (its scan times say how old it
+    /// is) until a pass commits again, instead of every read declining in between.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_pass_that_cannot_publish_keeps_the_last_good_answer() {
+        let scratch = tempfile::tempdir().unwrap();
+        let ccs = scratch.path().join("ccs");
+        let reports = scratch.path().join("reports");
+        std::fs::create_dir_all(&ccs).unwrap();
+        std::fs::create_dir_all(&reports).unwrap();
+
+        let feeds = Feeds::new();
+        let answers = AnswersOwned::new(ccs.clone(), reports);
+        let produce = Produce::new(feeds, Arc::clone(&answers), ccs);
+        let limits = Limits::new();
+        let now = 1_795_000_000_000_u64;
+        let zone = utc_zone(now);
+
+        produce.after_scan(scan_with_thread("vm.good", now)).await;
+        let (good, _) = produce
+            .view_async(Some(&limits), now, "UTC", &zone)
+            .await
+            .expect("the first good answer");
+        assert!(
+            String::from_utf8(good)
+                .unwrap()
+                .contains("\"writer\":\"vm.good\"")
+        );
+
+        // The next pass cannot prove its inputs (a report scan the scan times disagree with, a
+        // commit that lost the race): it declines for its own zone, and the reader keeps the
+        // last good answer rather than a schema-less 503.
+        let request_zone = RequestZone {
+            name: "UTC".to_owned(),
+            zone: zone.zone().expect("the proven zone"),
+            sample_now: now,
+        };
+        produce.decline_published(&request_zone, Decline::Stale);
+
+        let (last_good, _) = produce
+            .view_async(Some(&limits), now + 1000, "UTC", &zone)
+            .await
+            .expect("the last good answer must still answer");
+        assert!(
+            String::from_utf8(last_good)
+                .unwrap()
+                .contains("\"writer\":\"vm.good\""),
+            "the last good generation must keep answering"
+        );
+    }
+
+    /// A zone that never published a good answer still declines by name: an unprovable first
+    /// pass is reported, never replaced by an invented empty answer.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_zone_with_no_good_answer_still_declines_by_name() {
+        let scratch = tempfile::tempdir().unwrap();
+        let ccs = scratch.path().join("ccs");
+        let reports = scratch.path().join("reports");
+        std::fs::create_dir_all(&ccs).unwrap();
+        std::fs::create_dir_all(&reports).unwrap();
+
+        let produce = Produce::new(Feeds::new(), AnswersOwned::new(ccs.clone(), reports), ccs);
+        let now = 1_795_000_000_000_u64;
+        let zone = utc_zone(now);
+        let unpublished = RequestZone {
+            name: "Etc/UTC".to_owned(),
+            zone: zone.zone().expect("the proven zone"),
+            sample_now: now,
+        };
+
+        produce.decline_published(&unpublished, Decline::Stale);
+        assert!(
+            matches!(
+                produce.current_published(),
+                Some(PublishedState::Declined {
+                    reason: Decline::Stale,
+                    ..
+                })
+            ),
+            "a zone with no good answer records the reason"
+        );
+    }
+
+    /// Cold start: a request for a zone whose first pass has not committed yet waits for that
+    /// pass inside the `/api/status` row's own budget, instead of the route cutting it off as
+    /// `deadline` while the first compose runs.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_cold_read_waits_for_the_first_pass_within_the_status_route_budget() {
+        let scratch = tempfile::tempdir().unwrap();
+        let ccs = scratch.path().join("ccs");
+        let reports = scratch.path().join("reports");
+        std::fs::create_dir_all(&ccs).unwrap();
+        std::fs::create_dir_all(&reports).unwrap();
+
+        let budget = crate::table::rows(crate::table::ROUTES)
+            .expect("the embedded route table")
+            .into_iter()
+            .find(|row| {
+                row.handler == crate::table::Handler::Status
+                    && row.path == "/api/status"
+                    && row.method == axum::http::Method::GET
+            })
+            .expect("the /api/status row")
+            .budget_ms;
+        assert!(
+            budget > 400,
+            "/api/status must budget more than 400 ms for its in-flight compose"
+        );
+
+        let produce = Produce::new(Feeds::new(), AnswersOwned::new(ccs.clone(), reports), ccs);
+        let limits = Limits::new();
+        let now = 1_795_000_000_000_u64;
+        let zone = utc_zone(now);
+        // The boot zone's starting view is published at construction; this request names another
+        // zone, so it must wait for that zone's own first pass.
+        produce.publish_delay_ms.store(600, Ordering::SeqCst);
+
+        let read = tokio::time::timeout(
+            Duration::from_millis(budget),
+            produce.view_async(Some(&limits), now, "Etc/UTC", &zone),
+        )
+        .await
+        .expect("the read must wait for the first pass, not hit the route deadline")
+        .expect("the first pass must answer the read");
+        assert!(!read.0.is_empty());
+        produce.publish_delay_ms.store(0, Ordering::SeqCst);
     }
 
     /// Real failures are never hidden: invalid zones and unprovable inputs still decline by name.

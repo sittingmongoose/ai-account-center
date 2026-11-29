@@ -501,6 +501,26 @@ pub(crate) fn rows(table: &str) -> io::Result<Vec<Row>> {
 mod tests {
     use super::*;
 
+    /// The Status read keeps the Scoreboard's budget: both answer one large view, so both need
+    /// headroom over a warm compose (the Status row's own note: 70-300 ms for an 889 KB answer)
+    /// for a cold first compose or a slow producer pass. Under the 10 s service-link deadline.
+    #[test]
+    fn the_status_read_takes_the_scoreboard_budget() -> io::Result<()> {
+        let rows = rows(ROUTES)?;
+        let status: Vec<&Row> = rows
+            .iter()
+            .filter(|r| r.handler == Handler::Status && r.path == "/api/status")
+            .collect();
+        assert_eq!(status.len(), 1);
+        assert_eq!(status[0].method, axum::http::Method::GET);
+        let scoreboard = rows
+            .iter()
+            .find(|r| r.handler == Handler::Scoreboard && r.path == "/api/scoreboard")
+            .expect("the scoreboard row");
+        assert_eq!(status[0].budget_ms, scoreboard.budget_ms);
+        Ok(())
+    }
+
     #[test]
     fn the_embedded_table_parses_with_a_handler_per_row() -> io::Result<()> {
         let rows = rows(ROUTES)?;
