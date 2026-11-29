@@ -914,4 +914,253 @@ mod tests {
             );
         }
     }
+
+    /// Unraid (`AAC_DASHBOARD_COMPUTER=none`): non-`opencode-go` `discover` rows routed through
+    /// `FailoverCoordinator` with `platform: "ubuntu", sshHost: null` (`zai`, `kimi-code`, and
+    /// fallback `antigravity`) discover and collect from the Ubuntu VM over SSH through
+    /// `Producer::additional` and `Producer::recheck`, and deduplicate cleanly against a
+    /// container-local `aac-key` holding the same identity.
+    #[tokio::test]
+    async fn unraid_discovers_and_collects_vm_ssh_zai_kimi_and_deduplicates_aac_key() {
+        use super::{Producer, UsageHost};
+        use crate::account_usage::{
+            AccountUsageCache,
+            coordinator::{FailoverCoordinator, FailoverDeps},
+            producer::CompanionInputs,
+        };
+        use aac_files::registry::Owners;
+        use std::sync::{
+            Arc, Mutex,
+            atomic::{AtomicBool, AtomicI64, Ordering},
+        };
+
+        struct UnraidProviders {
+            now: AtomicI64,
+            same_zai_key: AtomicBool,
+            collected: Mutex<Vec<(String, Option<String>)>>,
+        }
+
+        impl FailoverDeps for UnraidProviders {
+            fn transport<'a>(
+                &'a self,
+                host: &'a UsageHost,
+                request: &'a serde_json::Value,
+            ) -> std::pin::Pin<
+                Box<dyn std::future::Future<Output = Result<serde_json::Value, ()>> + Send + 'a>,
+            > {
+                Box::pin(async move {
+                    let provider = request["provider"].as_str().unwrap_or("").to_owned();
+                    let stored = |locator: &str, selector: &str, kind: &str, letter: &str| {
+                        json!({
+                            "locator": locator.repeat(64),
+                            "selectors": [selector],
+                            "revision": "2".repeat(64),
+                            "identity": {"kind": kind, "key": letter.repeat(64)},
+                            "email": null,
+                            "plan": null
+                        })
+                    };
+                    if request["action"] == "inventory" {
+                        if host.ssh_host.as_deref() == Some("ubuntu") {
+                            let cand = match provider.as_str() {
+                                "zai" => vec![stored("1", "discover", "zai-credential", "a")],
+                                "kimi-code" => {
+                                    vec![stored("2", "discover", "kimi-code-credential", "b")]
+                                }
+                                "antigravity" => {
+                                    vec![stored("3", "discover", "antigravity-subject", "c")]
+                                }
+                                _ => vec![],
+                            };
+                            return Ok(json!({
+                                "version": 1, "action": "inventory", "candidates": cand
+                            }));
+                        }
+                        let local = if provider == "zai" {
+                            let letter = if self.same_zai_key.load(Ordering::Relaxed) {
+                                "a"
+                            } else {
+                                "e"
+                            };
+                            vec![stored("9", "aac-key:11223344", "zai-credential", letter)]
+                        } else {
+                            vec![]
+                        };
+                        return Ok(json!({
+                            "version": 1, "action": "inventory", "candidates": local
+                        }));
+                    }
+                    self.collected
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .push((provider.clone(), host.ssh_host.clone()));
+                    let at = aac_num::ecma::to_iso_string(self.now.load(Ordering::Relaxed))
+                        .unwrap_or_else(|| "2026-11-29T04:00:00.000Z".into());
+                    let sample = json!({
+                        "status": "ok",
+                        "sampledAt": at,
+                        "fetchedAt": at,
+                        "windows": [{"key": "five_hour", "label": "5-hour", "usedPercent": 17}]
+                    });
+                    Ok(json!({
+                        "version": 1, "action": "collect",
+                        "candidate": request["candidate"],
+                        "failureCode": null,
+                        "sample": sample
+                    }))
+                })
+            }
+
+            fn hosts<'a>(
+                &'a self,
+            ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Vec<UsageHost>> + Send + 'a>>
+            {
+                Box::pin(async {
+                    vec![UsageHost {
+                        host: "ubuntu".into(),
+                        platform: "ubuntu".into(),
+                        ssh_host: Some("ubuntu".into()),
+                    }]
+                })
+            }
+
+            fn now(&self) -> f64 {
+                self.now.load(Ordering::Relaxed) as f64
+            }
+        }
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().canonicalize().expect("canonical");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700))
+                .expect("root mode");
+        }
+        let registry_file = root.join("account-usage-accounts.json");
+        std::fs::write(
+            &registry_file,
+            serde_json::to_vec(&json!({
+                "version": 2,
+                "accounts": [
+                    {"id":"zai:usage","provider":"zai","platform":"ubuntu","sshHost":null,"label":null,"credential":{"kind":"discover"},"createdAt":null,"createdBy":"migration"},
+                    {"id":"kimi-code:usage","provider":"kimi-code","platform":"ubuntu","sshHost":null,"label":null,"credential":{"kind":"discover"},"createdAt":null,"createdBy":"migration"},
+                    {"id":"antigravity:usage","provider":"antigravity","platform":"ubuntu","sshHost":null,"label":null,"credential":{"kind":"discover"},"createdAt":null,"createdBy":"migration"}
+                ]
+            }))
+            .expect("registry json"),
+        )
+        .expect("write registry");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&registry_file, std::fs::Permissions::from_mode(0o600))
+                .expect("registry mode");
+        }
+
+        let owners = Owners::defaults(aac_files::registry::rows().expect("registry"));
+        let deps = Arc::new(UnraidProviders {
+            now: AtomicI64::new(1_795_900_000_000),
+            same_zai_key: AtomicBool::new(true),
+            collected: Mutex::default(),
+        });
+        let producer = Producer::new(root.clone(), owners.clone())
+            .with_home(None)
+            .with_failover(Arc::new(FailoverCoordinator::new(deps.clone(), owners)));
+
+        let discover_source = |provider: &str| Source {
+            id: format!("{provider}:usage"),
+            provider: provider.to_owned(),
+            platform: "ubuntu".to_owned(),
+            ssh_host: None,
+            label: None,
+            email: None,
+            credential: Credential::Discover,
+            created_at: None,
+            created_by: Some("migration".to_owned()),
+            discovered_key: None,
+        };
+        let rows = producer
+            .additional(
+                vec![
+                    discover_source("zai"),
+                    discover_source("kimi-code"),
+                    discover_source("antigravity"),
+                ],
+                false,
+                None,
+                false,
+                deps.now.load(Ordering::Relaxed),
+                false,
+            )
+            .await;
+        for provider in ["zai", "kimi-code", "antigravity"] {
+            let id = format!("{provider}:usage");
+            let row = rows
+                .iter()
+                .find(|row| row["id"] == id)
+                .unwrap_or_else(|| panic!("missing row {id}"));
+            assert_eq!(row["status"], "ok", "{id}: {row}");
+            assert_eq!(row["source"], "Verified quota on Ubuntu", "{id}: {row}");
+            assert!(
+                deps.collected
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .contains(&(provider.to_owned(), Some("ubuntu".to_owned()))),
+                "{provider} must collect over VM SSH"
+            );
+        }
+
+        // Re-check for zai:usage also reads from the VM over SSH.
+        deps.now.fetch_add(120_000, Ordering::Relaxed);
+        deps.collected
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        let cache = AccountUsageCache::default();
+        let rechecked = producer
+            .recheck(&cache, &CompanionInputs::default(), "zai:usage")
+            .await
+            .expect("recheck")
+            .expect("zai:usage resolves");
+        assert_eq!(rechecked["status"], "ok", "{rechecked}");
+        assert_eq!(
+            *deps.collected.lock().unwrap_or_else(|e| e.into_inner()),
+            [("zai".to_owned(), Some("ubuntu".to_owned()))]
+        );
+
+        // Deduplication: when a container-local `aac-key` holds the same Z.ai identity as VM
+        // discovery, one_row_per_identity keeps only the bound `aac-key` row; when distinct, both
+        // rows appear.
+        let mut zai_key = discover_source("zai");
+        zai_key.id = "zai:acct:11223344".into();
+        zai_key.label = Some("Stored Z.ai".into());
+        zai_key.credential = key("11223344");
+        deps.now.fetch_add(120_000, Ordering::Relaxed);
+        let deduped = producer
+            .additional(
+                vec![discover_source("zai"), zai_key.clone()],
+                false,
+                None,
+                true,
+                deps.now.load(Ordering::Relaxed),
+                false,
+            )
+            .await;
+        assert_eq!(ids(deduped), ["zai:acct:11223344"]);
+
+        deps.same_zai_key.store(false, Ordering::Relaxed);
+        deps.now.fetch_add(120_000, Ordering::Relaxed);
+        let distinct = producer
+            .additional(
+                vec![discover_source("zai"), zai_key],
+                false,
+                None,
+                true,
+                deps.now.load(Ordering::Relaxed),
+                false,
+            )
+            .await;
+        assert_eq!(ids(distinct), ["zai:usage", "zai:acct:11223344"]);
+    }
 }

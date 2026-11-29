@@ -834,10 +834,12 @@ impl FailoverCoordinator {
         for host in &dedup {
             let candidates = self.inventory(target, host).await;
             self.apply_inventory_sign_in(target, state, host);
-            let configured = target
-                .primary_sources
-                .iter()
-                .any(|s| s.host.key() == host.key());
+            let configured = target.primary_sources.iter().any(|s| {
+                s.host.key() == host.key()
+                    || (s.selector == "discover"
+                        && s.host.ssh_host.is_none()
+                        && s.host.host == host.host)
+            });
             let gaps = self
                 .unread_selectors
                 .lock()
@@ -1198,6 +1200,30 @@ impl FailoverCoordinator {
 }
 
 impl FailoverCoordinator {
+    /// The hosts to inventory for one configured primary source.
+    ///
+    /// Normally that is only `source.host`. When a `"discover"` source has no explicit `ssh_host`
+    /// (a legacy or VM-migrated row such as `zai:usage` or `kimi-code:usage` saved with
+    /// `platform: "ubuntu", sshHost: null`), an off-host dashboard (`AAC_DASHBOARD_COMPUTER=none`
+    /// on Unraid) routes `ssh_host: None` to the container's local `dashboardOnly` entry, which
+    /// holds no external app stores (`~/.omp/agent/agent.db`, `~/.local/share/opencode/auth.json`).
+    /// Including any configured usage host that shares `source.host.host` (such as `ubuntu` over
+    /// SSH `ubuntu-vm`) lets discovery read that computer over SSH while checking container-local
+    /// stores first and leaving explicit-SSH and `aac-key:*` entries untouched.
+    async fn primary_hosts(&self, source: &PrimarySource) -> Vec<UsageHost> {
+        let mut hosts = vec![source.host.clone()];
+        if source.selector == "discover" && source.host.ssh_host.is_none() {
+            for host in self.deps.hosts().await {
+                if host.host == source.host.host
+                    && !hosts.iter().any(|seen| seen.key() == host.key())
+                {
+                    hosts.push(host);
+                }
+            }
+        }
+        hosts
+    }
+
     async fn refresh(
         &self,
         target: &UsageFailoverTarget,
@@ -1217,53 +1243,71 @@ impl FailoverCoordinator {
         let mut primaries: Vec<(UsageHost, UsageCandidate)> = Vec::new();
         let mut missing_primary = false;
         for source in &target.primary_sources {
-            let candidates = self.inventory(target, &source.host).await;
-            self.apply_inventory_sign_in(target, state, &source.host);
-            let selected: Vec<UsageCandidate> = candidates
-                .as_ref()
-                .map(|c| {
-                    c.iter()
-                        .filter(|item| item.selectors.contains(&source.selector))
-                        .cloned()
-                        .collect()
-                })
-                .unwrap_or_default();
-            let eligible: Vec<UsageCandidate> = selected
-                .iter()
-                .filter(|item| candidate_matches_target(target, item))
-                .cloned()
-                .collect();
-            let candidate = eligible
-                .iter()
-                .find(|item| email_matches(target.expected_email.as_deref(), item.email.as_deref()))
-                .or_else(|| eligible.first())
-                .cloned();
-            if !selected.is_empty() && candidate.is_none() {
-                state.identity = target.expected_identity.clone();
-                state.primary = None;
-                state.saved = None;
-                state.observed_plan = None;
-                state.observed_plan_at = None;
-                state.observed_plan_peer = None;
-                return Ok(());
-            }
-            let Some(candidate) = candidate else {
+            let source_hosts = self.primary_hosts(source).await;
+            let mut matched: Option<(UsageHost, UsageCandidate)> = None;
+            let mut saw_selected_mismatch = false;
+            let mut all_hosts_cleanly_empty = true;
+            for host in source_hosts {
+                let candidates = self.inventory(target, &host).await;
+                self.apply_inventory_sign_in(target, state, &host);
+                let selected: Vec<UsageCandidate> = candidates
+                    .as_ref()
+                    .map(|c| {
+                        c.iter()
+                            .filter(|item| item.selectors.contains(&source.selector))
+                            .cloned()
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let eligible: Vec<UsageCandidate> = selected
+                    .iter()
+                    .filter(|item| candidate_matches_target(target, item))
+                    .cloned()
+                    .collect();
+                let candidate = eligible
+                    .iter()
+                    .find(|item| {
+                        email_matches(target.expected_email.as_deref(), item.email.as_deref())
+                    })
+                    .or_else(|| eligible.first())
+                    .cloned();
+                if let Some(candidate) = candidate {
+                    matched = Some((host, candidate));
+                    break;
+                }
+                if !selected.is_empty() {
+                    saw_selected_mismatch = true;
+                }
                 let unread = self
                     .unread_selectors
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
-                    .get(&self.inventory_key(target, &source.host))
+                    .get(&self.inventory_key(target, &host))
                     .cloned()
                     .unwrap_or_default();
                 let family = source
                     .selector
                     .find(':')
                     .map(|i| format!("{}:*", &source.selector[..i]));
-                if candidates.is_some()
+                let host_cleanly_empty = candidates.is_some()
                     && !unread.iter().any(|u| u == "*")
                     && !unread.contains(&source.selector)
-                    && !family.as_ref().is_some_and(|f| unread.contains(f))
-                {
+                    && !family.as_ref().is_some_and(|f| unread.contains(f));
+                if !host_cleanly_empty {
+                    all_hosts_cleanly_empty = false;
+                }
+            }
+            let Some((host, candidate)) = matched else {
+                if saw_selected_mismatch {
+                    state.identity = target.expected_identity.clone();
+                    state.primary = None;
+                    state.saved = None;
+                    state.observed_plan = None;
+                    state.observed_plan_at = None;
+                    state.observed_plan_peer = None;
+                    return Ok(());
+                }
+                if all_hosts_cleanly_empty {
                     missing_primary = true;
                 }
                 continue;
@@ -1288,7 +1332,7 @@ impl FailoverCoordinator {
                 saved.reading = contract::strip_claude_extras(&saved.reading);
             }
             state.primary = Some(candidate.clone());
-            primaries.push((source.host.clone(), candidate));
+            primaries.push((host, candidate));
             break;
         }
         let mut peer_lists = None;
@@ -1579,13 +1623,12 @@ impl FailoverCoordinator {
         if response.get("action").and_then(Value::as_str) != Some("collect") {
             return "next";
         }
-        let adopted_cursor = target.provider == "cursor"
-            && primaries.iter().any(|(h, c)| {
-                h.key() == host.key()
-                    && c.locator == candidate.locator
-                    && same_identity(Some(&c.identity), Some(&candidate.identity))
-            });
-        let primary_source = adopted_cursor
+        let matched_primary = primaries.iter().any(|(h, c)| {
+            h.key() == host.key()
+                && c.locator == candidate.locator
+                && same_identity(Some(&c.identity), Some(&candidate.identity))
+        });
+        let primary_source = matched_primary
             || target
                 .primary_sources
                 .iter()
@@ -2309,6 +2352,412 @@ mod tests {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .is_empty()
+        );
+    }
+
+    /// Unraid (`AAC_DASHBOARD_COMPUTER=none`): a `discover` source saved with
+    /// `platform: "ubuntu", sshHost: null` (such as `zai:usage`) checks container-local first,
+    /// then reads the matching `ubuntu` SSH usage host (`ubuntu-vm`), treats that VM candidate as
+    /// primary (propagating `needs_sign_in`), preserves cached readings when the VM is unreachable
+    /// or incomplete, clears them when both local and VM are cleanly empty, never redirects
+    /// `aac-key:*` to the VM, and never double-inventories an explicit SSH host.
+    #[tokio::test]
+    async fn unraid_discover_reads_vm_over_ssh_and_enforces_primary_and_safety_rules() {
+        #[derive(Default)]
+        struct Fixture {
+            now: f64,
+            hosts: Vec<UsageHost>,
+            inventories: HashMap<(String, Option<String>), Result<Value, ()>>,
+            collects: HashMap<(String, Option<String>), Result<Value, ()>>,
+            inventory_calls: Vec<(String, Option<String>)>,
+            collect_calls: Vec<(String, Option<String>)>,
+        }
+        struct Deps(Arc<Mutex<Fixture>>);
+        impl FailoverDeps for Deps {
+            fn transport<'a>(
+                &'a self,
+                host: &'a UsageHost,
+                request: &'a Value,
+            ) -> Pin<Box<dyn Future<Output = Result<Value, ()>> + Send + 'a>> {
+                let state = Arc::clone(&self.0);
+                let host = host.clone();
+                let request = request.clone();
+                Box::pin(async move {
+                    let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
+                    let provider = request["provider"].as_str().unwrap_or("").to_owned();
+                    if request["action"] == "inventory" {
+                        s.inventory_calls
+                            .push((provider.clone(), host.ssh_host.clone()));
+                        return s
+                            .inventories
+                            .get(&(provider, host.ssh_host.clone()))
+                            .cloned()
+                            .unwrap_or_else(|| {
+                                Ok(json!({"version":1,"action":"inventory","candidates":[]}))
+                            });
+                    }
+                    s.collect_calls
+                        .push((provider.clone(), host.ssh_host.clone()));
+                    match s.collects.get(&(provider, host.ssh_host.clone())).cloned() {
+                        Some(Ok(mut reply)) => {
+                            if reply.get("candidate").is_none() {
+                                reply["candidate"] = request["candidate"].clone();
+                            }
+                            Ok(reply)
+                        }
+                        Some(Err(())) => Err(()),
+                        None => Ok(json!({
+                            "version":1,"action":"collect","candidate":request["candidate"],
+                            "sample":Value::Null,"failureCode":"unavailable"
+                        })),
+                    }
+                })
+            }
+            fn hosts<'a>(&'a self) -> Pin<Box<dyn Future<Output = Vec<UsageHost>> + Send + 'a>> {
+                let state = Arc::clone(&self.0);
+                Box::pin(async move {
+                    state
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .hosts
+                        .clone()
+                })
+            }
+            fn now(&self) -> f64 {
+                self.0.lock().unwrap_or_else(|e| e.into_inner()).now
+            }
+        }
+
+        let cand = |locator: &str, selector: &str, kind: &str, key: &str| {
+            json!({
+                "locator": locator.repeat(64),
+                "selectors": [selector],
+                "revision": "2".repeat(64),
+                "identity": {"kind": kind, "key": key.repeat(64)},
+                "email": null,
+                "plan": null
+            })
+        };
+        let ok_collect = |at: &str, used: f64| {
+            json!({
+                "version": 1,
+                "action": "collect",
+                "failureCode": null,
+                "sample": {
+                    "status": "ok",
+                    "sampledAt": at,
+                    "fetchedAt": at,
+                    "windows": [{"key": "five_hour", "label": "5-hour", "usedPercent": used}]
+                }
+            })
+        };
+
+        let dir = tempfile::tempdir().expect("account root");
+        let start = 1_795_900_000_000_i64;
+        let state = Arc::new(Mutex::new(Fixture {
+            now: start as f64,
+            hosts: vec![
+                UsageHost {
+                    host: "ubuntu".into(),
+                    platform: "ubuntu".into(),
+                    ssh_host: Some("ubuntu".into()),
+                },
+                UsageHost {
+                    host: "mac".into(),
+                    platform: "mac".into(),
+                    ssh_host: Some("mac".into()),
+                },
+            ],
+            ..Default::default()
+        }));
+        let coordinator =
+            FailoverCoordinator::new(Arc::new(Deps(state.clone())), collection_owners());
+        let zai_target = UsageFailoverTarget {
+            account_id: "zai:usage".into(),
+            provider: "zai".into(),
+            ccs_dir: dir.path().to_owned(),
+            binding: r#"["zai:usage","zai","ubuntu",null,{"kind":"discover"}]"#.into(),
+            primary_sources: vec![PrimarySource {
+                host: UsageHost {
+                    host: "ubuntu".into(),
+                    platform: "ubuntu".into(),
+                    ssh_host: None,
+                },
+                selector: "discover".into(),
+                claude_profile: None,
+            }],
+            claude_desktop_cadence: false,
+            expected_email: None,
+            expected_identity: None,
+        };
+        let zai_template = json!({
+            "id": "zai:usage", "provider": "zai", "platform": "ubuntu",
+            "status": "unavailable", "email": null, "windows": []
+        });
+        let zai_id = UsageIdentity {
+            kind: "zai-credential".into(),
+            key: "a".repeat(64),
+        };
+
+        // 1. Container local is empty, VM over SSH holds the discovered Z.ai key.
+        {
+            let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
+            let at = aac_num::ecma::to_iso_string(start).expect("iso");
+            s.inventories.insert(
+                ("zai".into(), None),
+                Ok(json!({"version":1,"action":"inventory","candidates":[]})),
+            );
+            s.inventories.insert(
+                ("zai".into(), Some("ubuntu".into())),
+                Ok(json!({
+                    "version":1,"action":"inventory",
+                    "candidates":[cand("1", "discover", "zai-credential", "a")]
+                })),
+            );
+            s.collects.insert(
+                ("zai".into(), Some("ubuntu".into())),
+                Ok(ok_collect(&at, 24.0)),
+            );
+        }
+        let row = coordinator.collect(&zai_target, &zai_template).await;
+        assert_eq!(row["status"], "ok", "{row}");
+        assert_eq!(row["source"], "Verified quota on Ubuntu");
+        assert_eq!(row["windows"][0]["usedPercent"], 24.0);
+        assert_eq!(
+            coordinator.reading_identity(&zai_target),
+            Some(zai_id.clone())
+        );
+        assert_eq!(
+            state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .collect_calls,
+            [("zai".to_owned(), Some("ubuntu".to_owned()))]
+        );
+
+        // 2. Primary failure on VM SSH propagates as primary_source (`needs_sign_in`).
+        {
+            let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
+            s.now += 120_000.0;
+            s.collect_calls.clear();
+            s.collects.insert(
+                ("zai".into(), Some("ubuntu".into())),
+                Ok(json!({
+                    "version":1,"action":"collect","sample":Value::Null,
+                    "failureCode":"needs_sign_in"
+                })),
+            );
+        }
+        let row = coordinator.collect(&zai_target, &zai_template).await;
+        assert_eq!(row["status"], "needs_sign_in", "{row}");
+
+        // 3. Re-collect healthy reading, then VM becomes unreachable: keep cached reading, never wipe.
+        {
+            let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
+            s.now += 120_000.0;
+            let at = aac_num::ecma::to_iso_string(s.now as i64).expect("iso");
+            s.collects.insert(
+                ("zai".into(), Some("ubuntu".into())),
+                Ok(ok_collect(&at, 31.0)),
+            );
+        }
+        let row = coordinator.collect(&zai_target, &zai_template).await;
+        assert_eq!(row["status"], "ok", "{row}");
+        {
+            let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
+            s.now += 120_000.0;
+            s.inventories
+                .insert(("zai".into(), Some("ubuntu".into())), Err(()));
+        }
+        let row = coordinator.collect(&zai_target, &zai_template).await;
+        assert_eq!(
+            row["status"], "cached",
+            "unreachable VM must keep cached reading: {row}"
+        );
+        assert_eq!(row["windows"][0]["usedPercent"], 31.0);
+        assert_eq!(
+            coordinator.reading_identity(&zai_target),
+            Some(zai_id.clone())
+        );
+
+        // Same when VM reports incompleteSelectors for discover.
+        {
+            let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
+            s.now += 120_000.0;
+            s.inventories.insert(
+                ("zai".into(), Some("ubuntu".into())),
+                Ok(json!({
+                    "version":1,"action":"inventory","candidates":[],
+                    "incompleteSelectors":["discover"]
+                })),
+            );
+        }
+        let row = coordinator.collect(&zai_target, &zai_template).await;
+        assert_eq!(
+            row["status"], "cached",
+            "incomplete VM store must keep cached reading: {row}"
+        );
+        assert_eq!(coordinator.reading_identity(&zai_target), Some(zai_id));
+
+        // 4. Both container local and VM cleanly empty: genuinely removed key clears stale reading.
+        {
+            let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
+            s.now += 120_000.0;
+            s.inventories.insert(
+                ("zai".into(), Some("ubuntu".into())),
+                Ok(json!({"version":1,"action":"inventory","candidates":[]})),
+            );
+        }
+        let row = coordinator.collect(&zai_target, &zai_template).await;
+        assert_eq!(
+            row["status"], "unavailable",
+            "removed key must clear stale reading: {row}"
+        );
+        assert_eq!(coordinator.reading_identity(&zai_target), None);
+
+        // 5. Container-local `discover` candidate takes precedence over VM SSH.
+        {
+            let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
+            s.now += 120_000.0;
+            let at = aac_num::ecma::to_iso_string(s.now as i64).expect("iso");
+            s.collect_calls.clear();
+            s.inventories.insert(
+                ("zai".into(), None),
+                Ok(json!({
+                    "version":1,"action":"inventory",
+                    "candidates":[cand("4", "discover", "zai-credential", "b")]
+                })),
+            );
+            s.inventories.insert(
+                ("zai".into(), Some("ubuntu".into())),
+                Ok(json!({
+                    "version":1,"action":"inventory",
+                    "candidates":[cand("1", "discover", "zai-credential", "a")]
+                })),
+            );
+            s.collects
+                .insert(("zai".into(), None), Ok(ok_collect(&at, 12.0)));
+        }
+        let row = coordinator.collect(&zai_target, &zai_template).await;
+        assert_eq!(row["status"], "ok", "{row}");
+        assert_eq!(row["windows"][0]["usedPercent"], 12.0);
+        assert_eq!(
+            state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .collect_calls,
+            [("zai".to_owned(), None)]
+        );
+
+        // 6. An AAC-owned `aac-key:<id>` entry NEVER falls back to an untouched copy on the VM.
+        let key_target = UsageFailoverTarget {
+            account_id: "zai:acct:0123abcd".into(),
+            provider: "zai".into(),
+            ccs_dir: dir.path().to_owned(),
+            binding:
+                r#"["zai:acct:0123abcd","zai","ubuntu",null,{"kind":"aac-key","keyId":"0123abcd"}]"#
+                    .into(),
+            primary_sources: vec![PrimarySource {
+                host: UsageHost {
+                    host: "ubuntu".into(),
+                    platform: "ubuntu".into(),
+                    ssh_host: None,
+                },
+                selector: "aac-key:0123abcd".into(),
+                claude_profile: None,
+            }],
+            claude_desktop_cadence: false,
+            expected_email: None,
+            expected_identity: None,
+        };
+        let key_template = json!({
+            "id": "zai:acct:0123abcd", "provider": "zai", "platform": "ubuntu",
+            "status": "unavailable", "email": null, "windows": []
+        });
+        {
+            let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
+            s.now += 120_000.0;
+            let at = aac_num::ecma::to_iso_string(s.now as i64).expect("iso");
+            s.collect_calls.clear();
+            s.inventories.insert(
+                ("zai".into(), None),
+                Ok(json!({"version":1,"action":"inventory","candidates":[]})),
+            );
+            s.inventories.insert(
+                ("zai".into(), Some("ubuntu".into())),
+                Ok(json!({
+                    "version":1,"action":"inventory",
+                    "candidates":[cand("5", "aac-key:0123abcd", "zai-credential", "c")]
+                })),
+            );
+            s.collects.insert(
+                ("zai".into(), Some("ubuntu".into())),
+                Ok(ok_collect(&at, 88.0)),
+            );
+        }
+        let row = coordinator.collect(&key_target, &key_template).await;
+        assert_eq!(
+            row["status"], "unavailable",
+            "aac-key must never fall back to VM: {row}"
+        );
+        assert!(
+            state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .collect_calls
+                .is_empty()
+        );
+
+        // 7. An explicit SSH host (`sshHost: "fixture-mac"`) never double-inventories `Some("mac")`.
+        let kimi_mac_target = UsageFailoverTarget {
+            account_id: "kimi-code:usage".into(),
+            provider: "kimi-code".into(),
+            ccs_dir: dir.path().to_owned(),
+            binding: r#"["kimi-code:usage","kimi-code","mac","fixture-mac",{"kind":"discover"}]"#
+                .into(),
+            primary_sources: vec![PrimarySource {
+                host: UsageHost {
+                    host: "mac".into(),
+                    platform: "mac".into(),
+                    ssh_host: Some("fixture-mac".into()),
+                },
+                selector: "discover".into(),
+                claude_profile: None,
+            }],
+            claude_desktop_cadence: false,
+            expected_email: None,
+            expected_identity: None,
+        };
+        let kimi_template = json!({
+            "id": "kimi-code:usage", "provider": "kimi-code", "platform": "mac",
+            "status": "unavailable", "email": null, "windows": []
+        });
+        {
+            let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
+            s.now += 120_000.0;
+            let at = aac_num::ecma::to_iso_string(s.now as i64).expect("iso");
+            s.inventory_calls.clear();
+            s.collect_calls.clear();
+            s.inventories.insert(
+                ("kimi-code".into(), Some("fixture-mac".into())),
+                Ok(json!({
+                    "version":1,"action":"inventory",
+                    "candidates":[cand("6", "discover", "kimi-code-credential", "d")]
+                })),
+            );
+            s.collects.insert(
+                ("kimi-code".into(), Some("fixture-mac".into())),
+                Ok(ok_collect(&at, 41.0)),
+            );
+        }
+        let row = coordinator.collect(&kimi_mac_target, &kimi_template).await;
+        assert_eq!(row["status"], "ok", "{row}");
+        assert_eq!(
+            state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .inventory_calls,
+            [("kimi-code".to_owned(), Some("fixture-mac".to_owned()))]
         );
     }
 }
