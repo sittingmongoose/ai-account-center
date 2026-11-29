@@ -1,6 +1,10 @@
 //! Cross-host sign-in expiry and Claude renewal projection.
 pub mod poll;
 mod profile_rows;
+pub(crate) mod step3_static;
+
+pub(crate) use aac_views::logins::StaticToken;
+pub(crate) use step3_static::{Static, project as project_static, token as static_token};
 
 use aac_views::{decline::Decline, js::parse_date};
 use serde::Deserialize;
@@ -94,7 +98,9 @@ fn copy_renewal(row: &mut Map<String, Value>, renewal: &Value) -> Result<(), Dec
     Ok(())
 }
 
-fn renewed(row: &Value, host: &str, now: i64) -> Result<Value, Decline> {
+/// One report row as a machine row, with what this computer's own scan found for the same profile
+/// (`collector`): the reason its sign-in was not readable, and the token it runs on instead.
+fn renewed(row: &Value, host: &str, now: i64, collector: Option<&Value>) -> Result<Value, Decline> {
     let end = time(&row["logoutAt"])?;
     let state = match row["state"].as_str() {
         Some("logged_out" | "no_refresh_token") => "logged_out",
@@ -112,11 +118,29 @@ fn renewed(row: &Value, host: &str, now: i64) -> Result<Value, Decline> {
         "state": state, "fixCommand": "",
     });
     copy_renewal(profile.as_object_mut().ok_or(Decline::Internal)?, row)?;
+    // Central Logins step 3: the scan read this computer and its sign-in file was gone (or unreadable),
+    // while the report only knows the profile is not signed in. Keep what the scan found — the real
+    // reason, and the delivered token's fingerprint — so the row never claims an unknown reason, and
+    // [`step3_static::project`] can read it as the token it runs on.
+    if let Some(collector) = collector {
+        if state == "unavailable"
+            && let Some(error) = collector["error"].as_str().filter(|text| !text.is_empty())
+        {
+            profile["error"] = json!(error);
+        }
+        if let Some(token) = collector["staticToken"]
+            .as_str()
+            .filter(|text| !text.is_empty())
+        {
+            profile["staticToken"] = json!(token);
+        }
+    }
     Ok(profile)
 }
 
-/// Merge the current renewal report. A host the runner read replaces its Claude rows.
-/// An unsuccessfully read host keeps its collector rows and gets matching renewal annotations.
+/// Merge the current renewal report. A host the runner read replaces its Claude rows, keeping the
+/// reason and the delivered token this computer's own scan found for the same profile. An
+/// unsuccessfully read host keeps its collector rows and gets matching renewal annotations.
 pub fn merge_renewal(
     mut machines: Map<String, Value>,
     renewal: &Value,
@@ -142,9 +166,21 @@ pub fn merge_renewal(
             row["host"] == host && (row["error"].is_null() || row["error"].as_str() == Some(""))
         });
         if read_ok {
+            let collector = machines
+                .get(&host)
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let scanned = |r: &Value| {
+                let name = r["profile"].as_str().unwrap_or("");
+                collector
+                    .iter()
+                    .find(|row| row["provider"] == "claude" && row["name"] == name)
+                    .cloned()
+            };
             let mut result = entries
                 .iter()
-                .map(|r| renewed(r, &host, now))
+                .map(|r| renewed(r, &host, now, scanned(r).as_ref()))
                 .collect::<Result<Vec<_>, _>>()?;
             if let Some(others) = machines.get(&host).and_then(Value::as_array) {
                 result.extend(others.iter().filter(|r| r["provider"] != "claude").cloned());
@@ -271,5 +307,56 @@ mod tests {
         });
         let answer = answer(input.to_string().as_bytes()).expect("merge");
         assert_eq!(answer, json!({"machines": {"mac": []}}));
+    }
+
+    /// Central Logins step 3: the runner can only say a quarantined profile is not signed in, while
+    /// this computer's own scan saw the missing sign-in file and the token the profile runs on. The
+    /// merged row keeps both, so it never reads as an unknown reason and the projection can see it.
+    #[test]
+    fn the_merge_keeps_the_reason_the_scan_found_and_the_token_it_saw() {
+        let input = json!({
+            "machines": {"mac": [{
+                "name": "party", "machine": "mac", "platform": "mac", "provider": "claude",
+                "state": "unavailable", "fixCommand": "",
+                "error": "credentials file missing or unreadable",
+                "staticToken": "sha256:b5d781900a1859d1"
+            }]},
+            "renewal": {
+                "stale": false,
+                "hosts": [{"host": "mac", "error": null}],
+                "signIns": [{"profile": "party", "host": "mac", "state": "not_signed_in",
+                             "logoutAt": null, "signInEndsAt": null, "autoRenew": false}]
+            },
+            "now": AT
+        });
+        let answer = answer(input.to_string().as_bytes()).expect("merge");
+        let row = &answer["machines"]["mac"][0];
+        assert_eq!(row["state"], "unavailable");
+        assert_eq!(row["error"], "credentials file missing or unreadable");
+        assert_eq!(row["staticToken"], "sha256:b5d781900a1859d1");
+    }
+
+    /// A profile the scan could read keeps no stale reason from an earlier pass.
+    #[test]
+    fn a_live_report_row_keeps_no_reason_from_the_scan() {
+        let input = json!({
+            "machines": {"windows": [{
+                "name": "gmail", "machine": "windows", "platform": "windows", "provider": "claude",
+                "state": "unavailable", "fixCommand": "",
+                "error": "credentials file missing or unreadable"
+            }]},
+            "renewal": {
+                "stale": false,
+                "hosts": [{"host": "windows", "error": null}],
+                "signIns": [{"profile": "gmail", "host": "windows", "state": "ok",
+                             "logoutAt": "2026-12-01T00:00:00Z", "signInEndsAt": "2026-12-01T00:00:00Z",
+                             "autoRenew": true}]
+            },
+            "now": AT
+        });
+        let answer = answer(input.to_string().as_bytes()).expect("merge");
+        let row = &answer["machines"]["windows"][0];
+        assert_eq!(row["state"], "ok");
+        assert!(row.get("error").is_none(), "{row}");
     }
 }

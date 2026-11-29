@@ -208,6 +208,27 @@ fn unpaired_surrogate(_text: &str) -> bool {
     false
 }
 
+/// Central Logins step 3: a profile that signs in with a delivered static token says which one it is
+/// for, when the token ends and that nothing renews it.
+fn static_word(row: &Value) -> String {
+    let account = member(row, "account")
+        .as_str()
+        .filter(|account| !account.is_empty())
+        .map(|account| format!(" for {account}"))
+        .unwrap_or_default();
+    let ends = match (
+        member(row, "loggedOutAt")
+            .as_str()
+            .filter(|at| !at.is_empty()),
+        member(row, "state").as_str(),
+    ) {
+        (Some(at), Some("logged_out")) => format!(" ended {}", utc(at)),
+        (Some(at), _) => format!(", ends {}", utc(at)),
+        (None, _) => String::new(),
+    };
+    format!("static token{account}{ends}, renewed by: none needed")
+}
+
 /// `renderSignInMarkdown`: the sign-in section, worst state first.
 fn render_sign_in_markdown(profiles: &[Value], now: i64) -> Vec<String> {
     let mut rows: Vec<Value> = profiles
@@ -241,10 +262,19 @@ fn render_sign_in_markdown(profiles: &[Value], now: i64) -> Vec<String> {
         };
         let crossed_end = live && ended_at.is_some_and(|at| at <= now);
         let crossed_refresh = live && refresh_at.is_some_and(|at| at <= now);
-        let mut word = signin_state_words(state)
-            .map(str::to_owned)
-            .unwrap_or_else(|| state.to_owned());
-        if crossed_end {
+        let stat = member(row, "staticToken")
+            .as_str()
+            .is_some_and(|token| !token.is_empty());
+        let mut word = if stat {
+            static_word(row)
+        } else {
+            signin_state_words(state)
+                .map(str::to_owned)
+                .unwrap_or_else(|| state.to_owned())
+        };
+        if stat {
+            // The token's own words already carry its end and its renewer.
+        } else if crossed_end {
             word = format!(
                 "ended {} (past its deadline; awaiting recheck)",
                 utc(logged_out_at.as_str().unwrap_or(""))
@@ -274,7 +304,9 @@ fn render_sign_in_markdown(profiles: &[Value], now: i64) -> Vec<String> {
         let auto_renew = member(row, "autoRenew") == &json!(true);
         let access = member(row, "accessExpiresAt");
         let access_empty = access.is_null() || access == &json!("");
-        let detail = if state == "logged_out" && auto_renew {
+        let detail = if stat {
+            String::new()
+        } else if state == "logged_out" && auto_renew {
             "logged out; the renewal runner signs it in again on its next run".to_owned()
         } else if state == "logged_out" {
             let ended = if !logged_out_at.is_null() && ended_at.is_some_and(|at| at <= now) {

@@ -13,9 +13,17 @@ pub(super) fn route(method: &Method, path: &str) -> bool {
     matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS) && path == PATH
 }
 
-/// The view's bytes from the account rows and the renewal report (`ClaudeSignInRenewal::to_json`).
-pub(super) fn render(accounts: &[Value], renewal: Option<&Value>, at: i64) -> Vec<u8> {
-    serde_json::to_vec(&aac_views::logins::compose(accounts, renewal, at)).unwrap_or_default()
+/// The view's bytes from the account rows, the renewal report (`ClaudeSignInRenewal::to_json`) and
+/// the sign-in rows the share writer last published (Central Logins step 3 names the delivered static
+/// tokens there).
+pub(super) fn render(
+    accounts: &[Value],
+    renewal: Option<&Value>,
+    sign_in: &[Value],
+    at: i64,
+) -> Vec<u8> {
+    serde_json::to_vec(&aac_views::logins::compose(accounts, renewal, sign_in, at))
+        .unwrap_or_default()
 }
 
 pub(super) async fn handle(native: &NativeOwners, request: Request) -> Reply {
@@ -33,6 +41,12 @@ pub(super) async fn handle(native: &NativeOwners, request: Request) -> Reply {
     };
     let cache = usage.cache.clone();
     let root = usage.root.clone();
+    let sign_in = usage
+        .signin_rows
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone()
+        .unwrap_or_default();
     let result = tokio::task::spawn_blocking(move || {
         let at = now();
         let stamp = storage::iso(at)?;
@@ -41,7 +55,7 @@ pub(super) async fn handle(native: &NativeOwners, request: Request) -> Reply {
         let renewal = ClaudeSignInRenewalReader::new(root, Default::default())
             .read()
             .map(|report| report.to_json());
-        Some(render(&accounts, renewal.as_ref(), at))
+        Some(render(&accounts, renewal.as_ref(), &sign_in, at))
     })
     .await;
     let Ok(Some(bytes)) = result else {
@@ -86,7 +100,7 @@ mod tests {
             "host": "ubuntu", "status": "ok", "tokens": {"access_token": token}, "authPath": "/home/u/.codex",
             "cookie": "ROUTESECRET", "apiKey": token, "label": token}),
         ];
-        let bytes = render(&accounts, Some(&renewal), 1_795_000_000_000);
+        let bytes = render(&accounts, Some(&renewal), &[], 1_795_000_000_000);
         let text = String::from_utf8(bytes).expect("test value");
         for leak in [
             "ROUTESECRET",

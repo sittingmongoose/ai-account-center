@@ -236,12 +236,29 @@ fn sign_in(v: &Value, o: &Options, now: i64) -> String {
     let mut out = "\nSign-in health\n".to_string();
     for r in list {
         let state = s(r, "state");
+        // Central Logins step 3: this profile signs in with a delivered static token and nothing
+        // renews it. Its end is the token's own.
+        let stat = !s(r, "staticToken").is_empty();
         let live = matches!(state, "ok" | "warn" | "critical");
         let crossed = live && time(r, "loggedOutAt").is_some_and(|t| t <= now);
         let refresh_crossed = live
             && !js::truthy(&r["loggedOutAt"])
             && time(r, "refreshExpiresAt").is_some_and(|t| t <= now);
-        let word = if crossed {
+        let word = if stat {
+            let account = if s(r, "account").is_empty() {
+                String::new()
+            } else {
+                format!(" for {}", s(r, "account"))
+            };
+            let ends = if s(r, "loggedOutAt").is_empty() {
+                String::new()
+            } else if state == "logged_out" {
+                format!(" ended {}", s(r, "loggedOutAt"))
+            } else {
+                format!(", ends {}", s(r, "loggedOutAt"))
+            };
+            format!("static token{account}{ends}, renewed by: none needed")
+        } else if crossed {
             format!(
                 "ended {} (past its deadline; awaiting recheck)",
                 s(r, "loggedOutAt")
@@ -292,6 +309,7 @@ fn sign_in(v: &Value, o: &Options, now: i64) -> String {
             " re-login command omitted (non-ASCII path).".into()
         };
         match state {
+            _ if stat => (),
             "unavailable" => line.push_str(&if !s(r, "error").is_empty() {
                 format!(" ({})", s(r, "error"))
             } else {

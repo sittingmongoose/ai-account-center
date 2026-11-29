@@ -37,7 +37,7 @@ use aac_core::Cause;
 use aac_files::credential::{self, Kind, Refusal};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use std::{future::Future, pin::Pin as Pin_};
+use std::{collections::BTreeMap, future::Future, pin::Pin as Pin_};
 
 pub(super) const PATH: &str = "/api/accounts/logins/delivery";
 const REGISTRY_ROW: &str = "login-registry";
@@ -1442,6 +1442,31 @@ pub(super) fn view(
 // ---------------------------------------------------------------------------------------------
 // The HTTP handler.
 
+/// The delivered Claude static tokens under a boot root, by computer and fingerprint, for sign-in
+/// health: the account each was delivered for and the end the owner gave. A computer that never
+/// answered is not here, and no secret is either.
+pub(super) fn static_logins(
+    root: &std::path::Path,
+) -> BTreeMap<(String, String), crate::signins::StaticToken> {
+    let Ok(registry) = load_registry(root) else {
+        return BTreeMap::new();
+    };
+    registry
+        .logins
+        .iter()
+        .filter(|entry| entry.kind == Kind::ClaudeToken && entry.provider == "claude")
+        .flat_map(|entry| {
+            entry.holders.iter().filter_map(|holder| {
+                let fingerprint = holder.fingerprint.clone()?;
+                Some((
+                    (holder.computer.clone(), fingerprint),
+                    crate::signins::static_token(&entry.account, entry.expires_at.as_deref()),
+                ))
+            })
+        })
+        .collect()
+}
+
 fn read_registry(native: &NativeOwners) -> Result<(aac_files::OwnedStore, Registry), Refuse> {
     let rows = aac_files::registry::rows().map_err(|_| Refuse::Registry)?;
     let store = native
@@ -2810,5 +2835,53 @@ mod tests {
         let put = parse_put(&req, &rows, &known).unwrap();
         let receipt = deliver(&fake, &mut reg, &known, put, AT).await.unwrap();
         assert_eq!(states(&receipt), ["delivered", "delivered"]);
+    }
+
+    /// Central Logins step 3 sign-in health reads the delivered Claude tokens straight off the
+    /// registry: the account and the end for each computer and fingerprint, never a key of another
+    /// kind, and nothing when the registry is absent.
+    #[cfg(unix)]
+    #[test]
+    fn the_delivered_claude_tokens_read_by_computer_and_fingerprint() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let mac = credential::fingerprint(TOKEN);
+        let nas1 = credential::fingerprint(OTHER);
+        let key = credential::fingerprint(THIRD);
+        let store = json!({
+            "version": 1, "checkedAt": "2026-11-29T22:00:00Z", "computers": [], "notes": [],
+            "logins": [
+                {"loginId": "a1fec61c", "kind": "claude-token", "provider": "claude",
+                 "account": "claude:jmtashjian", "fingerprint": mac,
+                 "expiresAt": "2027-11-29T00:00:00Z", "createdAt": "2026-11-27T18:00:00Z",
+                 "holders": [
+                    {"computer": "mac", "fingerprint": mac, "deliveredAt": "2026-11-27T18:00:00Z", "seen": "seen"},
+                    {"computer": "nas1", "fingerprint": nas1, "deliveredAt": "2026-11-27T18:00:00Z", "seen": "seen"}
+                 ]},
+                {"loginId": "be024b4f", "kind": "api-key", "provider": "zai", "account": "key-1",
+                 "fingerprint": key, "expiresAt": null, "createdAt": "2026-11-27T18:00:00Z",
+                 "holders": [
+                    {"computer": "mac", "fingerprint": key, "deliveredAt": "2026-11-27T18:00:00Z", "seen": "seen"}
+                 ]}
+            ]
+        });
+        let file = root.join("logins-registry.json");
+        std::fs::write(&file, serde_json::to_vec(&store).unwrap()).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let tokens = static_logins(root);
+        assert_eq!(
+            tokens.len(),
+            2,
+            "the Claude token on both computers, no API key"
+        );
+        let mac_token = tokens.get(&("mac".to_owned(), mac.clone())).unwrap();
+        assert_eq!(mac_token.account, "claude:jmtashjian");
+        assert_eq!(mac_token.ends_at.as_deref(), Some("2027-11-29T00:00:00Z"));
+        assert!(
+            !tokens.contains_key(&("mac".to_owned(), key)),
+            "an API key is no Claude token"
+        );
+        assert!(static_logins(tempfile::tempdir().unwrap().path()).is_empty());
     }
 }

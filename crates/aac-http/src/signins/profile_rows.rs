@@ -139,6 +139,14 @@ fn row(value: &Value, machine: &str) -> Option<Map<String, Value>> {
     }
     row.insert("state".into(), json!(state));
     row.insert("fixCommand".into(), json!(fix));
+    // Central Logins step 3: the delivered static token a profile's `settings.json` names, as its
+    // fingerprint only. Anything but the dashboard's own fingerprint shape is dropped.
+    if let Some(token) = value["staticToken"]
+        .as_str()
+        .filter(|token| aac_files::credential::valid_fingerprint(token))
+    {
+        row.insert("staticToken".into(), json!(token));
+    }
     if state == "unavailable"
         && let Some(error) = value["error"].as_str().filter(|s| !s.is_empty())
     {

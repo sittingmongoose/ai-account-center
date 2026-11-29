@@ -44,6 +44,14 @@ mod login_delivery;
 mod logins;
 pub(super) mod recheck;
 
+/// The delivered Claude static tokens under a boot root, by computer and fingerprint: the account
+/// and the end of each. Central Logins step 3 sign-in health reads it; it never carries a secret.
+pub(crate) fn static_claude_logins(
+    root: &std::path::Path,
+) -> std::collections::BTreeMap<(String, String), crate::signins::StaticToken> {
+    login_delivery::static_logins(root)
+}
+
 #[derive(Clone, Copy, Default)]
 pub(super) struct Groups {
     pub(super) collection: bool,
@@ -133,6 +141,9 @@ struct Usage {
     owners: Owners,
     agents: Arc<Agents>,
     signin_cache: Mutex<Option<SignInHealth>>,
+    /// The last published sign-in rows, with step 3's static-token projection: the Logins view reads
+    /// them without touching a computer.
+    signin_rows: Mutex<Option<Vec<Value>>>,
 }
 
 #[cfg(unix)]
@@ -418,6 +429,7 @@ impl NativeOwners {
                 agents: agents.clone(),
                 root: root.clone(),
                 signin_cache: Mutex::default(),
+                signin_rows: Mutex::default(),
             });
             let sampling = PublicSampling {
                 signins: ClaudeSignInRenewalReader::new(root.clone(), Default::default()),
@@ -470,6 +482,7 @@ impl NativeOwners {
             owners: self.owners.clone(),
             agents: self.agents.clone(),
             signin_cache: Mutex::default(),
+            signin_rows: Mutex::default(),
         }));
         self
     }
@@ -558,6 +571,7 @@ impl NativeOwners {
             agents: agents.clone(),
             root,
             signin_cache: Mutex::default(),
+            signin_rows: Mutex::default(),
         };
         (
             Self {
@@ -944,6 +958,11 @@ impl Usage {
             .flatten()
             .cloned()
             .collect();
+        // Central Logins step 3: a profile the switch left on a delivered static token is healthy,
+        // and the row says which token, its end and that nothing renews it.
+        let stat = crate::signins::Static::read(&self.root);
+        let rows = crate::signins::project_static(rows, &stat, super::now());
+        *self.signin_rows.lock().unwrap_or_else(|p| p.into_inner()) = Some(rows.clone());
         json!({ "rows": rows, "failed": false, "since": health.since })
     }
 

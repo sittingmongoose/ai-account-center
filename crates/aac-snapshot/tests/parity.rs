@@ -191,3 +191,34 @@ fn corpus_matches_the_typescript_writer() {
     }
     assert_eq!(checked, 60);
 }
+
+/// Central Logins step 3: the share's sign-in section says a profile left on a delivered static
+/// token is on that token — its account, its end, nothing to renew — instead of "not readable on
+/// this machine", and a profile with neither keeps the reason its own scan gave.
+#[test]
+fn a_static_token_profile_reads_as_that_token_in_the_share_markdown() {
+    let now = aac_snapshot::js::date_parse_str("2027-01-15T08:00:00Z").expect("clock");
+    let snapshot = serde_json::json!({
+        "version": 1, "generatedAt": "2027-01-15T08:00:00.000Z", "refreshSeconds": 60,
+        "staleAfterSeconds": 300, "accounts": [],
+        "signIn": [
+            {"name": "party", "provider": "claude", "platform": "mac", "machine": "mac",
+             "state": "ok", "fixCommand": "", "loggedOutAt": "2027-11-29T00:00:00Z",
+             "staticToken": "sha256:b5d781900a1859d1", "account": "jmtashjian", "renewedBy": "none"},
+            {"name": "me", "provider": "claude", "platform": "nas1", "machine": "nas1",
+             "state": "unavailable", "fixCommand": "",
+             "error": "credentials file missing or unreadable"}
+        ]
+    });
+    let markdown = render_snapshot_markdown(&snapshot, now);
+    assert!(
+        markdown.contains(
+            "- **claude · mac/party**: static token for jmtashjian, ends 2027-11-29 00:00 UTC, renewed by: none needed."
+        ),
+        "{markdown}"
+    );
+    assert!(
+        markdown.contains("- **claude · nas1/me**: not readable on this machine. (credentials file missing or unreadable)"),
+        "{markdown}"
+    );
+}

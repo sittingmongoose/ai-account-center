@@ -8,6 +8,7 @@
 use crate::antigravity::{display_text_value, email_value};
 use aac_api::logins::{LOGINS_VIEW_VERSION, LoginCounts, LoginRow, LoginsView};
 use serde_json::Value;
+use std::collections::BTreeMap;
 
 const DAY_MS: i64 = 86_400_000;
 const HOUR_MS: i64 = 3_600_000;
@@ -38,6 +39,41 @@ fn instant(value: Option<&Value>) -> Option<(String, i64)> {
     let s = value?.as_str()?;
     let ms = aac_num::ecma::parse_instant(s)?;
     Some((aac_num::ecma::to_iso_string(ms)?, ms))
+}
+
+/// One profile this computer signs in with a delivered static Claude token instead of a sign-in
+/// file: the account it was delivered for, and its end when the owner gave one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StaticToken {
+    /// The delivered account (`claude:<profile>`).
+    pub account: String,
+    /// When the token ends, in the row's own words.
+    pub ends_at: Option<String>,
+    /// The same end on this clock.
+    pub ends_ms: Option<i64>,
+}
+
+/// The static tokens among the published sign-in rows, by computer and profile. Only a row the
+/// sign-in reader projected for Central Logins step 3 names an account this way.
+fn static_tokens(sign_in: &[Value]) -> BTreeMap<(String, String), StaticToken> {
+    sign_in
+        .iter()
+        .filter_map(|row| {
+            let host = name(row.get("machine")).or_else(|| name(row.get("platform")))?;
+            let profile = name(row.get("name"))?;
+            let account = text(row.get("account"), 128)?;
+            let _ = row.get("staticToken")?.as_str()?;
+            let ends = instant(row.get("loggedOutAt"));
+            Some((
+                (host, profile),
+                StaticToken {
+                    account,
+                    ends_at: ends.as_ref().map(|(iso, _)| iso.clone()),
+                    ends_ms: ends.map(|(_, at)| at),
+                },
+            ))
+        })
+        .collect()
 }
 
 /// The computer's label from the packaged registry (by key, machine id or known name), else its own name.
@@ -141,6 +177,7 @@ fn renewal_row(
     needs: &[(String, String)],
     runner: &str,
     now: i64,
+    tokens: &BTreeMap<(String, String), StaticToken>,
 ) -> Option<LoginRow> {
     let host = name(row.get("host"))?;
     let profile = name(row.get("profile"))?;
@@ -149,6 +186,34 @@ fn renewal_row(
     let auto = row.get("autoRenew") != Some(&Value::Bool(false));
     let ends = instant(row.get("signInEndsAt"));
     let last = instant(row.get("lastRenewAt"));
+    // Central Logins step 3: this profile runs on a delivered static token, so its retired sign-in
+    // file is no sign-out. Nothing renews it and nothing is asked of the owner.
+    if let Some(token) = tokens.get(&(host.clone(), profile.clone())) {
+        let ended = token.ends_ms.is_some_and(|at| at <= now);
+        let ends_text = token
+            .ends_ms
+            .map_or_else(|| "No set end".into(), |at| relative(at, now));
+        return Some(LoginRow {
+            id: format!("claude:{host}:{profile}"),
+            provider: "claude".into(),
+            provider_label: "Claude".into(),
+            account: token.account.clone(),
+            computer: computer_label(&host),
+            tool: format!("Claude Code · {profile}"),
+            kind: "static".into(),
+            kind_label: "Static token".into(),
+            ends_text,
+            ends_at: token.ends_at.clone(),
+            renewer: "None needed".into(),
+            health: if ended { "ended" } else { "ok" }.into(),
+            health_text: if ended {
+                "Static token ended".into()
+            } else {
+                "Static token".into()
+            },
+            last_renewal: String::new(),
+        });
+    }
     let need = email
         .as_ref()
         .and_then(|e| needs.iter().find(|(who, _)| who == e).map(|(_, r)| r));
@@ -248,11 +313,18 @@ fn account_row(account: &Value) -> Option<LoginRow> {
 }
 
 /// Build the view. `accounts` are the dashboard's merged account rows; `renewal` is the Claude renewal runner's
-/// report as `ClaudeSignInRenewal::to_json` writes it, when one is published.
-pub fn compose(accounts: &[Value], renewal: Option<&Value>, now: i64) -> LoginsView {
+/// report as `ClaudeSignInRenewal::to_json` writes it, when one is published; `sign_in` are the published
+/// sign-in rows, whose Central Logins step 3 projection names each profile on a delivered static token.
+pub fn compose(
+    accounts: &[Value],
+    renewal: Option<&Value>,
+    sign_in: &[Value],
+    now: i64,
+) -> LoginsView {
     let mut rows = Vec::new();
     let mut notes = Vec::new();
     let mut claude_emails: Vec<String> = Vec::new();
+    let tokens = static_tokens(sign_in);
     match renewal {
         Some(report) => {
             let runner = name(report.get("runner")).unwrap_or_else(|| "unknown".into());
@@ -268,7 +340,7 @@ pub fn compose(accounts: &[Value], renewal: Option<&Value>, now: i64) -> LoginsV
                 })
                 .collect();
             for row in report["signIns"].as_array().into_iter().flatten() {
-                if let Some(login) = renewal_row(row, &needs, &runner, now) {
+                if let Some(login) = renewal_row(row, &needs, &runner, now, &tokens) {
                     claude_emails.push(login.account.clone());
                     rows.push(login);
                 }
@@ -353,7 +425,7 @@ mod tests {
                          "signInEndsAt": iso(NOW + 22 * DAY_MS + 5), "autoRenew": true,
                          "lastRenewAt": iso(NOW - 3 * DAY_MS)}]
         });
-        let view = compose(&[], Some(&report), NOW);
+        let view = compose(&[], Some(&report), &[], NOW);
         assert_eq!(view.rows.len(), 1);
         let row = &view.rows[0];
         assert_eq!(row.computer, "1070ti");
@@ -380,7 +452,7 @@ mod tests {
                  "signInEndsAt": iso(NOW - DAY_MS - 1), "autoRenew": false}
             ]
         });
-        let view = compose(&[], Some(&report), NOW);
+        let view = compose(&[], Some(&report), &[], NOW);
         let health: Vec<&str> = view.rows.iter().map(|r| r.health.as_str()).collect();
         assert_eq!(health, ["needs_you", "ended", "ok"]);
         assert_eq!(view.rows[0].health_text, "CAPTCHA on Mac");
@@ -400,7 +472,7 @@ mod tests {
                    "platform": "ubuntu", "status": "ok"}),
             json!({"id": "kimi:1", "provider": "kimi-code", "email": "h@example.com", "hidden": true, "status": "ok"}),
         ];
-        let view = compose(&accounts, None, NOW);
+        let view = compose(&accounts, None, &[], NOW);
         assert_eq!(view.rows.len(), 2);
         assert_eq!(view.rows[0].provider, "codex");
         assert_eq!(view.rows[0].health, "needs_you");
@@ -421,7 +493,7 @@ mod tests {
             json!({"id": "claude:me", "provider": "claude", "email": "a@example.com", "host": "mac", "status": "ok"}),
             json!({"id": "claude:x", "provider": "claude", "email": "z@example.com", "host": "mac", "status": "ok"}),
         ];
-        let view = compose(&accounts, Some(&report), NOW);
+        let view = compose(&accounts, Some(&report), &[], NOW);
         assert_eq!(view.rows.len(), 2);
         assert_eq!(
             view.rows
@@ -450,7 +522,7 @@ mod tests {
             json!({"id": "qwen:1", "provider": "qwen", "label": jwt, "email": format!("Bearer {token}"),
                    "host": "windows", "status": "ok"}),
         ];
-        let view = compose(&accounts, Some(&report), NOW);
+        let view = compose(&accounts, Some(&report), &[], NOW);
         assert_eq!(view.rows.len(), 4);
         let out = serde_json::to_string(&view).expect("test value");
         for leak in [
@@ -499,5 +571,79 @@ mod tests {
             keys.iter().all(|k| allowed.contains(&k.as_str())),
             "{keys:?}"
         );
+    }
+
+    /// Central Logins step 3: a profile the switch left on a delivered static token is healthy, says
+    /// which account the token is for, when it ends, and that nothing renews it.
+    #[test]
+    fn a_profile_on_a_delivered_static_token_reads_as_that_token() {
+        let report = json!({"runner": "ubuntu", "generatedAt": iso(NOW), "stale": false, "needsYou": [],
+        "signIns": [
+            {"host": "ubuntu", "profile": "default", "email": "a@example.com", "state": "ok",
+             "signInEndsAt": iso(NOW + 30 * DAY_MS), "autoRenew": true},
+            {"host": "mac", "profile": "party", "email": null, "state": "not_signed_in", "autoRenew": false}
+        ]});
+        let sign_in = [json!({
+            "name": "party", "provider": "claude", "platform": "mac", "machine": "mac",
+            "accessExpiresAt": null, "refreshExpiresAt": null,
+            "loggedOutAt": "2027-11-29T00:00:00Z", "state": "ok", "fixCommand": "",
+            "staticToken": "sha256:b5d781900a1859d1", "account": "jmtashjian", "renewedBy": "none"
+        })];
+        let view = compose(&[], Some(&report), &sign_in, NOW);
+        let mac = view
+            .rows
+            .iter()
+            .find(|row| row.computer == "Mac")
+            .expect("the Mac row");
+        assert_eq!(mac.account, "jmtashjian");
+        assert_eq!(mac.kind, "static");
+        assert_eq!(mac.kind_label, "Static token");
+        assert_eq!(mac.renewer, "None needed");
+        assert_eq!(mac.health, "ok");
+        assert_eq!(mac.health_text, "Static token");
+        assert_eq!(mac.ends_at.as_deref(), Some("2027-11-29T00:00:00.000Z"));
+        assert_eq!(mac.ends_text, "in 375 days");
+        // The renewal host keeps its own reading.
+        let ubuntu = view
+            .rows
+            .iter()
+            .find(|row| row.computer == "Ubuntu")
+            .expect("the Ubuntu row");
+        assert_eq!(ubuntu.kind, "renewed");
+        assert_eq!(ubuntu.renewer, "AAC runner on Ubuntu");
+    }
+
+    /// A profile on a computer that holds no delivered token for it keeps its own, real state.
+    #[test]
+    fn a_profile_with_no_static_token_keeps_its_reading() {
+        let report = json!({"runner": "ubuntu", "generatedAt": iso(NOW), "stale": false, "needsYou": [],
+            "signIns": [{"host": "nas1", "profile": "party", "email": null, "state": "not_signed_in",
+                         "autoRenew": false}]});
+        let sign_in = [json!({
+            "name": "nas1", "provider": "claude", "platform": "nas1", "machine": "nas1",
+            "state": "unavailable", "fixCommand": "", "error": "credentials file missing or unreadable"
+        })];
+        let view = compose(&[], Some(&report), &sign_in, NOW);
+        assert_eq!(view.rows.len(), 1);
+        assert_eq!(view.rows[0].health, "needs_you");
+        assert_eq!(view.rows[0].health_text, "Not signed in");
+        assert_ne!(view.rows[0].renewer, "None needed");
+    }
+
+    /// A token the owner dated in the past is an ended sign-in, never a healthy row.
+    #[test]
+    fn a_static_token_that_ended_reads_as_ended() {
+        let report = json!({"runner": "ubuntu", "generatedAt": iso(NOW), "stale": false, "needsYou": [],
+            "signIns": [{"host": "mac", "profile": "me", "state": "not_signed_in", "autoRenew": false}]});
+        let sign_in = [json!({
+            "name": "me", "provider": "claude", "platform": "mac", "machine": "mac",
+            "loggedOutAt": iso(NOW - DAY_MS), "state": "logged_out", "fixCommand": "",
+            "staticToken": "sha256:b5d781900a1859d1", "account": "me", "renewedBy": "none"
+        })];
+        let view = compose(&[], Some(&report), &sign_in, NOW);
+        assert_eq!(view.rows[0].health, "ended");
+        assert_eq!(view.rows[0].health_text, "Static token ended");
+        assert_eq!(view.rows[0].ends_text, "ended 1 day ago");
+        assert_eq!(view.counts.needs_you, 1);
     }
 }

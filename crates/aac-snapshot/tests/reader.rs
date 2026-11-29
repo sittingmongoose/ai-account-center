@@ -43,6 +43,55 @@ fn reading_at_reset_keeps_pace_and_unknown_time_removes_it() {
     );
     assert!(out["accounts"][0]["windows"][0]["burn"].is_null());
 }
+/// Central Logins step 3: a profile left on a delivered static token is healthy in the share text —
+/// with its account, its end and no renewer — while a profile the switch left with neither keeps
+/// saying what really stopped it.
+#[test]
+fn a_static_token_profile_reads_as_healthy_and_an_unreadable_one_keeps_its_reason() {
+    let folder = tempfile::Builder::new()
+        .prefix("aac-reader-static-")
+        .tempdir()
+        .expect("valid offline reader fixture")
+        .keep();
+    let now = aac_snapshot::js::date_parse_str("2027-01-15T08:00:00Z")
+        .expect("valid offline reader fixture");
+    let snapshot = json!({
+        "version": 1, "generatedAt": "2027-01-15T08:00:00.000Z", "refreshSeconds": 60,
+        "staleAfterSeconds": 300, "accounts": [],
+        "signIn": [
+            {"name": "party", "provider": "claude", "platform": "mac", "machine": "mac",
+             "state": "ok", "fixCommand": "", "loggedOutAt": "2027-11-29T00:00:00Z",
+             "staticToken": "sha256:b5d781900a1859d1", "account": "jmtashjian", "renewedBy": "none"},
+            {"name": "me", "provider": "claude", "platform": "nas1", "machine": "nas1",
+             "state": "unavailable", "fixCommand": "",
+             "error": "credentials file missing or unreadable"}
+        ]
+    });
+    std::fs::write(
+        folder.join("usage.json"),
+        serde_json::to_vec(&snapshot).expect("valid offline reader fixture"),
+    )
+    .expect("valid offline reader fixture");
+    let opts = Options::parse(&["--dir".into(), folder.display().to_string()])
+        .expect("valid offline reader fixture");
+    let out = aac_snapshot::reader::ascii(
+        &aac_snapshot::reader::run(&opts, now).expect("valid offline reader fixture"),
+    );
+    assert!(
+        out.contains(
+            "  claude | mac/party: static token for jmtashjian, ends 2027-11-29T00:00:00Z, renewed by: none needed."
+        ),
+        "{out}"
+    );
+    assert!(
+        out.contains(
+            "  claude | nas1/me: not readable on this machine. (credentials file missing or unreadable)"
+        ),
+        "{out}"
+    );
+    assert!(!out.contains("reason unknown"), "{out}");
+}
+
 #[test]
 fn python_oracle_text_and_json() {
     let cases: serde_json::Value =
