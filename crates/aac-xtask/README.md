@@ -8,7 +8,6 @@ X2 adds these commands without changing production or CI callers:
 | `scripts/verify-bundle.js` | `release verify-bundle` |
 | `scripts/deploy-lineage.js <operation>` | `release lineage <operation>` |
 | `scripts/stage-dashboard-package.js <arguments>` | `release stage <arguments>` |
-| `scripts/rebuild-landed-dashboard-package.py <arguments>` | `release rebuild <arguments>` |
 | `scripts/postinstall.js` core | `release postinstall` |
 | `scripts/postuninstall.js` | `release postuninstall` |
 | `scripts/check-line-endings.js` | `check line-endings` |
