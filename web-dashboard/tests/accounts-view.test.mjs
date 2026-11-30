@@ -515,6 +515,28 @@ test('Central Logins step 3: the Accounts view carries only the server flag', ()
   assert.equal(missing.loginsStep3, false);
 });
 
+test('Central Logins step 3 on: a Codex row signs in through T3 and offers no device sign-in to save', () => {
+  const accounts = [account({ isActive: true }), account({ id: 'codex:two', email: 'two@example.test', label: 'two' })];
+  const r = registry([
+    reg('codex:one', 'codex', { removeRefusal: 'account_active' }),
+    reg('codex:two', 'codex'),
+  ]);
+  const vm = accountsViewModel(data(accounts, { providers: providers(), loginsStep3: true }), { now, registry: r });
+  // the plain row: the T3 note takes the device sign-in's place and Remove stays
+  const plain = row(vm, 'codex:two');
+  assert.deepEqual(plain.actions.map((a) => a.kind), ['quiet', 'icon']);
+  assert.equal(plain.actions[0].label, 'Signs in through T3 on this computer');
+  assert.equal(plain.actions[0].enabled, false);
+  assert.equal(plain.actions.some((a) => a.act === 'signin-again'), false);
+  // a refused row loses it too: nothing is saved that the T3 sign-in would never read or renew
+  const refused = row(vm, 'codex:one');
+  assert.deepEqual(refused.actions.map((a) => [a.act, a.kind]), [['', 'quiet'], ['refuse', 'icon']]);
+  // step 3 off: the same rows keep AAC's own device-code sign-in
+  const off = accountsViewModel(data(accounts, { providers: providers() }), { now, registry: r });
+  assert.deepEqual(row(off, 'codex:two').actions.map((a) => a.act), ['signin-again', 'remove']);
+  assert.deepEqual(row(off, 'codex:one').actions.map((a) => a.act), ['signin-again', 'refuse']);
+});
+
 test('Antigravity: an account row has Sign in again and Remove, and no switch slot or policy', () => {
   const ag = account({
     id: 'antigravity:one',
