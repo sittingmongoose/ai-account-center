@@ -60,24 +60,31 @@ def main():
         ]
         for verb, args, slow in cases:
             receipt = root / (verb + '.receipt')
+            accepted = root / (verb + '.accepted')
             env = {'PATH': os.defpath, 'TOKIO_WORKER_THREADS': '1', 'LD_PRELOAD': str(shim),
-                   'AAC_SLOW_READ_PATH': os.path.realpath(slow), 'AAC_SLOW_READ_RECEIPT': str(receipt)}
+                   'AAC_SLOW_READ_PATH': os.path.realpath(slow), 'AAC_SLOW_READ_RECEIPT': str(receipt),
+                   'AAC_ACCEPT_RECEIPT': str(accepted)}
             # Control: a long deadline waits for the slow read and answers normally.
             code, event, elapsed, _ = ask(binary, verb, args, 15000, env)
             assert receipt.exists(), f'{verb}: the shim never delayed {slow.name}'
             assert code == 0 and event['type'] == 'result' and elapsed >= 2.9, (verb, code, event, elapsed)
             receipt.unlink()
+            accepted.unlink()
             code, event, elapsed, answered = ask(binary, verb, args, 100, env)
             assert receipt.exists(), f'{verb}: the shim never delayed {slow.name} under the short deadline'
-            # The shim leaves its receipt when it enters the read, so this is the answer's own latency:
-            # the process start (a second for an unoptimized build) is not part of the deadline.
-            inner = answered - receipt.stat().st_mtime
+            assert accepted.exists(), f'{verb}: the shim never saw the request reach the process'
+            # The deadline starts when the request is accepted, and the shim leaves this receipt on the
+            # first protocol read: the process start (a second for an unoptimized build) is excluded,
+            # while everything the request does afterwards, the wait before the read included, counts.
+            inner = answered - accepted.stat().st_mtime
+            in_read = answered - receipt.stat().st_mtime
             declined = event['type'] == 'result' and event['value'] == {'fallback': 'python'}
             timed_out = code == 1 and event['type'] == 'failure' and event['failure'].get('cause') == 'timeout'
             prompt = inner < 1.5 and (declined or timed_out)
             outcome = 'timeout' if timed_out else 'fallback' if declined else event['type']
             print(f'{"PASS" if prompt else "FAIL"}: {verb} deadlineMs 100 answered {outcome} {inner:.2f} s '
-                  f'after the read began ({elapsed:.2f} s including the process)', flush=True)
+                  f'after the request was accepted ({in_read:.2f} s after the read began, '
+                  f'{elapsed:.2f} s including the process)', flush=True)
             if not prompt:
                 wrong.append(verb)
     if baseline:
