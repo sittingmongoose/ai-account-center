@@ -2,6 +2,9 @@
 //! fixtures in temporary folders. Each fails against a service without the store host
 //! (no `/internal/store/<method>` route, no engine behind `/api/store/status`).
 #![cfg(unix)]
+#[path = "support/private_root.rs"]
+mod support;
+
 use serde_json::{Value, json};
 use std::{
     error::Error,
@@ -95,7 +98,7 @@ impl Service {
     }
 
     fn try_start(store: bool, deadline: Instant) -> Result<Self> {
-        let dir = tempfile::tempdir()?;
+        let dir = support::private_root("aac-http-")?;
         let root = fs::canonicalize(dir.path())?;
         fs::set_permissions(&root, fs::Permissions::from_mode(0o700))?;
         let run = root.join("run");

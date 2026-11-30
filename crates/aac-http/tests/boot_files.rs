@@ -4,6 +4,9 @@
 //! Failed against the base (12b4a400c): a boot with `files` never started.
 #![cfg(unix)]
 #![allow(clippy::unwrap_used)]
+#[path = "support/private_root.rs"]
+mod support;
+
 use serde_json::{Map, Value, json};
 use std::{
     fs,
@@ -24,7 +27,7 @@ fn private(path: &Path) {
 
 /// Start the service with `files` (or none) and report whether it answered health.
 fn starts(files: Option<Value>) -> bool {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = support::private_root("aac-http-").unwrap();
     let root = fs::canonicalize(dir.path()).unwrap();
     fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
     let boot = root.join("run").join(format!("aac-http-{BOOT_ID}"));

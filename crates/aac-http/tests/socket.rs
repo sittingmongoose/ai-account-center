@@ -1,5 +1,8 @@
 //! Real child-process checks of the private boundary; all data is temporary.
 #![cfg(unix)]
+#[path = "support/private_root.rs"]
+mod support;
+
 use serde_json::{Value, json};
 use std::{
     error::Error,
@@ -29,7 +32,7 @@ impl Service {
     }
 
     fn start_with_settings_owner(owns_settings: bool) -> Result<Self> {
-        let root = tempfile::tempdir()?;
+        let root = support::private_root("aac-http-")?;
         let run = root.path().join("run");
         let directory = run.join(format!("aac-http-{}", "a".repeat(24)));
         fs::create_dir_all(&directory)?;
@@ -689,7 +692,7 @@ fn worker_removal_routes_answer_or_decline_honestly() -> Result<()> {
 /// post with no open card is recorded as a per-entry refusal, never a 500.
 #[test]
 fn owned_status_answers_reads_and_writes_through_the_service() -> Result<()> {
-    let root = tempfile::tempdir()?;
+    let root = support::private_root("aac-http-")?;
     let run = root.path().join("run");
     let directory = run.join(format!("aac-http-{}", "a".repeat(24)));
     let reports = root.path().join("reports");

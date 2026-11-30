@@ -2,6 +2,9 @@
 //! Each one failed against the M3 service (7bc46ca90): no deadline or pool, no named declines,
 //! no build header, no short socket folder, no feeds or events.
 #![cfg(unix)]
+#[path = "support/private_root.rs"]
+mod support;
+
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -137,7 +140,7 @@ impl Service {
     }
 
     fn start(env: &[(&str, String)]) -> Result<Self> {
-        let dir = tempfile::tempdir()?;
+        let dir = support::private_root("aac-http-")?;
         let root = fs::canonicalize(dir.path())?;
         fs::set_permissions(&root, fs::Permissions::from_mode(0o700))?;
         let run = root.join("run");
@@ -302,7 +305,7 @@ fn a_stuck_read_declines_at_its_deadline_and_never_runs_more_than_eight_blocking
     assert!(built.success(), "the slow-read shim needs a C compiler");
     let receipt = scratch.path().join("receipt");
     // The root is made first so the shim can name the settings file's real path.
-    let dir = tempfile::tempdir()?;
+    let dir = support::private_root("aac-http-")?;
     let root = fs::canonicalize(dir.path())?;
     fs::set_permissions(&root, fs::Permissions::from_mode(0o700))?;
     let settings = root.join("account-refresh-settings.json");

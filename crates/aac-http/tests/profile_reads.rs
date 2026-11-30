@@ -3,6 +3,9 @@
 //! descriptor (503 for anything it cannot prove, a FIFO included, and never a write), the
 //! hardened part 3 file reads, and the five compositions over TS-read inputs.
 #![cfg(unix)]
+#[path = "support/private_root.rs"]
+mod support;
+
 use serde_json::{Value, json};
 use std::{
     error::Error,
@@ -33,7 +36,7 @@ fn principal(kind: &str, role: &str) -> String {
 
 impl Service {
     fn start() -> Result<Self> {
-        let root = tempfile::tempdir()?;
+        let root = support::private_root("aac-http-")?;
         fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700))?;
         let run = root.path().join("run");
         let directory = run.join(format!("aac-http-{}", "a".repeat(24)));

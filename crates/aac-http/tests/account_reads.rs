@@ -1,6 +1,9 @@
 //! M3 part 3 account reads over the real private socket: the dashboard-session gate, file
 //! reads that answer only proven forms (503 otherwise), no writes, and the two compositions.
 #![cfg(unix)]
+#[path = "support/private_root.rs"]
+mod support;
+
 use serde_json::{Value, json};
 use std::{
     error::Error,
@@ -31,7 +34,7 @@ fn principal(kind: &str, role: &str) -> String {
 
 impl Service {
     fn start() -> Result<Self> {
-        let root = tempfile::tempdir()?;
+        let root = support::private_root("aac-http-")?;
         fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700))?;
         let run = root.path().join("run");
         let directory = run.join(format!("aac-http-{}", "a".repeat(24)));
