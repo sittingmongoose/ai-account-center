@@ -2088,6 +2088,39 @@ async fn auth_origin_trusted_networks_and_lan_https_proxy() {
     );
 }
 
+/// F3 (AUTH-AUDIT): the server-wide login window bounds direct clients too. Each distinct IPv6
+/// /56 is its own client key, so before the fix a host with a /48 could keep guessing forever.
+#[tokio::test]
+async fn auth_login_server_window_bounds_direct_clients_too() {
+    let srv = InProcessServer::start_with_doc(configured_auth_doc(None)).await;
+    for n in 0..30u16 {
+        let peer = format!("2001:db8:{n}::1");
+        let response = srv
+            .req(Method::POST, "/api/auth/login")
+            .header(PEER_HEADER, peer.as_str())
+            .json(&json!({ "username": USERNAME, "password": "wrong-password" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            response.status(),
+            StatusCode::UNAUTHORIZED,
+            "peer={peer} still inside the server window"
+        );
+    }
+    let blocked = srv
+        .req(Method::POST, "/api/auth/login")
+        .header(PEER_HEADER, "2001:db8:ff::1")
+        .json(&json!({ "username": USERNAME, "password": PASSWORD }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(blocked.status(), StatusCode::TOO_MANY_REQUESTS);
+    let body = read_json(blocked).await;
+    assert_eq!(body["code"], "rate_limited");
+    assert!(body["retryAfterSeconds"].as_i64().unwrap() > 0);
+}
+
 /// F1 (AUTH-AUDIT): a session minted on loopback is not a bearer credential another host on
 /// the network may replay over plain HTTP, while a session minted on the plain LAN keeps
 /// working there. A refresh over TLS carries `Secure` even for a loopback-born session.
