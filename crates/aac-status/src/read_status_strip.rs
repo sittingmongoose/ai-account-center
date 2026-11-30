@@ -91,11 +91,22 @@ pub(super) fn compose(view: &V) -> Option<V> {
         let n = waiting.len();
         items.push(json!({"key":"waiting","value":n.to_string(),"label":"waiting on you","short":one(n,"waits on you","wait on you"),"tone":"warn","section":"pinned","detail":format!("{n} pinned {} on you: {}.",one(n,"thread waits","threads wait"),listed(&waiting.iter().map(|u|s(&u["title"]).to_owned()).collect::<Vec<_>>()))}));
     }
-    let blocked = counts["blockedItems"].as_u64()? as usize;
+    // A stale stream's numbers are its last-known ones, so they stay out of the headline (each stream carries its own
+    // stale chip and the sources line already says which reading is behind). Subtracting rather than recomputing keeps
+    // an all-fresh view exactly as it was.
+    let mut stale = empty_counts();
+    for p in view["projects"].as_array()? {
+        for st in p["streams"].as_array()? {
+            if st["stale"] == true {
+                add_counts(&mut stale, &st["counts"])?;
+            }
+        }
+    }
+    let blocked = (counts["blockedItems"].as_u64()? as usize).saturating_sub(stale["blocked"].as_u64()? as usize);
     if blocked > 0 {
         let mut names = Vec::new();
         for p in view["projects"].as_array()? {
-            for st in p["streams"].as_array()? {
+            for st in p["streams"].as_array()?.iter().filter(|st| st["stale"] != true) {
                 for item in st["items"].as_array()? {
                     if item["state"] == "blocked" {
                         names.push(
@@ -120,6 +131,9 @@ pub(super) fn compose(view: &V) -> Option<V> {
     let mut total = empty_counts();
     for p in view["projects"].as_array()? {
         add_counts(&mut total, &p["counts"])?;
+    }
+    for key in std::iter::once("total").chain(STATES) {
+        total[key] = json!(total[key].as_u64()?.saturating_sub(stale[key].as_u64()?));
     }
     let done = completion(&total)?;
     if done.is_object() {
@@ -161,4 +175,76 @@ pub(super) fn compose(view: &V) -> Option<V> {
         V::Null
     };
     Some(json!({"items":items,"worst":worst}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn counts(total: u64, blocked: u64, landed: u64, done: u64, todo: u64, working: u64) -> V {
+        json!({
+            "total": total, "todo": todo, "working": working, "review": 0, "fixing": 0,
+            "blocked": blocked, "ready": 0, "landed": landed, "done": done, "dropped": 0
+        })
+    }
+
+    /// One project: a fresh stream and a stale one whose last-known numbers are the ones the doc's totals carry too.
+    fn view() -> V {
+        json!({
+            "headline": {"counts": {"questions": 0, "decisions": 0, "blockedItems": 3}},
+            "sources": [{"id": "agent-reports", "state": "ok", "detail": "Read 1:00 PM."}],
+            "pinned": {"updates": []},
+            "spend": {"overLimitBudgets": 0},
+            "projects": [{
+                "counts": counts(10, 3, 4, 1, 1, 1),
+                "streams": [
+                    {
+                        "id": "fresh", "label": "Fresh", "stale": false,
+                        "counts": counts(6, 0, 3, 1, 1, 1),
+                        "items": [{"id": "a1", "title": "A fresh item", "state": "todo"}]
+                    },
+                    {
+                        "id": "stale", "label": "Stale", "stale": true,
+                        "counts": counts(4, 3, 1, 0, 0, 0),
+                        "items": [
+                            {"id": "b1", "title": "Blocked in a stale stream", "state": "blocked"},
+                            {"id": "b2", "title": "Blocked in a stale stream", "state": "blocked"},
+                            {"id": "b3", "title": "Blocked in a stale stream", "state": "blocked"}
+                        ]
+                    }
+                ]
+            }]
+        })
+    }
+
+    fn item<'a>(strip: &'a V, key: &str) -> Option<&'a V> {
+        strip["items"].as_array()?.iter().find(|item| item["key"] == key)
+    }
+
+    #[test]
+    fn a_stale_stream_is_not_counted_in_the_headline() {
+        let strip = compose(&view()).expect("the strip composes");
+        assert!(
+            item(&strip, "blocked").is_none(),
+            "the stale stream's blocked items are not headline news: {:?}",
+            item(&strip, "blocked")
+        );
+        let done = item(&strip, "done").expect("the done item");
+        assert_eq!(done["value"], "4/6", "the stale stream's four items leave the total");
+    }
+
+    #[test]
+    fn an_all_fresh_view_counts_every_stream() {
+        let mut fresh = view();
+        fresh["projects"][0]["streams"][1]["stale"] = json!(false);
+        let strip = compose(&fresh).expect("the strip composes");
+        let blocked = item(&strip, "blocked").expect("the blocked item is there");
+        assert_eq!(blocked["value"], "3");
+        assert!(
+            blocked["detail"].as_str().unwrap_or_default().contains("b1"),
+            "the three blocked items are named: {:?}",
+            blocked["detail"]
+        );
+        assert_eq!(item(&strip, "done").expect("done")["value"], "5/10");
+    }
 }
