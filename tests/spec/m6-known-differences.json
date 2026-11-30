@@ -1,0 +1,49 @@
+{
+  "note": "Recorded-contract rows the M0 replay still answers differently. Every entry names the fixture and why it is stale; a difference that is not listed fails the replay, and an entry that no longer differs fails it too, so this list can only shrink. Delete a row when its fixture is re-recorded.",
+  "differences": [
+    {
+      "key": "GET /api/accounts/registry [session]",
+      "why": "The recorded capture predates the Mistral Vibe provider, the provider `webSession` capability, the provider-8 extras row and the \"Qwen Token Plan\" label. The capture cannot be re-recorded: the TypeScript server that produced it retired with src/, and only the Windows preflight reason is patched at record time."
+    },
+    {
+      "key": "GET /api/accounts/registry [bar]",
+      "why": "Same capture as the session role."
+    },
+    {
+      "key": "GET /api/scoreboard [session]",
+      "why": "The recorded answer was typed by a real developer machine: the source rows, their ssh failures and the pinned-thread problems. A clean fixture host reports \"Waiting for the first reading.\" for those rows."
+    },
+    {
+      "key": "GET /api/scoreboard [bar]",
+      "why": "Same recording as the session role."
+    },
+    {
+      "key": "GET /api/status [session]",
+      "why": "Same machine-typed sources rows as the scoreboard, plus the pinned block the recording carries and the fixture host does not."
+    },
+    {
+      "key": "GET /api/status [bar]",
+      "why": "Same recording as the session role."
+    },
+    {
+      "key": "GET /api/store/status [session]",
+      "why": "The fixture still says `cacheBytes` 33554432 and `checkpoints[\"usage/ledger\"].projectorVersion` 1; the current engine reports 2097152 and 3."
+    },
+    {
+      "key": "GET /api/store/status [device]",
+      "why": "Same store fixture as the session role."
+    },
+    {
+      "key": "GET /api/store/status [bar]",
+      "why": "Same store fixture as the session role."
+    },
+    {
+      "key": "GET /api/views/home [session]",
+      "why": "The view renders the status sources rows and the Muse and Qwen account rows, which the recording and the current dashboard disagree on."
+    },
+    {
+      "key": "GET /api/views/home [bar]",
+      "why": "Same view recording as the session role."
+    }
+  ]
+}
