@@ -199,11 +199,6 @@ pub fn amount(value: f64) -> String {
     }
 }
 
-/// `Number.isInteger`.
-pub fn is_integer(value: f64) -> bool {
-    value.is_finite() && value.fract() == 0.0
-}
-
 /// `JSON.stringify(value)` byte for byte (compact).
 pub fn stringify(value: &Value) -> String {
     let mut writer = aac_views::js_json::Writer::plain(256);
