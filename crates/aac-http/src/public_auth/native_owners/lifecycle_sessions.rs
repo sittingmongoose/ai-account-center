@@ -660,6 +660,7 @@ mod tests {
                 username: "fixture".into(),
             },
             secure_transport: secure,
+            plain_transport: false,
             same_origin,
             origin_present: same_origin,
             local_access: true,

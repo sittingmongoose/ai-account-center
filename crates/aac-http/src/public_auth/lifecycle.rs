@@ -138,8 +138,14 @@ fn admission(request: &Request, cap: usize, class: Class) -> Result<(), Reply> {
 /// The origin header defends a browser; any other client chooses both `Origin` and `Host`, so
 /// the hop itself must be secure before a change deletes, purges, spends or installs. Direct
 /// loopback is secure by construction (`policy.rs`), so the dashboard computer keeps working.
+///
+/// A trusted local network is not a hop: `Connection::secure` counts `trusted` for the credential
+/// rules, so with `trust_local_network: true` a plain LAN peer reads as secure — and a session
+/// minted on that hop can be replayed from a peer the trust ranges do not cover, where the
+/// transport it recorded is `plain` (AU-1). A plain hop therefore never carries a destructive
+/// change, however the network is trusted.
 pub(super) fn secure_hop(access: &DashboardAccess) -> Result<(), Reply> {
-    if access.secure_transport {
+    if access.secure_transport && !access.plain_transport {
         return Ok(());
     }
     Err(error(
@@ -244,6 +250,7 @@ mod tests {
                 username: "fixture".into(),
             },
             secure_transport: true,
+            plain_transport: false,
             same_origin: true,
             origin_present: true,
             local_access: true,
@@ -274,6 +281,37 @@ mod tests {
             to_bytes(reply.into_body(), 2048).await.unwrap().as_ref(),
             expected.as_bytes()
         );
+    }
+
+    /// AU-1: `Connection::secure` counts a trusted local network, so with `trust_local_network`
+    /// on, a plain LAN peer is "secure" for the credential rules and the destructive gate used to
+    /// let it through. A session minted on that hop can be replayed from a peer the trust ranges
+    /// do not cover, and the transport it recorded is `plain`. A plain hop must therefore refuse a
+    /// destructive change, and the two hops that are not plain must still be allowed.
+    #[test]
+    fn a_plain_hop_refuses_a_destructive_change_even_when_the_network_is_trusted() {
+        assert!(
+            secure_hop(&access()).is_ok(),
+            "a direct loopback hop still carries a destructive change"
+        );
+        let mut encrypted = access();
+        encrypted.direct_loopback = false;
+        encrypted.credential_transport = "encrypted";
+        assert!(
+            secure_hop(&encrypted).is_ok(),
+            "an encrypted hop still carries a destructive change"
+        );
+
+        // A trusted LAN peer on plain HTTP: `secure_transport` is true because the network is
+        // trusted, and the transport it recorded is plain.
+        let mut trusted_plain = access();
+        trusted_plain.secure_transport = true;
+        trusted_plain.plain_transport = true;
+        trusted_plain.direct_loopback = false;
+        trusted_plain.credential_transport = "plain";
+        let reply = secure_hop(&trusted_plain)
+            .expect_err("a plain hop must not carry a destructive change");
+        assert_eq!(reply.status(), 403);
     }
 
     /// X2: the mutation admission's origin half was unmeasurable — every fixture set

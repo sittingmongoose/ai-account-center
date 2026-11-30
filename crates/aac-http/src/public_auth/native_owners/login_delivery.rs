@@ -2387,6 +2387,7 @@ mod tests {
                     auth_enabled: true,
                     principal: principal.clone(),
                     secure_transport: secure,
+                    plain_transport: false,
                     same_origin,
                     origin_present,
                     local_access: true,

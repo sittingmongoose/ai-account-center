@@ -66,6 +66,10 @@ pub struct DashboardAccess {
     pub principal: DashboardPrincipal,
     /// The credential transport rules admit this connection as secure.
     pub secure_transport: bool,
+    /// The hop itself is a plain network hop (`Transport::Plain`): no TLS and no loopback socket.
+    /// `secure_transport` can still be true here, because `trust_local_network` counts a trusted
+    /// peer as secure for the credential rules; a destructive change asks this fact too (AU-1).
+    pub plain_transport: bool,
     /// The origin passes the dashboard's host and loopback-alias checks.
     pub same_origin: bool,
     /// An Origin header was present and nonempty.
@@ -102,6 +106,7 @@ impl DashboardAccess {
                 username: "fixture".into(),
             },
             secure_transport: true,
+            plain_transport: false,
             same_origin: true,
             origin_present: true,
             local_access: true,
@@ -1435,6 +1440,7 @@ fn authorize(state: &mut AuthRuntime, facts: Facts, ws: bool) -> Decision {
             auth_enabled: config.enabled,
             principal,
             secure_transport: req.connection.secure,
+            plain_transport: matches!(req.connection.transport, policy::Transport::Plain),
             same_origin: origin,
             origin_present: header(&req.headers, "origin").is_some_and(|value| !value.is_empty()),
             local_access: local,

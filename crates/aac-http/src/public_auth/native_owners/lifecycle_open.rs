@@ -167,6 +167,7 @@ mod tests {
                     username: "fixture".into(),
                 },
                 secure_transport: true,
+                plain_transport: false,
                 same_origin: true,
                 origin_present: origin,
                 local_access: true,

@@ -379,6 +379,7 @@ mod unix {
                 auth_enabled: true,
                 principal: identity,
                 secure_transport: packet.secure,
+                plain_transport: false,
                 origin_present: packet.origin_present,
                 same_origin: packet.same_origin,
                 local_access: packet.local,
