@@ -1,8 +1,3 @@
-// The page tables live in the wasm runtime; install the seam from their canonical files before any call.
-import { installWasmSeam } from './wasm-seam-stub.mjs';
-
-installWasmSeam();
-
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -111,14 +106,17 @@ function providerValues(view) {
 }
 
 test('usage counts under the provider that served it; OMP and zcode are never providers', () => {
+  // The walk only collects the values of keys named `provider`/`p`, so a view that stopped emitting them
+  // made `every` true over an empty list (TEST-AUDIT D-6). Each case is floored, and the total across the
+  // twelve cases is floored too, so a case that loses its marks cannot hide behind the others.
+  let marksSeen = 0;
   for (const prov of ['all', 'claude', 'qwen', 'zai', 'muse', 'other']) {
     for (const range of ['24h', '7d']) {
       const view = usageView(payload(), state({ prov, range, donut: 'cost' }), { now });
-      // A view that stops emitting `provider`/`p` yields no values, and `every` on nothing is true: the
-      // floor makes each of the twelve cases prove the walk found something.
-      const values = providerValues(view);
-      assert.ok(values.length > 0, `${prov} ${range}: ${values.length} provider values`);
-      assert.ok(values.every(p => ['', 'claude', 'codex', 'muse', 'qwen', 'zai', 'opencode-go', 'other'].includes(p)), `${prov} ${range}: ${values}`);
+      const marks = providerValues(view);
+      marksSeen += marks.length;
+      assert.ok(marks.length > 0, `${prov} ${range}: the view emits no provider value at all`);
+      assert.ok(marks.every(p => ['', 'claude', 'codex', 'muse', 'qwen', 'zai', 'opencode-go', 'other'].includes(p)), `${prov} ${range}: ${marks}`);
       assert.ok(view.picker.items.every(it => !['omp', 'zcode'].includes(it.value) && !/^(OMP|zcode)$/.test(it.label)));
       // tool names only say where usage comes from: Included usage, the scope note, a model's detail and the
       // summary's tips
@@ -128,6 +126,8 @@ test('usage counts under the provider that served it; OMP and zcode are never pr
       assert.doesNotMatch(JSON.stringify(providers.items.map(({ tip, ...it }) => it)), /\b(OMP|zcode)\b/);
     }
   }
+  // 109 across the twelve cases when this was written; the floor is what a case going blank breaks.
+  assert.ok(marksSeen >= 100, `the twelve views carry ${marksSeen} provider values, expected 100+`);
   const view = usageView(payload(), state(), { now });
   // a model keeps its provider's mark; one served by several providers, or by Other, has none
   const row = name => view.cbm.rows.find(r => r.name === name);
