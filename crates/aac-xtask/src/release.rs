@@ -187,13 +187,32 @@ fn copy_inside(checkout: &Path, root: &Path, relative: &Path, dest: &Path) -> Re
 /// Stage an exact native package outside the source checkout.
 pub fn stage(root: &Path, dest: &Path, expected: Option<&str>) -> Result<PathBuf> {
     let source = lineage::read_source(root).unwrap_or(Value::Null);
+    stage_source(root, dest, expected, &source)
+}
+fn stage_source(
+    root: &Path,
+    dest: &Path,
+    expected: Option<&str>,
+    source: &Value,
+) -> Result<PathBuf> {
     if let Some(e) = expected {
-        lineage::require_landed(root, &source, e)?;
+        lineage::require_landed(root, source, e)?;
+    }
+    // Every containment check runs before the preflight executes anything from the checkout.
+    let checkout = fs::canonicalize(root)?;
+    let dest = std::path::absolute(dest)?;
+    let dest = fs::canonicalize(dest.parent().ok_or("staging parent")?)?
+        .join(dest.file_name().ok_or("staging name")?);
+    if dest.starts_with(&checkout) {
+        return Err("Use a new package staging directory outside the source checkout.".into());
     }
     if source["commit"].is_string() {
-        let out = Command::new(root.join(format!("dist/native/aac-http{}", suffix())))
-            .arg("--build-commit")
-            .output()?;
+        let candidate = root.join(format!("dist/native/aac-http{}", suffix()));
+        // A candidate that resolves outside the checkout is refused before it can run.
+        if candidate.exists() {
+            require_inside(&checkout, &candidate)?;
+        }
+        let out = Command::new(&candidate).arg("--build-commit").output()?;
         if !out.status.success()
             || String::from_utf8(out.stdout)?.trim() != source["commit"].as_str().unwrap_or("")
         {
@@ -204,12 +223,6 @@ pub fn stage(root: &Path, dest: &Path, expected: Option<&str>) -> Result<PathBuf
         }
     }
     build::verify_local_dist(root, &root.join("dist/native/aac-usage"))?;
-    let dest = std::path::absolute(dest)?;
-    let dest = fs::canonicalize(dest.parent().ok_or("staging parent")?)?
-        .join(dest.file_name().ok_or("staging name")?);
-    if dest.starts_with(fs::canonicalize(root)?) {
-        return Err("Use a new package staging directory outside the source checkout.".into());
-    }
     fs::create_dir(&dest)?;
     let m = read_json(&root.join("package.json"))?;
     let mut items = vec!["package.json".to_owned()];
@@ -711,6 +724,97 @@ mod tests {
         assert_eq!(
             fs::read_to_string(dest.join("dist/inside.css")).expect("fixture"),
             "fixture"
+        );
+    }
+    /// A checkout whose candidate dashboard records that it ran, plus where that record lands.
+    #[cfg(unix)]
+    fn runnable_candidate(script: &Path) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let executed = script.with_extension("executed");
+        fs::write(
+            script,
+            format!(
+                "#!/bin/sh\ntouch '{}'\necho 0123456789abcdef\n",
+                executed.display()
+            ),
+        )
+        .expect("fixture");
+        fs::set_permissions(script, fs::Permissions::from_mode(0o755)).expect("fixture");
+        executed
+    }
+    /// Review round 3, row 2: the candidate ran before the staging directory was refused.
+    #[cfg(unix)]
+    #[test]
+    fn staging_refuses_a_package_directory_inside_the_checkout_before_running_the_candidate() {
+        use std::os::unix::fs::symlink;
+        let scratch = |prefix| {
+            tempfile::Builder::new()
+                .prefix(prefix)
+                .tempdir()
+                .expect("fixture")
+                .keep()
+        };
+        let root = scratch("aac-x3-source-");
+        let outside = scratch("aac-x3-outside-");
+        fs::create_dir_all(root.join("dist/native")).expect("fixture");
+        fs::write(root.join("package.json"), r#"{"files":["dist"]}"#).expect("fixture");
+        let executed = runnable_candidate(&outside.join("aac-http"));
+        symlink(
+            outside.join("aac-http"),
+            root.join(format!("dist/native/aac-http{}", suffix())),
+        )
+        .expect("fixture");
+
+        let error = stage_source(
+            &root,
+            &root.join("package"),
+            None,
+            &json!({"commit": "0123456789abcdef"}),
+        )
+        .expect_err("a package directory inside the checkout is refused")
+        .to_string();
+        assert!(
+            !executed.exists(),
+            "the candidate ran before the staging directory was refused"
+        );
+        assert!(error.contains("outside the source checkout"), "{error}");
+    }
+    /// Review round 3, row 2: an executable symlinked outside the checkout was executed once.
+    #[cfg(unix)]
+    #[test]
+    fn staging_refuses_a_candidate_outside_the_checkout_before_running_it() {
+        use std::os::unix::fs::symlink;
+        let scratch = |prefix| {
+            tempfile::Builder::new()
+                .prefix(prefix)
+                .tempdir()
+                .expect("fixture")
+                .keep()
+        };
+        let root = scratch("aac-x3-source-");
+        let outside = scratch("aac-x3-outside-");
+        let dest = scratch("aac-x3-package-");
+        fs::create_dir_all(root.join("dist/native")).expect("fixture");
+        fs::write(root.join("package.json"), r#"{"files":["dist"]}"#).expect("fixture");
+        let executed = runnable_candidate(&outside.join("aac-http"));
+        symlink(
+            outside.join("aac-http"),
+            root.join(format!("dist/native/aac-http{}", suffix())),
+        )
+        .expect("fixture");
+
+        let error = stage_source(
+            &root,
+            &dest.join("package"),
+            None,
+            &json!({"commit": "0123456789abcdef"}),
+        )
+        .expect_err("a candidate outside the checkout is not runnable")
+        .to_string();
+        assert!(!executed.exists(), "the candidate ran before the refusal");
+        assert!(
+            error.contains("resolves outside the source checkout"),
+            "{error}"
         );
     }
 }
