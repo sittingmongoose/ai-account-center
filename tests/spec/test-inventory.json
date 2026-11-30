@@ -2984,6 +2984,13 @@
       ]
     },
     {
+      "file": "tests/unit/scripts/scratch-space.test.ts",
+      "kind": "helper",
+      "evidence": [
+        "helper"
+      ]
+    },
+    {
       "file": "tests/unit/scripts/ui-build-lock.test.ts",
       "kind": "helper",
       "evidence": [
