@@ -114,13 +114,6 @@ impl Settings {
     ) -> Reply {
         let head = request.method() == Method::HEAD;
         let reply = match access.principal {
-            // Open mode has no sessions: its reads are served as the composed front door serves
-            // them (owner's F4 = B); a write from another computer is refused before dispatch.
-            DashboardPrincipal::Anonymous if access.open_mode() => match family {
-                Family::Settings => self.settings(request).await,
-                Family::Preferences => self.preferences(request).await,
-                Family::Visibility => self.visibility(request).await,
-            },
             DashboardPrincipal::Anonymous => {
                 super::error(401, "auth_required", "Authentication required")
             }

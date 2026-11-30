@@ -119,9 +119,6 @@ impl Home {
             return super::lifecycle::options("GET, HEAD", "9");
         }
         match access.principal {
-            // Open mode has no sessions: the composed front door serves this read to anyone who can
-            // reach the port, and the cut build answers it the same way (owner's F4 = B).
-            DashboardPrincipal::Anonymous if access.open_mode() => {}
             DashboardPrincipal::Anonymous => {
                 return super::error(401, "auth_required", "Authentication required");
             }

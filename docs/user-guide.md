@@ -434,8 +434,7 @@ enter it there. That code is what a setup request from **another computer** has 
 present: a setup page opened on this computer is not asked for it, so nothing else
 stops a local process from claiming the admin session while the dashboard is
 unconfigured. Set the password before the port is reachable from a network, and
-keep `~/.ccs/auth/setup-code` private until it is. A dashboard with its login off
-is readable by anyone who can reach the port (only writes are refused off-box).
+keep `~/.ccs/auth/setup-code` private until it is.
 Dashboard credentials are separate from provider logins. Existing
 `CCS_DASHBOARD_AUTH_ENABLED`, `CCS_DASHBOARD_USERNAME` and
 `CCS_DASHBOARD_PASSWORD_HASH` overrides remain compatible. Keep credentials and

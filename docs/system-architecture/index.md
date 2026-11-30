@@ -211,14 +211,6 @@ variables are read-only. Wrong passwords are limited per address and per server
 session id, and a confirmation token offered to one browser or tray is refused for any
 other caller.
 
-**Open mode is readable on the network by decision.** With `dashboard_auth` off there is no
-login and therefore no session, so a read is served to anyone who can reach the port: the composed
-front door skips its whole auth block and every cut-over read (`/api/accounts/dashboard`, the
-Status tabs and their history store, Home, Settings and Analytics) answers the same way, so the two
-builds cannot disagree on one request. A write from a peer that is not this computer is still
-refused before dispatch, and the Bar routes still need localhost. Turn the dashboard's login on
-before the port is reachable from a network you do not trust.
-
 **First-run setup from this computer is not code-protected.** The printed setup code gates a setup
 POST from another computer, and from `127.0.0.1` the page asks for the username and password
 without it: any local user who reaches the loopback port before the operator does could claim the
