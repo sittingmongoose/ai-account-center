@@ -42,7 +42,7 @@ fn regression_round(outcomes: &[&str], pending: &Value) -> bool {
     let Some(settled) = outcomes.iter().position(|o| *o == "claimed") else {
         return true;
     };
-    outcomes[settled + 1..].iter().any(|o| *o == "claimed-unconfirmed") || *pending != Value::Null
+    outcomes[settled + 1..].contains(&"claimed-unconfirmed") || *pending != Value::Null
 }
 
 #[test]
