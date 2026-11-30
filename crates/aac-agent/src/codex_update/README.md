@@ -1,9 +1,9 @@
 # Codex update runtime
 
-P2 replaces the process-only closure rooted at `codex-update-runtime-entry.ts`.
-It provides a Rust API for the Linux updater; W2/W6 wire the updater, and TS3
-retires the old source and build references after that integration is proven.
-No account activation or authentication-file replacement is included.
+The Rust `codex_update` runtime replaced the process-only closure that
+`codex-update-runtime-entry.ts` held; the desktop updater wires it in
+`crates/aac-agent/src/apps/updater/desktop/bridge.rs`. No account activation or
+authentication-file replacement is included.
 
 ```rust,ignore
 use aac_agent::codex_update::{Native, Runtime};
