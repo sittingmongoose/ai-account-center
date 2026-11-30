@@ -33,6 +33,22 @@ function status() {
 	return view;
 }
 const scoreboard = () => ({ ...fixture('scoreboard-view.json'), byModel: fixture('scoreboard-by-model.json') });
+/**
+ * One result per answer entry for POST /api/status/answers: `recorded` for a card of this view, else
+ * `card_changed` (the page's own words), the shape web-dashboard/leptos/src/api.rs reads. Exported so
+ * a test can check the decision without a browser; the route below adds the sign-in rule and the wire.
+ */
+export function answersFor(view, body) {
+	const data = JSON.parse(body || '{}');
+	const cards = Array.isArray(view?.cards?.open) ? view.cards.open : [];
+	return (Array.isArray(data.answers) ? data.answers : []).map((entry) => {
+		const card = cards.find((c) => c.id === entry.cardId);
+		if (!card || card.seq !== entry.cardSeq || card.cardSha256 !== entry.cardSha256) {
+			return { cardId: entry.cardId, outcome: 'card_changed', code: 'card_changed', error: 'The question changed.' };
+		}
+		return { cardId: entry.cardId, outcome: 'recorded', code: '', error: '' };
+	});
+}
 // Analytics: made-up usage logs and quota history for the same accounts, for the range asked (24h, 7d or 30d)
 const analytics = (url) => {
   const range = ['24h', '7d', '30d', '90d', 'all', 'custom'].includes(url.searchParams.get('range')) ? url.searchParams.get('range') : '7d';
@@ -249,6 +265,32 @@ const server = http.createServer((req, res) => {
 		});
 		check.on('error', () => { res.writeHead(502); res.end(); });
 		check.end();
+		return;
+	}
+	if (req.method === 'POST' && pathname === '/api/status/answers') {
+		// The page sends answers to the cards above, which only this proxy invented: forwarded to the real
+		// server every entry came back refused and a device tap always ended "Sent 0" (TOOL-ISSUES row 38).
+		// Answer it here from the same view GET /api/status serves, per entry, in the shape
+		// web-dashboard/leptos/src/api.rs reads (and dev/serve.mjs uses). Nothing is kept: a reload shows
+		// the card open again.
+		const chunks = [];
+		req.on('data', (d) => chunks.push(d)).on('end', () => {
+			const check = http.request({ host: '127.0.0.1', port: target, path: '/api/auth/check', headers: { cookie: req.headers.cookie || '', host: req.headers.host } }, (r) => {
+				let body = '';
+				r.on('data', (d) => (body += d)).on('end', () => {
+					let signedIn = false;
+					try { const s = JSON.parse(body); signedIn = s.authenticated === true || s.authRequired === false; } catch {}
+					if (!signedIn) { res.writeHead(401, { 'content-type': 'application/json' }); res.end('{"error":"Sign in first.","code":"auth_required"}'); return; }
+					let results;
+					try { results = answersFor(status(), Buffer.concat(chunks).toString('utf8')); }
+					catch { res.writeHead(400, { 'content-type': 'application/json' }); res.end('{"error":"The answers could not be read."}'); return; }
+					res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+					res.end(JSON.stringify({ results }));
+				});
+			});
+			check.on('error', () => { res.writeHead(502); res.end(); });
+			check.end();
+		});
 		return;
 	}
 	if (req.method === 'GET' && ANSWERS[pathname]) {

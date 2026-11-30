@@ -3051,6 +3051,13 @@
       ]
     },
     {
+      "file": "tests/unit/web-dashboard/device-fixture-proxy.test.ts",
+      "kind": "HTTP",
+      "evidence": [
+        "HTTP"
+      ]
+    },
+    {
       "file": "tests/unit/web-server/spec-run-captured.test.ts",
       "kind": "helper",
       "evidence": [

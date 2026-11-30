@@ -27,6 +27,8 @@ const slowTests = [
   'tests/unit/spec/inventory-needs-git.test.ts',
   // Spawns a bun child to prove the fixture home reaches it.
   'tests/unit/spec/m6-rust-fixture-home.test.ts',
+  // Starts the device fixture proxy and a stub dashboard on loopback (TOOL-ISSUES row 38).
+  'tests/unit/web-dashboard/device-fixture-proxy.test.ts',
 ];
 // CommonJS-heavy JS suites stay slow by default because many of them mutate
 // module cache or process state. Opt them into `test:fast` only after they are
