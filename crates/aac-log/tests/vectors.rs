@@ -3,6 +3,7 @@
 #![allow(clippy::unwrap_used, missing_docs)]
 use aac_log::{Extra, Level, Log, LogConfig, RequestLog};
 use serde_json::{Map, Value};
+use std::fs;
 
 fn vectors() -> Value {
     serde_json::from_str(include_str!("../../../tests/spec/log-vectors.json")).unwrap()
@@ -86,8 +87,31 @@ fn whole_entries_match_the_ts_logger() {
             ..LogConfig::default()
         };
         let entry_level = level(case["level"].as_str().unwrap());
-        let passes = (entry_level as u8) <= (config.level.unwrap() as u8);
-        assert_eq!(case["line"].is_string(), passes, "{case}");
+        // The vector records whether this (level, configuredLevel) pair is written at all, so the
+        // expectation is read from it and the product's own filter is driven - not recomputed with
+        // the `as u8` rule `Level::priority` uses, which moved both sides together whenever the
+        // variant order or the threshold changed (TEST-AUDIT SMALL-5).
+        let passes = case["line"].is_string();
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("config.yaml"),
+            format!(
+                "version: 10\nlogging:\n  level: {}\n",
+                case["configuredLevel"].as_str().unwrap()
+            ),
+        )
+        .unwrap();
+        Log::new(dir.path().to_path_buf()).write(
+            "test",
+            entry_level,
+            "unit",
+            "presence",
+            &Map::new(),
+            &Extra::default(),
+        );
+        let lines_written = fs::read_to_string(dir.path().join("logs/current.jsonl"))
+            .map_or(0, |text| text.lines().count());
+        assert_eq!(lines_written, usize::from(passes), "{case}");
         if !passes {
             continue;
         }

@@ -117,13 +117,13 @@ fn entries_append_with_private_modes_levels_and_redaction() {
             0o700
         );
     }
-    // Turning logging off (the config is rechecked within a second) writes nothing.
+    // Turning logging off (the config recheck window is shortened here, so no nap) writes nothing.
+    aac_log::set_config_recheck_for_tests(Duration::ZERO);
     fs::write(
         dir.path().join("config.yaml"),
         "version: 10\nlogging:\n  enabled: false\n",
     )
     .unwrap();
-    std::thread::sleep(Duration::from_millis(1100));
     write(&log, Level::Error, "off");
     assert_eq!(lines(&current).len(), 1);
 }
@@ -141,7 +141,8 @@ fn the_current_file_rotates_by_size_and_archives_are_pruned() {
     )
     .unwrap();
     fs::write(&current, vec![b'x'; 1024 * 1024]).unwrap();
-    std::thread::sleep(Duration::from_millis(1100));
+    // The rewritten config (rotate_mb) is in force on the next write, not after a 1.1 s nap.
+    aac_log::set_config_recheck_for_tests(Duration::ZERO);
     write(&log, Level::Info, "after rotation");
     let archives: Vec<_> = fs::read_dir(dir.path().join("logs/archive"))
         .unwrap()

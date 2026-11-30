@@ -19,7 +19,10 @@ use std::{
     fs,
     io::Write,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{
+        Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -28,6 +31,25 @@ pub const LOG_ARCHIVE_BYTE_CAP: u64 = 32 * 1024 * 1024;
 const ONE_DAY: Duration = Duration::from_secs(24 * 60 * 60);
 const PRUNE_INTERVAL: Duration = Duration::from_secs(60);
 const CONFIG_RECHECK: Duration = Duration::from_secs(1);
+
+/// The config recheck window in milliseconds: `CONFIG_RECHECK` unless a test shortens it, so a
+/// config change is visible at once instead of after a 1.1 s nap (TEST-AUDIT SMALL-4).
+static RECHECK_MS: AtomicU64 = AtomicU64::new(CONFIG_RECHECK.as_millis() as u64);
+
+/// For tests: shorten (or restore) the config recheck window. A zero window re-reads the config on
+/// every write; take it back with `set_config_recheck_for_tests(CONFIG_RECHECK)` when the test is
+/// done, because the window is one process-wide value.
+#[doc(hidden)]
+pub fn set_config_recheck_for_tests(window: Duration) {
+    RECHECK_MS.store(window.as_millis() as u64, Ordering::SeqCst);
+}
+
+/// For tests: the recheck window currently in effect.
+#[doc(hidden)]
+#[must_use]
+pub fn config_recheck_for_tests() -> Duration {
+    Duration::from_millis(RECHECK_MS.load(Ordering::SeqCst))
+}
 
 /// The four levels, most severe first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -291,9 +313,11 @@ impl Log {
     }
 
     fn refresh(&self, state: &mut State) {
-        if state
-            .checked_at
-            .is_some_and(|t| t.elapsed() < CONFIG_RECHECK)
+        let window = RECHECK_MS.load(Ordering::SeqCst);
+        if window > 0
+            && state
+                .checked_at
+                .is_some_and(|t| t.elapsed().as_millis() < u128::from(window))
         {
             return;
         }
