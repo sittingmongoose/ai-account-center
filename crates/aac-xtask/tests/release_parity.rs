@@ -670,6 +670,50 @@ fn staging_copies_only_the_scanner_files_their_manifests_list() {
         "dist/native/aac-usage/x86_64-unknown-linux-gnu/aac-usage-scan does not match its manifest."
     );
 }
+/// The documented installer stages through that stager, not through a copy loop that follows links.
+#[test]
+fn the_documented_installer_stages_through_the_rust_stager() {
+    let script = fs::read_to_string(root().join("scripts/dev-install.sh")).expect("fixture");
+    assert!(
+        script.contains("cargo run --locked -q -p aac-xtask -- release stage"),
+        "dev-install.sh must stage through the Rust stager"
+    );
+    assert!(!script.contains("stage-dashboard-package"));
+    let stager =
+        fs::read_to_string(root().join("scripts/stage-dashboard-package.js")).expect("fixture");
+    assert!(
+        !stager.contains("dereference: true"),
+        "a package source may not follow a link out"
+    );
+    assert!(!stager.contains("function stagePackage("));
+}
+/// Astra review row 3: one build-output link selected a source outside the checkout. The stager the
+/// installer now runs refuses it before anything is copied.
+#[cfg(unix)]
+#[test]
+fn staging_refuses_a_build_output_link_that_resolves_outside_the_checkout() {
+    use std::os::unix::fs::symlink;
+    let dir = scratch();
+    let root = dir.join("checkout");
+    let outside = dir.join("outside");
+    fs::create_dir_all(root.join("dist/ui")).expect("fixture");
+    fs::create_dir_all(&outside).expect("fixture");
+    fs::write(outside.join("secret.css"), "fixture").expect("fixture");
+    fs::write(
+        root.join("package.json"),
+        json!({"name": "fixture", "files": ["dist/"]}).to_string(),
+    )
+    .expect("fixture");
+    symlink(outside.join("secret.css"), root.join("dist/ui/asset.css")).expect("fixture");
+    let error = aac_xtask::release::copy_package(&root, &dir.join("stage"))
+        .expect_err("a build-output link out of the checkout is not a package source")
+        .to_string();
+    assert!(
+        error.contains("resolves outside the source checkout"),
+        "{error}"
+    );
+    assert!(!dir.join("stage/dist/ui/asset.css").exists());
+}
 #[test]
 fn source_dirty_follows_only_package_inputs() {
     let dir = scratch();

@@ -1,13 +1,13 @@
 # AAC development tasks
 
 Run from the repository with `cargo run -p aac-xtask -- <command>`.
-X2 adds these commands without changing production or CI callers:
+X2 adds these commands; `scripts/dev-install.sh` now stages through `release stage`:
 
 | Original entry | Rust command |
 | --- | --- |
 | `scripts/verify-bundle.js` | `release verify-bundle` |
 | `scripts/deploy-lineage.js <operation>` | `release lineage <operation>` |
-| `scripts/stage-dashboard-package.js <arguments>` | `release stage <arguments>` |
+| `scripts/stage-dashboard-package.js --verify-release-artifacts <package>` | `release stage --verify-release-artifacts <package>` |
 | `scripts/postinstall.js` core | `release postinstall` |
 | `scripts/postuninstall.js` | `release postuninstall` |
 | `scripts/check-line-endings.js` | `check line-endings` |

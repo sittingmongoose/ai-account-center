@@ -63,7 +63,9 @@ node scripts/deploy-lineage.js check
 # one argument, so node reads it from a file instead of argv.
 PACK_OUTPUT=$(mktemp -d "${TMPDIR:-/tmp}/aac-package-XXXXXXXX")
 PACK_RESULT="$PACK_OUTPUT/pack.json"
-node scripts/stage-dashboard-package.js "$PACK_OUTPUT/stage"
+# The Rust stager refuses every source that resolves outside this checkout before it
+# runs anything from it; the JavaScript stager followed build-output links.
+cargo run --locked -q -p aac-xtask -- release stage "$PACK_OUTPUT/stage"
 (cd "$PACK_OUTPUT/stage" && npm pack --ignore-scripts --json --pack-destination "$PACK_OUTPUT") > "$PACK_RESULT"
 TARBALL=$(node -e 'const p=JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); if(p.length!==1 || !p[0].filename.endsWith(".tgz")) process.exit(1); process.stdout.write(p[0].filename)' "$PACK_RESULT")
 TARBALL="$PACK_OUTPUT/$TARBALL"
