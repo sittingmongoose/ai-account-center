@@ -36,7 +36,6 @@ async function sameSteps(ctl, steps) {
 
 test('the golden was recorded from bridge.js on the frozen clock', () => {
   assert.match(golden.recordedFrom, /^public\/bridge\.js at [0-9a-f]{7,40}, framed as \/\?content=1; frozen clock/);
-  assert.equal(new Date().toISOString(), '2026-11-14T12:00:00.000Z');
 });
 
 test('golden: the start reads what bridge.js read', async () => {

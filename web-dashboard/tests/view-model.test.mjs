@@ -20,7 +20,7 @@ import {
   period,
 } from '../public/view-model.mjs';
 import { QUOTA_PROVIDERS, mainWindow } from '../public/analytics-quota.mjs';
-import { getDisplayTimeZone, setDisplayTimeZone, displayFormat } from '../public/time-format.mjs';
+import { getDisplayTimeZone, setDisplayTimeZone } from '../public/time-format.mjs';
 
 const now = Date.parse('2026-10-01T15:16:00Z');
 const at = (minutes) => new Date(now + minutes * 60_000).toISOString();
@@ -1344,20 +1344,18 @@ test('cached amounts keep values, window sample age and honest passed expiries',
 
 test('resetClock compares calendar days in the display zone across browser midnight', () => {
   const savedZone = getDisplayTimeZone();
-  const savedTZ = process.env.TZ;
-  process.env.TZ = 'UTC';
   try {
     setDisplayTimeZone('America/Los_Angeles');
-    const time = '2026-10-02T00:30:00Z';
-    assert.equal(resetClock(time, Date.parse('2026-10-01T23:30:00Z')),
-      displayFormat({ hour: 'numeric', minute: '2-digit' }).format(new Date(time)));
+    // 23:30Z and 00:30Z are 4:30 PM and 5:30 PM on the same Los Angeles day: the clock, not the date.
+    assert.equal(resetClock('2026-10-02T00:30:00Z', Date.parse('2026-10-01T23:30:00Z')), '5:30 PM');
     setDisplayTimeZone('Asia/Tokyo');
+    // 15:30Z is the next Tokyo day, so the worded date leads, and a year away is not one day.
     assert.equal(resetClock('2026-10-01T15:30:00Z', Date.parse('2026-10-01T14:30:00Z')),
-      displayFormat({ weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).format(new Date('2026-10-01T15:30:00Z')));
-    assert.match(resetClock('2027-01-01T15:30:00Z', Date.parse('2026-01-01T15:30:00Z')), /Jan/);
+      'Fri, Oct 2, 12:30 AM');
+    assert.equal(resetClock('2027-01-01T15:30:00Z', Date.parse('2026-01-01T15:30:00Z')),
+      'Sat, Jan 2, 12:30 AM');
   } finally {
     setDisplayTimeZone(savedZone);
-    if (savedTZ === undefined) delete process.env.TZ; else process.env.TZ = savedTZ;
   }
 });
 
