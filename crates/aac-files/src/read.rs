@@ -993,14 +993,54 @@ mod tests {
         Ok(())
     }
 
+    /// The child marker for [`as_unprivileged`]: set only in the process that has dropped uid.
+    #[cfg(unix)]
+    const UNPRIVILEGED_CHILD: &str = "AAC_READ_UNPRIVILEGED_CHILD";
+
+    /// Run one permission-sensitive case in a child that has dropped to an unprivileged uid.
+    /// Root bypasses every permission check the fixtures rely on, so on a root runner the case
+    /// runs here instead of returning `Ok(())` unasserted. The child must really run and pass:
+    /// a filter that matches nothing fails here rather than passing silently.
+    #[cfg(unix)]
+    fn as_unprivileged(name: &str) -> io::Result<()> {
+        use std::os::unix::fs::{PermissionsExt, chown};
+        use std::os::unix::process::CommandExt;
+        let scratch = tempfile::tempdir()?;
+        fs::set_permissions(scratch.path(), fs::Permissions::from_mode(0o777))?;
+        chown(scratch.path(), Some(65534), Some(65534))?;
+        // The checkout the suite runs from is usually private to its own user, so the child
+        // gets a copy of this binary that it can execute.
+        let binary = scratch.path().join("test-binary");
+        fs::copy(std::env::current_exe()?, &binary)?;
+        fs::set_permissions(&binary, fs::Permissions::from_mode(0o755))?;
+        chown(&binary, Some(65534), Some(65534))?;
+        let output = std::process::Command::new(&binary)
+            .arg(name)
+            .arg("--test-threads=1")
+            .env(UNPRIVILEGED_CHILD, "1")
+            .env("TMPDIR", scratch.path())
+            .uid(65534)
+            .gid(65534)
+            .output()?;
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && text.contains("test result: ok. 1 passed"),
+            "{name} did not run and pass as an unprivileged user:\n{text}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Ok(())
+    }
+
     /// qwen lane 2 recheck L1: a denied leaf is the reference's read_failed(), but a denied
     /// chain cannot prove the named read would fail — the two must be told apart.
     #[cfg(unix)]
     #[test]
     fn a_denied_leaf_is_unreadable_but_a_denied_chain_is_named() -> io::Result<()> {
         use std::os::unix::fs::PermissionsExt;
-        if crate::path::uid() == 0 {
-            return Ok(()); // Root bypasses the fixture's permission control.
+        if crate::path::uid() == 0 && std::env::var_os(UNPRIVILEGED_CHILD).is_none() {
+            return as_unprivileged(
+                "read::tests::a_denied_leaf_is_unreadable_but_a_denied_chain_is_named",
+            );
         }
         let home = tempfile::tempdir()?;
         let userdata = home.path().join(".t3/userdata");
@@ -1077,21 +1117,26 @@ mod tests {
     #[test]
     fn a_foreign_owner_is_refused() -> io::Result<()> {
         use std::os::unix::fs::MetadataExt;
-        // A system file owned by root: foreign to every test user except root.
-        let system = Path::new("/etc/passwd");
-        let meta = fs::symlink_metadata(system)?;
-        if meta.uid() == path::uid() {
-            eprintln!("skipped: the test runs as the owner of /etc/passwd");
-            return Ok(());
-        }
-        assert!(matches!(
-            read(system, &plain(1 << 20).owner(Owner::Mine)),
-            Read::Foreign
-        ));
-        assert!(matches!(read(system, &plain(1 << 20)), Read::Bytes(..)));
         let dir = tempfile::tempdir()?;
         let own = dir.path().join("own.json");
         fs::write(&own, b"{}")?;
+        // A file this user does not own. Root owns /etc/passwd, so on a root runner (the Docker
+        // job) the system file proves nothing: hand an owned fixture to another uid instead.
+        let system = Path::new("/etc/passwd");
+        let foreign = if fs::symlink_metadata(system)?.uid() == path::uid() {
+            let foreign = dir.path().join("foreign.json");
+            fs::write(&foreign, b"{}")?;
+            std::os::unix::fs::chown(&foreign, Some(65534), Some(65534))?;
+            assert_eq!(fs::symlink_metadata(&foreign)?.uid(), 65534);
+            foreign
+        } else {
+            system.to_path_buf()
+        };
+        assert!(matches!(
+            read(&foreign, &plain(1 << 20).owner(Owner::Mine)),
+            Read::Foreign
+        ));
+        assert!(matches!(read(&foreign, &plain(1 << 20)), Read::Bytes(..)));
         assert!(matches!(
             read(&own, &plain(9).owner(Owner::Mine)),
             Read::Bytes(..)

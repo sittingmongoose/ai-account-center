@@ -175,16 +175,24 @@ mod tests {
             crlf: false,
         }];
         sync_files(target.path(), source.path(), &files).expect("sync");
-        let first = fs::metadata(target.path().join("reader"))
-            .expect("meta")
-            .modified()
-            .expect("mtime");
-        std::thread::sleep(std::time::Duration::from_millis(20));
+        // A fixed old instant makes "untouched" mean the same thing on a filesystem with 1 s
+        // timestamp granularity, where a rewrite and no rewrite are otherwise indistinguishable.
+        let pinned = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000);
+        fs::OpenOptions::new()
+            .write(true)
+            .open(target.path().join("reader"))
+            .expect("open")
+            .set_modified(pinned)
+            .expect("pin mtime");
         sync_files(target.path(), source.path(), &files).expect("resync");
-        let second = fs::metadata(target.path().join("reader"))
+        let after = fs::metadata(target.path().join("reader"))
             .expect("meta")
             .modified()
             .expect("mtime");
-        assert_eq!(first, second);
+        assert_eq!(after, pinned, "the current file was rewritten");
+        assert_eq!(
+            fs::read(target.path().join("reader")).expect("read"),
+            b"#!/bin/sh\necho hi\n"
+        );
     }
 }

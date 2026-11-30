@@ -724,14 +724,45 @@ mod tests {
         assert!(canonical_name_in(&root, "Escape").is_none());
     }
 
+    /// The host-zone path (`TZDIR` → name → file → parse → segments) over a zone this test
+    /// writes, so the window rule is checked on a host whose own tzdata may be missing or
+    /// different. `TZDIR` cannot be set in-process (`std::env::set_var` is unsafe), so the
+    /// assertions run in a child that inherits the fixture folder.
     #[cfg(unix)]
     #[test]
     fn the_host_zone_is_read_for_a_real_window() {
+        const CHILD: &str = "AAC_ZONE_FIXTURE_CHILD";
         let now = 1_795_046_400_000i64; // 2026-11-19T00:00:00Z
-        let Some(rows) = segments("America/New_York", now - 31 * DAY_MS, now + DAY_MS) else {
-            // A host without tzdata proves nothing here; the route declines there too.
+        // Real New York shape: EDT (-240) until the November change, EST (-300) after it.
+        let bytes = tzif(
+            &[now - 18 * DAY_MS],
+            &[1],
+            &[-14_400, -18_000],
+            "EST5EDT,M3.2.0,M11.1.0",
+        );
+        if std::env::var_os(CHILD).is_none() {
+            use std::fs;
+            let folder = tempfile::tempdir().expect("tzdata fixture");
+            let root = folder.path().canonicalize().expect("fixture path");
+            fs::create_dir_all(root.join("America")).expect("zone folder");
+            fs::write(root.join("America/New_York"), &bytes).expect("zone file");
+            let out = std::process::Command::new(std::env::current_exe().expect("test binary"))
+                .arg("the_host_zone_is_read_for_a_real_window")
+                .arg("--test-threads=1")
+                .env(CHILD, "1")
+                .env("TZDIR", &root)
+                .output()
+                .expect("child");
+            let text = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                out.status.success() && text.contains("test result: ok. 1 passed"),
+                "the fixture zone case did not run and pass:\n{text}\n{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
             return;
-        };
+        }
+        let rows =
+            segments("America/New_York", now - 31 * DAY_MS, now + DAY_MS).expect("fixture zone");
         // The window starts in EDT (Oct 19) and ends in EST: one change, on November 1.
         assert_eq!(rows[0][1], -240);
         assert_eq!(rows.last().map(|row| row[1]), Some(-300));

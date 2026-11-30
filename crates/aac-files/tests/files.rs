@@ -88,7 +88,14 @@ fn failed_partial_write_never_replaces_original_and_staging_is_removed() {
     }));
     assert!(panic.is_err());
     assert_eq!(store.read().unwrap(), b"original");
-    assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 2);
+    // Exact names, not an entry count: a leaked stage file plus a missing lock kept the count
+    // at two while "staging is removed" was untested.
+    let mut left: Vec<String> = std::fs::read_dir(root.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    left.sort();
+    assert_eq!(left, ["state.json", "state.json.lock"]);
 }
 
 #[test]
