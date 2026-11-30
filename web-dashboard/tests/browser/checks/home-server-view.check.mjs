@@ -13,6 +13,12 @@ const NOW = Math.floor(Date.now() / 60_000) * 60_000;
 
 /** The config derives rustHome from rustHomeFed; the checks read the same implication, not the raw arg. */
 const rustHomeOn = (t) => [t.args.rustHome, t.args.rustHomeFed, t.args.cut].some((value) => !!value && value !== '0');
+/**
+ * Whether the server under test offers Home. Every run boots the native launcher (`cut = true` in
+ * browser-check.config.mjs since b30b40a19 deleted the JS front door), and that launcher offers Home
+ * unless the config is told otherwise: `--set homeView=off` is the one boot that does not.
+ */
+const homeOffered = (t) => t.args.homeView !== 'off';
 const fixtureBuilderOn = (t) => [t.args.rustHome, t.args.rustHomeFed].some((value) => !!value && value !== '0');
 
 /** The next answer of GET /api/views/home, with the context header the page sent. */
@@ -75,7 +81,7 @@ export const tests = {
 		const dash = await (await get('/api/accounts/dashboard')).json();
 		const home = await get('/api/views/home', { 'X-AAC-Home-Context': 'x' });
 		const answer = { views: dash.server?.views ?? null, status: home.status, body: await home.json().catch(() => null) };
-		if (rustHomeOn(t)) {
+		if (homeOffered(t)) {
 			await t.check('on: the dashboard offers Home', JSON.stringify(answer.views) === '["home"]', JSON.stringify(answer.views));
 			// an unreadable context still answers the data, with no view: the page builds its own
 			await t.check('on: the route answers the data and view null for an unreadable context', answer.status === 200 && answer.body?.schemaVersion === 1 && answer.body.view === null, `${answer.status} ${JSON.stringify(answer.body)?.slice(0, 160)}`);
