@@ -132,7 +132,11 @@ fn platform<'a>(value: &'a Value, source: &str) -> Option<&'a str> {
     match value["host"].as_str() {
         Some("mac") => Some("mac"),
         Some("windows" | "alexis") => Some("windows"),
-        Some("ubuntu" | "nas1" | "odroid" | "1070ti") => Some("ubuntu"),
+        // `gtx1070ti` is the fleet's machine name for the same computer the hostnames call
+        // `1070ti` (`status_tools.rs` fleet sample; `web-dashboard/public/computers.json` gives it
+        // os linux), so both spellings have to land on the same platform: an observation that kept
+        // the fleet name used to fall through and lose its platform entirely.
+        Some("ubuntu" | "nas1" | "odroid" | "1070ti" | "gtx1070ti") => Some("ubuntu"),
         _ if source.contains("on Windows") => Some("windows"),
         _ if source.contains("on Mac") => Some("mac"),
         _ => value["platform"].as_str(),
@@ -231,6 +235,29 @@ mod tests {
     use super::*;
     use crate::account_usage::contract::analytics_window;
     use aac_views::antigravity::pool_window_value;
+
+    /// Row `container-status-gaps` (b): the fleet's machine name for the 1070ti box is
+    /// `gtx1070ti` while its hostname is `1070ti` (`status_tools.rs`'s fleet sample), so an
+    /// observation that kept the fleet name used to fall through `platform()` and lose its platform.
+    #[test]
+    fn the_1070ti_box_is_ubuntu_under_both_of_its_names() {
+        for host in ["1070ti", "gtx1070ti", "ubuntu", "nas1", "odroid"] {
+            assert_eq!(
+                platform(&json!({ "host": host }), ""),
+                Some("ubuntu"),
+                "{host}"
+            );
+        }
+        // Spelling that means something else is untouched.
+        assert_eq!(platform(&json!({ "host": "alexis" }), ""), Some("windows"));
+        assert_eq!(platform(&json!({ "host": "mac" }), ""), Some("mac"));
+        // No host at all still reads the source label, then the value's own platform.
+        assert_eq!(platform(&json!({}), "scanned on Windows"), Some("windows"));
+        assert_eq!(
+            platform(&json!({ "platform": "linux" }), "unknown source"),
+            Some("linux")
+        );
+    }
 
     #[test]
     fn antigravity_service_failure_keeps_its_column_without_a_store_observation() {
