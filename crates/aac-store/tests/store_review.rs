@@ -595,7 +595,12 @@ fn filtered_queries_read_only_the_selected_rows() {
             json!({ "identities": [id1], "fromMs": T0, "toMs": T0 + HOUR, "nowMs": T0 + HOUR, "thinning": { "kind": "none" } }),
         ),
     ];
-    let expected: Vec<Json> = queries.iter().map(|(m, a)| call(&engine, m, a.clone())).collect();
+    let live: Vec<Json> = queries.iter().map(|(m, a)| call(&engine, m, a.clone())).collect();
+    // The answers are frozen in `fixtures/`: the corruption below must not move them, and a filter that
+    // stopped applying would come back with another account's series instead of these.
+    let expected: Vec<Json> = serde_json::from_str(include_str!("fixtures/store-review-filtered.json"))
+        .expect("the frozen filtered answers parse");
+    assert_eq!(live, expected, "the filtered answers are the recorded ones");
     assert!(expected[0]["series"].as_array().unwrap().len() == 1);
     engine.close().unwrap();
     drop(engine);
@@ -707,7 +712,12 @@ fn a_window_filter_reads_only_that_windows_series() {
             json!({ "provider": "claude", "windowKey": "five_hour", "fromMs": T0, "toMs": T0 + HOUR }),
         ),
     ];
-    let expected: Vec<Json> = queries.iter().map(|(m, a)| call(&engine, m, a.clone())).collect();
+    let live: Vec<Json> = queries.iter().map(|(m, a)| call(&engine, m, a.clone())).collect();
+    // The answers are frozen in `fixtures/`: the corruption below must not move them, and a window filter
+    // that stopped applying would come back with the other window's rows instead of these.
+    let expected: Vec<Json> = serde_json::from_str(include_str!("fixtures/store-review-window.json"))
+        .expect("the frozen window answers parse");
+    assert_eq!(live, expected, "the window-filtered answers are the recorded ones");
     assert_eq!(expected[1].as_array().unwrap().len(), 1);
     engine.close().unwrap();
     drop(engine);
