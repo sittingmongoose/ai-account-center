@@ -1244,7 +1244,14 @@ mod tests {
                 let mut expected = vec!["state.json".to_owned()];
                 if lock {
                     expected.push("state.json.lock".to_owned());
+                } else {
+                    // Windows has no lockable folder handle: a folder lease is one `.writer.lock`
+                    // file inside the folder (`open_folder`), so the folder always holds it.
+                    #[cfg(windows)]
+                    expected.push(".writer.lock".to_owned());
                 }
+                // `names` sorts; the same folder must hold exactly these entries on every platform.
+                expected.sort();
                 assert_eq!(names(&root.join("d")), expected, "{at:?}");
             }
             // After the rename the new file is whole, and the error says the sync did not run.
