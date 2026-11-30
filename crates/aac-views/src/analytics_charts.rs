@@ -141,6 +141,88 @@ pub fn dash_line(x0: f64, y0: f64, x1: f64, y1: f64, dash: f64, gap: f64) -> Str
     d
 }
 
+/// The monotone cubic sampler the trend charts draw through (`monoFn`, Fritsch-Carlson): it passes every node and
+/// never overshoots between two of them, which is what keeps a spike a spike instead of a ringing curve.
+pub struct MonoFn {
+    xs: Vec<f64>,
+    ys: Vec<f64>,
+    dx: Vec<f64>,
+    t: Vec<f64>,
+}
+
+impl MonoFn {
+    /// The sampler through `(xs[i], ys[i])`; `None` when the two lists differ or are empty.
+    pub fn new(xs: &[f64], ys: &[f64]) -> Option<MonoFn> {
+        if xs.is_empty() || xs.len() != ys.len() {
+            return None;
+        }
+        let n = xs.len();
+        let mut dx = vec![0.0; n.saturating_sub(1)];
+        let mut m = vec![0.0; n.saturating_sub(1)];
+        for i in 0..n.saturating_sub(1) {
+            let step = xs[i + 1] - xs[i];
+            // the script's `|| 1e-6`: two nodes at the same x (or a NaN step) get a hair of width
+            let step = if step == 0.0 || step.is_nan() {
+                1e-6
+            } else {
+                step
+            };
+            dx[i] = step;
+            m[i] = (ys[i + 1] - ys[i]) / step;
+        }
+        let mut t = vec![0.0; n];
+        if n >= 2 {
+            t[0] = m[0];
+            t[n - 1] = m[n - 2];
+            for i in 1..n - 1 {
+                // a turn on the curve flattens the tangent, so the sample cannot leave the node's own band
+                t[i] = if m[i - 1] * m[i] <= 0.0 {
+                    0.0
+                } else {
+                    3.0 * (dx[i - 1] + dx[i])
+                        / ((2.0 * dx[i] + dx[i - 1]) / m[i - 1] + (dx[i] + 2.0 * dx[i - 1]) / m[i])
+                };
+            }
+        }
+        Some(MonoFn {
+            xs: xs.to_vec(),
+            ys: ys.to_vec(),
+            dx,
+            t,
+        })
+    }
+
+    /// The curve at `x`, flat outside the nodes and clamped between the two nodes it sits among.
+    pub fn at(&self, x: f64) -> f64 {
+        let n = self.xs.len();
+        if n == 1 {
+            return self.ys[0];
+        }
+        if x <= self.xs[0] {
+            return self.ys[0];
+        }
+        if x >= self.xs[n - 1] {
+            return self.ys[n - 1];
+        }
+        let mut j = 0;
+        while j + 2 < n && x > self.xs[j + 1] {
+            j += 1;
+        }
+        let h = self.dx[j];
+        let s = (x - self.xs[j]) / h;
+        let s2 = s * s;
+        let s3 = s2 * s;
+        let y = (2.0 * s3 - 3.0 * s2 + 1.0) * self.ys[j]
+            + (s3 - 2.0 * s2 + s) * h * self.t[j]
+            + (-2.0 * s3 + 3.0 * s2) * self.ys[j + 1]
+            + (s3 - s2) * h * self.t[j + 1];
+        y.clamp(
+            self.ys[j].min(self.ys[j + 1]),
+            self.ys[j].max(self.ys[j + 1]),
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -215,6 +297,52 @@ mod tests {
             "M0 0L10 0M15 0L25 0"
         );
         assert_eq!(dash_line(5.0, 5.0, 5.0, 5.0, 10.0, 5.0), "");
+    }
+
+    /// The trend's curve, pinned against the script's own samples (node, `monoFn` in analytics-usage.mjs).
+    #[test]
+    fn the_monotone_curve_is_the_scripts_own() {
+        let f = MonoFn::new(&[0.0, 1.0, 2.0, 3.0], &[0.0, 10.0, 10.0, 0.0]).expect("four nodes");
+        for (x, want) in [
+            (-1.0, 0.0),
+            (0.0, 0.0),
+            (0.25, 2.96875),
+            (0.5, 6.25),
+            (0.75, 8.90625),
+            (1.0, 10.0),
+            (1.5, 10.0),
+            (2.0, 10.0),
+            (2.5, 6.25),
+            (3.0, 0.0),
+            (4.0, 0.0),
+        ] {
+            assert_eq!(f.at(x), want, "at {x}");
+        }
+        let g = MonoFn::new(&[0.0, 10.0], &[-5.0, 5.0]).expect("two nodes");
+        for (x, want) in [(0.0, -5.0), (2.5, -2.5), (5.0, 0.0), (10.0, 5.0)] {
+            assert_eq!(g.at(x), want, "two nodes at {x}");
+        }
+        // one node is a constant; the curve never leaves its neighbours' band
+        let h = MonoFn::new(&[3.0], &[7.0]).expect("one node");
+        assert_eq!(h.at(3.0), 7.0);
+        let flat = MonoFn::new(&[0.0, 1.0], &[10.0, 10.0]).expect("flat pair");
+        assert_eq!(flat.at(0.5), 10.0);
+        // a turn flattens its tangent: the average of the two slopes would read 7.25 here, not 7
+        let wobble = MonoFn::new(&[0.0, 1.0, 2.0, 3.0], &[0.0, 10.0, 4.0, 10.0]).expect("wobble");
+        for (x, want) in [(0.5, 6.25), (1.5, 7.0), (2.5, 6.25)] {
+            assert_eq!(wobble.at(x), want, "wobble at {x}");
+        }
+        // two nodes at the same x get the script's hair of width (1e-6), so the sample stays finite
+        let dup = MonoFn::new(&[0.0, 0.0, 1.0], &[0.0, 5.0, 10.0]).expect("duplicate x");
+        for (x, want) in [
+            (0.25, 7.656243671898203),
+            (0.5, 8.749994375020623),
+            (0.75, 9.218747890632734),
+        ] {
+            assert_eq!(dup.at(x), want, "duplicate x at {x}");
+        }
+        assert!(MonoFn::new(&[0.0], &[] as &[f64]).is_none());
+        assert!(MonoFn::new(&[0.0, 1.0], &[1.0]).is_none());
     }
 
     /// Rounded to a tenth by `Math.round`: halves go up, and a negative half goes to zero, never down.
