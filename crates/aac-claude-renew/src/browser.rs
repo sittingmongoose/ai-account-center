@@ -388,6 +388,29 @@ ps -axo pid=,command= | awk -v d="--user-data-dir=$D " 'index($0" ", d) && $0 !~
                 .is_some_and(|out| out.contains("\"ok\":true"))
     }
 
+    /// The sign-in page's email box: the text field named for email, or the only text field on the
+    /// page. Accessibility carries no input type (the retired helper matched `input[type=email]`)
+    /// and the label may read "Email address", so the name is a hint; a page with one field can
+    /// only be offering that one.
+    fn email_field(&self, window: &str) -> Option<Element> {
+        let fields = self.find(window, "textfield", None);
+        if let Some(field) = fields
+            .iter()
+            .find(|f| f.name.to_lowercase().contains("email"))
+        {
+            return Some(field.clone());
+        }
+        (fields.len() == 1).then(|| fields[0].clone())
+    }
+
+    /// The button that offers the email sign-in ("Continue with email" and its variants), pressed
+    /// when the page shows no box yet.
+    fn email_button(&self, window: &str) -> Option<Element> {
+        self.find(window, "button", None)
+            .into_iter()
+            .find(|b| b.name.to_lowercase().contains("email"))
+    }
+
     fn snapshot_code(&self, window: &str) -> Option<String> {
         if !WINDOW_ID.is_match(window) {
             return None;
@@ -548,6 +571,9 @@ sqlite3 "file:$D/Default/Cookies?immutable=1" "select max(expires_utc) from cook
         }
         let start = Instant::now();
         let mut asked = false;
+        let mut saw_field = false;
+        let mut refused = false;
+        let mut pressed: Vec<String> = vec![];
         while start.elapsed() < self.waits.page && !asked {
             self.sleep();
             let (_, windows) = self.windows(email);
@@ -555,29 +581,45 @@ sqlite3 "file:$D/Default/Cookies?immutable=1" "select max(expires_utc) from cook
                 if !self.find(w, "button", Some("Authorize")).is_empty() {
                     return SignInByMail::SignedIn;
                 }
-                let Some(field) = self.find(w, "textfield", Some("Email")).into_iter().next()
-                else {
-                    if shows_check(&self.texts(w)) && start.elapsed() >= self.waits.check_grace {
-                        return SignInByMail::Check;
+                let field = self.email_field(w);
+                let button = self.email_button(w);
+                if let (Some(field), Some(button)) = (field.clone(), button.clone()) {
+                    saw_field = true;
+                    if self.set_email(&field, email) && self.press(&button) {
+                        asked = true;
+                        break;
+                    }
+                    refused = true;
+                    continue;
+                }
+                // No box yet: the page may be offering the email sign-in as a choice, and pressing
+                // it is the only way to the box. Once per window, so a submitting button cannot be
+                // pressed over and over.
+                if field.is_none()
+                    && let Some(choice) = button
+                {
+                    if !pressed.contains(w) && self.press(&choice) {
+                        pressed.push(w.clone());
                     }
                     continue;
-                };
-                let Some(button) = self
-                    .find(w, "button", Some("Continue with email"))
-                    .into_iter()
-                    .next()
-                else {
-                    continue;
-                };
-                if self.set_email(&field, email) && self.press(&button) {
-                    asked = true;
-                    break;
+                }
+                saw_field |= field.is_some();
+                if shows_check(&self.texts(w)) && start.elapsed() >= self.waits.check_grace {
+                    return SignInByMail::Check;
                 }
             }
         }
         if !asked {
             self.quit(email);
-            return SignInByMail::Failed("no_email_box");
+            return SignInByMail::Failed(if saw_field {
+                if refused {
+                    "email_not_set"
+                } else {
+                    "no_continue_button"
+                }
+            } else {
+                "no_email_box"
+            });
         }
         let since = now_secs() - 30;
         let start = Instant::now();
@@ -603,9 +645,7 @@ sqlite3 "file:$D/Default/Cookies?immutable=1" "select max(expires_utc) from cook
             if checks && start.elapsed() >= self.waits.check_grace {
                 return SignInByMail::Check;
             }
-            let login_box = windows
-                .iter()
-                .any(|w| !self.find(w, "textfield", Some("Email")).is_empty());
+            let login_box = windows.iter().any(|w| self.email_field(w).is_some());
             if !checks && !login_box && !windows.is_empty() && start.elapsed() > self.waits.poll * 4
             {
                 // Signed in: quit so the session cookie is written to disk.
@@ -884,6 +924,239 @@ mod tests {
         assert_eq!(
             b.authorize("a@b.com", "https://evil.example/x"),
             Authorize::Failed("browser_open_failed")
+        );
+    }
+
+    /// A fake computer showing one modelled claude.ai sign-in page: its text fields and buttons by
+    /// accessible name, what pressing a button reveals (a page that asks "Continue with email"
+    /// before it shows the field), and whether the page refuses a value.
+    struct Login {
+        log: Mutex<Vec<String>>,
+        fields: Mutex<Vec<&'static str>>,
+        buttons: Mutex<Vec<&'static str>>,
+        /// The press that reveals the field: the button's name and the fields it shows.
+        reveal: Option<(&'static str, Vec<&'static str>)>,
+        refuse_set: bool,
+    }
+
+    impl Login {
+        fn new(
+            fields: Vec<&'static str>,
+            buttons: Vec<&'static str>,
+            reveal: Option<(&'static str, Vec<&'static str>)>,
+        ) -> Self {
+            Login {
+                log: Mutex::new(vec![]),
+                fields: Mutex::new(fields),
+                buttons: Mutex::new(buttons),
+                reveal,
+                refuse_set: false,
+            }
+        }
+
+        fn logged(&self) -> Vec<String> {
+            self.log.lock().expect("lock").clone()
+        }
+    }
+
+    /// The `--name '<name>' --exact` a `find` asked for, if any.
+    fn asked_name(script: &str) -> Option<&str> {
+        script
+            .split("--name '")
+            .nth(1)
+            .and_then(|rest| rest.split('\'').next())
+    }
+
+    /// `agent-desktop find`'s answer for the names, in order, each with a ref for pressing.
+    fn matches(names: &[&'static str]) -> String {
+        let items: Vec<String> = names
+            .iter()
+            .enumerate()
+            .map(|(i, name)| format!(r#"{{"name":"{name}","ref_id":"@s1:e{}"}}"#, i + 1))
+            .collect();
+        format!(
+            r#"{{"ok":true,"data":{{"matches":[{}]}}}}"#,
+            items.join(",")
+        )
+    }
+
+    impl Remote for Login {
+        fn run(
+            &self,
+            _: &Host,
+            script: &Script,
+            stdin: &[u8],
+            _: Duration,
+        ) -> Result<Output, RemoteError> {
+            let Script::Sh(s) = script else {
+                return Err(RemoteError::Spawn);
+            };
+            let ok = |stdout: &str| {
+                Ok(Output {
+                    code: Some(0),
+                    stdout: stdout.into(),
+                })
+            };
+            if s.contains("open -g -na 'Google Chrome'") {
+                let url = String::from_utf8_lossy(stdin).trim().to_owned();
+                self.log.lock().expect("lock").push(format!("open {url}"));
+                if url.contains("magic-link") {
+                    // Following the mailed link lands on a signed-in page.
+                    self.fields.lock().expect("lock").clear();
+                    self.buttons.lock().expect("lock").clear();
+                }
+                return ok("AACOPENED\n");
+            }
+            if s.contains("ps -axo") {
+                return ok("4242\n");
+            }
+            if s.contains("list-windows") {
+                return ok(
+                    r#"{"ok":true,"data":[{"id":"w-9","pid":4242,"accessible":true,"bounds":{"width":1100.0}}]}"#,
+                );
+            }
+            if s.contains("AAC_MAIL_EOF") {
+                return ok("<a href=3D\"https://claude.ai/magic-link#token123\">sign in</a>\n");
+            }
+            if s.contains("--role textfield") {
+                let fields = self.fields.lock().expect("lock").clone();
+                let wanted = asked_name(s);
+                let shown: Vec<&'static str> = fields
+                    .into_iter()
+                    .filter(|f| wanted.is_none_or(|w| w == *f))
+                    .collect();
+                return ok(&matches(&shown));
+            }
+            if s.contains("--role button") {
+                let buttons = self.buttons.lock().expect("lock").clone();
+                let wanted = asked_name(s);
+                let shown: Vec<&'static str> = buttons
+                    .into_iter()
+                    .filter(|b| wanted.is_none_or(|w| w == *b))
+                    .collect();
+                return ok(&matches(&shown));
+            }
+            if s.contains("--role statictext") {
+                return ok(&matches(&["Sign in to Claude"]));
+            }
+            if let Some(rest) = s.split("click '@s1:e").nth(1) {
+                let index: usize = rest
+                    .split('\'')
+                    .next()
+                    .and_then(|n| n.parse().ok())
+                    .expect("a ref this fake handed out");
+                let pressed = {
+                    let buttons = self.buttons.lock().expect("lock");
+                    buttons[index - 1]
+                };
+                self.log
+                    .lock()
+                    .expect("lock")
+                    .push(format!("press {pressed}"));
+                if let Some((reveals, fields)) = &self.reveal
+                    && *reveals == pressed
+                {
+                    *self.fields.lock().expect("lock") = fields.clone();
+                }
+                return ok(r#"{"ok":true}"#);
+            }
+            if s.contains("set-value") {
+                if self.refuse_set {
+                    return ok(r#"{"ok":false}"#);
+                }
+                self.log.lock().expect("lock").push("set-value".into());
+                return ok(r#"{"ok":true}"#);
+            }
+            if s.contains("snapshot") {
+                return ok("{}");
+            }
+            if s.contains("kill -TERM 4242") {
+                self.log.lock().expect("lock").push("quit".into());
+                return ok("");
+            }
+            ok("")
+        }
+        fn start(&self, _: &Host, _: &Script, _: bool) -> Result<Box<dyn Session>, RemoteError> {
+            Err(RemoteError::Spawn)
+        }
+    }
+
+    fn login_browser(fake: &Login) -> Browser<'_> {
+        let host = Box::leak(Box::new(mac()));
+        let mut b = Browser::new(fake, host, "~/.ccs/claude-signin/chrome-plain", "/ad");
+        fast(&mut b);
+        b
+    }
+
+    #[test]
+    fn sign_in_by_mail_fills_a_field_whose_name_is_not_exactly_email() {
+        // The retired helper found the box by `input[type=email]`; accessibility has no type, and
+        // the label may read "Email address". The flow must still find the one box it can fill.
+        let fake = Login::new(
+            vec!["Email address"],
+            vec!["Continue with Google", "Continue with email"],
+            None,
+        );
+        let b = login_browser(&fake);
+        assert_eq!(b.sign_in_by_mail("a@b.com", || 0), SignInByMail::SignedIn);
+        let log = fake.logged();
+        assert!(log.contains(&"set-value".to_owned()), "{log:?}");
+        assert!(
+            log.contains(&"press Continue with email".to_owned()),
+            "{log:?}"
+        );
+        assert_eq!(log.last(), Some(&"quit".to_owned()));
+    }
+
+    #[test]
+    fn sign_in_by_mail_asks_the_page_to_show_the_email_field() {
+        // A page that offers the email sign-in as a choice shows no field until the choice is
+        // pressed. Pressing it is the only way to the box.
+        let fake = Login::new(
+            vec![],
+            vec!["Continue with Google", "Continue with email"],
+            Some(("Continue with email", vec!["Email"])),
+        );
+        let b = login_browser(&fake);
+        assert_eq!(b.sign_in_by_mail("a@b.com", || 0), SignInByMail::SignedIn);
+        let log = fake.logged();
+        let pressed = log
+            .iter()
+            .position(|l| l == "press Continue with email")
+            .expect("the choice is pressed");
+        let filled = log
+            .iter()
+            .position(|l| l == "set-value")
+            .expect("the field is filled");
+        assert!(pressed < filled, "press first, then fill: {log:?}");
+    }
+
+    #[test]
+    fn sign_in_by_mail_says_which_step_was_missing() {
+        // The field but no button to ask for the mail: the retired helper's own word, and not
+        // "no_email_box", which would be a lie about what the page showed.
+        let fake = Login::new(vec!["Email"], vec![], None);
+        let b = login_browser(&fake);
+        assert_eq!(
+            b.sign_in_by_mail("a@b.com", || 0),
+            SignInByMail::Failed("no_continue_button")
+        );
+
+        // Neither the field nor an email choice: the page has no email sign-in at all.
+        let fake = Login::new(vec![], vec!["Continue with Google"], None);
+        let b = login_browser(&fake);
+        assert_eq!(
+            b.sign_in_by_mail("a@b.com", || 0),
+            SignInByMail::Failed("no_email_box")
+        );
+
+        // The field and the button, but the page refused the value every time.
+        let mut fake = Login::new(vec!["Email"], vec!["Continue with email"], None);
+        fake.refuse_set = true;
+        let b = login_browser(&fake);
+        assert_eq!(
+            b.sign_in_by_mail("a@b.com", || 0),
+            SignInByMail::Failed("email_not_set")
         );
     }
 
