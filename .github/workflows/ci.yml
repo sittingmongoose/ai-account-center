@@ -242,6 +242,13 @@ jobs:
 
       - name: Test the Rust workspace
         run: cargo test --workspace --locked
+      # The Analytics memory twin is `#[ignore]`d and feature-gated, so the workspace run above
+      # never compiles it: its ceiling is the crate's only real memory budget and it has to fail a
+      # PR like any other assertion. `--no-default-features` drops `linux-jemalloc`, which the
+      # counting allocator replaces (the feature does not build beside it), and the filter names
+      # the whole pass alone: a bare `memory_twin` also selects `memory_twin_soak`, a 20-minute soak.
+      - name: Analytics memory twin ceiling
+        run: cargo test -p aac-http --locked --no-default-features --features memory-twin --lib memory_twin_whole_pass -- --ignored --test-threads=1
 
   # Single always-reporting status that branch protection requires.
   #
