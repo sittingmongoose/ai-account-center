@@ -616,8 +616,14 @@ fn ssh_environment(command: &mut Command) {
         } else {
             key.into_owned()
         };
+        // Windows keeps the variables `CreateProcess` and the OpenSSH client need: `SystemRoot` for
+        // the loader, `ProgramData` for the system config directory Win32-OpenSSH opens before it
+        // reads `-F`, `UserProfile` for its per-user state. Measured on Windows 11 with
+        // OpenSSH_for_Windows_10.0p2: without `ProgramData`, `ssh -G -F none -o … -- localhost`
+        // exits 255 with empty stderr and every capability probe is refused.
         if ["PATH", "HOME", "USER", "LOGNAME", "LANG", "SSH_AUTH_SOCK"].contains(&key.as_str())
-            || (cfg!(windows) && ["SYSTEMROOT", "USERPROFILE", "WINDIR"].contains(&key.as_str()))
+            || (cfg!(windows)
+                && ["SYSTEMROOT", "USERPROFILE", "WINDIR", "PROGRAMDATA"].contains(&key.as_str()))
         {
             command.env(name, value);
         }
