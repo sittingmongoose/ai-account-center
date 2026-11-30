@@ -437,30 +437,35 @@ self.addEventListener('message', function (event) {
 
 // A page stored where a module belongs: an old cache can hold HTML under /bridge.js (a classic-choice device that
 // cached a page at the module's address). Importing an HTML document never resolves, so the app stays on Loading until
-// the entry is gone; one online launch drops it here, whatever this build's copy does.
+// the entry is gone; one online launch drops it here, whatever this build's copy does. Only this app's own shell
+// caches are swept (as everywhere else in this worker), and the HTML kind is read by the worker's own classifier, so
+// `Text/HTML` counts too.
 function dropPagesWhereModulesBelong() {
   return caches.keys().then(function (names) {
     return Promise.all(
-      names.map(function (name) {
-        return caches.open(name).then(function (cache) {
-          return cache.keys().then(function (keys) {
-            return Promise.all(
-              keys.map(function (request) {
-                try {
-                  if (!/\.(?:m?js)$/.test(new URL(request.url).pathname)) return undefined;
-                } catch {
-                  return undefined;
-                }
-                return cache.match(request).then(function (response) {
-                  var type = (response && response.headers && response.headers.get('content-type')) || '';
-                  if (type.indexOf('text/html') !== 0) return undefined;
-                  return cache.delete(request);
-                });
-              })
-            );
+      names
+        .filter(function (name) {
+          return name.indexOf('aac-shell-') === 0;
+        })
+        .map(function (name) {
+          return caches.open(name).then(function (cache) {
+            return cache.keys().then(function (keys) {
+              return Promise.all(
+                keys.map(function (request) {
+                  try {
+                    if (!/\.(?:m?js)$/.test(new URL(request.url).pathname)) return undefined;
+                  } catch {
+                    return undefined;
+                  }
+                  return cache.match(request).then(function (response) {
+                    if (!AacSwRoute.isHtmlDocument(response)) return undefined;
+                    return cache.delete(request);
+                  });
+                })
+              );
+            });
           });
-        });
-      })
+        })
     );
   });
 }

@@ -237,6 +237,26 @@ test('a page cached where a module belongs is dropped at activation, even while 
 	assert.ok(await old.match('/pkg/000000000001/aac_web.js'), 'a real module is kept');
 });
 
+test('the module sweep reads the HTML kind in any letter case and stays inside the shell caches', async () => {
+	// Round 2: a case-sensitive `text/html` check kept a poisoned entry alive under `Text/HTML`, and the
+	// sweep opened and edited caches this worker never wrote.
+	const storage = fakeCaches();
+	const old = await oldCopy(storage);
+	await old.put('/bridge.js', response(200, 'Text/HTML; charset=utf-8', { body: '<!doctype html>' }));
+	await old.put('/frame-session.mjs', response(200, 'text/javascript', { body: 'export const frame = 0;' }));
+	const foreign = await storage.open('some-other-app-cache');
+	await foreign.put('/bridge.js', response(200, 'text/html', { body: '<!doctype html>' }));
+	const { handlers } = loadWorker(async (address) => served(address), storage);
+	await lifecycle(handlers, 'install');
+	// the browser dropped part of the new copy, so the older one stays and is the one a launch reads
+	storage.named.get(NEW).store.delete(`${ORIGIN}/pkg/0123456789ab/aac_web_bg.wasm`);
+	await lifecycle(handlers, 'activate');
+	assert.ok(storage.named.has(OLD), 'the older copy stays while the new one is incomplete');
+	assert.equal(await old.match('/bridge.js'), undefined, 'uppercase HTML under a module address goes');
+	assert.ok(await old.match('/frame-session.mjs'), 'a real module is kept');
+	assert.ok(await foreign.match('/bridge.js'), 'a cache this worker never wrote is untouched');
+});
+
 test('an unstamped worker (a fixture or dev server) keeps the previous behaviour', async () => {
 	const storage = fakeCaches();
 	await oldCopy(storage);
