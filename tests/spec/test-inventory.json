@@ -2485,6 +2485,13 @@
       ]
     },
     {
+      "file": "crates/aac-transport/tests/path_identity_windows.rs",
+      "kind": "safety",
+      "evidence": [
+        "safety"
+      ]
+    },
+    {
       "file": "crates/aac-transport/tests/shipping_swap.rs",
       "kind": "internal",
       "evidence": [],
@@ -2509,6 +2516,12 @@
       "evidence": [
         "helper"
       ]
+    },
+    {
+      "file": "crates/aac-transport/tests/windows_host.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
     },
     {
       "file": "crates/aac-views/src/analytics.rs",
