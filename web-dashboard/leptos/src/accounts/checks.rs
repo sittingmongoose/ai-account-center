@@ -535,4 +535,48 @@ mod tests {
                 .contains("72 bytes")
         );
     }
+
+    #[test]
+    fn every_refusal_is_the_pages_own_sentence() {
+        // The messages are copied from `account-actions.mjs`; a retyped word is a channel this test closes. The
+        // module is read at compile time, so a sentence the page no longer says fails the page crate's own build.
+        const PAGE: &str = include_str!("../../../public/account-actions.mjs");
+        for sentence in [
+            "Name the profile first.",
+            "Use up to 48 lowercase letters, digits, - or _, starting with a letter.",
+            "is a reserved profile name.",
+            "Use up to 64 lowercase letters, digits, - or _, starting with a letter or digit.",
+            "is already a profile name.",
+            "Use 2 to 32 lowercase letters, digits or -, starting with a letter.",
+            "is already a Claude profile.",
+            "Enter the account email first.",
+            "That is not an account email.",
+            "Paste the key first.",
+            "The key has a space or line break in it. Paste it again.",
+            "The key has a character a key cannot contain. Paste it again.",
+            "That is too short to be a key.",
+            "That is too long to be a key.",
+            "Paste the Cookie header first.",
+            "That pasted session is larger than allowed.",
+            "The pasted session has a line break or control character. Paste the Cookie header on one line.",
+            "That looks like a CLI or API token, not a dev.meta.ai browser Cookie header.",
+            "Paste the Cookie header from dev.meta.ai containing llama_dev_sess or llm_sess.",
+            "Paste the Cookie header from opencode.ai/console containing auth or __Host-console_session.",
+            "Paste the Cookie header from the Qwen console (name=value; ...).",
+            "Name the account first.",
+            "Keep it within 48 characters.",
+            "That name has a character a name cannot contain.",
+            "That email does not look like name@example.com.",
+            "Enter your current password.",
+            "Use at least 8 characters.",
+            "Keep it within 72 bytes; bcrypt ignores the rest.",
+            "Choose a password different from the current one.",
+            "Doesn't match the new password.",
+        ] {
+            assert!(
+                PAGE.contains(sentence),
+                "not in account-actions.mjs: {sentence}"
+            );
+        }
+    }
 }
