@@ -30,7 +30,19 @@ fn text(v: &Value) -> Option<&str> {
     v.as_str()
 }
 
-/// Collects failures and reports the first few with the total.
+/// Refuses a corpus list that shrank below the committed table: a generator that writes fewer rows (or an emptied
+/// list) would otherwise leave the test passing with nothing compared.
+fn floor(name: &str, got: usize, at_least: usize) -> Result {
+    if got < at_least {
+        return Err(format!(
+            "{name}: {got} rows, the committed corpus has {at_least}"
+        ));
+    }
+    Ok(())
+}
+
+/// Collects failures and reports the first few with the total. A collector that compared nothing fails in `done`:
+/// a renamed or emptied fixture list used to exit green.
 struct Check {
     name: &'static str,
     failures: Vec<String>,
@@ -64,6 +76,9 @@ impl Check {
             self.count,
             self.failures.len()
         );
+        if self.count == 0 {
+            return Err(format!("{} compared nothing", self.name));
+        }
         if self.failures.is_empty() {
             Ok(())
         } else {
@@ -84,6 +99,14 @@ impl Check {
 }
 
 #[test]
+fn a_collector_that_compared_nothing_fails() {
+    let err = Check::new("empty")
+        .done()
+        .expect_err("zero comparisons must fail");
+    assert_eq!(err, "empty compared nothing");
+}
+
+#[test]
 fn ecmascript_number_text_and_rounding_match_node() -> Result {
     let doc = load("num/ecma.json")?;
     let places: Vec<u32> = rows(&doc, "fixedPlaces")?
@@ -96,6 +119,12 @@ fn ecmascript_number_text_and_rounding_match_node() -> Result {
         .filter_map(|v| v.as_u64())
         .map(|v| v as u32)
         .collect();
+    floor("ecma fixedPlaces", places.len(), 4)?;
+    floor("ecma precisionDigits", digits.len(), 5)?;
+    floor("ecma rows", rows(&doc, "rows")?.len(), 18_970)?;
+    floor("ecma wide", rows(&doc, "wide")?.len(), 2_108)?;
+    floor("ecma json", rows(&doc, "json")?.len(), 1_729)?;
+    floor("ecma sums", rows(&doc, "sums")?.len(), 401)?;
     let mut c = Check::new("ecma");
     for row in rows(&doc, "rows")? {
         let x = bits(&row[0])?;
@@ -183,8 +212,10 @@ fn ecmascript_number_text_and_rounding_match_node() -> Result {
 #[test]
 fn the_view_domain_matches_the_m3_reference_forms() -> Result {
     let doc = load("read-numbers.json")?;
+    let table = doc.as_array().ok_or("rows")?;
+    floor("read-numbers", table.len(), 120_992)?;
     let mut c = Check::new("read-numbers");
-    for row in doc.as_array().ok_or("rows")? {
+    for row in table {
         if row["kind"] == "math-round" {
             let value = bits(&row["valueBits"])?;
             let (operand, divisor) = match row["op"].as_str().unwrap_or("") {
@@ -237,6 +268,7 @@ fn the_view_domain_matches_the_m3_reference_forms() -> Result {
 #[test]
 fn intl_number_format_matches_node_on_its_domain() -> Result {
     let doc = load("num/intl.json")?;
+    floor("intl rows", rows(&doc, "rows")?.len(), 18_973)?;
     let mut c = Check::new("intl");
     let mut admitted = 0;
     for row in rows(&doc, "rows")? {
@@ -255,6 +287,10 @@ fn intl_number_format_matches_node_on_its_domain() -> Result {
 #[test]
 fn dates_match_node() -> Result {
     let doc = load("num/dates.json")?;
+    floor("dates parses", rows(&doc, "parses")?.len(), 1_820)?;
+    floor("dates iso", rows(&doc, "iso")?.len(), 3_009)?;
+    floor("dates civil", rows(&doc, "civil")?.len(), 2_000)?;
+    floor("dates ages", rows(&doc, "ages")?.len(), 1_500)?;
     let mut c = Check::new("dates");
     let mut admitted = 0;
     for row in rows(&doc, "parses")? {
@@ -306,6 +342,7 @@ fn dates_match_node() -> Result {
 #[test]
 fn ascii_collation_matches_node() -> Result {
     let doc = load("num/collation.json")?;
+    floor("collation pairs", rows(&doc, "pairs")?.len(), 20_266)?;
     let mut c = Check::new("collation");
     c.eq(intl::ASCII_ORDER, text(&doc["order"]).unwrap_or(""), || {
         "single-character order".into()
@@ -351,6 +388,13 @@ fn python_round_repr_and_timestamps_match_cpython() -> Result {
         .filter_map(|v| v.as_i64())
         .map(|v| v as i32)
         .collect();
+    floor("python places", places.len(), 9)?;
+    floor("python widePlaces", wide.len(), 8)?;
+    floor("python rows", rows(&doc, "rows")?.len(), 12_356)?;
+    floor("python wide", rows(&doc, "wide")?.len(), 1_766)?;
+    floor("python millis", rows(&doc, "millis")?.len(), 4_672)?;
+    floor("python seconds", rows(&doc, "seconds")?.len(), 2_300)?;
+    floor("python resets", rows(&doc, "resets")?.len(), 610)?;
     let mut c = Check::new("python");
     for row in rows(&doc, "rows")? {
         let x = bits(&row[0])?;
@@ -416,6 +460,7 @@ fn python_round_repr_and_timestamps_match_cpython() -> Result {
         || format!("declined strings Python reads: {declined:?}"),
     );
     let table = load("agent/python-round8.json")?;
+    floor("python-round8 rows", rows(&table, "rows")?.len(), 1_222)?;
     for row in rows(&table, "rows")? {
         let x: f64 = text(&row[0])
             .unwrap_or("")
