@@ -11,6 +11,8 @@ mod accounts;
 /// The local checks the Accounts page runs before it sends anything (`accounts/checks.rs`): the server's rules in
 /// the page's words, used by the controller steps that replace `account-actions.mjs`'s checks.
 pub use accounts::checks as account_checks;
+/// The refusal words for the server's codes (`accounts/refusals.rs`): the page's own sentences, one arm per code.
+pub use accounts::refusals as account_refusals;
 mod analytics;
 pub mod api;
 mod blocks;

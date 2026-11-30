@@ -17,6 +17,7 @@ mod login_delivery;
 mod logins;
 pub mod model;
 mod provider;
+pub mod refusals;
 mod settings;
 pub(crate) mod update;
 
