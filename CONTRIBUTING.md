@@ -19,7 +19,7 @@ boundaries for the iOS WebKit pointer-authentication bug;
 see [browser requirements](web-dashboard/README.md#build).
 
 ```bash
-git clone --branch feat/activate-in-place https://github.com/sittingmongoose/ai-account-center.git
+git clone https://github.com/sittingmongoose/ai-account-center.git
 cd ai-account-center
 bun install --frozen-lockfile
 bun run build
@@ -64,7 +64,9 @@ piece is Rust. Native clients retain their platform toolchains.
 
 ## Preserve account state
 
-Use temporary `CCS_HOME` fixtures and `getCcsDir()` in tests. Do not read or change
+Use temporary `CCS_HOME` (or `--config-dir`) fixtures in tests: Rust code resolves the
+private directory through `aac_config`'s `private_dir()` (`crates/aac-config/src/lib.rs`),
+which reads `--config-dir`, then `CCS_DIR`, then `CCS_HOME`. Do not read or change
 a contributor's real private configuration, provider credentials or remote
 computer. Keep fixtures sanitized and offline.
 
@@ -121,7 +123,7 @@ deployment require separate authorization; fixtures do not prove live responses.
 
 ## Review and release
 
-Use a focused task branch from `feat/activate-in-place`, conventional commit
+Use a focused task branch from `main`, conventional commit
 messages and a PR against this fork. Describe behavior, validation and
 compatibility effects. Coordinate overlapping files and preserve others' edits.
 
