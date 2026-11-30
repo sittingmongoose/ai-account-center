@@ -560,15 +560,40 @@ mod tests {
     async fn kill_stops_the_group() {
         let mut env = BTreeMap::new();
         env.insert("PATH".into(), std::env::var("PATH").unwrap_or_default());
+        // The shell writes its own grandchild's pid, so the test can name the process a group kill
+        // has to take: killing only the leader still ends the relay the exit event comes from.
+        let dir = tempfile::tempdir().expect("pid dir");
+        let pid_file = dir.path().join("sleep.pid");
+        // The shell ignores SIGHUP and the sleep inherits an ignored disposition, so the pty hangup
+        // that follows the leader's death cannot take the grandchild: only the group signal can.
+        let script = format!(
+            "trap '' HUP; sleep 30 & echo $! > {}; wait",
+            pid_file.display()
+        );
         let mut handle = spawn(&Command {
             file: "/bin/sh".into(),
-            args: vec!["-c".into(), "sleep 30".into()],
+            args: vec!["-c".into(), script],
             env,
             pty: true,
             antigravity_driver: None,
         });
-        // Give the relay a moment to fork the CLI.
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        // Wait for the shell to fork the sleep and write its pid.
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut sleep_pid = None;
+        while tokio::time::Instant::now() < deadline {
+            if let Ok(text) = std::fs::read_to_string(&pid_file)
+                && let Ok(pid) = text.trim().parse::<u32>()
+            {
+                sleep_pid = Some(pid);
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let sleep_pid = sleep_pid.expect("the shell wrote its sleep pid");
+        assert!(
+            process_alive(sleep_pid),
+            "the sleep is running before the kill: {sleep_pid}"
+        );
         handle.kill();
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
         let mut exit = None;
@@ -585,5 +610,14 @@ mod tests {
             }
         }
         assert!(exit.is_some(), "relay did not exit after kill");
+        // The exit event only proves the leader went; the grandchild must go with the group.
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        while process_alive(sleep_pid) && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(
+            !process_alive(sleep_pid),
+            "the sleep outlived the group kill: {sleep_pid} still running"
+        );
     }
 }
