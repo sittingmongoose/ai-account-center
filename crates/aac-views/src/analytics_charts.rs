@@ -82,6 +82,11 @@ pub fn axis_labels_fit(list: &[(f64, &str)]) -> bool {
     })
 }
 
+/// A coordinate as the path writes it (the trend's cost path builds its own, so the rounding rule is shared).
+pub(crate) fn point(value: f64) -> String {
+    pt(value)
+}
+
 /// A coordinate as the path writes it: to a tenth, `Math.round`'s halves going up, then `String(x)`.
 fn pt(value: f64) -> String {
     aac_num::ecma::to_string(aac_num::ecma::math_round(value * 10.0) / 10.0)

@@ -2555,6 +2555,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "crates/aac-views/src/analytics_trend.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "crates/aac-views/src/analytics_view.rs",
       "kind": "internal",
       "evidence": [],

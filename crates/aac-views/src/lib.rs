@@ -12,6 +12,7 @@ pub mod analytics_owned;
 pub mod analytics_quota;
 pub mod analytics_stats;
 pub mod analytics_time;
+pub mod analytics_trend;
 pub mod analytics_view;
 pub mod antigravity;
 pub mod claude_desktop;
