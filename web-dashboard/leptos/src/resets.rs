@@ -2782,6 +2782,28 @@ mod tests {
         );
     }
 
+    /// A balances-only account gets no claim recovery: the "needs a current account read" sentence and its Check
+    /// again belong to the providers a claim can be sent to (Claude, Codex) and to Z.ai packs that read evidence.
+    /// Qwen's plan, Cursor credits and an app session have no claim to recover, and the line they used to show could
+    /// never be cleared by the Check again beside it.
+    #[test]
+    fn a_balances_only_account_shows_no_claim_recovery_and_a_claim_provider_does() {
+        Owner::new().with(|| {
+            let rc = ResetCtx::new();
+            for (row, provider, shows) in [
+                ("qwen:one", "qwen", false),
+                ("cursor:one", "cursor", false),
+                ("muse:one", "muse", false),
+                ("zai:one", "zai", false),
+                ("claude:one", "claude", true),
+                ("codex:one", "codex", true),
+            ] {
+                rc.show(row, provider, false);
+                assert_eq!(rc.shows_claim_evidence(), shows, "{provider}");
+            }
+        });
+    }
+
     #[test]
     fn reopen_deadline_ignores_a_skewed_server_expiry() {
         // Server clock far ahead: confirm_deadline falls back to the client life, and reopen must
