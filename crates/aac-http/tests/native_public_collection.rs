@@ -622,6 +622,122 @@ else:
         .unwrap();
     assert_eq!(retry_bad_body.status(), StatusCode::BAD_REQUEST);
 
+    // X1: the purge route itself — its session-bound approval, the spent-on-a-wrong-attempt
+    // token, the typed DELETE gate and the on-disk purge — had no test; the crate's only
+    // coverage drove approval/purge directly, so `Trash::handle`'s admission could be deleted
+    // with the suite green.
+    let trash_dir = root.join("accounts");
+    if !trash_dir.exists() {
+        fs::create_dir(&trash_dir).unwrap();
+        fs::set_permissions(&trash_dir, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let purge_id = "tr_0123456789abcdef";
+    file(
+        &trash_dir,
+        "trash.json",
+        json!({"version":1,"entries":[{
+            "trashId":purge_id,"provider":"claude","accountId":"claude:work","label":"Work",
+            "source":"inventory","hosts":{},"entry":{"id":"work","email":"person@example.test"},
+            "trashedAt":"2026-11-19T00:00:00Z","purgeAfter":"2026-12-19T00:00:00Z",
+            "state":"trashed"
+        }]}),
+    );
+    let purge_url = format!("{base}/api/accounts/trash/{purge_id}/purge");
+    let post = |cookie: &str, body: String| {
+        client
+            .post(&purge_url)
+            .header(header::COOKIE, cookie)
+            .header(header::ORIGIN, &base)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(body)
+    };
+    let issue = client
+        .post(&purge_url)
+        .header(header::COOKIE, cookie)
+        .header(header::ORIGIN, &base)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    let issued_status = issue.status();
+    let issued_text = issue.text().await.expect("issue body");
+    assert_eq!(issued_status, StatusCode::OK, "issue: {issued_text}");
+    let confirmation: Value = serde_json::from_str(&issued_text).expect("issue JSON");
+    assert_eq!(confirmation["confirmation"]["expectsTyped"], "DELETE");
+    let first = confirmation["confirmation"]["token"]
+        .as_str()
+        .expect("issued token")
+        .to_owned();
+    assert_eq!(first.len(), 43);
+    // A second signed-in session holds the same account: the token is bound to the first,
+    // and the wrong presentation spends it (Approvals::apply_at's consume rule).
+    let second = client
+        .post(format!("{base}/api/auth/login"))
+        .header(header::ORIGIN, &base)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(credentials.to_string())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(second.status(), StatusCode::OK);
+    let other_cookie = second.headers()[header::SET_COOKIE]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned();
+    let typed = json!({"confirmationToken": first, "confirm": "DELETE"}).to_string();
+    for (holder, label) in [
+        (other_cookie.as_str(), "another session"),
+        (cookie, "the issuing session"),
+    ] {
+        let reply = post(holder, typed.clone()).send().await.unwrap();
+        let status = reply.status();
+        let text = reply.text().await.expect("stale body");
+        let body: Value = serde_json::from_str(&text).expect("stale JSON");
+        assert_eq!(status, StatusCode::CONFLICT, "{label}: {text}");
+        assert_eq!(body["code"], "confirmation_stale", "{label}: {body}");
+    }
+    let issue = post(cookie, "{}".to_string()).send().await.unwrap();
+    let issued_status = issue.status();
+    let issued_text = issue.text().await.expect("second issue body");
+    assert_eq!(issued_status, StatusCode::OK, "second issue: {issued_text}");
+    let confirmation: Value = serde_json::from_str(&issued_text).expect("second issue JSON");
+    let second_token = confirmation["confirmation"]["token"]
+        .as_str()
+        .expect("second token")
+        .to_owned();
+    assert_ne!(second_token, first);
+    // A purge needs the typed word: anything else is refused before the token is spent.
+    let untyped = json!({"confirmationToken": second_token, "confirm": "delete"}).to_string();
+    let refused = post(cookie, untyped).send().await.unwrap();
+    let status = refused.status();
+    let text = refused.text().await.expect("untyped body");
+    let body: Value = serde_json::from_str(&text).expect("untyped JSON");
+    assert_eq!(status, StatusCode::BAD_REQUEST, "untyped: {text}");
+    assert_eq!(body["code"], "invalid_body", "untyped: {body}");
+    let purged = post(
+        cookie,
+        json!({"confirmationToken": second_token, "confirm": "DELETE"}).to_string(),
+    )
+    .send()
+    .await
+    .unwrap();
+    let purged_status = purged.status();
+    let purged_text = purged.text().await.expect("purged body");
+    assert_eq!(purged_status, StatusCode::OK, "purged: {purged_text}");
+    let purged_body: Value = serde_json::from_str(&purged_text).expect("purged JSON");
+    assert_eq!(
+        purged_body,
+        json!({"purged":true,"trashId":purge_id}),
+        "purged: {purged_body}"
+    );
+    let trash: Value =
+        serde_json::from_slice(&fs::read(trash_dir.join("trash.json")).unwrap()).unwrap();
+    assert_eq!(trash["entries"], json!([]), "{trash}");
+
     // The transport is disabled in this fixture. Start still owns the durable
     // acknowledgement and publishes progress through the public event bus.
     let mut request = format!("ws://{address}/ws").into_client_request().unwrap();
