@@ -532,37 +532,42 @@ mod tests {
     fn the_embedded_table_parses_with_a_handler_per_row() -> io::Result<()> {
         let rows = rows(ROUTES)?;
         assert!(rows.iter().any(|r| r.handler == Handler::Health));
-        assert!(rows.iter().all(|r| r.budget_ms > 0
-            || matches!(
-                r.handler,
-                Handler::Events
-                    | Handler::Agent
-                    | Handler::Collect
-                    | Handler::CollectionTick
-                    | Handler::CollectionRecheck
-                    | Handler::ResetClaims
-                    | Handler::CursorAccount
-                    | Handler::Store
-                    | Handler::UsageHistory
-                    | Handler::UsageAt
-                    | Handler::UsageBurn
-                    | Handler::UsageSample
-                    | Handler::ClaudeOpen
-                    | Handler::ClaudeHistoryCleanup
-                    | Handler::StatusAnswers
-                    | Handler::StatusAnswersPost
-                    | Handler::SignInPoll
-            )
-            || (r.handler == Handler::Lifecycle
-                && r.method == axum::http::Method::POST
-                && matches!(
-                    (r.path.as_str(), r.roles.as_slice()),
-                    (crate::public_auth::lifecycle_host::ENDPOINT, [Role::Admin])
-                        | (
-                            crate::public_auth::lifecycle_host::COLLECTION_ENDPOINT,
-                            [Role::Admin, Role::Device]
-                        )
-                ))));
+        // A zero budget means the row owns its deadline. That set is pinned by handler, path and
+        // method: the old `budget_ms > 0 ||` disjunct let every budgeted row through, and its
+        // handler-only allowlist accepted a zero-budget row on any path or method of a listed
+        // handler.
+        let mut zero: Vec<String> = rows
+            .iter()
+            .filter(|r| r.budget_ms == 0)
+            .map(|r| format!("{:?} {} {}", r.handler, r.method, r.path))
+            .collect();
+        zero.sort();
+        let zero: Vec<&str> = zero.iter().map(String::as_str).collect();
+        assert_eq!(
+            zero,
+            [
+                "Agent POST /internal/agent/{verb}",
+                "ClaudeHistoryCleanup POST /internal/claude-history-cleanup",
+                "ClaudeOpen POST /internal/claude-open",
+                "Collect POST /internal/collect/{verb}",
+                "CollectionRecheck POST /internal/collection/recheck",
+                "CollectionTick PUT /internal/collection-tick",
+                "CursorAccount PUT /internal/collection-cursor",
+                "Events GET /internal/events",
+                "Lifecycle POST /internal/accounts/collection",
+                "Lifecycle POST /internal/accounts/lifecycle",
+                "ResetClaims POST /internal/reset-claims",
+                "SignInPoll PUT /internal/collection-signin-poll",
+                "StatusAnswers PUT /internal/status/answers",
+                "StatusAnswersPost POST /api/status/answers",
+                "Store POST /internal/store/{method}",
+                "UsageAt GET /api/usage/at",
+                "UsageBurn GET /api/usage/burn",
+                "UsageHistory GET /api/usage/history",
+                "UsageSample POST /internal/usage-snapshot/sample",
+            ],
+            "a zero-budget row manages its own deadline: add a new one here deliberately"
+        );
         assert!(rows.iter().any(|r| r.handler == Handler::Store));
         // M5 lane K: the one reset claims row, internal, on its own pool.
         let reset: Vec<&Row> = rows
