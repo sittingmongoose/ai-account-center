@@ -534,6 +534,11 @@ fn tool(name: &str) -> Command {
 pub fn precompress_ui(dir: &Path) -> Result<Vec<Value>> {
     let mut entries = Vec::new();
     for p in list_files(dir)? {
+        // The manifest is written last and describes these variants, so compressing it would leave
+        // a copy that no longer matches the bytes it was taken from.
+        if p == "ui-build-manifest.json" {
+            continue;
+        }
         let ext = Path::new(&p)
             .extension()
             .and_then(|s| s.to_str())
@@ -571,6 +576,19 @@ pub fn precompress_ui(dir: &Path) -> Result<Vec<Value>> {
             fs::write(dir.join(&file), &compressed)?;
             entries.push(json!({"path":p,"encoding":encoding,"file":file,"bytes":compressed.len(),"sha256":sha(&compressed)}));
         }
+    }
+    Ok(entries)
+}
+/// Every packaged original's bytes and hash: a file under the precompression floor has no
+/// precompressed entry, so the manifest names it here and the verifier compares it.
+pub fn packaged_files(dir: &Path) -> Result<Vec<Value>> {
+    let mut entries = Vec::new();
+    for p in list_files(dir)? {
+        if p == "ui-build-manifest.json" || p.ends_with(".br") || p.ends_with(".gz") {
+            continue;
+        }
+        let bytes = fs::read(dir.join(&p))?;
+        entries.push(json!({"path":p,"bytes":bytes.len(),"sha256":sha(&bytes)}));
     }
     Ok(entries)
 }
@@ -659,12 +677,14 @@ pub fn package_ui(root: &Path) -> Result<Value> {
         fs::write(dest, b)?;
     }
     let compressed = precompress_ui(&out)?;
-    let mut manifest = json!({"schemaVersion":2,"framework":"leptos","version":LEPTOS_VERSION,"target":"wasm32-unknown-unknown","entry":"app/index.html","source":source,"buildId":id,"shellBuildId":&shell_hash[..12],"shell":shell});
+    let packaged = packaged_files(&out)?;
+    let mut manifest = json!({"schemaVersion":3,"framework":"leptos","version":LEPTOS_VERSION,"target":"wasm32-unknown-unknown","entry":"app/index.html","source":source,"buildId":id,"shellBuildId":&shell_hash[..12],"shell":shell});
     if let Some(commit) = read_build_commit(root) {
         manifest["commit"] = json!(commit)
     }
     manifest["wasm"] =
         json!({"path":format!("pkg/{id}/aac_web_bg.wasm"),"bytes":wasm.len(),"sha256":wasm_hash});
+    manifest["files"] = json!(packaged);
     manifest["precompressed"] = json!(compressed);
     write_json(&out.join("ui-build-manifest.json"), &manifest)?;
     normalize_modes(&out)?;

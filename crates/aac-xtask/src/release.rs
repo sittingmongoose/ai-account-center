@@ -281,6 +281,10 @@ fn stage_source(
             );
         }
     }
+    // The dashboard the package will carry is verified here, before anything is copied: whatever
+    // `dist/ui` holds is what ships, so a missing, stale or drifted file must stop the staging
+    // boundary itself rather than a check the release lane need not run.
+    bundle::verify(&root.join("dist/ui"))?;
     build::verify_local_dist(root, &root.join("dist/native/aac-usage"))?;
     fs::create_dir(&dest)?;
     copy_package(root, &dest)?;

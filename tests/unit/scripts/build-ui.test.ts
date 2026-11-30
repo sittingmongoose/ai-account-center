@@ -193,7 +193,7 @@ describe('the Leptos dashboard build', () => {
     ]);
     const id = sha256(STRIPPED).slice(0, 12);
     expect(manifest).toMatchObject({
-      schemaVersion: 2,
+      schemaVersion: 3,
       framework: 'leptos',
       version: '0.9.0-rc1',
       target: 'wasm32-unknown-unknown',
@@ -229,6 +229,10 @@ describe('the Leptos dashboard build', () => {
     expect(
       manifest.precompressed.some((entry: { path: string }) => entry.path === 'app/index.html')
     ).toBe(true);
+    // Every packaged byte is named, so a file under the precompression floor is still verified.
+    const packaged = manifest.files.map((entry: { path: string }) => entry.path);
+    expect(packaged).toContain('sw-route.js');
+    expect(packaged).not.toContain('ui-build-manifest.json');
     // NTFS reports 0o666 for every entry; modes are asserted where the platform has POSIX bits.
     if (process.platform !== 'win32') {
       expect(mode(path.join(ui, 'app'))).toBe(0o755);

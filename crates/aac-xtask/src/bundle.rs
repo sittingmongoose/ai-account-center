@@ -80,8 +80,14 @@ pub fn verify(dir: &Path) -> Result<Value> {
     let id = m["buildId"].as_str().unwrap_or("");
     let shell = m["shellBuildId"].as_str().unwrap_or("");
     require(
-        m["schemaVersion"] == 2
-            && m["framework"] == "leptos"
+        m["schemaVersion"] == 3,
+        &format!(
+            "The packaged dashboard manifest is schemaVersion {}, not 3. Rebuild the dashboard.",
+            m["schemaVersion"]
+        ),
+    )?;
+    require(
+        m["framework"] == "leptos"
             && m["version"] == ui::LEPTOS_VERSION
             && m["target"] == "wasm32-unknown-unknown"
             && m["entry"] == "app/index.html"
@@ -276,6 +282,37 @@ pub fn verify(dir: &Path) -> Result<Value> {
             "Bundle too large: {:.1}KB gzipped (max: 4096KB).",
             total as f64 / 1024.0
         ),
+    )?;
+    // Every packaged byte is named. A file under the precompression floor has no precompressed
+    // entry, so the size budget alone cannot see words change inside one: the manifest carries the
+    // bytes and the hash of each file, and this is the boundary that compares them.
+    let unnamed = "The packaged dashboard manifest does not name every packaged file.";
+    let mut named = BTreeSet::new();
+    for e in m["files"].as_array().ok_or(unnamed)? {
+        let path = e["path"].as_str().unwrap_or("");
+        require(
+            safe_path(path) && path != "ui-build-manifest.json" && named.insert(path.to_owned()),
+            unnamed,
+        )?;
+        let bytes = fs::read(dir.join(path))?;
+        require(
+            e["bytes"].as_u64() == Some(bytes.len() as u64)
+                && e["sha256"].as_str() == Some(sha(&bytes).as_str()),
+            &format!("A packaged dashboard file does not match its build manifest: {path}."),
+        )?;
+    }
+    let packaged = originals
+        .iter()
+        .filter(|f| f.as_str() != "ui-build-manifest.json")
+        .cloned()
+        .collect::<BTreeSet<_>>();
+    let differ = named
+        .symmetric_difference(&packaged)
+        .cloned()
+        .collect::<Vec<_>>();
+    require(
+        differ.is_empty(),
+        &format!("{unnamed} ({})", differ.join(", ")),
     )?;
     Ok(serde_json::json!({"totalSize":total,"manifest":m}))
 }

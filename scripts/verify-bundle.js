@@ -168,6 +168,39 @@ function verifyPrecompressed(uiDir, manifest) {
 }
 
 /**
+ * Every packaged byte is named. A file under the precompression floor has no precompressed entry, so the size budget
+ * alone cannot see words change inside one: the manifest carries the bytes and the hash of each file, and this is the
+ * boundary that compares them.
+ */
+function verifyFiles(uiDir, manifest) {
+  const unnamed = 'The packaged dashboard manifest does not name every packaged file.';
+  if (!Array.isArray(manifest.files)) throw new Error(unnamed);
+  const named = new Set();
+  for (const entry of manifest.files) {
+    const relative = entry?.path;
+    if (
+      !isSafeRelativePath(relative) ||
+      relative === 'ui-build-manifest.json' ||
+      named.has(relative)
+    )
+      throw new Error(unnamed);
+    named.add(relative);
+    const bytes = fs.readFileSync(path.join(uiDir, ...relative.split('/')));
+    if (entry.bytes !== bytes.length || entry.sha256 !== sha256(bytes)) {
+      throw new Error(`A packaged dashboard file does not match its build manifest: ${relative}.`);
+    }
+  }
+  const packaged = listFiles(uiDir).filter(
+    (file) => file !== 'ui-build-manifest.json' && !isVariantFile(file)
+  );
+  const differ = [
+    ...packaged.filter((file) => !named.has(file)),
+    ...[...named].filter((file) => !packaged.includes(file)),
+  ];
+  if (differ.length > 0) throw new Error(`${unnamed} (${differ.join(', ')})`);
+}
+
+/**
  * The installable shell: a worker stamped with the shell build id and with the whole app to download before it may
  * replace an installed copy (the precache list derived from these very files), a valid manifest and every icon it
  * names.
@@ -248,8 +281,14 @@ function verifyBundle(uiDir = UI_DIR) {
   const manifest = JSON.parse(fs.readFileSync(path.join(uiDir, 'ui-build-manifest.json'), 'utf8'));
   const buildId = manifest.buildId;
   const shellBuildId = manifest.shellBuildId;
+  if (manifest.schemaVersion !== 3) {
+    const found =
+      manifest.schemaVersion === undefined ? 'null' : JSON.stringify(manifest.schemaVersion);
+    throw new Error(
+      `The packaged dashboard manifest is schemaVersion ${found}, not 3. Rebuild the dashboard.`
+    );
+  }
   if (
-    manifest.schemaVersion !== 2 ||
     manifest.framework !== 'leptos' ||
     manifest.version !== LEPTOS_VERSION ||
     manifest.target !== 'wasm32-unknown-unknown' ||
@@ -320,6 +359,7 @@ function verifyBundle(uiDir = UI_DIR) {
     throw new Error(
       `Bundle too large: ${(totalSize / 1024).toFixed(1)}KB gzipped (max: ${MAX_SIZE / 1024}KB).`
     );
+  verifyFiles(uiDir, manifest);
   return { totalSize, manifest };
 }
 

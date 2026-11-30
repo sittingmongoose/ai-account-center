@@ -338,6 +338,9 @@ function listFiles(directory, relative = '') {
 function precompressUi(uiDir) {
   const entries = [];
   for (const relative of listFiles(uiDir)) {
+    // The manifest is written last and describes these variants, so compressing it would leave a
+    // copy that no longer matches the bytes it was taken from.
+    if (relative === 'ui-build-manifest.json') continue;
     const extension = path.extname(relative).toLowerCase();
     if (!PRECOMPRESSED_EXTENSIONS.has(extension)) continue;
     const absolute = path.join(uiDir, ...relative.split('/'));
@@ -373,6 +376,24 @@ function precompressUi(uiDir) {
     }
   }
   return entries;
+}
+
+/**
+ * Every packaged original's bytes and hash. A file under the precompression floor has no
+ * precompressed entry, so the manifest names it here and the release verifier compares it.
+ */
+function packagedFileTable(uiDir) {
+  return listFiles(uiDir)
+    .filter(
+      (relative) =>
+        relative !== 'ui-build-manifest.json' &&
+        !relative.endsWith('.br') &&
+        !relative.endsWith('.gz')
+    )
+    .map((relative) => {
+      const bytes = fs.readFileSync(path.join(uiDir, ...relative.split('/')));
+      return { path: relative, bytes: bytes.length, sha256: sha256(bytes) };
+    });
 }
 
 /** Packaged modes never depend on the builder's umask or on source file modes. */
@@ -508,9 +529,10 @@ function buildUi(options = {}) {
   for (const [relative, bytes] of appFiles)
     fs.writeFileSync(path.join(packagedUi, ...relative.split('/')), bytes);
   const precompressed = precompressUi(packagedUi);
+  const files = packagedFileTable(packagedUi);
   const commit = (options.readCommit ?? readBuildCommit)(repoRoot);
   const manifest = {
-    schemaVersion: 2,
+    schemaVersion: 3,
     framework: 'leptos',
     version: LEPTOS_VERSION,
     target: 'wasm32-unknown-unknown',
@@ -525,6 +547,7 @@ function buildUi(options = {}) {
       bytes: wasm.length,
       sha256: wasmSha256,
     },
+    files,
     precompressed,
   };
   // Written last, then every mode is set explicitly.
