@@ -323,6 +323,21 @@ fn display_names_drop_conversation_ids() {
     }
 }
 
+/// The unbounded frame the ignored gigabyte test covers, at a size a normal run can afford: one frame
+/// of ~100 MB decoded, past any buffer the reader would otherwise hold. It must still be read to its end in
+/// one call -- a size cap anywhere on the streaming path shows up here as lost turns.
+#[test]
+fn a_single_large_frame_is_read_to_its_end_without_a_size_cap() {
+    let home = tempfile::tempdir().unwrap();
+    let (path, decoded) = write_log(home.path(), 1_000, 100_000, "gpt-6.1-sol", false);
+    assert!(decoded > 80_000_000, "decoded {decoded}");
+    assert!(fs::metadata(&path).unwrap().len() < 50_000_000);
+    let whole = read_in_calls(home.path(), None, 60.0, Map::new());
+    assert_eq!(whole.calls, 1, "one pass over one frame");
+    assert_eq!(whole.totals.sessions[4], 1_000, "every turn in the frame is counted");
+    assert!(whole.unfinished.is_empty(), "the frame is finished, not left part-read");
+}
+
 /// Several GB decoded in one frame: read whole with no size cap, then cut every 4,001 lines so each
 /// call decodes and discards up to 3 GB before reading on. `cargo test --release -- --ignored`
 /// (Nas1: 1.7 s whole, 15 calls in 3.4 s cut).
