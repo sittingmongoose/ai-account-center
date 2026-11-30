@@ -1,4 +1,4 @@
-use super::policy::{Connection, Network};
+use super::policy::{Connection, Network, Transport};
 use aac_core::Failure;
 use aac_files::read::{Ancestors, Mode, Owner, Read, ReadPolicy};
 use aac_files::{OwnedStore, auth_owner::SessionOwner, registry};
@@ -786,9 +786,12 @@ impl Sessions {
         session: &Session,
         connection: &Connection,
     ) -> Option<String> {
-        if session.cookie.secure && connection.transport.word() != "encrypted" {
+        if session.cookie.secure && connection.transport != Transport::Encrypted {
             return None;
         }
+        // A session minted on loopback keeps no stored `Secure` flag; the refresh it receives
+        // over TLS must still carry one, or the browser would replay it on plain HTTP.
+        let secure = session.cookie.secure || connection.transport == Transport::Encrypted;
         let proof = STANDARD_NO_PAD
             .encode(mac(&self.secret, id).ok()?)
             .replace('+', "%2B")
@@ -805,7 +808,7 @@ impl Sessions {
             ));
         }
         value.push_str("; HttpOnly");
-        if session.cookie.secure {
+        if secure {
             value.push_str("; Secure");
         }
         value.push_str("; SameSite=Strict");

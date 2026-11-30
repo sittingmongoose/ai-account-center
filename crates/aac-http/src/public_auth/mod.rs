@@ -2103,11 +2103,16 @@ mod tests {
             let mut socket = session_socket(addr, &cookie, &auth).await;
             {
                 let mut runtime = auth.0.runtime.lock().unwrap();
-                let connection = runtime.load_config().unwrap().network.connection(
-                    &HeaderMap::new(),
-                    addr.ip(),
-                    false,
-                );
+                // A real request carries a Host header; without one this socket is a plain hop
+                // and the transport floor refuses its own loopback session.
+                let mut facts = HeaderMap::new();
+                facts.insert("host", "127.0.0.1".parse().unwrap());
+                let connection =
+                    runtime
+                        .load_config()
+                        .unwrap()
+                        .network
+                        .connection(&facts, addr.ip(), false);
                 let at = now();
                 let (id, mut session) = runtime.sessions.read(&cookie, &connection, at).unwrap();
                 let AuthRuntime {

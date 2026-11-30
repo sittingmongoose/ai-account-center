@@ -310,9 +310,24 @@ impl Connection {
         }
     }
 
+    /// A credential minted on a strong transport may not travel to a weaker one.
+    ///
+    /// The transport a session was signed in over is a floor, not a note: a session born on
+    /// loopback or over TLS is refused from a plain hop, so a captured cookie is not a bearer
+    /// token for the whole LAN for the session's lifetime (AUTH-AUDIT F1). A session born on a
+    /// plain trusted-LAN hop keeps working there, and from loopback or TLS.
     pub(super) fn credential_allowed(&self, recorded: Option<&str>) -> bool {
-        !self.lan_proxy
-            || (self.lan_encrypted && matches!(recorded, Some("encrypted" | "loopback")))
+        if self.lan_proxy
+            && !(self.lan_encrypted && matches!(recorded, Some("encrypted" | "loopback")))
+        {
+            return false;
+        }
+        match recorded {
+            Some("loopback" | "encrypted") => {
+                matches!(self.transport, Transport::Loopback | Transport::Encrypted)
+            }
+            _ => true,
+        }
     }
 
     pub(super) fn client_key(&self) -> String {
@@ -490,6 +505,45 @@ mod tests {
         assert!(!connection.credential_allowed(Some("plain")));
         headers.insert("x-forwarded-proto", "https, http".parse().unwrap());
         assert!(!network.connection(&headers, peer, false).secure);
+    }
+
+    #[test]
+    fn a_recorded_transport_is_a_floor_for_the_current_hop() {
+        // F1: a session born on loopback or over TLS is refused from a plain hop, and a
+        // session born on a plain trusted-LAN hop keeps working there.
+        let network = Network::from_config(&Value::Null, &Value::Null);
+        let mut headers = HeaderMap::new();
+        headers.insert("host", "127.0.0.1:3000".parse().unwrap());
+        let local = network.connection(&headers, "127.0.0.1".parse().unwrap(), false);
+        assert_eq!(local.transport, Transport::Loopback);
+        let mut lan_headers = HeaderMap::new();
+        lan_headers.insert("host", "127.0.0.1:3000".parse().unwrap());
+        let plain = network.connection(&lan_headers, "192.168.1.50".parse().unwrap(), false);
+        assert_eq!(plain.transport, Transport::Plain);
+        let tls = network.connection(&lan_headers, "192.168.1.50".parse().unwrap(), true);
+        assert_eq!(tls.transport, Transport::Encrypted);
+
+        for (recorded, expected) in [
+            (None, true),
+            (Some("plain"), true),
+            (Some("loopback"), false),
+            (Some("encrypted"), false),
+        ] {
+            assert_eq!(
+                plain.credential_allowed(recorded),
+                expected,
+                "plain hop, recorded {recorded:?}"
+            );
+        }
+        for connection in [&local, &tls] {
+            for recorded in [Some("plain"), Some("loopback"), Some("encrypted")] {
+                assert!(
+                    connection.credential_allowed(recorded),
+                    "{:?} hop, recorded {recorded:?}",
+                    connection.transport
+                );
+            }
+        }
     }
 
     #[test]

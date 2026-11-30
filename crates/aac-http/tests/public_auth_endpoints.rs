@@ -1111,10 +1111,23 @@ async fn auth_password_change_session_revocation_and_rate_limits() {
     assert_eq!(same_pw.status(), StatusCode::BAD_REQUEST);
     assert_eq!(read_json(same_pw).await["code"], "same_password");
 
+    // A loopback-born cookie is refused on a plain LAN hop before the route runs (F1), so the
+    // route's own secure gate is pinned with a session minted on that plain hop.
+    let lan_browser = {
+        let r = srv
+            .req(Method::POST, "/api/auth/login")
+            .header(PEER_HEADER, "192.168.1.50")
+            .json(&json!({ "username": USERNAME, "password": PASSWORD }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::OK);
+        extract_cookie(&r).unwrap()
+    };
     let lan_plain_pw = srv
         .req(Method::POST, "/api/auth/password")
         .header(PEER_HEADER, "192.168.1.50")
-        .header(header::COOKIE, &browser_a)
+        .header(header::COOKIE, &lan_browser)
         .header(header::ORIGIN, srv.origin())
         .json(&json!({"currentPassword": PASSWORD, "newPassword": "new-password-1"}))
         .send()
@@ -1124,6 +1137,17 @@ async fn auth_password_change_session_revocation_and_rate_limits() {
     assert_eq!(
         read_json(lan_plain_pw).await["code"],
         "secure_transport_required"
+    );
+    // Drop the plain-LAN session again so the browser counts further down are unchanged.
+    assert_eq!(
+        srv.req(Method::POST, "/api/auth/logout")
+            .header(PEER_HEADER, "192.168.1.50")
+            .header(header::COOKIE, &lan_browser)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
     );
 
     // Password change with signOutOtherBrowsers=false keeps browser B alive & preserves config blocks.
@@ -2061,6 +2085,82 @@ async fn auth_origin_trusted_networks_and_lan_https_proxy() {
             .unwrap()
             .status(),
         StatusCode::NOT_FOUND
+    );
+}
+
+/// F1 (AUTH-AUDIT): a session minted on loopback is not a bearer credential another host on
+/// the network may replay over plain HTTP, while a session minted on the plain LAN keeps
+/// working there. A refresh over TLS carries `Secure` even for a loopback-born session.
+#[tokio::test]
+async fn auth_loopback_session_cookie_is_not_portable_to_a_plain_lan_peer() {
+    let srv = InProcessServer::start_with_doc(configured_auth_doc(None)).await;
+    let local = srv.login(USERNAME, PASSWORD, None).await;
+
+    // The audit's replay: the same cookie from another host on the network, same Host header.
+    let replay = srv
+        .req(Method::GET, "/api/auth/session")
+        .header(PEER_HEADER, "192.168.1.50")
+        .header(header::ORIGIN, srv.origin())
+        .header(header::COOKIE, &local)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        replay.status(),
+        StatusCode::UNAUTHORIZED,
+        "a loopback-born session is refused from a plain LAN peer"
+    );
+
+    // Local use is unchanged.
+    assert_eq!(
+        srv.req(Method::GET, "/api/auth/session")
+            .header(header::COOKIE, &local)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+
+    // A session minted from the plain LAN still works on that plain LAN hop.
+    let lan_login = srv
+        .req(Method::POST, "/api/auth/login")
+        .header(PEER_HEADER, "192.168.1.50")
+        .json(&json!({ "username": USERNAME, "password": PASSWORD }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(lan_login.status(), StatusCode::OK);
+    let lan_cookie = extract_cookie(&lan_login).unwrap();
+    assert_eq!(
+        srv.req(Method::GET, "/api/auth/session")
+            .header(PEER_HEADER, "192.168.1.50")
+            .header(header::COOKIE, &lan_cookie)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+
+    // The refresh of a loopback-born session over TLS carries `Secure`; the plain sign-in
+    // response does not, so the plain listener still works.
+    assert!(
+        !full_set_cookie(&lan_login).unwrap().contains("; Secure"),
+        "a plain hop never marks the cookie Secure"
+    );
+    let refreshed = srv
+        .req(Method::GET, "/api/auth/session")
+        .header(PEER_HEADER, "127.0.0.1")
+        .header(TLS_HEADER, "1")
+        .header(header::COOKIE, &local)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(refreshed.status(), StatusCode::OK);
+    assert!(
+        full_set_cookie(&refreshed).unwrap().contains("; Secure"),
+        "a TLS refresh marks the cookie Secure"
     );
 }
 
