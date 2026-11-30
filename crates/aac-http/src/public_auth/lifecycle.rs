@@ -145,7 +145,7 @@ fn admission(request: &Request, cap: usize, class: Class) -> Result<(), Reply> {
 /// transport it recorded is `plain` (AU-1). A plain hop therefore never carries a destructive
 /// change, however the network is trusted.
 pub(super) fn secure_hop(access: &DashboardAccess) -> Result<(), Reply> {
-    if access.secure_transport && !access.plain_transport {
+    if destructive_hop(access) {
         return Ok(());
     }
     Err(error(
@@ -153,6 +153,15 @@ pub(super) fn secure_hop(access: &DashboardAccess) -> Result<(), Reply> {
         "secure_transport_required",
         "This change needs the secure dashboard address (HTTPS or a tunnel).",
     ))
+}
+
+/// Whether this hop may carry a destructive change: secure, and not a plain network hop (AU-1).
+///
+/// Every destructive route asks this one question, so none can answer it differently: the
+/// lifecycle bodies through [`secure_hop`], the reset grant and claim in `reset_routes`, and the
+/// saved web-session deletion in `native_owners::lifecycle_sessions`.
+pub(super) fn destructive_hop(access: &DashboardAccess) -> bool {
+    access.secure_transport && !access.plain_transport
 }
 
 fn signin_command(query: &str) -> Reply {

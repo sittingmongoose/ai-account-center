@@ -493,10 +493,12 @@ async fn verify_before_commit(
 }
 
 async fn handle_delete(native: &NativeOwners, surface: Surface, request: Request) -> Reply {
+    // B1: deleting the stored session is a destructive change, so it asks the shared predicate
+    // (secure, and not a plain hop a trusted network made look secure), not `secure_transport`.
     let secure = request
         .extensions()
         .get::<DashboardAccess>()
-        .is_some_and(|access| access.secure_transport);
+        .is_some_and(lifecycle::destructive_hop);
     let body = match lifecycle::mutation_body(request).await {
         Ok(body) => body,
         Err(reply) => return super::no_store(reply),
@@ -678,6 +680,17 @@ mod tests {
         DashboardAccess {
             origin_present: false,
             ..browser_access(secure, true)
+        }
+    }
+
+    /// A trusted LAN peer on plain HTTP: `secure_transport` is true because the network is
+    /// trusted, and the transport it recorded is plain.
+    fn trusted_plain_access() -> DashboardAccess {
+        DashboardAccess {
+            plain_transport: true,
+            direct_loopback: false,
+            credential_transport: "plain",
+            ..browser_access(true, true)
         }
     }
 
@@ -997,6 +1010,26 @@ mod tests {
         let body: Value = serde_json::from_str(&text).unwrap();
         assert!(body["sessions"]["opencode-wallet"].is_null());
         assert!(body["sessions"]["qwen"].is_null());
+
+        // 9b. B1: deleting a stored session is destructive, so a trusted plain hop is refused and
+        // the saved session is left where it is.
+        let del_req = json_request(
+            Method::DELETE,
+            "/api/accounts/web-session/opencode-wallet",
+            json!({ "accountId": "opencode-go:usage" }),
+            trusted_plain_access(),
+        );
+        let reply = handle_delete(&native, Surface::OpencodeWallet, del_req).await;
+        assert_eq!(reply.status(), 403);
+        let text =
+            String::from_utf8(to_bytes(reply.into_body(), 8192).await.unwrap().to_vec()).unwrap();
+        assert!(text.contains("secure_transport_required"), "{text}");
+        assert!(
+            web_session::load_for_account(&root, Surface::OpencodeWallet, "opencode-go:usage")
+                .unwrap()
+                .is_some(),
+            "a refused deletion keeps the saved session"
+        );
 
         // 10. DELETE removes one account's session and nothing else
         let del_req = json_request(

@@ -170,7 +170,7 @@ async fn admitted(
         |id| format!("session:{}", storage::hex(&Sha256::digest(id))),
     );
     let origin = access.origin_present && access.same_origin;
-    let secure = access.secure_transport;
+    let destructive = super::lifecycle::destructive_hop(access);
     let (parts, body) = request.into_parts();
     let account = decode_component(&account);
     let fields: &[&str] = match route {
@@ -205,8 +205,9 @@ async fn admitted(
             return code(415, "json-required");
         }
         // A grant or a claim spends a real provider reset and cannot be taken back; the origin
-        // header only defends a browser, so the hop itself must be secure (AUTH-AUDIT F2).
-        if matches!(route, Route::Prepare | Route::Claim) && !secure {
+        // header only defends a browser, so the hop itself must be secure — and not a plain hop a
+        // trusted network made look secure (AUTH-AUDIT F2, AU-1).
+        if matches!(route, Route::Prepare | Route::Claim) && !destructive {
             return code(403, "secure_transport_required");
         }
         // The front door already applied the shared Express JSON limit before authentication.
@@ -530,6 +531,130 @@ mod tests {
             direct_loopback: true,
             lan_proxy: false,
             client_address: None,
+        }
+    }
+
+    /// A trusted LAN peer on plain HTTP: `secure_transport` is true because the network is
+    /// trusted, and the transport it recorded is plain.
+    fn trusted_plain_hop() -> DashboardAccess {
+        DashboardAccess {
+            plain_transport: true,
+            direct_loopback: false,
+            credential_transport: "plain",
+            ..access(true, true)
+        }
+    }
+
+    fn post(path: &str, access: DashboardAccess) -> Request {
+        let mut request = Request::builder()
+            .method(Method::POST)
+            .uri(path)
+            .header("content-type", "application/json")
+            .header("content-length", "2")
+            .body(axum::body::Body::from("{}"))
+            .unwrap();
+        request.extensions_mut().insert(access);
+        request
+    }
+
+    fn owner(root: &Path) -> Arc<ResetRoutes> {
+        Arc::new(ResetRoutes {
+            root: root.to_path_buf(),
+            claims: reset_claims::ResetClaims::default(),
+            events: DashboardEvents(tokio::sync::broadcast::channel(4).0),
+            log: Arc::new(aac_log::Log::new(root.join("log"))),
+            requests: Arc::new(Semaphore::new(1)),
+            sources: Arc::new(Semaphore::new(1)),
+        })
+    }
+
+    /// B1: a grant (prepare) and a claim spend a real provider reset, so both ask the shared
+    /// destructive predicate — secure and not a plain hop. A trusted plain-LAN request is
+    /// `secure` for the credential rules and was admitted here before; it must be refused, while
+    /// an encrypted hop still passes the gate and the session and origin checks still answer
+    /// first, in that order.
+    #[tokio::test]
+    async fn a_trusted_plain_hop_cannot_prepare_or_claim_a_reset() {
+        let root = tempfile::tempdir().unwrap();
+        let owner = owner(root.path());
+        for path in [
+            "/api/accounts/codex:fixture/reset-claims/prepare",
+            "/api/accounts/codex:fixture/reset-claims",
+        ] {
+            let Some((route, account)) = route(&Method::POST, path) else {
+                panic!("the public route serves {path}")
+            };
+            // The hop gate itself: a trusted plain hop is refused, before any ledger or provider
+            // work, with the same code the destructive routes use.
+            let reply = admitted(
+                Arc::clone(&owner),
+                route,
+                account.to_owned(),
+                post(path, trusted_plain_hop()),
+            )
+            .await;
+            assert_eq!(reply.status(), 403, "{path}");
+            let bytes = axum::body::to_bytes(reply.into_body(), 2048).await.unwrap();
+            assert!(
+                String::from_utf8_lossy(&bytes).contains("secure_transport_required"),
+                "{path}: {bytes:?}"
+            );
+            // A secure hop passes the same gate; the empty body is what refuses it next, which
+            // pins that the hop was not the refusal.
+            let reply = admitted(
+                Arc::clone(&owner),
+                route,
+                account.to_owned(),
+                post(path, access(true, true)),
+            )
+            .await;
+            assert_eq!(reply.status(), 400, "{path}");
+            let bytes = axum::body::to_bytes(reply.into_body(), 2048).await.unwrap();
+            assert!(
+                String::from_utf8_lossy(&bytes).contains("invalid-body"),
+                "{path}: {bytes:?}"
+            );
+            // The origin gate still answers a plain request first: a plain hop with a foreign
+            // origin is refused for its origin, not for its transport.
+            let reply = admitted(
+                Arc::clone(&owner),
+                route,
+                account.to_owned(),
+                post(
+                    path,
+                    DashboardAccess {
+                        same_origin: false,
+                        ..trusted_plain_hop()
+                    },
+                ),
+            )
+            .await;
+            assert_eq!(reply.status(), 403, "{path}");
+            let bytes = axum::body::to_bytes(reply.into_body(), 2048).await.unwrap();
+            assert!(
+                String::from_utf8_lossy(&bytes).contains("origin-required"),
+                "{path}: {bytes:?}"
+            );
+            // ...as does the session gate, before both.
+            let reply = admitted(
+                Arc::clone(&owner),
+                route,
+                account.to_owned(),
+                post(
+                    path,
+                    DashboardAccess {
+                        principal: DashboardPrincipal::Anonymous,
+                        ..trusted_plain_hop()
+                    },
+                ),
+            )
+            .await;
+            assert_eq!(reply.status(), 403, "{path}");
+            let bytes = axum::body::to_bytes(reply.into_body(), 2048).await.unwrap();
+            assert!(
+                String::from_utf8_lossy(&bytes).contains("browser-session-required"),
+                "{path}: {bytes:?}"
+            );
         }
     }
 
