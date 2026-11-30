@@ -308,9 +308,7 @@ fn allow(path: &Path) {
 #[cfg(unix)]
 #[test]
 fn an_unreadable_log_folder_is_named_never_empty() {
-    if unsafe { libc::geteuid() } == 0 {
-        return; // root reads anything: the case cannot be built
-    }
+    assert_ne!(unsafe { libc::geteuid() }, 0, "run permission regressions unprivileged");
     let home = tempfile::tempdir().unwrap();
     let h = home.path();
     let sessions = h.join(".codex/sessions");
@@ -336,9 +334,7 @@ fn an_unreadable_log_folder_is_named_never_empty() {
 #[cfg(unix)]
 #[test]
 fn an_unreadable_folder_inside_a_root_is_counted() {
-    if unsafe { libc::geteuid() } == 0 {
-        return;
-    }
+    assert_ne!(unsafe { libc::geteuid() }, 0, "run permission regressions unprivileged");
     let home = tempfile::tempdir().unwrap();
     let h = home.path();
     let month = h.join(".codex/sessions/2026/11");

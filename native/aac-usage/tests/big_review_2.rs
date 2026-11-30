@@ -90,9 +90,11 @@ fn allow(path: &Path, mode: u32) {
     fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
 }
 
+/// The permission cases below need a folder only its non-owner can see, which root cannot build,
+/// so an unprivileged run is required rather than skipped.
 #[cfg(unix)]
-fn running_as_root() -> bool {
-    (unsafe { libc::geteuid() }) == 0
+fn require_unprivileged() {
+    assert_ne!(unsafe { libc::geteuid() }, 0, "run permission regressions unprivileged");
 }
 
 // ----- M1: Codex identity is the session header, never the file name ------------------------------
@@ -426,9 +428,7 @@ fn cursor_db(home: &Path, project: &str, store: &str) -> PathBuf {
 #[cfg(unix)]
 #[test]
 fn an_unreadable_nested_cursor_folder_is_named_and_partial() {
-    if running_as_root() {
-        return; // root reads anything: the case cannot be built
-    }
+    require_unprivileged();
     let home = tempfile::tempdir().unwrap();
     let h = home.path();
     cursor_db(h, "project", "store");
@@ -452,9 +452,7 @@ fn an_unreadable_nested_cursor_folder_is_named_and_partial() {
 #[cfg(unix)]
 #[test]
 fn an_unreadable_cursor_store_child_is_named_and_partial_until_recovery() {
-    if running_as_root() {
-        return;
-    }
+    require_unprivileged();
     let home = tempfile::tempdir().unwrap();
     let h = home.path();
     let db = cursor_db(h, "project", "store");
@@ -535,9 +533,7 @@ fn log_reader_metadata_failures_are_partial_and_missing_targets_are_absent() {
 #[cfg(unix)]
 #[test]
 fn an_omp_profile_with_unreadable_parent_is_partial_until_recovery() {
-    if running_as_root() {
-        return;
-    }
+    require_unprivileged();
     let home = tempfile::tempdir().unwrap();
     let parent = home.path().join(".omp/profiles/locked");
     fs::create_dir_all(parent.join("agent/sessions")).unwrap();
@@ -557,9 +553,7 @@ fn an_omp_profile_with_unreadable_parent_is_partial_until_recovery() {
 #[cfg(unix)]
 #[test]
 fn a_cursor_store_beside_an_unreadable_one_still_reads() {
-    if running_as_root() {
-        return;
-    }
+    require_unprivileged();
     let home = tempfile::tempdir().unwrap();
     let h = home.path();
     cursor_db(h, "closed", "store");
@@ -577,9 +571,7 @@ fn a_cursor_store_beside_an_unreadable_one_still_reads() {
 #[cfg(unix)]
 #[test]
 fn an_unreadable_folder_in_the_omp_marker_search_is_counted() {
-    if running_as_root() {
-        return;
-    }
+    require_unprivileged();
     let home = tempfile::tempdir().unwrap();
     let h = home.path();
     let session = h.join(".omp/agent/sessions/2026-11-11T21-00-00_deadbeef.jsonl");
@@ -609,9 +601,7 @@ fn an_unreadable_folder_in_the_omp_marker_search_is_counted() {
 #[cfg(unix)]
 #[test]
 fn an_unreadable_t3_base_is_counted_for_claude() {
-    if running_as_root() {
-        return;
-    }
+    require_unprivileged();
     let home = tempfile::tempdir().unwrap();
     let h = home.path();
     write(&h.join(".claude/projects/p/s.jsonl"), "{}\n");
@@ -635,9 +625,7 @@ fn an_unreadable_t3_base_is_counted_for_claude() {
 #[cfg(unix)]
 #[test]
 fn an_unreadable_longest_codex_copy_falls_back_to_a_readable_one() {
-    if running_as_root() {
-        return;
-    }
+    require_unprivileged();
     let home = tempfile::tempdir().unwrap();
     let h = home.path();
     write(
@@ -677,9 +665,7 @@ fn an_undecodable_codex_copy_falls_back_to_a_readable_one() {
 #[cfg(unix)]
 #[test]
 fn an_unreadable_longest_muse_copy_falls_back_to_a_readable_one() {
-    if running_as_root() {
-        return;
-    }
+    require_unprivileged();
     let home = tempfile::tempdir().unwrap();
     let h = home.path();
     write(
