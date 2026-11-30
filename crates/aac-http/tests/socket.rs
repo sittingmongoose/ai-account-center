@@ -372,6 +372,15 @@ fn settings_table_matches_proven_ts_values_or_falls_back_without_writes() -> Res
         assert!(reply.starts_with("HTTP/1.1 503"), "{reply}");
         Ok(())
     };
+    // Which rows prove a value and which prove the fallback is the fixture's own call, so a retagged
+    // row would quietly leave the check with less to prove. Six of the 65 rows are rust-owned today;
+    // the count is pinned here, not derived from the tags it is meant to guard.
+    let rust = rows.iter().filter(|row| row["owner"] == "rust").count();
+    assert!(
+        rust >= 6,
+        "rust-owned settings rows: {rust} of {}",
+        rows.len()
+    );
     for row in rows {
         let bytes = row["file"].as_str().ok_or("missing file bytes")?;
         fs::write(&file, bytes)?;
