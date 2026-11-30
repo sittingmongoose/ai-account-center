@@ -77,6 +77,16 @@ export const ALLOWLIST = [
       'the bounded walk. Follow-up l2-usage-readers.',
   },
   {
+    path: 'native/aac-usage/src/seal.rs',
+    reason:
+      "The scanner's sealed-folder index (CCS_HOME/analytics-sealed-folders-v1): folder stamps, " +
+      'digests of folder paths and the names of their settled logs only, never log contents, ' +
+      'credentials or reader cursors. The same crate and mechanics as the discovery index: it ' +
+      'writes 0600 with O_NOFOLLOW, syncs and renames, and a missing, oversized, corrupt or ' +
+      'foreign-version file is an empty index so the scan lists every folder as before. ' +
+      'Follow-up l2-usage-readers.',
+  },
+  {
     path: 'native/aac-usage/src/collector.rs',
     reason:
       "Scanner collector reading a tool database file named by the walker (another tool's " +

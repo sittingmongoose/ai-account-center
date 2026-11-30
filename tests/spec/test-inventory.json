@@ -1391,6 +1391,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "crates/aac-http/src/signins/step3_static.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "crates/aac-http/src/status_answers_route.rs",
       "kind": "internal",
       "evidence": [],
@@ -2638,6 +2644,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "native/aac-usage/src/seal.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "native/aac-usage/src/util.rs",
       "kind": "internal",
       "evidence": [],
@@ -2718,6 +2730,12 @@
     },
     {
       "file": "native/aac-usage/tests/scan_index.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "native/aac-usage/tests/sealed_folders.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
