@@ -65,8 +65,25 @@ fn has_staged_restore(dir: &Path) -> Result<bool> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(e) => return Err(e.into()),
     }
-    for entry in fs::read_dir(&tmp)? {
-        let entry = entry?;
+    // A staging folder that cannot be listed is refused by name: failing closed with a bare I/O
+    // error would leave the owner with "Permission denied" and no folder (cl-store-guards-L5).
+    let entries = match fs::read_dir(&tmp) {
+        Ok(entries) => entries,
+        Err(e) => fail!(
+            "unsafe_path",
+            "the store's staging folder {} cannot be read: {e}",
+            tmp.display()
+        ),
+    };
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(e) => fail!(
+                "unsafe_path",
+                "the store's staging folder {} cannot be listed: {e}",
+                tmp.display()
+            ),
+        };
         if entry.file_name().to_string_lossy().starts_with(RESTORE_STAGING_PREFIX) {
             return Ok(true);
         }

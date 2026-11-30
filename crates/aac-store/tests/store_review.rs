@@ -1185,7 +1185,9 @@ fn an_unreadable_staging_folder_is_named_and_refused_untouched() {
     let original = fs::metadata(&tmp).unwrap().permissions();
     fs::set_permissions(&tmp, fs::Permissions::from_mode(0o000)).unwrap();
     let refused = ops::open_engine(store.to_str().unwrap(), None, None);
-    let error = refused.err().expect("a store whose staging folder cannot be read is refused");
+    let error = refused
+        .err()
+        .expect("a store whose staging folder cannot be read is refused");
     fs::set_permissions(&tmp, original).unwrap();
     assert_eq!(error.code, "unsafe_path", "{}", error.message);
     assert!(error.message.contains("tmp"), "the folder is named: {}", error.message);
