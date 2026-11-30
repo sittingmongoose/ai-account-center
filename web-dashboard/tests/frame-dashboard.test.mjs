@@ -837,37 +837,60 @@ test('the frame re-reads on the server\'s accounts-changed hint and closes its s
 
 test('the hint socket stops quietly when the server closes it signed out (4001)', async () => {
   const { server } = fixtureServer();
-  const listeners = new Map(), sockets = [];
-  class Socket {
-    constructor(url) { this.url = url; this.closed = false; sockets.push(this); }
-    close() { this.closed = true; }
-  }
-  const win = {
-    location: { protocol: 'http:', hostname: '192.0.2.10', host: '192.0.2.10:3000', origin: ORIGIN, search: '', href: '' },
-    navigator: { userAgent: 'Mac fixture' }, innerWidth: 1440,
-    localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
-    fetch: async (path, options = {}) => respond(await server(options.method || 'GET', path, options.body ? JSON.parse(options.body) : null)),
-    CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init.detail; } },
-    dispatchEvent: (event) => { for (const fn of listeners.get(event.type) || []) fn(event); },
-    addEventListener: (name, fn) => listeners.set(name, [...(listeners.get(name) || []), fn]),
-    removeEventListener: () => {},
-    history: { state: null, pushState() {}, back() {} },
-    matchMedia: () => ({ matches: false }),
-    WebSocket: Socket,
-    setTimeout: (fn, ms) => setTimeout(fn, ms),
-    clearTimeout: (id) => clearTimeout(id),
+  // The reconnect is a `win.setTimeout`, so a fake map answers the question the real clock cannot: not
+  // "the delay has not elapsed yet" but "no reconnect was armed at all".
+  const harness = () => {
+    const listeners = new Map(), sockets = [], timers = new Map();
+    let nextId = 1;
+    class Socket {
+      constructor(url) { this.url = url; this.closed = false; sockets.push(this); }
+      close() { this.closed = true; }
+    }
+    const win = {
+      location: { protocol: 'http:', hostname: '192.0.2.10', host: '192.0.2.10:3000', origin: ORIGIN, search: '', href: '' },
+      navigator: { userAgent: 'Mac fixture' }, innerWidth: 1440,
+      localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+      fetch: async (path, options = {}) => respond(await server(options.method || 'GET', path, options.body ? JSON.parse(options.body) : null)),
+      CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init.detail; } },
+      dispatchEvent: (event) => { for (const fn of listeners.get(event.type) || []) fn(event); },
+      addEventListener: (name, fn) => listeners.set(name, [...(listeners.get(name) || []), fn]),
+      removeEventListener: () => {},
+      history: { state: null, pushState() {}, back() {} },
+      matchMedia: () => ({ matches: false }),
+      WebSocket: Socket,
+      setTimeout: (fn, ms) => { const id = nextId++; timers.set(id, { fn: () => { timers.delete(id); fn(); }, ms }); return id; },
+      clearTimeout: (id) => timers.delete(id),
+    };
+    return { sockets, timers, ctl: installFrameDashboard(win) };
   };
-  const ctl = installFrameDashboard(win);
-  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  // the row: a sign-out close arms no reconnect
+  const signedOut = harness();
   try {
-    await ctl.start({ check: (await server('GET', '/api/auth/check')).payload });
+    await signedOut.ctl.start({ check: (await server('GET', '/api/auth/check')).payload });
     await flush(16);
-    assert.equal(sockets.length, 1, 'the frame opens one hint socket');
-    sockets[0].onopen();
+    assert.equal(signedOut.sockets.length, 1, 'the frame opens one hint socket');
+    signedOut.sockets[0].onopen();
+    const armed = signedOut.timers.size;
     // websocket.rs ends a live socket with 4001 "Signed out" when its session ends: reconnecting
     // would only collect /ws authentication failures, so the socket stops instead.
-    sockets[0].onclose({ code: 4001, reason: 'Signed out' });
-    await wait(2500); // longer than the first reconnect delay
-    assert.equal(sockets.length, 1, 'a session the server signed out is never reconnected');
-  } finally { ctl.stop(); }
+    signedOut.sockets[0].onclose({ code: 4001, reason: 'Signed out' });
+    assert.equal(signedOut.timers.size, armed, 'a session the server signed out arms no reconnect');
+    await flush(16);
+    assert.equal(signedOut.sockets.length, 1, 'a session the server signed out is never reconnected');
+  } finally { signedOut.ctl.stop(); }
+  // the control, so the assertion above cannot pass on a harness that never arms a reconnect
+  const dropped = harness();
+  try {
+    await dropped.ctl.start({ check: (await server('GET', '/api/auth/check')).payload });
+    await flush(16);
+    dropped.sockets[0].onopen();
+    const armed = dropped.timers.size;
+    dropped.sockets[0].onclose({ code: 1006 });
+    assert.equal(dropped.timers.size, armed + 1, 'any other close arms one reconnect');
+    const retry = [...dropped.timers.values()].at(-1);
+    retry.fn();
+    await flush(16);
+    assert.equal(dropped.sockets.length, 2, 'the armed reconnect opens a new socket');
+  } finally { dropped.ctl.stop(); }
+  assert.equal(dropped.sockets[1].closed, true, 'stop closes the reconnect socket it opened');
 });
