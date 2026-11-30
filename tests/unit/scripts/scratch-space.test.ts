@@ -25,7 +25,8 @@ describe('scratch-space', () => {
       const result = check({ dir, requireGb: 0 });
       expect(result.ok).toBe(true);
       expect(result.freeGb).toBeGreaterThan(0);
-      expect(result.freeGb).toBe(freeGb(dir));
+      // Free space moves between two reads on a busy machine; the check must report a reading, not a frozen one.
+      expect(Math.abs(result.freeGb - freeGb(dir))).toBeLessThan(1);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
