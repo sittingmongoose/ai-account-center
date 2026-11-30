@@ -100,7 +100,15 @@ pub fn fingerprint_inputs(root: &Path, inputs: &[String]) -> Result<Value> {
     }
     Ok(hash_rows(rows))
 }
-/// Source stamp includes shared view and number types, as in the JavaScript oracle.
+/// The tables `web-dashboard/leptos/src/page_tables.rs` compiles into the runtime, each one an input
+/// of the build: a table-only edit must roll the source stamp, or a stale bundle validates.
+pub const EMBEDDED_TABLES: &[&str] = &[
+    "config/tables/antigravity-columns.json",
+    "config/tables/cursor-plans.json",
+    "crates/aac-views/src/pricing/data.json",
+];
+/// Source stamp includes shared view and number types and the embedded page tables, as in the
+/// JavaScript oracle.
 pub fn leptos_fingerprint(root: &Path) -> Result<Value> {
     fingerprint_inputs(
         &root.join("web-dashboard/leptos"),
@@ -121,6 +129,7 @@ pub fn leptos_fingerprint(root: &Path) -> Result<Value> {
         ]
         .map(str::to_string),
     );
+    inputs.extend(EMBEDDED_TABLES.iter().map(|p| p.to_string()));
     fingerprint_inputs(root, &inputs)
 }
 /// Render app files with runtime and stylesheet addresses.
@@ -825,4 +834,55 @@ pub fn validate_with(root: &Path, verify_bundle: impl FnOnce(&Path) -> Result<()
         source["files"]
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A scratch checkout holding the three tables the runtime embeds, and nothing else.
+    fn tables_checkout() -> PathBuf {
+        let root = tempfile::Builder::new()
+            .prefix("aac-ui-tables-")
+            .tempdir()
+            .expect("fixture")
+            .keep();
+        for table in EMBEDDED_TABLES {
+            let path = root.join(table);
+            fs::create_dir_all(path.parent().expect("fixture")).expect("fixture");
+            fs::write(&path, b"{}").expect("fixture");
+        }
+        root
+    }
+
+    /// B5: `web-dashboard/leptos/src/page_tables.rs` compiles these three files into the runtime, so
+    /// each one alone must roll the source stamp a release staging check compares.
+    #[test]
+    fn every_embedded_table_alone_rolls_the_source_stamp() {
+        let root = tables_checkout();
+        let base = leptos_fingerprint(&root).expect("fingerprint");
+        assert_eq!(
+            base["files"],
+            json!(EMBEDDED_TABLES.len()),
+            "each embedded table is a build input"
+        );
+        for table in EMBEDDED_TABLES {
+            let path = root.join(table);
+            let original = fs::read(&path).expect("fixture");
+            fs::write(&path, b"{\"changed\":true}").expect("fixture");
+            let changed = leptos_fingerprint(&root).expect("fingerprint");
+            assert_ne!(
+                changed["sha256"], base["sha256"],
+                "{table} must roll the source stamp"
+            );
+            assert_eq!(changed["files"], base["files"], "{table} changed the count");
+            fs::write(&path, &original).expect("fixture");
+            assert_eq!(
+                leptos_fingerprint(&root).expect("fingerprint"),
+                base,
+                "{table} restored"
+            );
+        }
+        fs::remove_dir_all(&root).expect("fixture");
+    }
 }

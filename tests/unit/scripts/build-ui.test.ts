@@ -16,6 +16,7 @@ const {
   fingerprintInputs,
   normalizedFingerprintPaths,
   SW_BUILD_ID_ERROR,
+  EMBEDDED_TABLES,
 } = require('../../../scripts/build-ui.js');
 const { verifyBundle } = require('../../../scripts/verify-bundle.js');
 const { PAGE_ADDRESSES, stampedPrecache } = require('../../../scripts/ui-precache.js');
@@ -323,6 +324,32 @@ describe('the Leptos dashboard build', () => {
     fs.renameSync(path.join(crate, 'public'), path.join(crate, 'assets'));
     fs.symlinkSync(path.join(crate, 'assets'), path.join(crate, 'public'));
     expect(() => leptosFingerprint(path.join(crate, 'leptos'))).toThrow('must not be symlinks');
+  });
+
+  it('rolls the source stamp for each table the runtime embeds', () => {
+    // page_tables.rs compiles these three files into the WebAssembly, so a table-only edit must roll
+    // the build's source stamp instead of leaving a current-looking stale payload (B5).
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ccs-leptos-tables-'));
+    roots.push(root);
+    const crate = path.join(root, 'web-dashboard', 'leptos');
+    fs.mkdirSync(crate, { recursive: true });
+    for (const table of EMBEDDED_TABLES) {
+      const file = path.join(root, table);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, '{}');
+    }
+    const base = leptosFingerprint(crate);
+    expect(base.files).toBe(EMBEDDED_TABLES.length);
+    for (const table of EMBEDDED_TABLES) {
+      const file = path.join(root, table);
+      const original = fs.readFileSync(file);
+      fs.writeFileSync(file, '{"changed":true}');
+      const changed = leptosFingerprint(crate);
+      expect(changed.sha256, table).not.toBe(base.sha256);
+      expect(changed.files, table).toBe(base.files);
+      fs.writeFileSync(file, original);
+      expect(leptosFingerprint(crate)).toEqual(base);
+    }
   });
 
   it('refuses a missing or dangling crate instead of building nothing', () => {
