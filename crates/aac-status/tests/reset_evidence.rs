@@ -1029,7 +1029,6 @@ fn failed_capture_rolls_back_without_consuming_an_order_or_account_evidence() {
 
 #[cfg(unix)]
 #[test]
-#[ignore = "child entry point: the crash test spawns this binary with AAC_CAPTURE_CRASH_DB"]
 fn capture_crash_child_fixture() {
     let Ok(path) = std::env::var("AAC_CAPTURE_CRASH_DB") else {
         return;
@@ -1061,8 +1060,7 @@ fn a_crashed_capture_process_cannot_retain_the_critical_section() {
     let db = dir.path().join("claims.sqlite");
     let ready = dir.path().join("ready");
     let mut child = std::process::Command::new(std::env::current_exe().unwrap())
-        // The fixture is #[ignore]d so the harness reports it as ignored, not as a passing test.
-        .args(["--exact", "capture_crash_child_fixture", "--nocapture", "--ignored"])
+        .args(["--exact", "capture_crash_child_fixture", "--nocapture"])
         .env("AAC_CAPTURE_CRASH_DB", &db)
         .env("AAC_CAPTURE_CRASH_READY", &ready)
         .stdout(std::process::Stdio::null())

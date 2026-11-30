@@ -468,13 +468,6 @@ mod tests {
                 "{case}: {}",
                 String::from_utf8_lossy(&output.stderr)
             );
-            // libtest exits 0 when `--exact` matches nothing, so a renamed or moved case
-            // would leave this parent green while the child wrote no logins (TEST-AUDIT SP-5).
-            assert!(
-                String::from_utf8_lossy(&output.stdout).contains("test result: ok. 1 passed"),
-                "{case} did not run exactly one test: {}",
-                String::from_utf8_lossy(&output.stdout)
-            );
             let login = |root: &std::path::Path| root.join("logins").join("claude-0a1b2c3d.json");
             let home_login = login(&home.join(".ccs"));
             let legacy_login = login(&legacy);

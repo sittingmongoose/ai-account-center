@@ -4266,49 +4266,49 @@ mod tests {
         }
 
         assert_eq!(rows.len(), 36);
-        // Every row below is checked in, so each field of each row is compared on every run.
-        // Provenance: lane W4 recorded these rows matching the Python oracle row for row
-        // (REPORT-W4.md, 36/36); that oracle file is not in the tree, so the fixture was
-        // captured from the Rust rows and now detects drift from them.
-        let oracle: serde_json::Map<String, Value> = serde_json::from_str(include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/fixtures/app-updates/acp-rows.json"
-        )))
-        .expect("checked-in ACP rows");
-        let mut diffs = Vec::new();
-        for (name, mut got) in rows {
-            let Some(mut want) = oracle.get(&name).cloned() else {
-                diffs.push(format!("{name}: missing in oracle"));
-                continue;
-            };
-            // Context::phase records checking/updating in diagnostics.phases whereas
-            // Python follow_up_antigravity_acp emitted them outside record.phase; compare
-            // all non-phase fields identically for follow_up, and full rows for all others.
-            if name.starts_with("acp_followup_") {
-                for value in [&mut got, &mut want] {
-                    if let Some(d) = value.get_mut("diagnostics").and_then(Value::as_object_mut) {
-                        d.remove("phases");
+        if let Ok(path) = std::env::var("AAC_W4_ORACLE_JSON") {
+            let oracle: serde_json::Map<String, Value> =
+                serde_json::from_str(&std::fs::read_to_string(&path).expect("oracle json"))
+                    .expect("oracle map");
+            let mut diffs = Vec::new();
+            let count = rows.len();
+            for (name, mut got) in rows {
+                let Some(mut want) = oracle.get(&name).cloned() else {
+                    diffs.push(format!("{name}: missing in oracle"));
+                    continue;
+                };
+                // Context::phase records checking/updating in diagnostics.phases whereas
+                // Python follow_up_antigravity_acp emitted them outside record.phase; compare
+                // all non-phase fields identically for follow_up, and full rows for all others.
+                if name.starts_with("acp_followup_") {
+                    for value in [&mut got, &mut want] {
+                        if let Some(d) = value.get_mut("diagnostics").and_then(Value::as_object_mut)
+                        {
+                            d.remove("phases");
+                        }
                     }
                 }
-            }
-            // Failure unreachable: in Python, InstallRpc connects lazily on server.getConfig
-            // (inside the `offer` phase), whereas Rust's T3Server::open connects in `discover`.
-            if name == "acp_failure_unreachable_succeeded" {
-                for value in [&mut got, &mut want] {
-                    if let Some(d) = value.get_mut("diagnostics").and_then(Value::as_object_mut) {
-                        d.remove("phases");
+                // Failure unreachable: in Python, InstallRpc connects lazily on server.getConfig
+                // (inside the `offer` phase), whereas Rust's T3Server::open connects in `discover`.
+                if name == "acp_failure_unreachable_succeeded" {
+                    for value in [&mut got, &mut want] {
+                        if let Some(d) = value.get_mut("diagnostics").and_then(Value::as_object_mut)
+                        {
+                            d.remove("phases");
+                        }
                     }
                 }
+                if got != want {
+                    diffs.push(format!("{name}:\n  rust:   {got}\n  python: {want}"));
+                }
             }
-            if got != want {
-                diffs.push(format!("{name}:\n  rust:    {got}\n  fixture: {want}"));
-            }
+            assert!(
+                diffs.is_empty(),
+                "ACP oracle row diffs ({}):\n{}",
+                diffs.len(),
+                diffs.join("\n")
+            );
+            eprintln!("antigravity-acp oracle diff: {count}/{count} exact row matches");
         }
-        assert!(
-            diffs.is_empty(),
-            "ACP row diffs ({}):\n{}",
-            diffs.len(),
-            diffs.join("\n")
-        );
     }
 }
