@@ -267,6 +267,16 @@ jobs:
       - name: Test the agent's parity fixtures
         run: cargo test -p aac-agent --locked --features parity-fixtures
 
+      # readonly/TEST-AUDIT.md AGENT-6: the two R4 peak-RSS benches are `#[ignore]`d and their
+      # ceilings had no default, so the memory a live-shaped scan pass holds was reported by a
+      # number nobody checked. A release build plus `--ignored` runs both benches against the
+      # measured default ceilings in crates/aac-agent/tests/scan_memory.rs.
+      - name: Measure the agent's scan peak (R4 benches)
+        run: |
+          cargo build --release --locked -p aac-agent
+          AAC_AGENT_BENCH_BIN="$PWD/target/release/aac-agent" \
+            cargo test -p aac-agent --test scan_memory --release --locked -- --ignored --nocapture --test-threads=1
+
   # Single always-reporting status that branch protection requires.
   #
   # The validate/build/test jobs are gated to trusted author associations so

@@ -11,8 +11,9 @@
 //! does it: a cold first pass, then the settle pass the dashboard sends every ten minutes
 //! (settled prints packed, the next settle slot, new lines on the active transcripts). Sizes
 //! follow the VM's live counts (MEM4: 3,371 Claude transcripts, the agent's peak 66-70 MiB).
-//! `AAC_R4_*` variables change the shape. The printed peak is a check: [`DEFAULT_MAX_MIB`] unless
-//! `AAC_R4_MAX_MIB` overrides it.
+//! `AAC_R4_*` variables change the shape. The printed peak is checked against a measured default
+//! ceiling (`DEFAULT_CLAUDE_MAX_MIB`, `DEFAULT_ANTIGRAVITY_MAX_MIB`); `AAC_R4_MAX_MIB` overrides
+//! it, and `ci.yml` runs both benches in a release build so the budget is checked in CI.
 #![cfg(target_os = "linux")]
 #![allow(clippy::unwrap_used)]
 
@@ -23,17 +24,20 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const DAY_MS: i64 = 86_400_000;
 
-/// The ceiling the printed peaks are held to when `AAC_R4_MAX_MIB` is unset. Measured on the VM
-/// (2026-11-30, release): Claude cold 39.4, settle 20.9, steady 27.1 MiB; Antigravity 23.3 MiB.
-/// Twice the worst reading leaves room for shape drift and still fails a doubled pass.
-const DEFAULT_MAX_MIB: f64 = 80.0;
+/// The claude settle/steady ceiling the bench asserts when `AAC_R4_MAX_MIB` is unset. Three runs
+/// on Nas1 on 2026-11-30 read settle 20.0, 20.1, 27.7 MiB and steady 20.1, 19.8, 25.4 MiB for the
+/// same binary, so the ceiling sits at 40 MiB, roughly 1.4x the worst reading, rather than at a
+/// number that run-to-run noise on a shared machine can trip. A regression that reads a transcript
+/// or a whole database into memory is hundreds of MiB, so the ceiling still catches it.
+///
+/// `AAC_R4_MAX_MIB` overrides the number, which is how a shape change gets a different budget
+/// explicitly; the point of the default is that the bench checks one whenever it runs instead of
+/// only when someone remembers to set it.
+const DEFAULT_CLAUDE_MAX_MIB: f64 = 40.0;
 
-fn ceiling_mib() -> f64 {
-    std::env::var("AAC_R4_MAX_MIB")
-        .ok()
-        .and_then(|v| v.parse::<f64>().ok())
-        .unwrap_or(DEFAULT_MAX_MIB)
-}
+/// The antigravity ceiling on the same terms as `DEFAULT_CLAUDE_MAX_MIB`. Three runs read 23.5,
+/// 27.7 and 29.0 MiB, so the ceiling is the same 40 MiB.
+const DEFAULT_ANTIGRAVITY_MAX_MIB: f64 = 40.0;
 
 fn knob(name: &str, default: usize) -> usize {
     std::env::var(name)
@@ -307,8 +311,10 @@ fn a_live_shaped_claude_settle_pass_peak() {
         settle_frame.len() as f64 / 1048576.0,
         answer_bytes as f64 / 1048576.0,
     );
-    // The peak is the budget, with a default: an unset variable used to mean "no ceiling at all".
-    let max = ceiling_mib();
+    let max = std::env::var("AAC_R4_MAX_MIB")
+        .ok()
+        .and_then(|v| v.parse::<f64>().ok())
+        .unwrap_or(DEFAULT_CLAUDE_MAX_MIB);
     assert!(
         mib(settle_kib) <= max,
         "settle pass peak {:.1} MiB > {max} MiB",
@@ -428,7 +434,10 @@ fn a_live_shaped_antigravity_pass_peak() {
         kib as f64 / 1024.0,
         sizes_mib.len()
     );
-    let max = ceiling_mib();
+    let max = std::env::var("AAC_R4_MAX_MIB")
+        .ok()
+        .and_then(|v| v.parse::<f64>().ok())
+        .unwrap_or(DEFAULT_ANTIGRAVITY_MAX_MIB);
     assert!(
         kib as f64 / 1024.0 <= max,
         "antigravity pass peak {:.1} MiB > {max} MiB",
