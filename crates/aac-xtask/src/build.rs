@@ -967,6 +967,8 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    /// Every case here is a POSIX shell fixture, so the module's imports are POSIX too.
+    #[cfg(unix)]
     use super::*;
 
     /// A kept temporary directory with this prefix.
