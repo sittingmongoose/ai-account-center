@@ -396,6 +396,16 @@ A close snapshot records the row counts at close time. Replay can recover the la
 count when the readings for that day are complete. If those readings have retired or are
 missing, replay keeps the archived count and records a `late_rows_unavailable` finding.
 
+An open period rebuilt from the surviving readings can start later than its true start: retention
+retired the readings its first deltas were measured from, the series' own history begins before
+that start, and no retained reading spans it. A kept reading before the start proves the head, and
+a final period proves it with its archived total or a visible reset; the gap rule is the one
+`span_at` uses for a burn query's start (7.2). Replay then keeps the rebuilt total as it is —
+nothing is invented — and records one `period_rows_unavailable` finding, naming every affected
+period with its account, window, period start and end, and the first surviving reading (one
+finding per rebuild, because a finding's key is only log, kind and range). It mirrors
+`late_rows_unavailable`.
+
 Consumption rules used by every rollup are in 7.1. Each projector's tables can be dropped and rebuilt from
 its checkpoint at zero; that is the migration path (4.8).
 
@@ -501,6 +511,7 @@ so `k` is keyed by meter kind and plan and is never averaged across them.
 | Number | Kind |
 |---|---|
 | Readings, consumed points, burn rates, reset periods | measured |
+| A rebuilt open period's consumed total, when retention retired the readings its first deltas came from | measured from the first surviving reading; the missing head is disclosed with `period_rows_unavailable` (3.3) |
 | Tokens per session, model and request | measured (counted from logs by quota-watch or AAC's activity collector) |
 | Effort when the log records it per turn (Codex `turn_context`) | measured |
 | Effort from the T3 thread's setting (Claude Code) | estimate, labelled `effort_how: t3` |

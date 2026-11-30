@@ -2402,6 +2402,12 @@
       ]
     },
     {
+      "file": "crates/aac-store/tests/store_docs.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "crates/aac-store/tests/store_packed.rs",
       "kind": "internal",
       "evidence": [],
