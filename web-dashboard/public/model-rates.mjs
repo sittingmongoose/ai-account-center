@@ -1,6 +1,11 @@
-// Model rates for the Analytics per-type cost split, mirrored read-only from src/web-server/model-pricing.ts
-// (PRICING_REGISTRY, MODEL_PRICING_ALIASES and UNKNOWN_MODEL_PRICING at ccb2dcb0; Opus 5.5, Sonnet 5.5, GLM-5.3 and the Claude effort suffix added 2026-10-03; Qwen 3.8/3.7, Kimi K3, Gemini 3.8 Flash, Muse Spark, the free models and the GLM-4.7 fix added 2026-10-03).
-// tests/model-rates.test.mjs re-reads that file and fails when a rate here drifts from it.
+// Model rates for the Analytics per-type cost split, mirrored read-only from crates/aac-views/src/pricing/
+// (Opus 5.5, Sonnet 5.5, GLM-5.3 and the Claude effort suffix added 2026-10-03; Qwen 3.8/3.7, Kimi K3,
+// Gemini 3.8 Flash, Muse Spark, the free models and the GLM-4.7 fix added 2026-10-03).
+//
+// The TypeScript table this file used to mirror (src/web-server/model-pricing.ts) and the test that re-read
+// it (tests/model-rates.test.mjs) were deleted with src/ on 2026-11-27. Nothing re-reads this file against
+// the Rust table today, so a rate that drifts here is silent: keep the two in step by hand and point the
+// drift test at crates/aac-views/src/pricing/ when it comes back.
 //
 // The backend logs one estimatedCostUsd per model; it never reports the cost of each token type. The page
 // multiplies each model's token types by these rates and keeps the split only when the four parts add up to

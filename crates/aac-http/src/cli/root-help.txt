@@ -8,7 +8,7 @@ Commands:
   codex-auth     Save Codex logins whose usage the dashboard reads
   antigravity    Add or sign in again to a saved Antigravity profile on Ubuntu
   bar            Install, launch, or inspect the native account bar
-  help           Show command help
+  help           Show command help (help dashboard, help config)
   version        Show version and installation paths
 
 Compatibility: ccs uses the same commands; config is an alias for dashboard.
@@ -17,8 +17,7 @@ Global option: --config-dir PATH selects the existing account configuration dire
 Examples:
   ai-account-center dashboard --host localhost --port 3000 --no-open
   ai-account-center dashboard store status
-  ai-account-center codex-auth show
-  ai-account-center codex-auth login work
+  ai-account-center codex-auth import-default
   ai-account-center antigravity signin party
   ai-account-center bar version
 

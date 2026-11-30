@@ -139,7 +139,8 @@ The Analytics page (W3) is built like the concept's `app-analytics.js`. Four pur
   by type at its models' blended rates so the parts add up to the logged total (exact for the whole window).
   A missing cost estimate makes every cost unavailable; unavailable activity makes every block unavailable.
 - `public/model-rates.mjs`: the rate table, aliases and fallback mirrored from `crates/aac-views/src/pricing/`
-  (read only; `tests/model-rates.test.mjs` fails when they drift), the models.dev rates CCS resolved for the
+  (read only; the drift test that compared them, `tests/model-rates.test.mjs`, went with `src/` on 2026-11-27,
+  so they are kept in step by hand), the models.dev rates CCS resolved for the
   logged Codex models, and `reconcile(row)`: a model's split is kept only when its four parts add up to its
   logged `estimatedCostUsd`, otherwise it shows token shares and the card footnote says so.
 - `public/analytics-quota.mjs`: `quotaView()` (one row per account by identity, the main window never Fable,

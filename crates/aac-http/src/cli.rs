@@ -32,9 +32,8 @@ pub fn run() -> i32 {
     if LEGACY_BINS.contains(&name) {
         eprintln!("[X] {name} is a retired upstream CCS launcher.");
         eprintln!("    Use ai-account-center dashboard for accounts and usage.");
-        eprintln!("    Use ai-account-center codex-auth show to inspect saved Codex logins.");
         eprintln!(
-            "    Use ai-account-center codex-auth activate <saved-login> to activate the shared login."
+            "    Saved Codex logins are listed and signed in again in the dashboard's Accounts page."
         );
         eprintln!(
             "    Shell exports, isolated CODEX_HOME launches, Droid routing, and CLIProxy launches are retired."
@@ -236,7 +235,23 @@ fn version_text(bin: PathBuf, root: &Path) -> String {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use super::version_text;
+    use super::{DASHBOARD_HELP, ROOT_HELP, version_text};
+
+    /// The docs audit found the root help advertising `codex-auth show` and `codex-auth login`, which
+    /// answer a dashboard pointer and exit 1, and `--port` claiming to auto-detect a port it picks
+    /// from a fixed list. Both texts are pinned in `tests/spec/contract/m6-edge.json`, so they are
+    /// worth a test on their own rather than only a spec run.
+    #[test]
+    fn the_help_names_only_commands_that_do_something() {
+        let words: Vec<&str> = ROOT_HELP
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("ai-account-center codex-auth "))
+            .filter_map(|rest| rest.split_whitespace().next())
+            .collect();
+        assert_eq!(words, vec!["import-default"], "{words:?}");
+        assert!(DASHBOARD_HELP.contains("3000, then 3001, 3002, 8000, 8080"));
+        assert!(!DASHBOARD_HELP.contains("auto-detect"));
+    }
 
     #[test]
     fn version_reports_the_installed_binary_for_a_symlinked_launcher() {

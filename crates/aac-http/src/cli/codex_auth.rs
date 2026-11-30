@@ -901,7 +901,7 @@ fn import_default(args: &[String], ccs: &Path) -> i32 {
     let legacy_auth = legacy_home.join("auth.json");
     if !legacy_auth.exists() {
         out(&format!(
-            "  Use `ai-account-center codex-auth login {name}` to authenticate a new profile instead.\n"
+            "  Add and sign in the Codex profile '{name}' in the dashboard's Accounts page instead.\n"
         ));
         return exit_with_error("No legacy auth.json", 7);
     }
@@ -1084,7 +1084,7 @@ fn import_default(args: &[String], ccs: &Path) -> i32 {
     out(&format!("  History : {history_status}\n"));
     out(&format!("  Sessions: {sessions_status}\n"));
     out(&format!(
-        "  Next    : ai-account-center codex-auth show {name}\n"
+        "  Next    : ai-account-center dashboard, then Accounts ({name})\n"
     ));
     0
 }

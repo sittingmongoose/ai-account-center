@@ -18,7 +18,7 @@ Managed in the dashboard's Settings page (the CLI points there):
   dashboard sign-in (auth)
 
 Options:
-  --port, -p PORT    Server port (default: auto-detect)
+  --port, -p PORT    Server port (default: 3000, then 3001, 3002, 8000, 8080, then any free)
   --host, -H HOST    Bind host (default: localhost)
   --no-open         Start the server without opening a browser
   --help, -h        Show this help message
