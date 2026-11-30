@@ -5,6 +5,8 @@
 import { readFileSync } from 'node:fs';
 
 const OWNERS = {
+  // Rust's own list (`web-dashboard/leptos/src/page_actions.rs`), read here so the stub has no copy of it either.
+  pageActionsJson: 'web-dashboard/leptos/src/page_actions.rs',
   antigravityColumnsJson: 'config/tables/antigravity-columns.json',
   cursorPlansJson: 'config/tables/cursor-plans.json',
   modelRatesJson: 'crates/aac-views/src/pricing/data.json',
@@ -13,6 +15,11 @@ const OWNERS = {
 /** Install `globalThis.aacWasm` with `hostLabels` and every page table, and return it. */
 export function installWasmSeam(extra = {}) {
   const exports = {
+    // The Rust const is the list; the wasm export serialises it (`page_actions_json`).
+    pageActionsJson: () =>
+      JSON.stringify(
+        [...read(OWNERS.pageActionsJson).matchAll(/^\s{4}"([a-z0-9-]+)",?$/gm)].map((m) => m[1])
+      ),
     hostLabels: () => {
       const registry = JSON.parse(read('web-dashboard/public/computers.json'));
       return Object.fromEntries(
@@ -21,7 +28,7 @@ export function installWasmSeam(extra = {}) {
           .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
       );
     },
-    ...Object.fromEntries(Object.entries(OWNERS).map(([name, path]) => [name, () => read(path)])),
+    ...Object.fromEntries(Object.entries(OWNERS).filter(([name]) => name !== 'pageActionsJson').map(([name, path]) => [name, () => read(path)])),
     ...extra,
   };
   const seam = { exports, ready: Promise.resolve({ exports }) };

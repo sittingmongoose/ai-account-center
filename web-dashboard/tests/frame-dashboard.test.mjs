@@ -6,15 +6,19 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { addressCases } from './fixtures/address-cases.mjs';
 import { readFile } from 'node:fs/promises';
-import { createFrameDashboard, installFrameDashboard, DASHBOARD_ACTIONS, FRAME_COMMANDS } from '../public/frame-dashboard.mjs';
-import { PAGE_ACTIONS } from '../public/frame-seam.mjs';
+import { installWasmSeam } from './wasm-seam-stub.mjs';
+import { createFrameDashboard, installFrameDashboard, dashboardActionKinds, FRAME_COMMANDS } from '../public/frame-dashboard.mjs';
+
+// The page actions are the runtime's list (`leptos/src/page_actions.rs`), read through the seam.
+installWasmSeam();
+const PAGE_ACTIONS = new Set(JSON.parse(globalThis.aacWasm.exports.pageActionsJson()));
 import { ORIGIN, flush, fixtureServer, respond, loadController } from './fixtures/frame-dashboard-fixture.mjs';
 
 test('the controller runs only the seam\'s page actions and the header\'s Refresh and Update apps', () => {
-  for (const kind of PAGE_ACTIONS) assert.equal(DASHBOARD_ACTIONS.has(kind), !kind.startsWith('analytics-'), kind);
+  for (const kind of PAGE_ACTIONS) assert.equal(dashboardActionKinds().has(kind), !kind.startsWith('analytics-'), kind);
   // sign-in, the frame's navigation, theme and sign-out never go through a page action
   for (const kind of ['login', 'setup', 'navigate', 'theme', 'logout', 'auth-recheck', 'overlay-open', 'content-rect', 'refresh', 'update-apps', 'analytics-range'])
-    assert.equal(DASHBOARD_ACTIONS.has(kind), false, kind);
+    assert.equal(dashboardActionKinds().has(kind), false, kind);
   assert.deepEqual([...FRAME_COMMANDS].sort(), ['refresh', 'update-apps']);
   const c = createFrameDashboard({ fetch: async () => { throw new Error('nothing is read'); } });
   for (const kind of ['login', 'navigate', 'logout', 'analytics-range', 'activate ', '']) assert.equal(c.act(kind, 'x'), false, kind);

@@ -3,8 +3,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { PAGE_ACTIONS } from '../public/frame-seam.mjs';
+import { installWasmSeam } from './wasm-seam-stub.mjs';
 import { MUTATING_ACTIONS } from '../public/accounts-controller.mjs';
+import { dashboardActionKinds } from '../public/frame-dashboard.mjs';
+
+// The list is the runtime's (`web-dashboard/leptos/src/page_actions.rs`): the page reads it through the seam, so a
+// kind added to the frame and not to the page — or the other way round — cannot happen any more.
+installWasmSeam();
+const PAGE_ACTIONS = new Set(JSON.parse(globalThis.aacWasm.exports.pageActionsJson()));
 
 test('the allowlist covers every Accounts & Settings change and never sign-in, the frame\'s commands or the canvas', () => {
   for (const kind of MUTATING_ACTIONS) assert.ok(PAGE_ACTIONS.has(kind), `${kind} is a page action`);

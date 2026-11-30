@@ -3,7 +3,7 @@
 // bridge.js's content-mode path moved into the top window: the same server calls, timers and guards, the same pure
 // modules (view-model.mjs, accounts-view.mjs, accounts-controller.mjs, claude-open.mjs, account-actions.mjs,
 // auth-view.mjs) and the same views, keys and
-// action kinds as the seam (frame-seam.mjs VIEW_KEYS and PAGE_ACTIONS). Each function names the bridge.js one it
+// action kinds as the seam (the runtime's page_actions.rs). Each function names the bridge.js one it
 // follows. The classic app (bridge.js) is unchanged. Pure apart from the injected fetch, storage, clock, timers and
 // sinks (tests/frame-dashboard.test.mjs).
 //
@@ -16,11 +16,11 @@ import { dashboardViewModel, detailsViewModel, chromeView, updateViewModel, inte
 import { needToasts } from './claude-signins.mjs';
 import { accountsViewModel } from './accounts-view.mjs';
 import { transportOf } from './transport.mjs';
+import { pageTable } from './page-tables.mjs';
 import { rememberSessionHours, rememberedSessionHours, forgetSignIn, signedInAt, rememberSeen, lastSeenAt, endedReason } from './auth-view.mjs';
 import { createAccountsController } from './accounts-controller.mjs';
 import { signOutFailureText, copyText } from './account-actions.mjs';
 import { createClaudeOpen, openProgress } from './claude-open.mjs';
-import { PAGE_ACTIONS } from './frame-seam.mjs';
 import { setDisplayTimeZone, getDisplayTimeZone } from './time-format.mjs';
 import { installRow as installRowFor, isAppleMobile } from './device.mjs';
 
@@ -34,7 +34,21 @@ export const OVERLAY_HISTORY_BELOW = 1280;
 /** The frame's own commands (frame.rs): Refresh, Update apps and Sign out from the header. */
 export const FRAME_COMMANDS = Object.freeze(new Set(['refresh', 'update-apps']));
 /** The page actions this controller runs: the seam's allowlist without Analytics' (frame-analytics.mjs owns those). */
-export const DASHBOARD_ACTIONS = Object.freeze(new Set([...PAGE_ACTIONS].filter((kind) => !kind.startsWith('analytics-'))));
+/**
+ * The kinds a page may run, from the runtime (`leptos/src/page_actions.rs`): one list for the frame and the page, read
+ * in a memoised function because a page module's body runs before the wasm instance is bound.
+ */
+let pageActions;
+function pageActionKinds() {
+  pageActions ??= new Set(pageTable('pageActionsJson'));
+  return pageActions;
+}
+/** The dashboard's share of them: the `analytics-` kinds are the Analytics controller's. */
+let dashboardActions;
+export function dashboardActionKinds() {
+  dashboardActions ??= new Set([...pageActionKinds()].filter((kind) => !kind.startsWith('analytics-')));
+  return dashboardActions;
+}
 
 const UPDATE_JOB_ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const PROFILE_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
@@ -624,9 +638,9 @@ export function createFrameDashboard({
       currentPage = page;
       if (page === 'accounts' && authenticated) { renderAccounts(); if (authCheck?.accessMode !== 'open') { void accounts.loadAll(); void updateStatus(); } }
     },
-    /** One of the page's action kinds (frame-seam.mjs PAGE_ACTIONS); false, and nothing run, for any other. */
+    /** One of the page's action kinds (page_actions.rs); false, and nothing run, for any other. */
     act(kind, value) {
-      if (gone() || typeof kind !== 'string' || !DASHBOARD_ACTIONS.has(kind)) return false;
+      if (gone() || typeof kind !== 'string' || !dashboardActionKinds().has(kind)) return false;
       void run(kind, typeof value === 'string' ? value : '');
       return true;
     },

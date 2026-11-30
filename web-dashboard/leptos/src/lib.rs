@@ -22,6 +22,7 @@ pub mod host_labels;
 mod live;
 mod media;
 mod owned;
+pub mod page_actions;
 pub mod page_tables;
 mod pins;
 mod question_index;

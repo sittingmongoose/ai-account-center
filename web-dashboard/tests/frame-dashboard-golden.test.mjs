@@ -6,6 +6,10 @@
 // Account switching was removed on 2026-11-14: its steps (Activate, the approval, auto-switch) and the Antigravity
 // scenario were dropped, and the kept steps were re-recorded from this controller; every difference from the
 // bridge.js recording was a switching field, a view version or the action slot Activate used to take.
+// The page actions are the runtime's list (`leptos/src/page_actions.rs`), read through the seam.
+import { installWasmSeam } from './wasm-seam-stub.mjs';
+
+installWasmSeam();
 import './fixtures/frozen-clock.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
