@@ -796,3 +796,33 @@ fn the_connect_retries_stop_at_the_startup_deadline() -> Result<()> {
     );
     Ok(())
 }
+
+fn root_mode(path: &std::path::Path) -> u32 {
+    fs::metadata(path)
+        .expect("fixture root")
+        .permissions()
+        .mode()
+        & 0o777
+}
+
+/// Review round 3, row 6: the shared helper leaves the root to the ambient umask, which on this
+/// fixture's base is group writable.
+#[test]
+fn the_private_root_is_owner_only() -> Result<()> {
+    let root = support::private_root("aac-root-mode-")?;
+    assert_eq!(root_mode(root.path()), 0o700, "{}", root.path().display());
+    Ok(())
+}
+
+/// The same root when no short base fits and the helper falls back to the ambient temp folder.
+#[test]
+fn the_fallback_root_is_owner_only() -> Result<()> {
+    let root = support::private_root(&"a".repeat(120))?;
+    assert!(
+        root.path().starts_with(std::env::temp_dir()),
+        "{}",
+        root.path().display()
+    );
+    assert_eq!(root_mode(root.path()), 0o700, "{}", root.path().display());
+    Ok(())
+}
