@@ -84,6 +84,15 @@ pub struct DashboardAccess {
 }
 
 impl DashboardAccess {
+    /// Open mode is a dashboard with no login (`auth_enabled: false`): it has no sessions to
+    /// check, so the composed front door skips its whole auth block and serves a read to anyone
+    /// who can reach the port. The cut build's own reads answer the same way, or the two builds
+    /// disagree on one request (owner's F4 = B: open mode stays readable on the network; a write
+    /// from a peer that is not this computer is still refused before dispatch).
+    pub(crate) fn open_mode(&self) -> bool {
+        !self.auth_enabled
+    }
+
     /// The admitted principal this request carries to the private route table.
     pub(crate) fn service_principal(&self) -> Option<String> {
         match &self.principal {

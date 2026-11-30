@@ -90,6 +90,9 @@ fn unavailable() -> Reply {
 /// The request's admitted principal, or the reply the TypeScript route gives it.
 fn session(access: &DashboardAccess) -> Result<(), Reply> {
     match &access.principal {
+        // Open mode has no sessions: its reads are the composed front door's, open to the network
+        // (owner's F4 = B).
+        DashboardPrincipal::Anonymous if access.open_mode() => Ok(()),
         DashboardPrincipal::Anonymous => {
             Err(refused(401, "auth_required", "Authentication required"))
         }

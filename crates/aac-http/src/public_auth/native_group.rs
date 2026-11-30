@@ -223,6 +223,10 @@ fn browser_only(access: &DashboardAccess) -> Option<Reply> {
             "auth_required",
             "Authentication required",
         ))),
+        // Open mode has no sessions to sign in with, and the composed front door serves the same
+        // tab to anyone who can reach the port (owner's F4 = B), so the cut build does not answer
+        // `signin_required` for a page the other build renders.
+        DashboardPrincipal::Anonymous if access.open_mode() => None,
         DashboardPrincipal::Anonymous => Some(no_store(super::error(
             403,
             "signin_required",
@@ -234,6 +238,10 @@ fn browser_only(access: &DashboardAccess) -> Option<Reply> {
 /// The history store's reads: a session from the dashboard origin, or a paired device token.
 fn store_read(access: &DashboardAccess, facts: &Facts) -> Option<Reply> {
     match &access.principal {
+        // Open mode has no sessions, so the store's reads are the composed front door's: open to
+        // the network (owner's F4 = B). A device token is still the only way past the session gate
+        // once auth is on.
+        DashboardPrincipal::Anonymous if access.open_mode() => return None,
         DashboardPrincipal::Anonymous => {
             return Some(no_store(super::error(
                 401,
@@ -1301,6 +1309,43 @@ async fn read_file(route: &'static str, input: Json) -> Reply {
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+
+    /// F4 (owner's B): open mode is a dashboard with no login, so its tabs are readable from the
+    /// network — the composed front door serves them to any peer — and the cut build must answer
+    /// the same 200 instead of `signin_required`. With auth on the two gates still refuse, and a
+    /// paired device is still not a signed-in browser.
+    #[tokio::test]
+    async fn the_tabs_and_the_store_read_in_open_mode_and_refuse_a_signed_out_browser() {
+        let open_lan = DashboardAccess {
+            auth_enabled: false,
+            principal: DashboardPrincipal::Anonymous,
+            ..access_fixture()
+        };
+        assert!(
+            browser_only(&open_lan).is_none(),
+            "open mode serves the tab to a LAN peer"
+        );
+        let request = Request::builder()
+            .method(Method::GET)
+            .uri("/api/status/history/store/status")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        assert!(
+            store_read(&open_lan, &Facts::of(&open_lan, &request)).is_none(),
+            "open mode serves the store read to a LAN peer"
+        );
+
+        let signed_out = DashboardAccess {
+            auth_enabled: true,
+            principal: DashboardPrincipal::Anonymous,
+            ..access_fixture()
+        };
+        let reply = browser_only(&signed_out).expect("a signed-out browser is refused");
+        assert_eq!(reply.status(), 401);
+        let reply = store_read(&signed_out, &Facts::of(&signed_out, &request))
+            .expect("a signed-out browser is refused");
+        assert_eq!(reply.status(), 401);
+    }
 
     /// X2: the answer write's origin gate with same-origin assumed and no Origin header.
     /// The guard is the same one `answers_post` calls before it touches the owner.
