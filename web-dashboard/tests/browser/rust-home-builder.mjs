@@ -1,10 +1,13 @@
 // D7: a Rust service (aac-http) of the test harness's own, for Home data that never reaches the server under test (the
 // kit's stubs, the device fixture proxy). The server builds Home itself from what it reads, so the harness hands its
 // made-up data to this service the way the front door does: the page's context header and the three answers become
-// the M3 presentation envelope (the real `homeReadInput`, run by tests/spec/views/home/envelope.ts under Bun), sent as
-// GET /api/views/home's body to the shared read dispatch; the page is answered with the Rust view. The service gets
-// a private temporary root, a random boot secret on stdin and no TCP port, as the server's own does. Made-up data
-// only.
+// the M3 presentation envelope, sent as GET /api/views/home's body to the shared read dispatch; the page is answered
+// with the Rust view. The service gets a private temporary root, a random boot secret on stdin and no TCP port, as
+// the server's own does. Made-up data only.
+//
+// The envelope was computed by the front door's own `homeReadInput`, which ran tests/spec/views/home/envelope.ts under
+// Bun; that recorder was deleted with src/ (b30b40a19) and nothing native has replaced it, so startRustBuilder refuses
+// at setup rather than let `--set rustHome=1` count a failed read per answer.
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -15,6 +18,13 @@ import { randomBytes } from 'node:crypto';
 /** Starts `binary` (aac-http) on a private socket; `repo` is the checkout whose front-door code builds envelopes. */
 export async function startRustBuilder(binary, repo) {
 	const helper = path.join(repo, 'tests', 'spec', 'views', 'home', 'envelope.ts');
+	// The front door's envelope recorder went with src/ (b30b40a19, 2026-11-27) and no native recorder has replaced it:
+	// the M3 presentation facts it computed are frozen in tests/spec/views/home/cases.json, which is a case table and
+	// not a recorder. Refuse here, with the reason and the flag, instead of starting a service that can only answer
+	// `noContext` for every read and failing the check that asked for the view.
+	if (!fs.existsSync(helper)) {
+		throw new Error(`rustHome: the front door's envelope recorder ${helper} was deleted with src/ (b30b40a19) and no native recorder has replaced it, so --set rustHome=1 (or rustHomeFed=1) cannot build a Home view; run without it`);
+	}
 	const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'aacr-')));
 	const bootId = randomBytes(12).toString('hex');
 	const secret = randomBytes(32).toString('hex');

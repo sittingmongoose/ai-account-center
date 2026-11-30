@@ -92,7 +92,10 @@ export const tests = {
 	},
 
 	async 'home server view: real wiring'(t) {
-		if (!rustHomeOn(t)) { await t.check('switch off: nothing to wire (run with --set rustHome=1 or rustHomeFed=1)', true); return; }
+		// No assertion when the mode is off: a check that passes whatever the app does would report the wiring as
+		// verified. A run that wants this test asks for it (`--set rustHome=1` or `rustHomeFed=1`); without it the test
+		// records nothing.
+		if (!rustHomeOn(t)) return;
 		await t.app.open({ page: 'home' });
 		// the first load learned the offer; a reload's first read asks the real front door, which asks the real Rust service
 		await t.until('the offer is remembered', () => localStorage.getItem('aac.homeServerView') === '1', null, { timeout: 30000, hard: true });
@@ -110,7 +113,9 @@ export const tests = {
 	},
 
 	async 'home server view: fixture, desktop and phone'(t) {
-		if (!fixtureBuilderOn(t)) { await t.check('the fixture builder runs with --set rustHome=1', true); return; }
+		// `--set rustHome=1` names the fixture builder; without it there is nothing to compare, and a placeholder pass
+		// would claim the comparison ran.
+		if (!fixtureBuilderOn(t)) return;
 		for (const [label, size] of [['desktop 1440', { width: 1440, height: 900, mobile: false }], ['phone 390', { width: 390, height: 844, mobile: true }]]) {
 			const r = await homeIn(t, { ...size, offer: true });
 			await t.check(`${label}: the kit's Rust service built the view`, r?.status === 200 && r.body?.view?.version === 3, JSON.stringify(t.app.rustHome()), { hard: true });
