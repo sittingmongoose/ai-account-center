@@ -42,6 +42,25 @@ describe('personal detail guard', () => {
       'utf8'
     );
     expect(guard.scanText(source)).toEqual([]);
+
+    // The scan above passes just as well when the shipped list is empty, which is what TEST-AUDIT
+    // U-1 records: `scanText` with its default list matches nothing, and `cargo xtask check
+    // personal` shares the same set. These assertions are the floor.
+    expect(guard.blockedWords.size).toBeGreaterThanOrEqual(5);
+    expect(guard.blockedIpv4Prefixes.size).toBeGreaterThanOrEqual(1);
+
+    // A positive case through the real list cannot be written without putting a blocked value in
+    // plain text, which is exactly what this guard forbids. What can be checked is that the
+    // allowlist only excuses hashes the sets actually block, so it can never silently widen.
+    const allowedFiles = Object.entries(guard.allowed);
+    expect(allowedFiles.length).toBeGreaterThan(0);
+    for (const [file, entries] of allowedFiles) {
+      for (const hash of Object.keys(entries)) {
+        const blockedSomewhere =
+          guard.blockedWords.has(hash) || guard.blockedIpv4Prefixes.has(hash);
+        expect({ file, hash, blockedSomewhere }).toEqual({ file, hash, blockedSomewhere: true });
+      }
+    }
   });
 
   it('keeps the shipped list non-empty and matching the product code it allows', () => {
