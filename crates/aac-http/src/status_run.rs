@@ -36,6 +36,11 @@ pub(crate) fn child_env() -> Vec<(String, String)> {
         "SystemRoot",
         "ComSpec",
         "PATHEXT",
+        // Win32-OpenSSH opens its system config directory before it reads any option: measured on
+        // Windows 11 with OpenSSH_for_Windows_10.0p2, `ssh -G -F none -o … -- localhost` exits 255
+        // with empty stderr when `ProgramData` is absent, so every probe against a remote computer
+        // from a Windows host would be refused.
+        "ProgramData",
     ];
     let mut env: Vec<(String, String)> = std::env::vars()
         .filter(|(name, _)| allowed.iter().any(|key| key.eq_ignore_ascii_case(name)))
@@ -236,6 +241,7 @@ mod tests {
         assert!(slow.timed_out);
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn output_past_the_cap_is_a_failure() {
         let over = run(
@@ -255,5 +261,57 @@ mod tests {
         .await;
         assert_eq!(ok.code, Some(0));
         assert_eq!(ok.stdout, "ok");
+    }
+
+    /// The same three answers from a Windows child: over the cap is no answer at all, a clean run
+    /// keeps its code and bytes, and a child that outlives its deadline is reported timed out.
+    /// `cmd /c` is the only shell a Windows host is guaranteed to have.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_windows_child_is_capped_and_times_out() {
+        let over = run(
+            Path::new("cmd"),
+            &["/c".to_owned(), "echo abcdefghij".to_owned()],
+            1_000,
+            4,
+        )
+        .await;
+        assert_eq!(over.code, None);
+        assert_eq!(over.stdout, "");
+        let ok = run(
+            Path::new("cmd"),
+            &["/c".to_owned(), "echo ok".to_owned()],
+            1_000,
+            64,
+        )
+        .await;
+        assert_eq!(ok.code, Some(0));
+        assert_eq!(ok.stdout, "ok\r\n");
+        let slow = run(
+            Path::new("cmd"),
+            &["/c".to_owned(), "ping -n 3 127.0.0.1 >NUL".to_owned()],
+            100,
+            1024,
+        )
+        .await;
+        assert!(slow.timed_out);
+        assert!(!slow.missing);
+    }
+
+    /// A Windows host that starts helper children without `ProgramData` cannot reach a remote
+    /// computer: Win32-OpenSSH exits 255 before it reads its options (measured, see `child_env`).
+    #[cfg(windows)]
+    #[test]
+    fn the_windows_child_environment_carries_programdata() {
+        assert!(
+            std::env::var_os("ProgramData").is_some(),
+            "a Windows host always sets ProgramData; the ssh client needs it"
+        );
+        assert!(
+            child_env()
+                .iter()
+                .any(|(name, _)| name.eq_ignore_ascii_case("ProgramData")),
+            "the helper environment dropped ProgramData"
+        );
     }
 }
