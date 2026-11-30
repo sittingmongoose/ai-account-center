@@ -219,6 +219,18 @@ fn bundle_rejects_manifest_and_traversal() {
     ] {
         assert!(!bundle::safe_path(bad), "{bad:?}");
     }
+    // Round 2: a platform root never names a packaged file, on this platform or another.
+    for bad in [
+        "C:/x/",
+        "C:x",
+        "C:",
+        "c:/x/",
+        "C:\\x",
+        "\\\\server\\x",
+        "//server/x",
+    ] {
+        assert!(!bundle::safe_path(bad), "{bad:?}");
+    }
 }
 #[test]
 fn bundle_accepts_the_manifest_directory_entries() {

@@ -110,12 +110,27 @@ pub fn verify_artifacts(root: &Path, installed: &Path) -> Result<Vec<String>> {
     }
     Ok(release.iter().map(|t| (*t).to_string()).collect())
 }
+/// Refuse a source whose real path leaves the checkout, a link in any component of it included.
+fn require_inside(checkout: &Path, from: &Path) -> Result<()> {
+    if fs::canonicalize(from)?.starts_with(checkout) {
+        return Ok(());
+    }
+    Err(format!(
+        "Refusing to stage {}: it resolves outside the source checkout",
+        from.display()
+    )
+    .into())
+}
 fn copy(root: &Path, relative: &Path, dest: &Path) -> Result<()> {
+    copy_inside(&fs::canonicalize(root)?, root, relative, dest)
+}
+fn copy_inside(checkout: &Path, root: &Path, relative: &Path, dest: &Path) -> Result<()> {
     let rel = relative.to_string_lossy().replace('\\', "/");
     let from = root.join(relative);
     if !from.exists() {
         return Ok(());
     }
+    require_inside(checkout, &from)?;
     if rel == "dist/bin"
         || [
             "dist/ccs.js",
@@ -158,7 +173,7 @@ fn copy(root: &Path, relative: &Path, dest: &Path) -> Result<()> {
     if from.is_dir() {
         fs::create_dir_all(&dest)?;
         for e in fs::read_dir(&from)? {
-            copy(root, &relative.join(e?.file_name()), base)?;
+            copy_inside(checkout, root, &relative.join(e?.file_name()), base)?;
         }
         fs::set_permissions(&dest, fs::metadata(&from)?.permissions())?;
     } else {
@@ -651,5 +666,51 @@ mod tests {
         assert!(dest.join("dist/ui/asset.js").exists());
         assert_eq!(dest.join("dist/native/ccs.exe").exists(), cfg!(windows));
         assert_eq!(dest.join("dist/native/ccs").exists(), !cfg!(windows));
+    }
+    /// Review round 2: a link inside the checkout must not hand the package a file from outside it.
+    #[cfg(unix)]
+    #[test]
+    fn staging_refuses_a_source_that_resolves_outside_the_checkout() {
+        use std::os::unix::fs::symlink;
+        let scratch = |prefix| {
+            tempfile::Builder::new()
+                .prefix(prefix)
+                .tempdir()
+                .expect("fixture")
+                .keep()
+        };
+        let root = scratch("aac-x2-source-");
+        let outside = scratch("aac-x2-outside-");
+        let dest = scratch("aac-x2-package-");
+        fs::create_dir_all(root.join("dist")).expect("fixture");
+        fs::write(root.join("dist/kept.css"), "fixture").expect("fixture");
+        fs::create_dir_all(outside.join("secret")).expect("fixture");
+        fs::write(outside.join("secret/leak.css"), "fixture").expect("fixture");
+        symlink(outside.join("secret"), root.join("dist/linked")).expect("fixture");
+        symlink(root.join("dist/kept.css"), root.join("dist/inside.css")).expect("fixture");
+
+        let entry = copy(&root, Path::new("dist/linked"), &dest)
+            .expect_err("a link out of the checkout is not a package source")
+            .to_string();
+        assert!(
+            entry.contains("resolves outside the source checkout"),
+            "{entry}"
+        );
+        let child = copy(&root, Path::new("dist"), &dest)
+            .expect_err("a link out inside a listed folder is not a package source")
+            .to_string();
+        assert!(
+            child.contains("resolves outside the source checkout"),
+            "{child}"
+        );
+        assert!(!dest.join("dist/linked/leak.css").exists());
+
+        // A link that stays inside the checkout is still a package source.
+        fs::remove_file(root.join("dist/linked")).expect("fixture");
+        copy(&root, Path::new("dist"), &dest).expect("fixture");
+        assert_eq!(
+            fs::read_to_string(dest.join("dist/inside.css")).expect("fixture"),
+            "fixture"
+        );
     }
 }
