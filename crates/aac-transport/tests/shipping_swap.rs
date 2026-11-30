@@ -692,6 +692,33 @@ fn a_refused_recovery_copy_leaves_the_only_good_copy_on_disk() {
 }
 
 #[test]
+fn a_keep_name_that_holds_other_bytes_is_left_alone() {
+    // The digest name is this run's to write only when it is free or already holds these bytes. A
+    // different file there is someone else's evidence: the swap writes a name of its own rather
+    // than overwriting or deleting it (REVIEW-r10 item 1's "nothing good is lost").
+    let swap = Swap::new(Fixture {
+        prior: Prior::Good,
+        shipped: Shipped::Launches,
+    });
+    let prior = swap.old_digest();
+    let squatter = swap.bin.join(format!("aac-agent-{prior}.keep"));
+    std::fs::write(&squatter, b"not these bytes").unwrap();
+    let outcome = swap.run("commit", &BTreeMap::new());
+    assert_eq!(outcome.code, 0, "{}", outcome.stdout);
+    assert_eq!(state(&swap.live()), swap.pin);
+    assert_eq!(
+        std::fs::read(&squatter).unwrap(),
+        b"not these bytes",
+        "the file at the digest name was overwritten or deleted"
+    );
+    assert!(
+        swap.digests().contains(&prior),
+        "the replaced agent has no copy: {:?}",
+        swap.keeps()
+    );
+}
+
+#[test]
 fn an_upload_that_is_not_the_pin_moves_nothing() {
     // The bytes launch everywhere; they are simply not the pinned agent. Only the digest check
     // can refuse this, which is the check the old table never exercised.
