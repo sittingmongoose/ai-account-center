@@ -835,6 +835,26 @@ runMemoryBudget({
     expect(config.limits.peakRssMiB).toBeGreaterThanOrEqual(config.limits.steadyRssMiB);
     expect(typeof config.limits.childrenPeakRssMiB).toBe('number');
     expect(config.limits.childrenPeakRssMiB).toBeGreaterThanOrEqual(0);
+
+    // The ceilings have to sit within a named headroom of the measurements recorded in the same
+    // file. Without this the block above passes for any positive number, so widening the budget
+    // without a new measurement (95 -> 900 MiB steady, the case TEST-AUDIT U-9 names) stayed green.
+    const HEADROOM = 1.25;
+    const stages = Object.values(
+      (config.stages ?? {}) as Record<string, { measured?: Record<string, number> }>
+    );
+    const measurements = [config.baselineMeasured, ...stages.map((stage) => stage.measured)].filter(
+      (record): record is Record<string, number> => Boolean(record)
+    );
+    expect(measurements.length).toBeGreaterThan(0);
+    for (const [limit, field] of [
+      ['steadyRssMiB', 'steadyMedianRssMiB'],
+      ['peakRssMiB', 'peakRssMiB'],
+    ] as const) {
+      const measured = Math.max(...measurements.map((record) => record[field] ?? 0));
+      expect(measured).toBeGreaterThan(0);
+      expect(config.limits[limit]).toBeLessThanOrEqual(measured * HEADROOM);
+    }
   });
 
   // The limits are the ceiling; `baselineMeasured` and `stages.*.measured` are the runs they came from
