@@ -18,6 +18,7 @@ mod logins;
 pub mod model;
 mod provider;
 pub mod refusals;
+pub mod routes;
 mod settings;
 pub(crate) mod update;
 

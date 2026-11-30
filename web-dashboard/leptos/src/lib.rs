@@ -13,6 +13,9 @@ mod accounts;
 pub use accounts::checks as account_checks;
 /// The refusal words for the server's codes (`accounts/refusals.rs`): the page's own sentences, one arm per code.
 pub use accounts::refusals as account_refusals;
+/// The requests the page sends (`accounts/routes.rs`): one builder per action in `account-actions.mjs`'s `requests`,
+/// held against the route tables the services answer from.
+pub use accounts::routes as account_routes;
 mod analytics;
 pub mod api;
 mod blocks;
