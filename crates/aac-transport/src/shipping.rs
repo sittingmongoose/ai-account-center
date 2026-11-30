@@ -59,6 +59,15 @@ impl AgentArtifact {
             hash,
             expected,
         };
+        // Windows appends `.exe` to a program name that has no extension before the loader searches
+        // PATH, so a verified file with no extension launches a *different* file whenever one sits
+        // beside it: measured on Windows 11, a pinned `fixture-agent` launched the unverified
+        // `fixture-agent.exe` next to it. The catalog names the real executable, so an ambiguous
+        // spelling is refused instead.
+        #[cfg(windows)]
+        if artifact.path.extension().is_none() {
+            return Err(Failure::new(Cause::AgentMismatch, "invalid agent manifest"));
+        }
         artifact.verify()?;
         Ok(artifact)
     }
