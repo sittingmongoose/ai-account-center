@@ -2914,10 +2914,14 @@ mod tests {
                 probes += 1;
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
-            let required = (125 / per_probe.as_millis().max(1)).clamp(1, 10) as usize;
+            // The budget comes from the control read — measured with no saves in flight — not from
+            // the probes below: a server that starves reads during busy saves also made its own
+            // probes slow, and the old bound then demanded fewer of them. `per_probe` is reported.
+            let required = (125 / control_read.as_millis().max(1)).clamp(1, 10) as usize;
             assert!(
                 probes >= required,
-                "{path}: only {probes} of {required} budgeted reads ran while saves were pending"
+                "{path}: only {probes} of {required} budgeted reads ran while saves were pending \
+                 (control read {control_read:?}, slowest probe {per_probe:?})"
             );
             if let Some(reply) = finished {
                 assert_settings_busy(&reply, code, message);
