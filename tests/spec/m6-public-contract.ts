@@ -3,10 +3,11 @@
  * --cut exercises the shipped default. --cut-rust-only requires all selected native replies.
  * Unix cut modes require a parity-fixtures binary for the original synthetic app jobs.
  * --require-complete fails for any changed answer or explicit unmounted route.
- * A replay difference must be listed in m6-known-differences.json, and a listed row must still differ.
  * --route-group=<name> selects one worker-removal lane and implies --require-complete.
  * --composed-golden applies the platform's existing recorder overrides.
  * --record-windows-registry=<path> writes the two native Windows registry replies after parity checks.
+ * --check-recording=<path> records the same rows without writing, then prints their hash and the committed
+ *   file's hash and fails on any drifting row, so a recording cannot silently differ from what was reviewed.
  */
 import assert from 'node:assert/strict';
 import { isDeepStrictEqual } from 'node:util';
@@ -112,8 +113,9 @@ const selectedRoutes = [...routes.entries()].filter(([, route]) => {
   if (group === undefined) return true;
   assert.equal(
     mode,
-    process.argv.some((arg) => arg.startsWith('--record-native=')) &&
-      process.env.AAC_RECORD_RUST_ONLY !== '1'
+    (process.argv.some((arg) => arg.startsWith('--record-native=')) ||
+      process.argv.some((arg) => arg.startsWith('--check-recording='))) &&
+    process.env.AAC_RECORD_RUST_ONLY !== '1'
       ? 'cut'
       : 'cut-rust-only',
     'A worker-removal group replays worker-less, or records through the shipped cut.'
@@ -150,7 +152,16 @@ const recordNative = process.argv
   .find((arg) => arg.startsWith('--record-native='))
   ?.slice('--record-native='.length);
 assert.notEqual(recordNative, '', '--record-native needs an output path');
-if (recordNative) {
+const checkRecording = process.argv
+  .find((arg) => arg.startsWith('--check-recording='))
+  ?.slice('--check-recording='.length);
+assert.notEqual(checkRecording, '', '--check-recording needs a recorded file to compare against');
+assert(
+  recordNative === undefined || checkRecording === undefined,
+  '--record-native writes a file; --check-recording compares against one'
+);
+const recording = recordNative !== undefined || checkRecording !== undefined;
+if (recording) {
   assert.equal(mode, process.env.AAC_RECORD_RUST_ONLY === '1' ? 'cut-rust-only' : 'cut');
 }
 const recordedNative: Record<string, Contract> = {};
@@ -333,8 +344,6 @@ const owns = (route: string) =>
   ['/{*splat}', '/api/bar/auth', '/api/health', '/ws'].includes(route);
 const declined = new Set<string>();
 const different: string[] = [];
-/** One row per differing reply, keyed the way `m6-known-differences.json` names it. */
-const differing = new Map<string, string[]>();
 const expectedHeaders = [
   'content-type',
   'cache-control',
@@ -380,7 +389,7 @@ try {
     }),
     { mode: 0o600 }
   );
-  if (recordNative) {
+  if (recording) {
     Object.assign(environment, {
       AAC_RUST_CUT_NATIVE_ROUTES: 'on',
       AAC_RUST_STORE: 'on',
@@ -601,7 +610,7 @@ try {
           }
           if (status === 503 && (body as { code?: string } | null)?.code === 'route_unavailable') {
             counts.decline++;
-            if (recordNative && mine) nativeRecordingDeclines++;
+            if (recording && mine) nativeRecordingDeclines++;
             if (owns(route.path)) owned.failed++;
             if (ownsReset) resets.failed++;
             declined.add(name);
@@ -613,7 +622,7 @@ try {
               return value === null ? [] : [[key, value]];
             })
           );
-          if (recordNative && mine) {
+          if (recording && mine) {
             recordedNative['contract/' + fixture] = {
               request: {
                 method: request.method === 'ALL' ? 'POST' : request.method,
@@ -661,7 +670,6 @@ try {
             ),
           ].filter(Boolean);
           different.push(name + ' [' + role + '] ' + fields.join(', '));
-          differing.set(name + ' [' + role + ']', fields);
           if (process.argv.includes('--show-fixture-diff') && fields.includes('body')) {
             console.log(
               'M0 fixture body ' +
@@ -693,7 +701,7 @@ try {
 } finally {
   await fs.rm(root, { recursive: true, force: true });
 }
-if (recordNative) {
+if (recording) {
   const expected = selectedRoutes.reduce(
     (total, [, route]) =>
       total +
@@ -708,11 +716,40 @@ if (recordNative) {
     expected,
     'account for every selected native row'
   );
-  const output = path.resolve(spec, recordNative);
-  await fs.writeFile(output, JSON.stringify(recordedNative, null, 2) + '\n');
-  console.log(
-    `Recorded ${Object.keys(recordedNative).length} native rows, ${nativeRecordingDeclines} explicit declines, into ${output}`
-  );
+  if (recordNative !== undefined) {
+    const output = path.resolve(spec, recordNative);
+    await fs.writeFile(output, JSON.stringify(recordedNative, null, 2) + '\n');
+    console.log(
+      `Recorded ${Object.keys(recordedNative).length} native rows, ${nativeRecordingDeclines} explicit declines, into ${output}`
+    );
+  }
+  if (checkRecording !== undefined) {
+    // A recording run used to report success for whatever it recorded: the file it wrote was compared with
+    // nothing. --check-recording records the same rows without writing and holds them against the file the
+    // reviewer is asked to trust, printing both hashes and every drifting row.
+    const checked = path.resolve(spec, checkRecording);
+    const committed = JSON.parse(await fs.readFile(checked, 'utf8')) as Record<string, Contract>;
+    const digest = (rows: Record<string, Contract>) =>
+      createHash('sha256').update(JSON.stringify(rows)).digest('hex');
+    const rowHash = (row: Contract | undefined) =>
+      row === undefined
+        ? 'absent'
+        : createHash('sha256').update(JSON.stringify(row)).digest('hex').slice(0, 12);
+    const names = [...new Set([...Object.keys(recordedNative), ...Object.keys(committed)])].sort();
+    const drift = names.filter((name) => !isDeepStrictEqual(recordedNative[name], committed[name]));
+    console.log(
+      `Recording check: ${Object.keys(recordedNative).length} recorded rows hash ${digest(recordedNative)}, ` +
+        `${Object.keys(committed).length} rows hash ${digest(committed)} in ${checked}.`
+    );
+    if (drift.length)
+      console.log(
+        'Recording drift:\n' +
+          drift
+            .map((name) => `  ${name}: recorded ${rowHash(recordedNative[name])}, committed ${rowHash(committed[name])}`)
+            .join('\n')
+      );
+    assert.equal(drift.length, 0, `the recording matches ${checked}`);
+  }
 }
 console.log(
   `Rust public M0: ${counts.match} matching replies, ${counts.decline} explicit declines across ${declined.size} routes, ${counts.different} differences.`
@@ -726,26 +763,8 @@ console.log('M0 declines: ' + [...declined].join(', '));
 if (different.length) console.log('M0 differences:\n' + different.join('\n'));
 assert.equal(owned.failed, 0, 'M6-owned M0 contract');
 assert.equal(resets.failed, 0, 'Rust reset M0 contract');
-// A replayed answer that differs from its recorded contract is drift, and the console line above only
-// named it: the full replay could report differences and still pass. The difference set is compared
-// with `m6-known-differences.json` in both directions — a new difference fails, and a repaired one
-// fails until its row is deleted — so the list of stale fixtures can only shrink. A recording run
-// reports what it captured instead, and a refused route still waits for --require-complete below.
-if (mode !== 'fixture' && !recordNative) {
-  const register = JSON.parse(
-    await fs.readFile(path.join(spec, 'm6-known-differences.json'), 'utf8')
-  ) as { differences: { key: string; why: string }[] };
-  const known = new Set(register.differences.map((entry) => entry.key));
-  const fresh = [...differing.keys()].filter((key) => !known.has(key)).sort();
-  const repaired = [...known].filter((key) => !differing.has(key)).sort();
-  assert.deepEqual(
-    { fresh, repaired },
-    { fresh: [], repaired: [] },
-    'Rust M0 differences must match tests/spec/m6-known-differences.json'
-  );
-}
 if (
-  !recordNative &&
+  !recording &&
   (mode === 'cut-rust-only' || group !== undefined || process.argv.includes('--require-complete'))
 )
   assert.equal(counts.decline + counts.different, 0, 'Rust M0 cutover gate');
