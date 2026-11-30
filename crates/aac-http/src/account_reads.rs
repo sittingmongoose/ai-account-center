@@ -46,6 +46,12 @@ fn record(value: &Value) -> Option<&Object> {
 }
 
 /// `^[a-z0-9][a-z0-9-]{0,31}(?::[A-Za-z0-9@._+-]{1,128}){1,2}$` or a retired console wallet id.
+///
+/// The retired `plan-opencode-go-console-{mac,web}-<12 hex>` shape is accepted for one reason: a
+/// stored `hiddenAccountIds` list may still name one, and refusing it would take the whole list with
+/// it (the audit's F16, `crates/aac-http/tests/account_reads.rs`). Nothing may treat a match here as
+/// a *live* account id — the handlers that know better (`lifecycle_login`, `recheck`) already answer
+/// it as retired. Do not add a new shape here for the same reason.
 pub(crate) fn public_account_id(value: &Value) -> bool {
     let Some(id) = value.as_str() else {
         return false;

@@ -1,4 +1,13 @@
 //! Shared, bounded one-shot account approvals for this service boot.
+//!
+//! Two facts a reader must know (auth audit F12, F13):
+//!
+//! - **Per boot.** The queue lives in this process, so a restart forgets every pending approval and
+//!   the client's next consume answers `confirmation_stale` — the dialog's two minutes do not
+//!   survive a deploy.
+//! - **A capability store, not an authorizer.** `Input.session_key` is a digest handed in by the
+//!   caller; this module trusts it as the binding. Whoever can mint a digest can mint an approval,
+//!   so the caller's own guard is what authorization means here.
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::VecDeque;

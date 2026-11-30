@@ -52,7 +52,14 @@ pub(crate) fn answer(
             }
             crate::profile_reads::answer(path, root, bytes, cache).ok_or(Decline::Unsupported)
         }
-        Handler::Files => crate::read_files::answer(path, bytes).ok_or(Decline::Unsupported),
+        // The file path and its range arrive in the body, never in the query; refusing one keeps
+        // the five read arms in step (the audit's F18 note).
+        Handler::Files => {
+            if query {
+                return Err(Decline::Unsupported);
+            }
+            crate::read_files::answer(path, bytes).ok_or(Decline::Unsupported)
+        }
         // Status and Scoreboard take the presentation envelope (compose) or the reader snapshot.
         Handler::Status | Handler::Scoreboard => {
             if let Ok(envelope) = crate::json_object::from_slice(bytes, &["data", "presentation"]) {
@@ -74,5 +81,41 @@ pub(crate) fn answer(
         Handler::StoreStatus => aac_store::read_status::from_writer(&snapshot(bytes)?.snapshot)
             .ok_or(Decline::Unsupported),
         _ => Err(Decline::Unsupported),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    /// A media body whose root does not exist: the file itself is a 404, which is an answer, so the
+    /// only thing that can turn this call into a decline is the query.
+    const FILES: &str = r#"{"kind":"media","root":"/nonexistent-root","writer":"vm.x","path":"a.png","range":null,"head":false}"#;
+
+    #[test]
+    fn a_files_read_refuses_a_query_and_answers_the_body_without_one() {
+        let route = "/api/status/files/a.png";
+        let refused = answer(
+            Handler::Files,
+            route,
+            true,
+            Path::new("/"),
+            FILES.as_bytes(),
+            None,
+        );
+        assert!(matches!(refused, Err(Decline::Unsupported)), "{refused:?}");
+        let answered = answer(
+            Handler::Files,
+            route,
+            false,
+            Path::new("/"),
+            FILES.as_bytes(),
+            None,
+        );
+        assert!(
+            matches!(&answered, Ok(value) if value["status"] == 404),
+            "{answered:?}"
+        );
     }
 }

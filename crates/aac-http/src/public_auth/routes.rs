@@ -301,6 +301,11 @@ fn rotate_session(
     Ok(())
 }
 
+/// The one auth POST with neither an origin gate nor a secure-transport gate (auth audit F6): it
+/// destroys only the caller's own session and clears the cookie, so it is harmless while the
+/// session cookie stays `SameSite=Strict` (`storage.rs`, the `set-cookie` it writes) — a cross-site
+/// POST then carries no cookie at all. Relaxing `SameSite` for an embed turns this into a
+/// logout-CSRF, so it needs an origin gate before that happens; the body is deliberately unread.
 fn logout(state: &mut AuthRuntime, req: &RequestInfo, session: &mut Browser) -> Outcome {
     if let Some((id, _)) = session.as_ref() {
         state

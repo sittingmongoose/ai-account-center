@@ -1187,9 +1187,15 @@ async fn m0_public_route_role_contract_product_surface_and_store_off() {
             );
         }
 
+        // The usage routes a device may read, named as `policy.rs`'s device scope names them: this
+        // test used to copy the old prefix rule, so it agreed with the policy by sharing its
+        // breadth rather than its intent.
         let is_device_allowed = (method_str == "GET"
             && (device_allowed_get.contains(&concrete.as_str())
-                || concrete.starts_with("/api/usage/")))
+                || matches!(
+                    concrete.as_str(),
+                    "/api/usage/history" | "/api/usage/at" | "/api/usage/burn"
+                )))
             || (method_str == "POST"
                 && (concrete == "/api/auth/devices/me/rotate"
                     || (concrete.starts_with("/api/claude/desktop-profiles/")

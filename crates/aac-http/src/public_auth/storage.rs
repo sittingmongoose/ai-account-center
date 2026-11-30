@@ -349,6 +349,10 @@ impl Files {
         Ok(secret)
     }
 
+    /// `HMAC(bar secret, nonce)` for a nonce the *caller* chose (auth audit F7): the native bar
+    /// verifies the server, so this is a proof the server made, never an inbound credential. The
+    /// constraint that follows: this secret must never sign a value an attacker can also choose for
+    /// another purpose. An inbound proof for the bar would be a second secret.
     pub(super) fn bar_proof(&self, nonce: &str) -> Result<String, StoreError> {
         let secret = match self.text(BAR, 4096)?.filter(|value| is_hex(value, 64)) {
             Some(secret) => secret,

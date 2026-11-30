@@ -376,15 +376,14 @@ pub(super) fn device_scope(method: &Method, path: &str) -> bool {
         ) {
             return true;
         }
-        return ["/api/usage/", "/api/cost/"].iter().any(|prefix| {
-            path.strip_prefix(prefix).is_some_and(|value| {
-                value.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
-                    && value.len() <= 32
-                    && value
-                        .bytes()
-                        .all(|byte| byte.is_ascii_lowercase() || byte == b'-')
-            })
-        });
+        // The usage routes a device may read, named one by one (the table's own device rows): the
+        // prefix rule here made every future `/api/usage/<word>` or `/api/cost/<word>`
+        // device-readable the day it was mounted, with no edit in this file and no failing test.
+        // `/api/cost/` goes with the rule: no route is mounted under it.
+        return matches!(
+            path,
+            "/api/usage/history" | "/api/usage/at" | "/api/usage/burn"
+        );
     }
     if *method == Method::POST {
         return path == "/api/auth/devices/me/rotate"
@@ -416,6 +415,47 @@ mod tests {
             headers.insert("origin", value.parse().unwrap());
             assert_eq!(origin_allowed(&headers), expected, "{value}");
         }
+    }
+
+    /// The device scope's usage set is closed: it names exactly the usage rows the table gives a
+    /// device role, and nothing else under `/api/usage/` or `/api/cost/` (the prefix rule it
+    /// replaced admitted any single lowercase word, so a future route became device-readable the
+    /// day it was mounted).
+    #[test]
+    fn the_device_usage_scope_is_the_tables_own_device_rows() {
+        let table: Vec<Value> = serde_json::from_str(crate::table::ROUTES).unwrap();
+        let device_rows: Vec<String> = table
+            .iter()
+            .filter(|row| {
+                let path = row["path"].as_str().unwrap_or_default();
+                (path.starts_with("/api/usage/") || path.starts_with("/api/cost/"))
+                    && row["roles"]
+                        .as_array()
+                        .is_some_and(|roles| roles.iter().any(|role| role == "device"))
+            })
+            .map(|row| row["path"].as_str().unwrap().to_owned())
+            .collect();
+        assert!(
+            !device_rows.is_empty(),
+            "the table names its device usage rows"
+        );
+        for path in &device_rows {
+            assert!(device_scope(&Method::GET, path), "{path} is a device row");
+        }
+        // The other direction: nothing else under those prefixes is admitted, mounted or not.
+        for path in [
+            "/api/usage/",
+            "/api/usage/export",
+            "/api/usage/burn/all",
+            "/api/cost/anything",
+        ] {
+            assert!(
+                !device_scope(&Method::GET, path),
+                "{path} is not a device row"
+            );
+        }
+        // A body on a device route is still not a read.
+        assert!(!device_scope(&Method::POST, "/api/usage/history"));
     }
 
     #[test]

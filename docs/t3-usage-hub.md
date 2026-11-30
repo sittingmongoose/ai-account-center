@@ -8,6 +8,13 @@ from its cache.
 
 The public listener serves the hub from `crates/aac-http/src/public_auth/hub.rs`.
 
+**Where its caller is checked:** nowhere near the dashboard's auth guard, by design. `/v0/management/*`
+is not an `/api` path, so the front door returns before `authorize` runs and the hub enforces its own
+checks (`hub.rs`): no reverse proxy, the hub key in a header compared in constant time, a secure
+transport, 120 requests a minute, 10 wrong keys per 15 minutes, and two read verbs only. It is not in
+`config/rust-service-routes.json` and its requests carry no `DashboardAccess`, so it does not appear in
+"every route's caller" — read this paragraph when you look for it (auth audit F10).
+
 ## What it answers
 
 The hub is mounted at `/v0/management` on the dashboard's own listener. T3

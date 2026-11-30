@@ -410,6 +410,11 @@ impl Profiles {
                 "Select a configured Claude desktop account and platform.",
             );
         };
+        // For a Claude desktop profile the *name* is the identity (auth audit F17): AAC never reads
+        // Claude's account metadata, so there is no email or subject to compare, and the guard is
+        // this name pattern plus the approval on removal. The key-only providers (cursor, qwen,
+        // muse) are the same shape: a key and a label, no identity recorded because none exists to
+        // record; their write gate is the secure-transport check.
         if !crate::claude_open::manifest::profile_id_pattern(&id) {
             return super::plain(
                 400,
