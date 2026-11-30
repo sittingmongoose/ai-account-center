@@ -145,6 +145,9 @@ async function oldCopy(storage) {
 }
 
 test('installing downloads the whole app into the new cache, each address fresh from the server', async () => {
+	// The expected list is the test's own constant: an empty page list would make the equality below
+	// `deepEqual([], [])` and the loops run zero times, so both halves are pinned here first.
+	assert.ok(PAGE_ADDRESSES.length >= 5, `${PAGE_ADDRESSES.length} page addresses`);
 	const storage = fakeCaches();
 	const asked = [];
 	const { handlers } = loadWorker(async (address, request) => {
@@ -154,6 +157,8 @@ test('installing downloads the whole app into the new cache, each address fresh 
 	await lifecycle(handlers, 'install');
 	assert.deepEqual(asked.map(([a]) => a).sort(), [...PRECACHE].sort());
 	assert.ok(asked.every(([, mode]) => mode === 'no-cache'), 'the HTTP cache answers only what the server confirms');
+	// The worker asked for the pages themselves, not only the assets beside them.
+	for (const page of PAGE_ADDRESSES) assert.ok(asked.some(([address]) => address === page), `${page} is precached`);
 	const mine = storage.named.get(NEW);
 	for (const address of PRECACHE) assert.ok(await mine.match(address), `${address} is in the new copy`);
 });
