@@ -21,20 +21,90 @@ pub fn artifact_cap() -> usize {
     })
 }
 
-/// The agent swap the dashboard sends, as the exact text a host runs. `__AAC_AGENT_SHA256__`
+/// The agent swap a host runs for one mode, as the exact text it runs. `__AAC_AGENT_SHA256__`
 /// and `__AAC_MODE__` are the only substitutions, and the hash is the 64 lowercase hex
-/// [`AgentArtifact::load`] already validated. Both scripts end every path with one `readback:`
-/// line describing the bytes on disk, so a caller can report what the host saw instead of the
-/// step that failed.
+/// [`AgentArtifact::load`] already validated. Every path ends with one `readback:` line
+/// describing the bytes on disk, so a caller can report what the host saw instead of the step
+/// that failed.
+///
+/// On POSIX that text is the whole command (`sh -c <text>`). On Windows only the modes that must
+/// not touch the host travel this way — `prepare`, `probe` and `run` — because the swap itself is
+/// too large for the remote shell's command line: [`shipping_swap_script`] is written beside the
+/// agent by `prepare` and run by path, and `commit` is a `-File` invocation of it. See
+/// [`shipping_argv`] for the final argument vector of each mode.
 #[doc(hidden)]
 pub fn shipping_script(os: OperatingSystem, hash: &str, mode: &str) -> String {
     let text = if os == OperatingSystem::Windows {
-        include_str!("shipping-windows.ps1")
+        match mode {
+            "prepare" => include_str!("shipping-windows-prepare.ps1"),
+            _ => include_str!("shipping-windows-probe.ps1"),
+        }
     } else {
         include_str!("shipping-posix.sh")
     };
     text.replace("__AAC_AGENT_SHA256__", hash)
         .replace("__AAC_MODE__", mode)
+}
+
+/// The Windows swap itself: the prologue, plus the commit body.
+/// `prepare` writes these bytes beside the agent from stdin and `commit` runs the file by path,
+/// so this text is never part of a command line.
+#[doc(hidden)]
+pub fn shipping_swap_script(hash: &str) -> String {
+    format!(
+        "{}{}",
+        include_str!("shipping-windows-prologue.ps1"),
+        include_str!("shipping-windows.ps1")
+    )
+    .replace("__AAC_AGENT_SHA256__", hash)
+}
+
+/// The launcher for one mode. POSIX runs the text through `sh -c`. Windows runs `prepare`,
+/// `probe` and `run` as one `-Command` argument (still far below the 8,191-character shell limit
+/// and the 32,767-character process limit, because the swap is not in it), and `commit` as
+/// `-File <scriptPath>`, which needs the path the host's `prepare` replied with.
+#[doc(hidden)]
+pub fn shipping_argv(
+    os: OperatingSystem,
+    hash: &str,
+    mode: &str,
+    script_path: Option<&str>,
+) -> Result<Vec<OsString>, Failure> {
+    if os != OperatingSystem::Windows {
+        return Ok(vec![
+            "sh".into(),
+            "-c".into(),
+            shipping_script(os, hash, mode).into(),
+        ]);
+    }
+    if mode != "commit" {
+        return Ok(vec![
+            "powershell.exe".into(),
+            "-NoProfile".into(),
+            "-NonInteractive".into(),
+            "-Command".into(),
+            shipping_script(os, hash, mode).into(),
+        ]);
+    }
+    let Some(path) = script_path else {
+        return Err(Failure::new(
+            Cause::Bug,
+            "the Windows swap script has not been prepared",
+        ));
+    };
+    Ok(vec![
+        "powershell.exe".into(),
+        "-NoProfile".into(),
+        "-NonInteractive".into(),
+        "-ExecutionPolicy".into(),
+        "Bypass".into(),
+        "-File".into(),
+        path.into(),
+        "-Mode".into(),
+        "commit".into(),
+        "-Hash".into(),
+        hash.into(),
+    ])
 }
 
 /// The launch kit's outcome for "a verified agent is live, but not the requested bytes".
@@ -48,7 +118,10 @@ fn readback_line(stdout: &[u8]) -> &[u8] {
     let Some(end) = stdout.iter().position(|c| *c == b'\n') else {
         return &[];
     };
-    let line = &stdout[..end];
+    let line = match stdout[..end].strip_suffix(b"\r") {
+        Some(line) => line,
+        None => &stdout[..end],
+    };
     if line.starts_with(b"readback: ") && line.len() <= 2048 {
         line
     } else {
@@ -58,10 +131,12 @@ fn readback_line(stdout: &[u8]) -> &[u8] {
 
 /// The agent's own handshake: everything a launcher printed after its read-back line.
 fn handshake_line(stdout: &[u8]) -> &[u8] {
-    let line = readback_line(stdout);
-    match line.len() {
-        0 => stdout,
-        end => &stdout[end + 1..],
+    if readback_line(stdout).is_empty() {
+        return stdout;
+    }
+    match stdout.iter().position(|c| *c == b'\n') {
+        Some(end) => &stdout[end + 1..],
+        None => &[],
     }
 }
 
@@ -151,6 +226,8 @@ pub struct AgentClient {
     artifact: AgentArtifact,
     allow_shipping: bool,
     ready: Arc<Mutex<bool>>,
+    /// The Windows swap script's path, exactly as the host's `prepare` replied with it.
+    swap_path: Arc<Mutex<Option<String>>>,
 }
 
 impl AgentClient {
@@ -161,6 +238,7 @@ impl AgentClient {
             artifact,
             allow_shipping: true,
             ready: Arc::new(Mutex::new(false)),
+            swap_path: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -213,7 +291,7 @@ impl AgentClient {
         }
         let output = self
             .computer
-            .execute(&self.launcher("probe"), &[], options)
+            .execute(&self.launcher("probe").await?, &[], options)
             .await?;
         if output.code == Some(0) {
             return self.handshake(output);
@@ -230,9 +308,15 @@ impl AgentClient {
                 &readback_detail(&output.stdout, "existing agent missing or damaged"),
             ));
         }
+        // On Windows the swap text is written beside the agent here, from stdin, so every later
+        // mode is a short command and the swap is never part of a command line.
+        let swap = match self.computer.config.os {
+            OperatingSystem::Windows => shipping_swap_script(&self.artifact.hash),
+            _ => String::new(),
+        };
         let prepared = self
             .computer
-            .execute(&self.launcher("prepare"), &[], options)
+            .execute(&self.launcher("prepare").await?, swap.as_bytes(), options)
             .await?;
         if prepared.code != Some(0) {
             return Err(Failure::new(
@@ -240,35 +324,56 @@ impl AgentClient {
                 "agent cache preparation failed",
             ));
         }
-        let part = if self.computer.config.os == OperatingSystem::Windows {
-            let prepared: serde_json::Value =
+        let (part, swap) = if self.computer.config.os == OperatingSystem::Windows {
+            let reply: serde_json::Value =
                 serde_json::from_slice(&prepared.stdout).map_err(|_| {
                     Failure::new(Cause::AgentMismatch, "invalid agent cache path reply")
                 })?;
-            let path = prepared
+            let part = reply
                 .get("partPath")
                 .and_then(serde_json::Value::as_str)
                 .ok_or_else(|| Failure::new(Cause::AgentMismatch, "missing agent cache path"))?;
-            let path = path.replace('\\', "/");
-            if path.len() > 4096
-                || path.chars().any(char::is_control)
-                || !path.ends_with(&format!("/aac-agent-{}.part", self.artifact.hash))
-                || !(path.starts_with('/')
-                    || (path.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
-                        && path.as_bytes().get(1) == Some(&b':')))
+            let part = part.replace('\\', "/");
+            if part.len() > 4096
+                || part.chars().any(char::is_control)
+                || !part.ends_with(&format!("/aac-agent-{}.part", self.artifact.hash))
+                || !(part.starts_with('/')
+                    || (part.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+                        && part.as_bytes().get(1) == Some(&b':')))
             {
                 return Err(Failure::new(
                     Cause::AgentMismatch,
                     "invalid agent cache upload path",
                 ));
             }
-            path
+            let script = reply
+                .get("scriptPath")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| Failure::new(Cause::AgentMismatch, "missing agent swap path"))?;
+            let script = script.replace('\\', "/");
+            if script.len() > 4096
+                || script.chars().any(char::is_control)
+                || !script.ends_with("/aac-agent-swap.ps1")
+                || !(script.starts_with('/')
+                    || (script.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+                        && script.as_bytes().get(1) == Some(&b':')))
+            {
+                return Err(Failure::new(
+                    Cause::AgentMismatch,
+                    "invalid agent swap path",
+                ));
+            }
+            (part, Some(script))
         } else {
-            format!(
-                ".cache/ai-account-center/bin/aac-agent-{}.part",
-                self.artifact.hash
+            (
+                format!(
+                    ".cache/ai-account-center/bin/aac-agent-{}.part",
+                    self.artifact.hash
+                ),
+                None,
             )
         };
+        *self.swap_path.lock().await = swap;
         self.verify(options).await?;
         let upload = self
             .computer
@@ -279,30 +384,31 @@ impl AgentClient {
         }
         let installed = self
             .computer
-            .execute(&self.launcher("commit"), &[], options)
+            .execute(&self.launcher("commit").await?, &[], options)
             .await?;
-        // Each refused outcome is the read-back's own verdict: 87 nothing moved, 3 a different
-        // verified agent is live, 4 no launchable agent is live. The detail names what the host
-        // read, so an operator sees the copies without an SSH session.
+        // Each refused outcome is the read-back's own verdict, and the summary claims only what
+        // that exit code now guarantees: 87 nothing moved, 3 a verified agent that launches is
+        // live, 4 none is. The detail names what the host read, so an operator sees the copies
+        // without an SSH session.
         match installed.code {
             Some(0) => self.handshake(installed),
             Some(EXIT_AGENT_MISSING) => Err(Failure::new(
                 Cause::AgentMismatch,
                 &readback_detail(
                     &installed.stdout,
-                    "agent commit refused the staged artifact",
+                    "agent commit changed nothing",
                 ),
             )),
             Some(EXIT_AGENT_REPLACED) => Err(Failure::new(
                 Cause::AgentMismatch,
                 &readback_detail(
                     &installed.stdout,
-                    "agent commit left a different agent live",
+                    "agent commit left another verified agent live",
                 ),
             )),
             Some(EXIT_AGENT_ABSENT) => Err(Failure::new(
                 Cause::AgentMissing,
-                &readback_detail(&installed.stdout, "no launchable agent is live"),
+                &readback_detail(&installed.stdout, "no verified agent is live"),
             )),
             _ => Err(Failure::new(
                 Cause::AgentMismatch,
@@ -351,7 +457,7 @@ impl AgentClient {
         let argv = if matches!(self.computer.config.transport, TransportConfig::Local) {
             vec![self.artifact.path.as_os_str().into()]
         } else {
-            self.launcher("run")
+            self.launcher("run").await?
         };
         let output = self.computer.execute(&argv, &input, options).await?;
         if output.code == Some(EXIT_AGENT_MISSING) {
@@ -403,7 +509,7 @@ impl AgentClient {
         let argv = if matches!(self.computer.config.transport, TransportConfig::Local) {
             vec![self.artifact.path.as_os_str().into()]
         } else {
-            self.launcher("run")
+            self.launcher("run").await?
         };
         let (sender, mut chunks) = mpsc::channel(4);
         let execute =
@@ -492,7 +598,7 @@ impl AgentClient {
         let argv = if matches!(self.computer.config.transport, TransportConfig::Local) {
             vec![self.artifact.path.as_os_str().into()]
         } else {
-            self.launcher("run")
+            self.launcher("run").await?
         };
         let (sender, mut chunks) = mpsc::channel(4);
         let execute = self
@@ -604,19 +710,14 @@ impl AgentClient {
         Ok(())
     }
 
-    fn launcher(&self, mode: &str) -> Vec<OsString> {
-        let script = shipping_script(self.computer.config.os, &self.artifact.hash, mode);
-        if self.computer.config.os == OperatingSystem::Windows {
-            vec![
-                "powershell.exe".into(),
-                "-NoProfile".into(),
-                "-NonInteractive".into(),
-                "-EncodedCommand".into(),
-                crate::process::encode_powershell(&script).into(),
-            ]
-        } else {
-            vec!["sh".into(), "-c".into(), script.into()]
-        }
+    async fn launcher(&self, mode: &str) -> Result<Vec<OsString>, Failure> {
+        let swap = self.swap_path.lock().await;
+        shipping_argv(
+            self.computer.config.os,
+            &self.artifact.hash,
+            mode,
+            swap.as_deref(),
+        )
     }
 }
 
