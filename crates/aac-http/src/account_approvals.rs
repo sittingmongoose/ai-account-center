@@ -127,7 +127,11 @@ impl Approvals {
                     pending.remove(index);
                 }
                 if pending.len() >= MAX_PENDING {
-                    pending.pop_front();
+                    // F11: refuse rather than evict. The expiry sweep above has left only live
+                    // entries, and the oldest of them may be the dialog a person is looking at right
+                    // now — dropping it would let another session's eight cheap requests spend a
+                    // confirmation it never asked for. A refusal costs that caller one retry.
+                    return None;
                 }
                 pending.push_back(Pending {
                     input,
@@ -164,6 +168,37 @@ mod tests {
             state_fingerprint: "b".repeat(64),
             token_digest: "c".repeat(64),
         }
+    }
+
+    /// Auth audit F11: with the queue full of live approvals, a new request is refused instead of
+    /// spending the oldest one. `MAX_PENDING` confirmations from `MAX_PENDING` different sessions
+    /// (so the per-session cap never fires), then a 33rd session asks for its own: nothing has
+    /// expired, so the answer is a refusal and every earlier token still works.
+    #[test]
+    fn a_full_queue_refuses_instead_of_spending_a_live_approval() {
+        let approvals = Approvals::default();
+        let keyed = |session: usize, token: usize| {
+            let mut issue = input(Operation::Issue);
+            issue.session_key = format!("{session:064x}");
+            issue.token_digest = format!("{token:064x}");
+            issue
+        };
+        for session in 1..=MAX_PENDING {
+            assert!(
+                approvals.apply_at(keyed(session, session), 1_000).is_some(),
+                "issue {session}"
+            );
+        }
+        let refused = approvals.apply_at(keyed(MAX_PENDING + 1, MAX_PENDING + 1), 1_000);
+        assert_eq!(refused, None, "the 33rd live approval is refused");
+        let mut consume = input(Operation::Consume);
+        consume.session_key = format!("{:064x}", 1);
+        consume.token_digest = format!("{:064x}", 1);
+        assert_eq!(
+            approvals.apply_at(consume, 1_000),
+            Some(json!({ "consumed": true })),
+            "the first session's live approval was not spent"
+        );
     }
 
     #[test]
