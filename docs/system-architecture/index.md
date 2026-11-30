@@ -211,6 +211,26 @@ variables are read-only. Wrong passwords are limited per address and per server
 session id, and a confirmation token offered to one browser or tray is refused for any
 other caller.
 
+**Open mode is readable on the network by decision.** With `dashboard_auth` off there is no
+login and therefore no session, so a read is served to anyone who can reach the port: the composed
+front door skips its whole auth block and every cut-over read (`/api/accounts/dashboard`, the
+Status tabs and their history store, Home, Settings and Analytics) answers the same way, so the two
+builds cannot disagree on one request. A write from a peer that is not this computer is still
+refused before dispatch, and the Bar routes still need localhost. Turn the dashboard's login on
+before the port is reachable from a network you do not trust.
+
+**First-run setup from this computer is not code-protected.** The printed setup code gates a setup
+POST from another computer, and from `127.0.0.1` the page asks for the username and password
+without it: any local user who reaches the loopback port before the operator does could claim the
+admin session. Set the password from the setup page as the first thing after starting the
+dashboard, before the port is exposed, and keep the code file (`~/.ccs/auth/setup-code`, 0600)
+private while auth is unconfigured.
+
+**A destructive change needs a hop that is not plain.** The destructive routes (delete, purge,
+reset spend, install, update) require `secure_transport`, which counts a trusted local network as
+secure. A plain hop is refused even then: a session minted on a plain trusted-LAN hop can be
+replayed from a peer the trust ranges do not cover, and the transport it recorded is `plain`.
+
 A Claude Open whose profile has a verified [history policy](../claude-history-sync.md)
 is tracked as an operation, and the profile list reports its progress as
 `openOperation` (counts and fixed sentences only). A request that sends

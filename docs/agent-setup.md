@@ -41,7 +41,9 @@ Docker is the alternative (`docker/README.md`). It builds the same source.
 These need the person at the keyboard. Say what each is for, then wait:
 
 1. **Dashboard login:** open the dashboard at localhost and enter the setup code printed in the terminal.
-   They choose the username and password. Never ask for it in chat or write it down.
+   They choose the username and password. Never ask for it in chat or write it down. The code is
+   what a setup request from another computer must present; from this computer the page does not
+   ask for it, so set the password before the port is reachable from a network.
 2. **Accounts:** start the dashboard (`ai-account-center dashboard --host localhost --port 3000 --no-open`), open
    `http://localhost:3000`, and have them add each account under **Accounts & Settings → Add account**, signing in to
    each provider in the browser. Save an existing Codex login through the Codex account action.
