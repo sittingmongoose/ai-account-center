@@ -682,7 +682,7 @@ runMemoryBudget({
   );
 
   it.skipIf(process.platform !== 'linux')(
-    'fails runMemoryBudget on a SIGKILLed child, fails on later poll errors, and passes a healthy run',
+    'fails runMemoryBudget on a SIGKILLed child and on later poll errors',
     async () => {
       const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aac-mem-e2e-'));
       const fastPollPlan = [
@@ -743,25 +743,48 @@ runMemoryBudget({
         expect(flakySummary.ok).toBe(false);
         expect(flakySummary.routeFailures.length).toBeGreaterThanOrEqual(2);
         expect(flakySummary.routeFailures.every((msg) => msg.includes('polls failed'))).toBe(true);
+      } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      }
+    }
+  );
 
-        // 3. Healthy child with 100% 200s and full steady window passes.
-        const healthySummary = await runMemoryBudget({
+  it.skipIf(process.platform !== 'linux')(
+    'passes a healthy run against the committed memory budget',
+    async () => {
+      // The same run as above, but held against config/memory-budget.json instead of a 2048 MiB
+      // stand-in: the test that claimed "passes a healthy run" ran 21x over the shipped ceiling, so it
+      // proved the route and kill handling, not that a healthy dashboard fits the budget (TEST-AUDIT U-10).
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aac-mem-shipped-'));
+      const okScript = writeFakeDashboardScript(tmpDir, 'ok-dashboard.mjs', {
+        failAfterFirst: false,
+      });
+      try {
+        const summary = await runMemoryBudget({
           durationSec: 1.8,
           steadyAfterSec: 0.5,
           sampleIntervalSec: 0.2,
           seed: 1,
-          configPath: generousConfigPath,
+          configPath: DEFAULT_CONFIG_PATH,
           check: true,
-          pollPlan: fastPollPlan,
+          pollPlan: [
+            { name: 'status', path: '/api/status', periodSec: 0.4, offsetSec: 0 },
+            { name: 'accounts', path: '/api/accounts/dashboard', periodSec: 0.5, offsetSec: 0.1 },
+          ],
           launcherPath: process.execPath,
           launcherArgs: ({ port }) => [okScript, '--port', String(port)],
         });
-        expect(healthySummary.ok).toBe(true);
-        expect(healthySummary.routeFailures).toEqual([]);
-        expect(healthySummary.sampleFailures).toEqual([]);
-        expect(healthySummary.memory.steadyUsedFallback).toBe(false);
-        expect(healthySummary.memory.steadySampleCount).toBeGreaterThanOrEqual(3);
-        expect(healthySummary.threshold?.ok).toBe(true);
+        const committed = loadThresholdConfig(DEFAULT_CONFIG_PATH);
+        expect(summary.routeFailures).toEqual([]);
+        expect(summary.sampleFailures).toEqual([]);
+        expect(summary.memory.steadyUsedFallback).toBe(false);
+        expect(summary.memory.steadySampleCount).toBeGreaterThanOrEqual(3);
+        expect(summary.memory.steadyMedianRssMiB).toBeLessThanOrEqual(
+          committed.limits.steadyRssMiB
+        );
+        expect(summary.memory.peakRssMiB).toBeLessThanOrEqual(committed.limits.peakRssMiB);
+        expect(summary.threshold?.ok).toBe(true);
+        expect(summary.ok).toBe(true);
       } finally {
         fs.rmSync(tmpDir, { recursive: true, force: true });
       }
@@ -812,6 +835,38 @@ runMemoryBudget({
     expect(config.limits.peakRssMiB).toBeGreaterThanOrEqual(config.limits.steadyRssMiB);
     expect(typeof config.limits.childrenPeakRssMiB).toBe('number');
     expect(config.limits.childrenPeakRssMiB).toBeGreaterThanOrEqual(0);
+  });
+
+  // The limits are the ceiling; `baselineMeasured` and `stages.*.measured` are the runs they came from
+  // ("the highest of 3 measure-only runs + about 10%"). A limit that has drifted from its measurement is
+  // either unachievable or has been widened to fit whatever the machine did last -- the move the audit row
+  // describes, where raising steadyRssMiB from 95 to 900 passed every assertion.
+  it('keeps every committed limit within a step of the run it was measured from', () => {
+    const config = loadThresholdConfig(DEFAULT_CONFIG_PATH);
+    const SLACK = 1.25;
+    function expectTracksMeasurement(limit: number, measured: number, extra: number) {
+      expect(measured).toBeGreaterThanOrEqual(0);
+      expect(limit).toBeGreaterThanOrEqual(measured);
+      expect(limit).toBeLessThanOrEqual(Math.max(measured * SLACK, measured + extra));
+    }
+    const baseline = config.baselineMeasured;
+    expectTracksMeasurement(config.limits.steadyRssMiB, baseline.steadyMedianRssMiB, 8);
+    expectTracksMeasurement(config.limits.peakRssMiB, baseline.peakRssMiB, 32);
+    expectTracksMeasurement(config.limits.childrenPeakRssMiB, baseline.childrenPeakRssMiB, 16);
+    const stages = Object.values(config.stages ?? {});
+    expect(stages.length).toBeGreaterThan(0);
+    for (const stage of stages) {
+      expectTracksMeasurement(
+        config.limits.totalSteadyRssMiB,
+        stage.measured.steadyMedianRssMiB,
+        8
+      );
+      expectTracksMeasurement(config.limits.totalPeakRssMiB, stage.measured.peakRssMiB, 32);
+    }
+    // Widening the steady limit to 900 MiB cannot pass, and neither can a ceiling below the measurement
+    // (which would fail every run it is meant to guard).
+    expect(() => expectTracksMeasurement(900, baseline.steadyMedianRssMiB, 8)).toThrow();
+    expect(() => expectTracksMeasurement(10, baseline.steadyMedianRssMiB, 8)).toThrow();
   });
 });
 
