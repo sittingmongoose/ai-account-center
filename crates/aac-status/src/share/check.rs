@@ -11,7 +11,7 @@ use aac_files::registry::{self, Owners, Role};
 use indexmap::IndexMap;
 use serde_json::{Map, Value as Json, json};
 use sha2::Digest;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 pub const READERS_CHECK_SCHEMA: &str = "agent-reports/reader@1";
 
@@ -393,11 +393,6 @@ fn tracing_check_failure() {
     if !LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
         eprintln!("readers check flush failed");
     }
-}
-
-/// The check folder under a reports root.
-pub fn check_dir(root: &Path) -> PathBuf {
-    root.join("v1").join("readers").join("aac")
 }
 
 #[cfg(test)]

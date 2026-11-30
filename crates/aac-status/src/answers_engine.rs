@@ -1039,16 +1039,6 @@ impl AnswersEngine {
         }
     }
 
-    /// The host, for tests that steer it.
-    pub fn host_mut(&mut self) -> &mut dyn AnswerHost {
-        self.host.as_mut()
-    }
-
-    /// Whether this engine holds the store's writer lock (as of its last confirmation).
-    pub fn is_owner(&self) -> bool {
-        self.owner
-    }
-
     fn store_file(&self) -> PathBuf {
         self.store_dir.join(JOURNAL_FILE)
     }

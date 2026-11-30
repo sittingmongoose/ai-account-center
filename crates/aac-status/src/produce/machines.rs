@@ -355,16 +355,6 @@ impl Platform {
             Self::Windows => "windows",
         }
     }
-
-    /// The registry's host kind for this platform.
-    #[must_use]
-    pub fn host_os(self) -> HostOs {
-        match self {
-            Self::Linux => HostOs::Linux,
-            Self::Mac => HostOs::Mac,
-            Self::Windows => HostOs::Windows,
-        }
-    }
 }
 
 /// The reads `readLocalMachine` takes from the host; tests inject them.
