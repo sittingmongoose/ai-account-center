@@ -17,6 +17,7 @@ use std::{
     },
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
+    sync::atomic::Ordering,
     time::{Duration, Instant},
 };
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
@@ -132,20 +133,23 @@ impl Service {
                 if child.try_wait()?.is_some() {
                     return Err("the service exited before it was ready".into());
                 }
+                if Instant::now() >= deadline {
+                    return Err("service failed to start".into());
+                }
+                // The health probe spends the start's own deadline, never a fresh one of its own:
+                // a listener that accepts and then stalls cannot be called ready past it.
                 if socket.exists()
-                    && exchange(
+                    && exchange_by(
                         &socket,
                         "GET",
                         "/api/health",
                         &principal("session", "public-health", "public"),
                         None,
+                        deadline,
                     )
                     .is_ok_and(|r| r.status == 200)
                 {
                     return Ok(());
-                }
-                if Instant::now() >= deadline {
-                    return Err("service failed to start".into());
                 }
                 std::thread::sleep(Duration::from_millis(20));
             }
@@ -195,23 +199,38 @@ impl Service {
     }
 }
 
+/// One exchange's own budget when the caller has no deadline to spend (`Service::call`).
+const EXCHANGE_BUDGET: Duration = Duration::from_secs(16);
+/// The most a connect, read or write may wait inside a longer budget.
+const CONNECT_BUDGET: Duration = Duration::from_secs(2);
+const READ_BUDGET: Duration = Duration::from_secs(15);
+
+/// What is left of an absolute deadline, or `None` once it has passed. Every wait below is capped by
+/// it, so a listener that stalls cannot make one exchange outlive the budget the caller set.
+fn remaining(deadline: Instant) -> Option<Duration> {
+    deadline
+        .checked_duration_since(Instant::now())
+        .filter(|left| !left.is_zero())
+}
+
 fn connect_with_retry(
     socket: &Path,
+    deadline: Instant,
     first_failure: impl FnOnce(&io::Error) -> io::Result<()>,
 ) -> io::Result<UnixStream> {
-    let connect_deadline = Instant::now() + Duration::from_secs(2);
     let mut first_failure = Some(first_failure);
     loop {
         match UnixStream::connect(socket) {
             Ok(stream) => return Ok(stream),
             Err(error) => {
-                if Instant::now() >= connect_deadline {
-                    return Err(error);
-                }
+                let left = match remaining(deadline) {
+                    Some(left) => left,
+                    None => return Err(error),
+                };
                 if let Some(notify) = first_failure.take() {
                     notify(&error)?;
                 }
-                std::thread::sleep(Duration::from_millis(20));
+                std::thread::sleep(left.min(Duration::from_millis(20)));
             }
         }
     }
@@ -227,18 +246,64 @@ fn exchange(
     who: &str,
     body: Option<&[u8]>,
 ) -> Result<Reply> {
-    let stream = connect_with_retry(socket, |_| Ok(()))?;
-    exchange_on(stream, method, path, who, body)
+    exchange_by(
+        socket,
+        method,
+        path,
+        who,
+        body,
+        Instant::now() + EXCHANGE_BUDGET,
+    )
+}
+
+/// The same exchange, spending an absolute deadline the caller owns (the start's, or a test's).
+fn exchange_by(
+    socket: &Path,
+    method: &str,
+    path: &str,
+    who: &str,
+    body: Option<&[u8]>,
+    deadline: Instant,
+) -> Result<Reply> {
+    let left = remaining(deadline).ok_or("the exchange ran out of time")?;
+    let stream = connect_with_retry(
+        socket,
+        Instant::now() + left.min(CONNECT_BUDGET),
+        |_| Ok(()),
+    )?;
+    exchange_on_by(stream, method, path, who, body, deadline)
 }
 
 fn exchange_on(
-    mut stream: UnixStream,
+    stream: UnixStream,
     method: &str,
     path: &str,
     who: &str,
     body: Option<&[u8]>,
 ) -> Result<Reply> {
-    stream.set_read_timeout(Some(Duration::from_secs(15)))?;
+    exchange_on_by(
+        stream,
+        method,
+        path,
+        who,
+        body,
+        Instant::now() + EXCHANGE_BUDGET,
+    )
+}
+
+fn exchange_on_by(
+    mut stream: UnixStream,
+    method: &str,
+    path: &str,
+    who: &str,
+    body: Option<&[u8]>,
+    deadline: Instant,
+) -> Result<Reply> {
+    // Connect, read and write are each capped by what is left, so a stalled peer ends the exchange
+    // inside the caller's budget instead of a fresh 15 s read on top of it (TOOL-ISSUES lows4a-T3).
+    let left = remaining(deadline).ok_or("the exchange ran out of time")?;
+    stream.set_read_timeout(Some(left.min(READ_BUDGET)))?;
+    stream.set_write_timeout(Some(left.min(READ_BUDGET)))?;
     let write = (|| -> io::Result<()> {
         write!(
             stream,
@@ -422,7 +487,7 @@ fn the_first_connect_retries_until_the_listener_answers() -> Result<()> {
     // Bind and drop: the file stays, but connect reads ECONNREFUSED until the real bind.
     drop(UnixListener::bind(&socket)?);
     let mut server = None;
-    let stream = connect_with_retry(&socket, |error| {
+    let stream = connect_with_retry(&socket, Instant::now() + CONNECT_BUDGET, |error| {
         assert_eq!(error.kind(), io::ErrorKind::ConnectionRefused);
         fs::remove_file(&socket)?;
         let listener = UnixListener::bind(&socket)?;
@@ -462,5 +527,47 @@ fn the_first_connect_retries_until_the_listener_answers() -> Result<()> {
         .join()
         .expect("fixture server")?;
     assert_eq!(reply?.status, 200);
+    Ok(())
+}
+
+/// A listener that accepts and then never answers the health probe must not be called ready past the
+/// caller's deadline, and one stalled exchange must not add a fresh read budget on top of it
+/// (TOOL-ISSUES lows4a-T3). Before the exchange took the start's deadline, this waited out the 15 s
+/// read timeout and accepted the service as ready.
+#[test]
+fn a_silent_listener_is_not_ready_past_the_deadline_and_costs_one_deadline_not_two_budgets()
+-> Result<()> {
+    let dir = support::private_root("aac-stall-")?;
+    let socket = dir.path().join("stall.sock");
+    let listener = UnixListener::bind(&socket)?;
+    let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let held = std::sync::Arc::clone(&done);
+    let server = std::thread::spawn(move || {
+        // Accept and hold the connection open with nothing to say, until the test is finished.
+        let _stream = listener.accept();
+        while !held.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    });
+
+    let deadline = Instant::now() + Duration::from_millis(400);
+    let started = Instant::now();
+    let answer = exchange_by(
+        &socket,
+        "GET",
+        "/api/health",
+        &principal("session", "public-health", "public"),
+        None,
+        deadline,
+    );
+    let spent = started.elapsed();
+    done.store(true, Ordering::SeqCst);
+    server.join().expect("fixture server");
+
+    assert!(answer.is_err(), "a silent listener must not be ready");
+    assert!(
+        spent < Duration::from_secs(2),
+        "the exchange spent {spent:?} on a 400 ms deadline: it started a fresh read budget"
+    );
     Ok(())
 }
