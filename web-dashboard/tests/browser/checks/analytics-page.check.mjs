@@ -867,6 +867,19 @@ export const tests = {
 					return { label: row.querySelector('.qh-label')?.textContent ?? '', na: row.querySelector('.qh-na')?.textContent ?? '', box: { top: box.top, bottom: box.bottom, left: box.left, right: box.right }, parts, chips };
 				}));
 				await t.check(`${f.name}: quota rows drawn`, rows.length > 3, `${rows.length}`);
+				// r50 device recheck, shot 06: the "Google Antigravity CLI" group head wrapped to 2-3 lines at 402 px and on
+				// the folded Duo. Every group head is one line now: the name truncates, and a phone keeps the name's line.
+				const heads = await t.page.evaluate(() => [...document.querySelectorAll('.ax-page .qh-ghead')].map((head) => {
+					const name = head.querySelector('b');
+					const range = document.createRange();
+					range.selectNodeContents(name);
+					const rects = [...range.getClientRects()].filter((r) => r.width > 0 && r.height > 0);
+					const box = head.getBoundingClientRect();
+					return { text: name.textContent.trim(), lines: rects.length, height: Math.round(box.height), width: Math.round(box.width), meta: !!head.querySelector('.qh-meta')?.getClientRects().length };
+				}));
+				await t.check(`${f.name}: quota groups drawn`, heads.length > 1, heads.map((h) => h.text).join(' | '));
+				for (const h of heads) await t.check(`${f.name} group "${h.text}": one line, ${h.height} px`, h.lines === 1 && h.height <= 40, JSON.stringify(h));
+				if (f.mobile) await t.check(`${f.name}: a phone head keeps only the group name`, heads.every((h) => !h.meta), JSON.stringify(heads.map((h) => h.meta)));
 				await t.check(`${f.name}: a row with a long no-history note is drawn`, rows.some((r) => r.na.length > 30), rows.map((r) => r.na).join(' | '));
 				const hit = (a, b) => a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5;
 				for (const r of rows) {

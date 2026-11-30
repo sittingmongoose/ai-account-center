@@ -133,3 +133,15 @@ test('the Duo band hides page heads it already names, never the Analytics head w
 	assert.equal(hide.length, 1, 'one band rule hides page heads');
 	assert.match(hide[0], /:not\(\.ax-top\)/);
 });
+
+test('the quota group head keeps one line, and a phone keeps the name', () => {
+	// r50 device recheck: "Google Antigravity CLI" wrapped to 2-3 lines at 402 px and on the folded Duo. The head
+	// is one line: the name truncates, and below 600 px the counts leave so the name has the line to itself.
+	const head = css.match(/\.qh-ghead b \{[^}]*\}/g) || [];
+	assert.equal(head.length, 1, 'one rule draws the group name');
+	assert.match(head[0], /white-space: nowrap|overflow: hidden/, 'the name never wraps inside the head');
+	assert.match(head[0], /text-overflow: ellipsis/, 'a long name truncates instead of wrapping');
+	assert.match(head[0], /min-width: 0/, 'the name may shrink as a flex item');
+	const narrow = css.match(/@container content \(max-width: 599\.98px\) \{[^@]*\.qh-ghead \.qh-meta \{ display: none; \}/);
+	assert.ok(narrow, 'the counts leave the head below 600 px');
+});

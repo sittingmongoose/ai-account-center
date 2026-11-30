@@ -2156,10 +2156,11 @@ body { min-height: 100dvh; }
 .qh-ticks .cap { position: absolute; transform: translateX(-50%); white-space: nowrap; }
 .qh-group { border-top: 1px solid var(--rule-2); }
 .qh-group:first-of-type { border-top: 0; }
-.qh-ghead { display: flex; align-items: center; gap: 9px; width: 100%; min-height: 40px; padding: 6px 20px; border: 0; background: none; text-align: left; color: var(--ink); font-size: 13.5px; }
+.qh-ghead { display: flex; align-items: center; gap: 9px; width: 100%; min-height: 40px; padding: 6px 20px; border: 0; background: none; text-align: left; color: var(--ink); font-size: 13.5px; white-space: nowrap; overflow: hidden; }
 .qh-ghead .chev { width: 14px; height: 14px; color: var(--ink-3); transition: transform 260ms; }
 .qh-group.collapsed .qh-ghead .chev { transform: rotate(-90deg); }
-.qh-ghead b { font-weight: 640; font-variation-settings: 'wght' 640; }
+/* One line (r50 device recheck): "Google Antigravity CLI" wrapped to three lines at 402 px; the name truncates instead. */
+.qh-ghead b { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 640; font-variation-settings: 'wght' 640; }
 .qh-meta { font-size: 12.5px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 button.qh-row { width: 100%; padding: 7px 20px 7px 48px; min-height: 40px; border: 0; background: none; text-align: left; color: var(--ink); font-size: 13px; border-top: 1px solid var(--rule-2); }
 button.qh-row:hover, button.qh-row.open { background: var(--row-hover); }
@@ -2266,6 +2267,8 @@ button.qh-row:hover .qh-line { stroke-width: 2.2px; }
   .kpi-val { font-size: 19px; line-height: 25px; }
   .daily-box { height: 200px; }
   button.qh-row, .focus { padding-left: 12px; padding-right: 12px; }
+  /* A phone gives the whole head line to the group name; the counts are in its rows anyway. */
+  .qh-ghead .qh-meta { display: none; }
 }
 @media (prefers-reduced-motion: reduce) {
   .ax-card, .trend-data.draw-on, .cbm-fill, .tk-bar i, .donut-svg .arcs, .gauge .gauge-val, .db-stack, .ax-layer, .focus-box .draw-on-svg, .pop { animation: none !important; }
