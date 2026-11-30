@@ -33,7 +33,7 @@ See every quota at a glance · claim resets before you hit a limit · let your a
 
 | Feature | What you get |
 | --- | --- |
-| 📊 **Every quota on one screen** | 9 providers, with multiple accounts for supported providers: 5-hour, weekly and monthly limits, credits, packs and resets. |
+| 📊 **Every quota on one screen** | 10 providers, with multiple accounts for supported providers: 5-hour, weekly and monthly limits, credits, packs and resets. |
 | 🤖 **Usage your agents can read** | Every minute, usage, burn rate and projected run-out land in a shared folder. Agents check before a long run. |
 | ⬆️ **Update every AI app at once** | One button updates Claude Code, Codex, both desktop apps, T3 Code and more, on every computer, in parallel. |
 | 📈 **Analytics** | Tokens and API-equivalent cost from the CLI logs on every computer, by provider, model, hour and session. |
@@ -42,7 +42,7 @@ See every quota at a glance · claim resets before you hit a limit · let your a
 | 🔐 **Locked down** | Its own login, revocable per-device keys for the trays, HTTPS-proxy support, secrets kept out of logs. |
 | 🧾 **Honest numbers** | A missing reading shows as unavailable, never 0%. Cached readings say so and keep their real time. |
 
-**Providers:** Claude · Codex · Google Antigravity · Cursor · Muse Code · Kimi Code · Qwen Token Plan · Z.ai Coding Plan · OpenCode Go
+**Providers:** Claude · Codex · Google Antigravity · Cursor · Muse Code · Kimi Code · Qwen Token Plan · Z.ai Coding Plan · OpenCode Go · Mistral Vibe
 
 ---
 
@@ -121,7 +121,7 @@ See every quota at a glance · claim resets before you hit a limit · let your a
 
 <sub>AI Account Center reads usage; it does not switch accounts. Account switching was removed on 2026-11-14: your agents pick their own accounts by burn rate and availability.</sub>
 
-<sub>Cursor, Muse Code and Qwen hold one account each; the others take up to 16 accounts per provider.</sub>
+<sub>Cursor, Muse Code, Kimi Code, Qwen Token Plan, Z.ai and Mistral Vibe hold one account each; Claude, Codex, Antigravity and OpenCode Go take several accounts per provider.</sub>
 
 ---
 
@@ -344,11 +344,11 @@ More: [Docker guide](docker/README.md) · [phone install](docs/user-guide.md#use
 | `ai-account-center dashboard usage-hub` | Manage the T3 hub key |
 | `ai-account-center dashboard usage-snapshot` | Manage the shared usage snapshot |
 | `ai-account-center dashboard cursor-key` | Manage the Cursor account key |
-| `ai-account-center codex-auth show` | List saved Codex logins (`create`, `login`, `import-default`, `remove`) |
+| `ai-account-center codex-auth import-default <name>` | Save the existing `~/.codex/auth.json` as a named login (`--with-history`, `--force`, `--force-while-running`). Add, sign in again, list and remove are done on the dashboard's Accounts page |
 | `ai-account-center antigravity signin <profile>` | Add or re-sign an Antigravity profile on Ubuntu |
 | `ai-account-center bar` | Mac: open the paired menu-bar app |
 
-`ai-account-center help <command>` has every option. The older `ccs` command runs the same commands, and **`ccs config` still opens the dashboard**.
+`ai-account-center dashboard --help` has every dashboard option. The older `ccs` command runs the same commands, and **`ccs config` still opens the dashboard**.
 
 Use the dashboard's setup page and Settings for its login. The native commands
 above manage usage hub keys, snapshot destinations and Cursor keys.
@@ -382,7 +382,7 @@ See [Contributing](CONTRIBUTING.md) and the [test guide](tests/README.md). Never
 ### How it's built
 
 - **Fast:** forked from CCS on September 30, 2026. Since then: 740+ commits and a net ~288k lines added and ~380k removed against the fork point, turning a CLI router into this product.
-- **Polyglot:** ~320k lines of Rust, ~24k of Python, ~22k of Slint, ~16k of Swift and ~13k of C#, plus 426 test files.
+- **Polyglot:** ~320k lines of Rust, ~24k of Python, ~16k of Swift and ~13k of C#, plus 426 test files.
 - **Agent-built, human-directed:** 529 of those commits are co-authored by AI coding agents (Claude, GPT, Qwen, GLM, Kimi and Muse models) working in parallel. Larger changes get independent reviews from a different model family before they ship.
 - **Dogfooded:** the agents that build it run on the accounts it manages, and read their own burn rate from it.
 
