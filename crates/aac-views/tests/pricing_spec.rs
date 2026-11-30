@@ -18,7 +18,7 @@ struct Corpus {
     reads: Vec<Read>,
     refreshes: Vec<Refresh>,
     facts: Vec<Facts>,
-    known_models: Option<KnownModels>,
+    known_models: KnownModels,
 }
 
 #[derive(serde::Deserialize)]
@@ -123,6 +123,15 @@ fn install_fixture(corpus: &Corpus, root: &Path, fixture: &Option<String>, fetch
         .clone();
     let mut cache = RegistryCache::new(root.join("models-dev-registry-cache.json"));
     cache.write(&providers, fetched_at);
+    // The file the cache writer produced is the text `js_json` writes for the same object, so a
+    // change to either layout moves this assertion.
+    let written = std::fs::read(root.join("models-dev-registry-cache.json")).expect("cache file");
+    let text = write_bytes(&serde_json::json!({
+        "version": 1,
+        "fetchedAt": fetched_at,
+        "providers": providers,
+    }));
+    assert_eq!(written, text, "cache file bytes are the js_json text");
 }
 
 #[test]
@@ -178,6 +187,11 @@ fn lookups_are_byte_equal() {
 #[test]
 fn cache_reads_match_the_ttl_and_shape_rules() {
     let corpus = corpus();
+    assert!(
+        corpus.reads.len() >= 12,
+        "the corpus carries the ttl and shape read rows, found {}",
+        corpus.reads.len()
+    );
     for case in &corpus.reads {
         let root = tempfile::tempdir().expect("tempdir");
         std::fs::create_dir_all(root.path()).expect("ccs dir");
@@ -192,6 +206,11 @@ fn cache_reads_match_the_ttl_and_shape_rules() {
 #[test]
 fn refresh_flow_matches_on_replayed_fetches() {
     let corpus = corpus();
+    assert!(
+        corpus.refreshes.len() >= 10,
+        "the corpus carries the refresh flow rows, found {}",
+        corpus.refreshes.len()
+    );
     for case in &corpus.refreshes {
         let root = tempfile::tempdir().expect("tempdir");
         let file = root.path().join("models-dev-registry-cache.json");
@@ -228,13 +247,17 @@ fn refresh_flow_matches_on_replayed_fetches() {
             assert_eq!(bytes, step.cache_bytes, "{}: cache bytes", case.name);
             assert_eq!(fetches, step.fetches_so_far, "{}: fetch count", case.name);
         }
-        let _ = write_bytes; // js_json parity for file bytes is asserted through the reads above
     }
 }
 
 #[test]
 fn facts_tables_are_byte_equal() {
     let corpus = corpus();
+    assert!(
+        corpus.facts.len() >= 3,
+        "the corpus carries the facts table rows, found {}",
+        corpus.facts.len()
+    );
     for case in &corpus.facts {
         let root = tempfile::tempdir().expect("tempdir");
         install_fixture(&corpus, root.path(), &Some(case.fixture.clone()), 123.0);
@@ -247,9 +270,7 @@ fn facts_tables_are_byte_equal() {
 #[test]
 fn known_models_match() {
     let corpus = corpus();
-    let Some(known) = &corpus.known_models else {
-        return;
-    };
+    let known = &corpus.known_models;
     let root = tempfile::tempdir().expect("tempdir");
     install_fixture(&corpus, root.path(), &Some(known.fixture.clone()), 123.0);
     let mut resolver = Resolver::over(root.path().join("models-dev-registry-cache.json"));

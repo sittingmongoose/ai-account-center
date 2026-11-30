@@ -193,9 +193,15 @@ fn the_pass_refresh_keeps_the_refresh_outcomes() {
     );
 }
 
-/// The peak ceiling for a step over the live-sized cache: a few copies of the text, never the
-/// tree (which is about 25 times the text).
-const CEILING: isize = 32 * MIB;
+/// The measured peaks of the steps below over the 7.5 MB live-sized cache (Nas1, 2026-11-30, first
+/// green run of this file): 9.8 MiB for a read of the resident registry, 22.8 MiB for a fetch and
+/// write that also allocates the response body inside the measured step. The ceilings are those
+/// numbers with the headroom a loaded runner needs, and the floor is the text every step must at
+/// least materialize, so a step that measures nothing no longer passes by peaking below a wide
+/// ceiling. One extra copy of the text (7.5 MB) fails the read ceiling and the write one.
+const READ_CEILING: isize = 12 * MIB;
+const WRITE_CEILING: isize = 26 * MIB;
+const FLOOR: isize = 6 * MIB;
 
 #[test]
 fn the_first_read_after_start_does_not_build_the_tree() {
@@ -213,8 +219,8 @@ fn the_first_read_after_start_does_not_build_the_tree() {
     );
     assert_eq!(found, Some(120));
     assert!(
-        bytes < CEILING,
-        "the first read peaked at {} MiB",
+        (FLOOR..READ_CEILING).contains(&bytes),
+        "the first read peaked at {} MiB (measured 9.8 MiB)",
         bytes / MIB
     );
     let cached = cache.read(false, NOW).expect("resident");
@@ -241,8 +247,8 @@ fn the_read_after_a_registry_write_does_not_build_the_tree() {
     eprintln!("read after a registry write: {:.1} MiB peak", mib(bytes));
     assert!(fresh, "the write's fetchedAt reads fresh");
     assert!(
-        bytes < CEILING,
-        "the read after a write peaked at {} MiB",
+        (FLOOR..READ_CEILING).contains(&bytes),
+        "the read after a write peaked at {} MiB (measured 9.8 MiB)",
         bytes / MIB
     );
 }
@@ -278,8 +284,8 @@ fn a_successful_fetch_and_write_does_not_build_the_tree() {
     );
     assert!(written);
     assert!(
-        bytes < CEILING,
-        "the fetch and write peaked at {} MiB",
+        (FLOOR..WRITE_CEILING).contains(&bytes),
+        "the fetch and write peaked at {} MiB (measured 22.8 MiB)",
         bytes / MIB
     );
     // The bytes are the ones the tree path writes.

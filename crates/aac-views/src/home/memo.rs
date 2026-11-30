@@ -314,7 +314,16 @@ mod tests {
         for offset in 1..=SLOTS as i64 {
             let _ = memos.get(&dashboard, &zone(offset * 30), crate::js::STYLES[0]);
         }
-        assert!(memos.0.lock().map(|slots| slots.len()).unwrap_or(0) <= SLOTS);
+        // The overfill above must leave the table full and no larger: a poisoned lock is a failure
+        // (it used to read as 0), and an emptied table is not the eviction this test claims.
+        assert_eq!(
+            memos
+                .0
+                .lock()
+                .expect("the slots table outlives the test")
+                .len(),
+            SLOTS
+        );
         assert!(!Arc::ptr_eq(
             &first,
             &memos.get(&dashboard, &zone(0), crate::js::STYLES[0])

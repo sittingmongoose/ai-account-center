@@ -926,22 +926,29 @@ mod typed_tests {
     #[test]
     fn native_decoder_preserves_compatibility_admission_and_values() {
         let base = json!({"source":"fixture", "identity":"fixture", "sampledAt":"2026-11-19T00:00:00Z", "windows":[]});
-        for windows in [
-            json!([]),
-            json!([{}]),
-            json!([[["key", "weekly"], ["sampledAt"]]]),
-            json!([{"status":"cached", "sampledAt":null, "key":"weekly", "used":null}]),
-            json!([{"__proto__":{}}]),
-            json!([[["key", "a"], ["key", "b"]]]),
-            json!([null]),
-            json!([42]),
-            json!(null),
+        // The answer the JS front door gives for each `windows` shape, pinned per case: two decoders
+        // that agree on refusing a legal row (or on admitting a broken one) fail here, where
+        // comparing only `is_ok` between them stayed green.
+        for (windows, admitted) in [
+            (json!([]), true),
+            (json!([{}]), true),
+            (json!([[["key", "weekly"], ["sampledAt"]]]), true),
+            (
+                json!([{"status":"cached", "sampledAt":null, "key":"weekly", "used":null}]),
+                true,
+            ),
+            (json!([{"__proto__":{}}]), false),
+            (json!([[["key", "a"], ["key", "b"]]]), false),
+            (json!([null]), false),
+            (json!([42]), false),
+            (json!(null), false),
         ] {
             let mut row = base.clone();
             row["windows"] = windows;
             let old = decode_record(&row);
             let new = native_records(json!([row]));
-            assert_eq!(old.is_ok(), new.is_ok());
+            assert_eq!(old.is_ok(), admitted, "decode_record admission");
+            assert_eq!(new.is_ok(), admitted, "native_records admission");
             if let (Ok(old), Ok(mut new)) = (old, new) {
                 let new = new.pop().expect("quota fixture");
                 assert_eq!(old.value, new.value);

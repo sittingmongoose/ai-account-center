@@ -1076,6 +1076,12 @@ mod tests {
 
     #[test]
     fn the_coalesced_starter_runs_one_fetch_for_concurrent_callers() {
+        // Ordered by a rendezvous, not by a wall-clock beat: the leader holds the batch open and
+        // its own fetch closure spawns the followers, so every follower calls `start` while the
+        // pending flag is set, and the leader cannot finish before it has seen all three at the
+        // call site. A follower that gets past the coalescing branch has no fresh cache to read
+        // (the leader has not written one yet), so it must fetch - and its closure is
+        // `unreachable!`, which is what "one fetch" means here.
         let root = tempfile::tempdir().expect("tempdir");
         let refresh = std::sync::Arc::new(RegistryRefresh::over(root.path().join(CACHE_FILE_NAME)));
         let body = json!({
@@ -1083,33 +1089,52 @@ mod tests {
         })
         .to_string();
         let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let arrived = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let mut joins = Vec::new();
-        for _ in 0..4 {
-            let refresh = refresh.clone();
-            let calls = calls.clone();
-            let arrived = arrived.clone();
-            let body = body.clone();
-            joins.push(std::thread::spawn(move || {
-                arrived.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                refresh.start(true, 7.0, || {
-                    calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    // Hold the batch open until every caller has entered the starter, and then a
-                    // settle beat for them to park on the pending flag — the role the TS test's
-                    // unresolved response promise plays there.
-                    while arrived.load(std::sync::atomic::Ordering::SeqCst) < 4 {
-                        std::thread::yield_now();
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(100));
-                    Ok(Fetched {
-                        ok: true,
-                        body: body.clone().into_bytes(),
+        let begun = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        type Follower = std::thread::JoinHandle<Option<Map<String, Value>>>;
+        let followers: std::sync::Arc<std::sync::Mutex<Vec<Follower>>> =
+            std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let result = refresh.start(true, 7.0, || {
+            calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let mut handles = followers
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for _ in 0..3 {
+                let refresh = std::sync::Arc::clone(&refresh);
+                let begun = std::sync::Arc::clone(&begun);
+                handles.push(std::thread::spawn(move || {
+                    begun.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    // A `now` past the TTL: a caller that misses the batch cannot be served by the
+                    // cache the leader is about to write, so it can only fetch.
+                    refresh.start(true, 7.0 + 2.0 * CACHE_TTL_MS, || {
+                        unreachable!("a follower fetched a batch the leader had open")
                     })
-                })
-            }));
-        }
-        for join in joins {
-            assert!(join.join().expect("thread").is_some());
+                }));
+            }
+            while begun.load(std::sync::atomic::Ordering::SeqCst) < 3 {
+                std::thread::yield_now();
+            }
+            // Every follower is at or past its `start` call and none can finish while this batch
+            // stays open: a finished one would have had to fetch.
+            assert!(
+                handles.iter().all(|handle| !handle.is_finished()),
+                "a follower returned while the leader's batch was open"
+            );
+            Ok(Fetched {
+                ok: true,
+                body: body.clone().into_bytes(),
+            })
+        });
+        assert!(result.is_some());
+        let handles = std::mem::take(
+            &mut *followers
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        for handle in handles {
+            assert!(
+                handle.join().expect("follower joined").is_some(),
+                "a coalesced follower answers with the registry"
+            );
         }
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
         // A later non-forced caller is served by the fresh cache without any fetch.

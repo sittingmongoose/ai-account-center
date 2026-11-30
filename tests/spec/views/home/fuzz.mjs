@@ -1,7 +1,9 @@
 #!/usr/bin/env node
-// D7 Home fuzz: seeded random edits of every case in cases.json, each run through the real view-model.mjs. Not a
-// committed table: it writes a temporary one that the Rust spec test reads when HOME_SPEC_FUZZ names it, and there
-// any decline is allowed but a built view must still be byte-equal to the JS view (or the JS must not throw).
+// D7 Home fuzz: seeded random edits of every case in cases.json, each run through the real view-model.mjs. It
+// writes a table of the JS answers for those inputs; any decline is allowed but a built view must still be
+// byte-equal to the JS view (or the JS must not throw). Nothing runs this from CI: it is a hand tool, and the
+// Rust spec test that used to read its output through HOME_SPEC_FUZZ is gone (it passed with zero assertions
+// whenever the variable was unset, which was every run, TEST-AUDIT VIEWS-1).
 //
 //   node tests/spec/views/home/fuzz.mjs <out.json> [--seed N] [--per-case N]
 import { readFileSync, writeFileSync } from 'node:fs';
