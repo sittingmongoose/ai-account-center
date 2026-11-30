@@ -1,10 +1,11 @@
 //! Release staging and installed-package validation.
 use crate::{
-    build::{self, Kind, Result, execute, read_json},
+    build::{self, Kind, Listed, Result, execute, read_json},
     bundle, lineage,
 };
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
     process::Command,
@@ -121,10 +122,43 @@ fn require_inside(checkout: &Path, from: &Path) -> Result<()> {
     )
     .into())
 }
-fn copy(root: &Path, relative: &Path, dest: &Path) -> Result<()> {
-    copy_inside(&fs::canonicalize(root)?, root, relative, dest)
+/// Copy the files `package.json` declares into `dest`, holding every scanner folder to its own
+/// manifest so a binary an earlier build left behind never ships.
+pub fn copy_package(root: &Path, dest: &Path) -> Result<()> {
+    let m = read_json(&root.join("package.json"))?;
+    let mut items = vec!["package.json".to_owned()];
+    items.extend(
+        m["files"]
+            .as_array()
+            .ok_or("package files")?
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_owned),
+    );
+    let listed = build::listed_files(root)?;
+    for item in items {
+        if !bundle::safe_path(&item) {
+            return Err("Unsafe package file path".into());
+        }
+        copy(root, Path::new(&item), dest, &listed)?;
+    }
+    Ok(())
 }
-fn copy_inside(checkout: &Path, root: &Path, relative: &Path, dest: &Path) -> Result<()> {
+fn copy(
+    root: &Path,
+    relative: &Path,
+    dest: &Path,
+    listed: &BTreeMap<String, Listed>,
+) -> Result<()> {
+    copy_inside(&fs::canonicalize(root)?, root, relative, dest, listed)
+}
+fn copy_inside(
+    checkout: &Path,
+    root: &Path,
+    relative: &Path,
+    dest: &Path,
+    listed: &BTreeMap<String, Listed>,
+) -> Result<()> {
     let rel = relative.to_string_lossy().replace('\\', "/");
     let from = root.join(relative);
     if !from.exists() {
@@ -170,13 +204,38 @@ fn copy_inside(checkout: &Path, root: &Path, relative: &Path, dest: &Path) -> Re
     }
     let base = dest;
     let dest = base.join(relative);
+    let scanner = Kind::of_dist(&rel);
     if from.is_dir() {
-        fs::create_dir_all(&dest)?;
-        for e in fs::read_dir(&from)? {
-            copy_inside(checkout, root, &relative.join(e?.file_name()), base)?;
+        // A scanner folder keeps no empty directory for a target no manifest lists.
+        if scanner.is_none() {
+            fs::create_dir_all(&dest)?;
         }
-        fs::set_permissions(&dest, fs::metadata(&from)?.permissions())?;
+        for e in fs::read_dir(&from)? {
+            copy_inside(checkout, root, &relative.join(e?.file_name()), base, listed)?;
+        }
+        if scanner.is_none() {
+            fs::set_permissions(&dest, fs::metadata(&from)?.permissions())?;
+        }
     } else {
+        if let Some(kind) = scanner
+            && rel != format!("{}/manifest.json", kind.dist())
+        {
+            match listed.get(&rel) {
+                None => {
+                    eprintln!(
+                        "[!] {rel} is not in the {} manifest; it is not shipped.",
+                        kind.name()
+                    );
+                    return Ok(());
+                }
+                Some(entry) => {
+                    let size = fs::metadata(&from)?.len();
+                    if build::sha(&fs::read(&from)?) != entry.sha256 || size != entry.size {
+                        return Err(format!("{rel} does not match its manifest.").into());
+                    }
+                }
+            }
+        }
         if let Some(p) = dest.parent() {
             fs::create_dir_all(p)?;
         }
@@ -224,22 +283,7 @@ fn stage_source(
     }
     build::verify_local_dist(root, &root.join("dist/native/aac-usage"))?;
     fs::create_dir(&dest)?;
-    let m = read_json(&root.join("package.json"))?;
-    let mut items = vec!["package.json".to_owned()];
-    items.extend(
-        m["files"]
-            .as_array()
-            .ok_or("package files")?
-            .iter()
-            .filter_map(Value::as_str)
-            .map(str::to_owned),
-    );
-    for item in items {
-        if !bundle::safe_path(&item) {
-            return Err("Unsafe package file path".into());
-        }
-        copy(root, Path::new(&item), &dest)?;
-    }
+    copy_package(root, &dest)?;
     build::stage_manifest(&dest)?;
     let metadata = lineage::record(root, &dest.join("dist"))?;
     if metadata["commit"] != source["commit"] {
@@ -646,6 +690,10 @@ fn smoke(
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Copy one listed folder with the scanner gate the staging pass builds.
+    fn copy_listed(root: &Path, relative: &str, dest: &Path) -> Result<()> {
+        copy(root, Path::new(relative), dest, &build::listed_files(root)?)
+    }
     #[test]
     fn staging_filters_retired_and_foreign_outputs() {
         let root = tempfile::Builder::new()
@@ -672,7 +720,7 @@ mod tests {
             fs::create_dir_all(p.parent().expect("fixture")).expect("fixture");
             fs::write(p, "fixture").expect("fixture");
         }
-        copy(&root, Path::new("dist"), &dest).expect("fixture");
+        copy_listed(&root, "dist", &dest).expect("fixture");
         assert!(!dest.join("dist/ccs.js").exists());
         assert!(!dest.join("dist/deleted.js").exists());
         assert!(!dest.join("dist/native/aac-store.linux-x64.node").exists());
@@ -703,14 +751,14 @@ mod tests {
         symlink(outside.join("secret"), root.join("dist/linked")).expect("fixture");
         symlink(root.join("dist/kept.css"), root.join("dist/inside.css")).expect("fixture");
 
-        let entry = copy(&root, Path::new("dist/linked"), &dest)
+        let entry = copy_listed(&root, "dist/linked", &dest)
             .expect_err("a link out of the checkout is not a package source")
             .to_string();
         assert!(
             entry.contains("resolves outside the source checkout"),
             "{entry}"
         );
-        let child = copy(&root, Path::new("dist"), &dest)
+        let child = copy_listed(&root, "dist", &dest)
             .expect_err("a link out inside a listed folder is not a package source")
             .to_string();
         assert!(
@@ -721,7 +769,7 @@ mod tests {
 
         // A link that stays inside the checkout is still a package source.
         fs::remove_file(root.join("dist/linked")).expect("fixture");
-        copy(&root, Path::new("dist"), &dest).expect("fixture");
+        copy_listed(&root, "dist", &dest).expect("fixture");
         assert_eq!(
             fs::read_to_string(dest.join("dist/inside.css")).expect("fixture"),
             "fixture"

@@ -617,6 +617,59 @@ fn installed_dashboard_matches_postinstall_oracle() {
     assert_eq!(o.status.code(), Some(1));
     assert!(aac_xtask::release::installed_dashboard(&dir).is_err());
 }
+/// A scanner an earlier build left at another target's path has no manifest entry, so staging skips
+/// it; a listed scanner whose bytes changed stops the copy by name.
+#[test]
+fn staging_copies_only_the_scanner_files_their_manifests_list() {
+    let dir = scratch();
+    let root = dir.join("checkout");
+    let local = root.join("dist/native/aac-usage/x86_64-unknown-linux-gnu");
+    let mac = root.join("dist/native/aac-usage/aarch64-apple-darwin");
+    fs::create_dir_all(&local).expect("fixture");
+    fs::create_dir_all(&mac).expect("fixture");
+    fs::write(
+        root.join("package.json"),
+        json!({"name": "fixture", "files": ["dist/"]}).to_string(),
+    )
+    .expect("fixture");
+    let bytes = b"current scanner";
+    fs::write(local.join("aac-usage-scan"), bytes).expect("fixture");
+    fs::write(
+        root.join("dist/native/aac-usage/manifest.json"),
+        json!({
+            "name": "aac-usage-scan",
+            "version": "fixture",
+            "targets": {"x86_64-unknown-linux-gnu": {
+                "file": "x86_64-unknown-linux-gnu/aac-usage-scan",
+                "sha256": sha(bytes),
+                "size": bytes.len()
+            }}
+        })
+        .to_string(),
+    )
+    .expect("fixture");
+    fs::write(mac.join("aac-usage-scan"), b"inert leftover").expect("fixture");
+    let dest = dir.join("stage");
+    aac_xtask::release::copy_package(&root, &dest).expect("fixture");
+    assert!(dest.join("dist/native/aac-usage/manifest.json").is_file());
+    assert!(
+        dest.join("dist/native/aac-usage/x86_64-unknown-linux-gnu/aac-usage-scan")
+            .is_file()
+    );
+    assert!(
+        !dest
+            .join("dist/native/aac-usage/aarch64-apple-darwin")
+            .exists(),
+        "an unlisted scanner was copied"
+    );
+    fs::write(local.join("aac-usage-scan"), b"rebuilt elsewhere").expect("fixture");
+    assert_eq!(
+        aac_xtask::release::copy_package(&root, &dir.join("again"))
+            .expect_err("fixture")
+            .to_string(),
+        "dist/native/aac-usage/x86_64-unknown-linux-gnu/aac-usage-scan does not match its manifest."
+    );
+}
 #[test]
 fn source_dirty_follows_only_package_inputs() {
     let dir = scratch();

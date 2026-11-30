@@ -135,6 +135,52 @@ impl Kind {
             }
         )
     }
+    /// The kind whose staged folder holds a checkout-relative path, if any.
+    pub fn of_dist(relative: &str) -> Option<Kind> {
+        [Self::Agent, Self::Usage, Self::Cursor]
+            .into_iter()
+            .find(|kind| {
+                relative
+                    .strip_prefix(kind.dist())
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+            })
+    }
+}
+
+/// One file a staged scanner manifest lists.
+pub struct Listed {
+    /// SHA-256 the manifest records.
+    pub sha256: String,
+    /// Byte length the manifest records.
+    pub size: u64,
+}
+
+/// Files the staged scanner manifests list, keyed by their path inside the checkout. A folder an
+/// earlier build left behind has no entry here, so staging never copies it.
+pub fn listed_files(root: &Path) -> Result<BTreeMap<String, Listed>> {
+    let mut listed = BTreeMap::new();
+    for kind in [Kind::Agent, Kind::Usage, Kind::Cursor] {
+        let manifest = root.join(kind.dist()).join("manifest.json");
+        if !manifest.is_file() {
+            continue;
+        }
+        let document = read_json(&manifest)?;
+        let empty = serde_json::Map::new();
+        for entry in document["targets"].as_object().unwrap_or(&empty).values() {
+            let (Some(file), Some(sha256)) = (entry["file"].as_str(), entry["sha256"].as_str())
+            else {
+                continue;
+            };
+            listed.insert(
+                format!("{}/{file}", kind.dist()),
+                Listed {
+                    sha256: sha256.to_owned(),
+                    size: entry["size"].as_u64().unwrap_or_default(),
+                },
+            );
+        }
+    }
+    Ok(listed)
 }
 struct LockPackage {
     name: String,
