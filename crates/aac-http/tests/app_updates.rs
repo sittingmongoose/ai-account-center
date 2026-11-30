@@ -93,7 +93,8 @@ fn fixture_transport_and_service_api() {
         .env("AAC_TEST_UPDATE_SERVICE_ROOT", &root)
         .output()
         .expect("run isolated test service");
-    print!("{}", String::from_utf8_lossy(&child.stdout));
+    let stdout = String::from_utf8_lossy(&child.stdout).into_owned();
+    print!("{stdout}");
     if !child.status.success() {
         let errors = fs::read_to_string(root.join("fixture-errors")).unwrap_or_default();
         eprintln!("{errors}");
@@ -102,6 +103,12 @@ fn fixture_transport_and_service_api() {
         child.status.success(),
         "{}",
         String::from_utf8_lossy(&child.stderr)
+    );
+    // libtest exits 0 when a filter matches nothing, so a renamed or moved child would leave
+    // this parent green with the service case never run.
+    assert!(
+        stdout.contains("test result: ok. 1 passed"),
+        "the isolated service case did not run and pass:\n{stdout}"
     );
     // L5 hashes a long control directory down to a private directory in /tmp.
     let hash = aac_core::sha256_hex(root.join("run/agent-ssh").as_os_str().as_encoded_bytes());
