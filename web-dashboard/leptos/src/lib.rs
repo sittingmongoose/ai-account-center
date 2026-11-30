@@ -11,6 +11,9 @@ mod accounts;
 /// The local checks the Accounts page runs before it sends anything (`accounts/checks.rs`): the server's rules in
 /// the page's words, used by the controller steps that replace `account-actions.mjs`'s checks.
 pub use accounts::checks as account_checks;
+/// Whether a provider-level control is live, coming or off, and why (`accounts/gates.rs`): the page's own
+/// decision from the server's capabilities, before any control is drawn.
+pub use accounts::gates as account_gates;
 /// The refusal words for the server's codes (`accounts/refusals.rs`): the page's own sentences, one arm per code.
 pub use accounts::refusals as account_refusals;
 /// The requests the page sends (`accounts/routes.rs`): one builder per action in `account-actions.mjs`'s `requests`,

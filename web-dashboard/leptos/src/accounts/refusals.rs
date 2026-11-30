@@ -546,6 +546,12 @@ fn no_answer(failure: Failure<'_>, carried: Refusal) -> Refusal {
 }
 
 /// `account-actions.mjs` `unavailableText`: why an action is not available, in plain words.
+/// Whether that answer is "coming" (the page draws the control dimmed with the caption) rather than final.
+/// `unavailableText` says it in its own record: only `not_implemented` answers `coming: true`.
+pub fn unavailable_coming(reason: &str) -> bool {
+    reason == "not_implemented"
+}
+
 pub fn unavailable_text(reason: &str, provider: &str) -> String {
     let label = provider_label(provider);
     match reason {
@@ -689,6 +695,38 @@ mod tests {
             }
         }
         codes
+    }
+
+    #[test]
+    fn coming_is_the_js_record_and_nothing_else() {
+        // account-actions.mjs unavailableText: read every `case 'x': return { coming: c, text: ... }` line.
+        const PAGE: &str = include_str!("../../../public/account-actions.mjs");
+        let start = PAGE
+            .find("export function unavailableText")
+            .expect("unavailableText");
+        let block = &PAGE[start..];
+        let mut seen = 0;
+        for line in block.lines() {
+            let line = line.trim();
+            // The last arm closes the switch; before it, every `case 'x'` is a reason the page answers.
+            if line.starts_with("default:") {
+                break;
+            }
+            let Some(rest) = line.strip_prefix("case '") else {
+                continue;
+            };
+            let Some((reason, _)) = rest.split_once('\'') else {
+                continue;
+            };
+            let coming = line.contains("coming: true");
+            assert_eq!(unavailable_coming(reason), coming, "{reason}");
+            seen += 1;
+        }
+        assert_eq!(seen, 6, "the switch's six reasons");
+        assert!(
+            !unavailable_coming("something_new"),
+            "an unknown reason is final, and has no words"
+        );
     }
 
     #[test]

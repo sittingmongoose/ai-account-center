@@ -12,6 +12,7 @@
 mod actions;
 pub mod checks;
 mod flow;
+pub mod gates;
 pub(crate) mod layout;
 mod login_delivery;
 mod logins;
