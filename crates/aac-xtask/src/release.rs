@@ -497,7 +497,8 @@ fn rebuild(root: &Path, args: &[String]) -> Result<()> {
     )?;
     let installed = prefix.join("node_modules/@sittingmongoose/ai-account-center");
     verify_artifacts(root, &installed)?;
-    build::verify_local_dist(root, &installed.join("dist/native/aac-usage"))?;
+    // The installed copy proves its own scanner against its own package root, not the checkout.
+    build::verify_local_dist_within(root, &installed.join("dist/native/aac-usage"), &installed)?;
     let metadata = read_json(&installed.join("dist/build-info.json"))?;
     if metadata["commit"] != expected
         || metadata["dirty"] != false

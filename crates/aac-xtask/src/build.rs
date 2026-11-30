@@ -639,12 +639,41 @@ fn local_scanner(dir: &Path, manifest: &Value, target: &str) -> Result<PathBuf> 
     }
     Ok(resolved)
 }
-/// Require a current, runnable local scanner in a staged package.
+/// Refuse a folder or manifest whose real path leaves `containment`, and answer the real path so the
+/// caller reads exactly the file it proved.
+fn contained_in(containment: &Path, from: &Path, what: &str) -> Result<PathBuf> {
+    let resolved = fs::canonicalize(from).map_err(|e| format!("Missing the {what}: {e}"))?;
+    if resolved.starts_with(containment) {
+        return Ok(resolved);
+    }
+    Err(format!(
+        "Refusing to read the {what} {}: it resolves outside the package root {}.",
+        resolved.display(),
+        containment.display()
+    )
+    .into())
+}
+
+/// Require a current, runnable local scanner in a package staged from this checkout.
 pub fn verify_local_dist(root: &Path, dir: &Path) -> Result<Value> {
-    let result = verify_dist(root, Kind::Usage, dir)?;
+    verify_local_dist_within(root, dir, root)
+}
+
+/// Require a current, runnable local scanner whose folder and manifest resolve inside
+/// `containment`: the source checkout while staging, the package's own root for an installed copy.
+/// Containment and the manifest entry come before the version probe executes the file.
+pub fn verify_local_dist_within(root: &Path, dir: &Path, containment: &Path) -> Result<Value> {
+    let containment = fs::canonicalize(containment)?;
+    let folder = contained_in(&containment, dir, "usage-log scanner folder")?;
+    let manifest_path = contained_in(
+        &containment,
+        &folder.join("manifest.json"),
+        "usage-log scanner manifest",
+    )?;
+    let result = verify_dist(root, Kind::Usage, &folder)?;
     let target = local_target()?;
-    let manifest = read_json(&dir.join("manifest.json"))?;
-    let answer = version_of(&local_scanner(dir, &manifest, target)?)?;
+    let manifest = read_json(&manifest_path)?;
+    let answer = version_of(&local_scanner(&folder, &manifest, target)?)?;
     if manifest["name"] != "aac-usage-scan"
         || manifest["protocol"] != protocol(root)?
         || manifest["version"] != version(root, Kind::Usage)?
@@ -894,6 +923,32 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
 mod tests {
     use super::*;
 
+    /// A kept temporary directory with this prefix.
+    #[cfg(unix)]
+    fn scratch(prefix: &str) -> PathBuf {
+        tempfile::Builder::new()
+            .prefix(prefix)
+            .tempdir()
+            .expect("fixture")
+            .keep()
+    }
+
+    /// A usage-log manifest whose one target entry names this target's own scanner and its bytes.
+    #[cfg(unix)]
+    fn manifest_with(bytes: &[u8]) -> Value {
+        let target = local_target().expect("target");
+        let mut targets = serde_json::Map::new();
+        targets.insert(
+            target.to_string(),
+            json!({
+                "file": format!("{target}/{}", Kind::Usage.binary(target)),
+                "sha256": sha(bytes),
+                "size": bytes.len(),
+            }),
+        );
+        json!({"name":"aac-usage-scan","targets":targets})
+    }
+
     /// A shell script that records that it ran, plus the record's path.
     #[cfg(unix)]
     fn runnable_scanner(script: &Path) -> PathBuf {
@@ -932,13 +987,6 @@ mod tests {
     #[test]
     fn the_local_scanner_is_proved_before_its_version_probe_runs() {
         use std::os::unix::fs::symlink;
-        let scratch = |prefix| {
-            tempfile::Builder::new()
-                .prefix(prefix)
-                .tempdir()
-                .expect("fixture")
-                .keep()
-        };
         let root = scratch("aac-x4-source-");
         let outside = scratch("aac-x4-outside-");
         let dir = root.join("dist/native/aac-usage");
@@ -979,5 +1027,104 @@ mod tests {
             "the scanner ran before its containment was refused"
         );
         assert!(error.contains("resolves outside"), "{error}");
+    }
+
+    /// Round 7, item 2: a scanner folder that alone resolves outside the checkout is refused before
+    /// its manifest is read, even though the folder's manifest and scanner do match.
+    #[cfg(unix)]
+    #[test]
+    fn the_scanner_folder_outside_the_checkout_is_refused() {
+        use std::os::unix::fs::symlink;
+        let target = local_target().expect("target");
+        let child = Path::new(target).join(Kind::Usage.binary(target));
+        let root = scratch("aac-r7-source-");
+        let outside = scratch("aac-r7-outside-");
+        let file = outside.join(&child);
+        fs::create_dir_all(file.parent().expect("parent")).expect("fixture");
+        let executed = runnable_scanner(&file);
+        let bytes = fs::read(&file).expect("fixture");
+        fs::write(
+            outside.join("manifest.json"),
+            manifest_with(&bytes).to_string(),
+        )
+        .expect("fixture");
+        let dir = root.join("dist/native/aac-usage");
+        fs::create_dir_all(dir.parent().expect("parent")).expect("fixture");
+        symlink(&outside, &dir).expect("fixture");
+        let error = verify_local_dist(&root, &dir)
+            .expect_err("a scanner folder outside the checkout is refused")
+            .to_string();
+        assert!(
+            !executed.exists(),
+            "the scanner ran from a folder outside the checkout"
+        );
+        assert!(
+            error.contains("scanner folder") && error.contains("resolves outside"),
+            "{error}"
+        );
+    }
+
+    /// Round 7, item 2: a manifest that alone resolves outside the checkout is refused before it is
+    /// read, even though the scanner beside it is inside and its bytes match.
+    #[cfg(unix)]
+    #[test]
+    fn the_scanner_manifest_outside_the_checkout_is_refused() {
+        use std::os::unix::fs::symlink;
+        let target = local_target().expect("target");
+        let child = Path::new(target).join(Kind::Usage.binary(target));
+        let root = scratch("aac-r7-source-");
+        let outside = scratch("aac-r7-outside-");
+        let dir = root.join("dist/native/aac-usage");
+        let file = dir.join(&child);
+        fs::create_dir_all(file.parent().expect("parent")).expect("fixture");
+        let executed = runnable_scanner(&file);
+        let bytes = fs::read(&file).expect("fixture");
+        let manifest = outside.join("manifest.json");
+        fs::write(&manifest, manifest_with(&bytes).to_string()).expect("fixture");
+        symlink(&manifest, dir.join("manifest.json")).expect("fixture");
+        let error = verify_local_dist(&root, &dir)
+            .expect_err("a manifest outside the checkout is refused")
+            .to_string();
+        assert!(
+            !executed.exists(),
+            "the scanner ran before its manifest's containment was refused"
+        );
+        assert!(
+            error.contains("manifest") && error.contains("resolves outside"),
+            "{error}"
+        );
+    }
+
+    /// Round 7, item 2: the containment root is explicit, so an installed copy outside the checkout
+    /// proves its scanner against its own package root and still reaches the version probe.
+    #[cfg(unix)]
+    #[test]
+    fn the_installed_copy_is_proved_against_its_own_root() {
+        let checkout = scratch("aac-r7-checkout-");
+        let installed = scratch("aac-r7-installed-");
+        let dir = installed.join("dist/native/aac-usage");
+        let target = local_target().expect("target");
+        let file = dir.join(target).join(Kind::Usage.binary(target));
+        fs::create_dir_all(file.parent().expect("parent")).expect("fixture");
+        let executed = runnable_scanner(&file);
+        let bytes = fs::read(&file).expect("fixture");
+        fs::write(dir.join("manifest.json"), manifest_with(&bytes).to_string()).expect("fixture");
+
+        let error = verify_local_dist_within(&checkout, &dir, &installed)
+            .expect_err("the fixture checkout carries no source tables to compare against")
+            .to_string();
+        assert!(
+            executed.exists(),
+            "an installed copy's own scanner stays runnable: {error}"
+        );
+        assert!(!error.contains("resolves outside"), "{error}");
+
+        let error = verify_local_dist(&checkout, &dir)
+            .expect_err("the same folder is outside the checkout")
+            .to_string();
+        assert!(
+            error.contains("resolves outside the package root"),
+            "{error}"
+        );
     }
 }
