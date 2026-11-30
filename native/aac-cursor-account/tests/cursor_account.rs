@@ -314,12 +314,29 @@ fn a_call_that_hangs_times_out() {
 
 #[test]
 fn only_a_loopback_base_replaces_cursor() {
-    // A non-loopback override is ignored: the key can only go to Cursor (here: unreachable, so the
-    // test only checks the request never reached the would-be host).
-    let (base, seen) = fake(|_, _| (200, vec![], "{}".to_string()));
-    let elsewhere = base.replace("127.0.0.1", "localhost");
-    let _ = api::Client::new(Some(&elsewhere));
-    assert!(seen.lock().unwrap().is_empty());
+    // A loopback base is adopted and used for real, so the filter is exercised by a request.
+    let (base, seen) = fake(|path, _| exchange_ok(path).unwrap_or((200, vec![], "{}".to_string())));
+    let loopback = api::Client::new(Some(&base));
+    assert_eq!(loopback.base(), base);
+    loopback.exchange(KEY).unwrap();
+    assert_eq!(seen.lock().unwrap().len(), 1, "the loopback base must reach the fake");
+
+    // Anything else is ignored, so the key can only ever go to Cursor. `localhost` names the same
+    // listener: if the filter stopped refusing it, the request would arrive at the fake above.
+    let elsewhere = [
+        base.replace("127.0.0.1", "localhost"),
+        "https://example.invalid".to_string(),
+        format!("{base}@example.invalid"),
+    ];
+    for candidate in &elsewhere {
+        let client = api::Client::new(Some(candidate));
+        assert_eq!(client.base(), api::CURSOR_API, "{candidate}");
+    }
+    assert_eq!(
+        seen.lock().unwrap().len(),
+        1,
+        "a non-loopback base must not reach any host"
+    );
 }
 
 #[test]

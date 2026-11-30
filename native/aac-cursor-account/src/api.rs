@@ -62,6 +62,11 @@ impl Client {
         Client { agent, base }
     }
 
+    /// The host this client talks to: the fixed Cursor API unless `new` adopted a loopback base.
+    pub fn base(&self) -> &str {
+        &self.base
+    }
+
     fn post(&self, path: &str, bearer: &str, body: &str, connect: bool) -> Result<Value, Failure> {
         let mut request = self
             .agent
