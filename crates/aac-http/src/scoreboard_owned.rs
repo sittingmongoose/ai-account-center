@@ -4361,6 +4361,62 @@ mod tests {
         held.rows.iter().any(|entry| entry.id() == "vm.lead--bench")
     }
 
+    /// Restores a folder or file's permissions when the test ends, so a failed assertion cannot
+    /// leave an unreadable path behind in `TMPDIR`.
+    #[cfg(unix)]
+    struct RestoreOnDrop {
+        path: PathBuf,
+        permissions: std::fs::Permissions,
+    }
+
+    #[cfg(unix)]
+    impl RestoreOnDrop {
+        fn new(path: impl Into<PathBuf>, permissions: std::fs::Permissions) -> Self {
+            Self {
+                path: path.into(),
+                permissions,
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for RestoreOnDrop {
+        fn drop(&mut self) {
+            let _ = std::fs::set_permissions(&self.path, self.permissions.clone());
+        }
+    }
+
+    /// A failing assertion between the `chmod 0o000` and the restore must not leave an unreadable
+    /// folder in `TMPDIR`: the guard restores it on the panic path.
+    #[cfg(unix)]
+    #[test]
+    fn the_permission_guard_restores_a_folder_after_a_failed_assertion() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().expect("reports");
+        let day = root.path().join("2026-11-04");
+        std::fs::create_dir_all(&day).expect("day");
+        let original = std::fs::metadata(&day).expect("folder").permissions();
+        let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _restored = RestoreOnDrop::new(&day, original.clone());
+            std::fs::set_permissions(&day, std::fs::Permissions::from_mode(0o000))
+                .expect("folder made unreadable");
+            assert_eq!(
+                std::fs::metadata(&day)
+                    .expect("folder")
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o000
+            );
+            panic!("the assertion after the chmod fails");
+        }));
+        assert!(failed.is_err(), "the fixture panics after the chmod");
+        assert!(
+            std::fs::read_dir(&day).is_ok(),
+            "the guard restores the folder after a failed assertion"
+        );
+    }
+
     #[test]
     fn the_share_scan_reads_the_reviewers_valid_run() {
         let root = tempfile::tempdir().expect("reports");
@@ -6270,6 +6326,7 @@ mod tests {
             "a listed folder has no problem: {state}"
         );
         let original = std::fs::metadata(&day).expect("folder").permissions();
+        let _restored = RestoreOnDrop::new(&day, original.clone());
         std::fs::set_permissions(&day, std::fs::Permissions::from_mode(0o000))
             .expect("folder made unreadable");
         let first = t0 + 3_600_000;
@@ -6412,6 +6469,7 @@ mod tests {
             "a listed folder has no problem: {state}"
         );
         let original = std::fs::metadata(&runs).expect("folder").permissions();
+        let _restored = RestoreOnDrop::new(&runs, original.clone());
         std::fs::set_permissions(&runs, std::fs::Permissions::from_mode(0o000))
             .expect("folder made unreadable");
         let first = t0 + 3_600_000;
@@ -8610,6 +8668,7 @@ mod tests {
         let orig_file_perm = std::fs::metadata(&run_path)
             .expect("file meta")
             .permissions();
+        let _restored = RestoreOnDrop::new(&run_path, orig_file_perm.clone());
         std::fs::set_permissions(&run_path, std::fs::Permissions::from_mode(0o000))
             .expect("chmod file 000");
         let t1 = now + PASS_MS;
@@ -8640,6 +8699,7 @@ mod tests {
 
         // 2. Date folder becomes chmod 0o000 (folder mtime unchanged).
         let orig_dir_perm = std::fs::metadata(&day_dir).expect("dir meta").permissions();
+        let _restored = RestoreOnDrop::new(&day_dir, orig_dir_perm.clone());
         std::fs::set_permissions(&day_dir, std::fs::Permissions::from_mode(0o000))
             .expect("chmod dir 000");
         let dir_unreadable_enforced = std::fs::read_dir(&day_dir).is_err();
