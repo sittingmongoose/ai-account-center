@@ -12,12 +12,12 @@ in source, not set in Settings ([system architecture](system-architecture/index.
 
 ## Dashboard pages
 
-The dashboard serves three pages (`/`, `/analytics`, `/accounts`) with a
-sign-in page when its own login is configured.
+The dashboard serves five pages (`/`, `/analytics`, `/accounts`, `/status`,
+`/scoreboard`) with a sign-in page when its own login is configured.
 
 - **Home** shows Claude, then Codex and Antigravity (the live login on Ubuntu marked Active),
   then one card per account of the other providers (Cursor, Muse Code,
-  Kimi Code, Qwen, Z.ai, OpenCode Go). Meters show provider-reported
+  Kimi Code, Qwen, Z.ai, OpenCode Go, Mistral Vibe). Meters show provider-reported
   percentages with severity colours and reported overage. A missing reading is drawn as unavailable, never as zero.
   Fable appears only for Claude Max plans, from the `seven_day_fable` window.
   A window whose reset time has passed while its reading predates the reset
@@ -37,7 +37,7 @@ sign-in page when its own login is configured.
   Code, Codex, the Muse Code CLI and Antigravity are their own provider's
   usage. OMP and zcode log a route per call (for example a Z.ai coding plan or
   Kimi Code), so their usage counts under that route's provider (Claude, Codex,
-  Antigravity, Muse Code, Cursor, Kimi Code, Qwen, Z.ai or OpenCode Go). A
+  Antigravity, Muse Code, Cursor, Kimi Code, Qwen, Z.ai, OpenCode Go or Mistral Vibe). A
   route no provider claims (a local model server, OpenRouter) counts as
   "Other", never a guess. The provider picker lists every provider with usage
   in the range; picking one shows its usage by model, and the session rows and
@@ -55,6 +55,12 @@ sign-in page when its own login is configured.
   settings column holds the Dashboard sign-in block, Update apps results by
   computer, read-only connection facts and About (the version and the
   credits).
+- **Status** shows task progress, open questions, threads, computers, browsers
+  and recordings, and account usage, read from the agent reports on the
+  dashboard host ([Status tab](status-tab.md)).
+- **Scoreboard** says which models to use for which work from planned
+  benchmarks and observed agent work, labelled apart, with sample sizes and
+  evidence ([Scoreboard](scoreboard.md)).
 
 ## Visibility switches
 
@@ -80,7 +86,7 @@ or marked "coming" where the server has no flow or route yet.
 | Antigravity | Supervised CLI login on the dashboard host (below) | The same supervised login; the identity must be unchanged. On the live login, the live Antigravity login is renewed too | Deletes the saved login; no trash; the live login cannot be removed |
 | Cursor | Guided app sign-in (one account) | Guided app sign-in, Open on Mac | With confirmation |
 | Muse Code | Re-check is live; sign-in reads "coming" | Re-check | With confirmation |
-| Kimi Code, Z.ai, OpenCode Go | API key in a masked field; only its last 4 are shown afterwards | Replace key | Deletes the stored key |
+| Kimi Code, Z.ai, OpenCode Go, Mistral Vibe | API key in a masked field; only its last 4 are shown afterwards | Replace key | Deletes the stored key |
 | Qwen | Guided browser-extension sign-in on Windows | Guided sign-in, Re-check | With confirmation |
 
 Antigravity add and sign-in again run the official CLI as a supervised job on
@@ -502,8 +508,8 @@ Windows source setup requires the [.NET 10 SDK](https://dotnet.microsoft.com/en-
 not only the runtime. Build/Check use an explicit `-Dotnet` path, an existing SDK
 on PATH, or the existing private per-user SDK; installation stages the built app.
 On Mac, `ai-account-center bar install --launch` can also build/install the native
-sources included in the local package; `ai-account-center bar` starts or reuses
-its local dashboard and opens the installed app.
+sources included in the local package; `ai-account-center bar` opens the
+installed app, and the dashboard runs separately.
 
 ## Current commands
 
@@ -511,15 +517,13 @@ its local dashboard and opens the installed app.
 | --- | --- |
 | `ai-account-center dashboard` | Run the web dashboard; options `--host/-H`, `--port/-p`, `--no-open` |
 | Dashboard setup and Settings | Manage dashboard login |
-| `ai-account-center codex-auth create/login/import-default` | Manage saved Codex logins; native login uses the provider's own CLI |
-| `ai-account-center codex-auth show [name]` | Inspect saved logins; `list` and `status` are aliases |
-| `ai-account-center codex-auth remove <name>` | Remove an inactive saved login with confirmation; `--force` overrides only saved-default protection |
+| `ai-account-center codex-auth import-default <name>` | Save the Codex login you are signed in to as a named login (`--with-history`, `--force`, `--force-while-running`); add, sign in again, list and remove are on the dashboard's Accounts page |
 | `ai-account-center antigravity signin <profile>` | Sign in an Antigravity profile from a terminal on Ubuntu |
-| `ai-account-center bar` | Mac local dashboard/app launch; `serve`, `stop`, `status`, `install`, `uninstall`, `version` are available |
+| `ai-account-center bar` | Mac: open the installed menu-bar app (start the dashboard separately); `install`, `uninstall`, `version` |
 | `ai-account-center help` / `version` | Current command help / product version |
 
 `--config-dir PATH` selects the existing account configuration directory.
-Use `ai-account-center help dashboard`, `help codex-auth`, `help antigravity` or `help bar` for options.
+Use `ai-account-center dashboard --help`, or `<command> --help` (codex-auth, antigravity, bar), for options.
 `ccs` runs the same retained commands; **`ccs config` remains the dashboard alias**.
 The [Codex guide](codex-auth.md) documents import/resource compatibility; account
 activation is [retired](activate-in-place.md).

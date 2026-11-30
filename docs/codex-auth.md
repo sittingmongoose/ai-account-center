@@ -1,8 +1,8 @@
 # AI Account Center Codex Account Contract
 
-The retained CLI surface is `ai-account-center codex-auth` with create, login,
-import-default, show and remove operations. See the current
-help owner rather than copying every option.
+The retained CLI surface is `ai-account-center codex-auth import-default <name>`;
+add, sign in again, list and remove live on the dashboard's Accounts page
+(`--help` prints the current options).
 `ccs codex-auth` remains compatible; `ccsx` and the other retired runtime bins
 only give migration guidance. The former shell-export/use/switch/runtime-launch
 flows and `activate` are retired: AI Account Center reads each saved login's usage

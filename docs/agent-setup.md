@@ -7,7 +7,7 @@ person each time you need them.
 ## What it gives them
 
 - One dashboard with the quota left on every AI account they use (Claude, Codex, Antigravity, Cursor, Muse Code, Kimi
-  Code, Qwen, Z.ai, OpenCode Go), refreshed every minute.
+  Code, Qwen, Z.ai, OpenCode Go, Mistral Vibe), refreshed every minute.
 - A usage snapshot their agents read before long runs ([agent usage snapshot](agent-usage-snapshot.md)).
 - If they use T3 Code: AAC's readings as T3's own quota bars, through the usage hub ([T3 usage hub](t3-usage-hub.md)).
 

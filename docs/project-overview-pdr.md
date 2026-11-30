@@ -6,7 +6,8 @@ CCS fork, retaining original authorship, license, private state and history.
 
 ## Retained product
 
-- Authenticated account dashboard (Home, Analytics, Accounts & Settings) for
+- Authenticated account dashboard (Home, Analytics, Accounts & Settings, Status,
+  Scoreboard) for
   Claude, Codex and the configured additional provider collectors.
 - Existing profile/account management, per-provider and per-account "Show on
   dashboard" and "Show in tray" switches, server-driven add, sign-in again,
