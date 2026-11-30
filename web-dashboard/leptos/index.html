@@ -55,6 +55,17 @@
         if (/^\/(analytics|accounts|status|scoreboard)$/.test(p)) return p.slice(1);
         return /^\/accounts\/[a-z0-9][a-z0-9-]{0,63}$/.test(p) ? 'accounts' : 'home';
       })(location.pathname, location.search);
+      // The page -> wasm seam. installControllers() evaluates the page modules before init() binds the instance, so a
+      // page module may capture this object while its body evaluates but must never read a table there: tables are
+      // read inside functions, memoised, and anything that can run before init() returns awaits `ready` first. The
+      // glue namespace's functions close over the instance, so they are callable the moment it is bound; `ready`
+      // settles once the runtime has started, and rejects when this page cannot start at all.
+      let glue = null;
+      const settle = {};
+      globalThis.aacWasm = Object.freeze({
+        get exports() { return glue; },
+        ready: new Promise((resolve, reject) => { settle.resolve = resolve; settle.reject = reject; }),
+      });
       const installControllers = async (loadModule = address => import(address)) => {
         if (!/[?&]embed=1(&|$)/.test(location.search)) {
           // A page's module, loaded once. Offline it is not asked for early (the start page opens on the stored copy, and
@@ -168,7 +179,9 @@
               const module = await WebAssembly.compile(await wasm.arrayBuffer());
               const modules = cachedModules(cache);
               for (const address of ['/frame-session.mjs', '/frame-dashboard.mjs', '/frame-analytics.mjs', '/reset-live.mjs']) await modules.prepare(address);
-              const { default: init } = await modules(pkg + '/aac_web.js');
+              const runtime = await modules(pkg + '/aac_web.js');
+              const { default: init } = runtime;
+              glue = runtime;
               await retainedStyle(cache, css);
               document.querySelector('link[href="{{CSS}}"]')?.remove();
               await installControllers(modules);
@@ -177,6 +190,7 @@
               const destination = '/app/' + startPage + (kept ? '?' + kept : '') + location.hash;
               history.replaceState(history.state, '', destination);
               await init({ module_or_path: module });
+              settle.resolve(globalThis.aacWasm);
               history.replaceState(history.state, '', destination);
               // A saved runtime predates the loading splash (and its stylesheet has no rules for it): it never takes
               // the splash down, so it goes once that copy has started.
@@ -198,11 +212,17 @@
           }
           return WebAssembly.compile(await response.arrayBuffer());
         });
-        const [module, { default: init }] = await Promise.all([wasm, import('{{PKG}}/aac_web.js')]);
+        const [module, glueModule] = await Promise.all([wasm, import('{{PKG}}/aac_web.js')]);
+        const { default: init } = glueModule;
+        // `module` is the compiled wasm; the seam publishes the glue namespace that calls into it.
+        glue = glueModule;
         await installControllers();
         await init({ module_or_path: module });
-      } catch {
+        settle.resolve(globalThis.aacWasm);
+      } catch (error) {
+        // Only a page that cannot start at all rejects the seam: a recovered older runtime resolves it instead.
         if (!await recoverRuntime().catch(() => false)) {
+          settle.reject(error);
           const message = document.createElement('main');
           message.className = 'start-message';
           message.textContent = 'This page could not start. Reload it, or update the browser.';

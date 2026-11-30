@@ -18,6 +18,7 @@ mod drafts;
 pub mod fmt;
 mod frame;
 mod home;
+pub mod host_labels;
 mod live;
 mod media;
 mod owned;

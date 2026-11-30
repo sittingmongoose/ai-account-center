@@ -1,0 +1,44 @@
+// Rule A1 of the page -> wasm seam (readonly/PORT-SEAM-DESIGN.md §3.1, §5.2): a page module may capture
+// globalThis.aacWasm while its body evaluates, but it must never read a table there, because installControllers()
+// evaluates those bodies before init() binds the instance. This imports every packaged page module with no seam at
+// all, which is the strictest version of the rule: a table read at module body fails here, naming the file.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readdirSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
+
+const dir = new URL('../public/', import.meta.url);
+// No wasm, no seam: what a module body sees before index.html publishes anything.
+delete globalThis.aacWasm;
+
+const modules = readdirSync(dir)
+  .filter((file) => file.endsWith('.mjs'))
+  .sort();
+
+test('every page module loads with no wasm seam published', async () => {
+  assert.ok(modules.length >= 20, `expected the packaged page modules, found ${modules.length}`);
+  for (const file of modules) {
+    const url = pathToFileURL(new URL(file, dir).pathname).href;
+    try {
+      await import(url);
+    } catch (error) {
+      assert.fail(`${file} does not load without globalThis.aacWasm: ${error.message}`);
+    }
+  }
+});
+
+test('a module body that reads a table is named, not silently accepted', async () => {
+  // The rule is only worth a test if the test can see a violation: the same loop over a module that reads the seam
+  // at body must fail, and the message must name it.
+  const probe = new URL('../public/__seam_probe.mjs', import.meta.url);
+  const { writeFileSync, rmSync } = await import('node:fs');
+  writeFileSync(
+    probe,
+    "export const labels = globalThis.aacWasm.exports.hostLabels();\n"
+  );
+  try {
+    await assert.rejects(import(pathToFileURL(probe.pathname).href), /aacWasm|undefined/);
+  } finally {
+    rmSync(probe, { force: true });
+  }
+});
