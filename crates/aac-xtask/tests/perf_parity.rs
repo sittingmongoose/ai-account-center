@@ -1349,7 +1349,20 @@ fn e2e_runner_truncated_startup_analytics_sigkill_flaky_and_healthy() {
             .all(|m| m.contains("polls failed"))
     );
 
-    let mut ok_opts = flaky_opts;
+    // The healthy pass is judged against the committed budget in `config/memory-budget.json`
+    // (95/335/16 MiB, calibrated on Nas1 on 2026-11-29), not the 2048 MiB stand-in the kill and
+    // flaky cases need: a stand-in that wide cannot fail for a twentyfold regression, which is the
+    // whole claim this pass makes. The python launcher holds roughly 25-30 MiB steady and about
+    // 40 MiB at peak, so the committed limits leave room for the runner while still bounding what
+    // the run may hold.
+    let mut ok_opts = RunOptions::default_for(&repo_root());
+    ok_opts.duration_sec = flaky_opts.duration_sec;
+    ok_opts.steady_after_sec = flaky_opts.steady_after_sec;
+    ok_opts.sample_interval_sec = flaky_opts.sample_interval_sec;
+    ok_opts.seed = flaky_opts.seed;
+    ok_opts.check = true;
+    ok_opts.poll_plan = Some(fast_plan.clone());
+    ok_opts.launcher_path = Some(PathBuf::from("python3"));
     ok_opts.launcher_args = Some(vec![
         ok_script.to_string_lossy().into(),
         "--port".into(),
@@ -1361,7 +1374,25 @@ fn e2e_runner_truncated_startup_analytics_sigkill_flaky_and_healthy() {
     assert!(ok_sum.sample_failures.is_empty());
     assert!(!ok_sum.memory.steady_used_fallback);
     assert!(ok_sum.memory.steady_sample_count >= 3);
-    assert!(ok_sum.threshold.as_ref().expect("thresh").ok);
+    let threshold = ok_sum.threshold.as_ref().expect("thresh");
+    assert!(threshold.ok);
+    assert_eq!(
+        threshold.violations.len(),
+        0,
+        "a healthy pass has no violation rows: {:?}",
+        threshold.violations
+    );
+    let ceiling = |metric: &str| {
+        threshold
+            .results
+            .iter()
+            .find(|row| row.metric == metric)
+            .map(|row| row.limit_mib)
+            .unwrap_or_else(|| panic!("the committed budget covers {metric}"))
+    };
+    assert_eq!(ceiling("steadyRssMiB"), 95.0);
+    assert_eq!(ceiling("peakRssMiB"), 335.0);
+    assert_eq!(ceiling("childrenPeakRssMiB"), 16.0);
     let human = format_human_summary(&ok_sum);
     assert!(human.contains("[OK] Memory within all configured limits:"));
     assert!(human.contains("A helper that starts and exits between samples may be missed."));
