@@ -22,8 +22,11 @@ are retired.
   addon artifacts for the legacy scripts that still load them. For a package, run
   `bun run build:all`, stage into a new directory with
   `cargo run --locked -p aac-xtask -- release stage <stage>`, then pack from that
-  directory with `npm pack --ignore-scripts`. Staging verifies the native build commit
-  and the pinned agent and scanner artifacts, and writes the platform's `bin` targets.
+  directory with `npm pack --ignore-scripts`. Plain staging checks the native build commit
+  and writes the platform's `bin` targets; it does not require the agents. Before packing a
+  release, run `cargo run --locked -p aac-xtask -- release stage --verify-release-artifacts <stage>`:
+  it refuses a package that lacks any pinned agent or scanner (`Installed package is missing
+  trusted agent pins`). The release kit runs the full `release rebuild`, which includes it.
 - [dev-install.sh](../scripts/dev-install.sh) builds and validates this checkout,
   creates a local package tarball and installs it on explicit invocation. It
   keeps the tarball for local reinstall/rollback.

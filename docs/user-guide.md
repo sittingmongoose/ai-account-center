@@ -444,8 +444,10 @@ native login data. To save a current Codex native login without changing its sou
 
 ```bash
 ai-account-center codex-auth import-default personal
-ai-account-center codex-auth show
 ```
+
+Then open `ai-account-center dashboard` and go to Accounts to see the saved login
+(`codex-auth show` was retired and only points there).
 
 Additional provider collectors run on the host that owns the corresponding login.
 Their source selection is the private `account-usage-sources.json` configuration,
