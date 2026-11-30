@@ -1314,11 +1314,18 @@ impl ResetCtx {
             entries.sort_by_key(|e| e.sequence.parse::<u64>().unwrap_or(0));
         });
     }
+    /// Whether this account can show claim evidence. A claim can only be sent to Claude and Codex; the Z.ai packs
+    /// inventory carries claim evidence only when it read some. A balances-only account (Qwen's plan, Cursor credits,
+    /// an app session) has nothing to recover, so it gets no "needs a current read" sentence and no Check again that
+    /// could never clear it (AAC-FOLLOWUPS resets-Sol-7-L10).
     fn shows_claim_evidence(&self) -> bool {
-        self.provider.get() != "zai"
-            || self
+        match self.provider.get().as_str() {
+            "claude" | "codex" => true,
+            "zai" => self
                 .load
-                .with(|load| matches!(load, Load::Ready(inv) if inv.evidence.is_some()))
+                .with(|load| matches!(load, Load::Ready(inv) if inv.evidence.is_some())),
+            _ => false,
+        }
     }
     fn history_of(&self, account: &str) -> Vec<HistoryEvent> {
         let canonical = self.lock_key(account);
