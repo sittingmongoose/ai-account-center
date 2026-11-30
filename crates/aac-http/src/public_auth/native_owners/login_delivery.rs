@@ -2325,13 +2325,14 @@ mod tests {
             std::sync::Arc::new(crate::agent_transport::Agents::with_default(root, true)),
         )
         .unwrap();
-        for (principal, same_origin, secure, expected) in [
-            (DashboardPrincipal::Anonymous, true, true, 401),
+        for (principal, same_origin, secure, origin_present, expected) in [
+            (DashboardPrincipal::Anonymous, true, true, true, 401),
             (
                 DashboardPrincipal::Device {
                     id: "test-device".into(),
                     platform: "mac".into(),
                 },
+                true,
                 true,
                 true,
                 403,
@@ -2342,12 +2343,26 @@ mod tests {
                 },
                 false,
                 true,
+                false,
                 403,
             ),
             (
                 DashboardPrincipal::Browser {
                     username: "fixture".into(),
                 },
+                true,
+                false,
+                true,
+                403,
+            ),
+            // X2: same-origin assumed with no Origin header — the case a cross-site form
+            // post produces, and the one every fixture could not build because
+            // origin_present was derived from same_origin.
+            (
+                DashboardPrincipal::Browser {
+                    username: "fixture".into(),
+                },
+                true,
                 true,
                 false,
                 403,
@@ -2373,7 +2388,7 @@ mod tests {
                     principal: principal.clone(),
                     secure_transport: secure,
                     same_origin,
-                    origin_present: same_origin,
+                    origin_present,
                     local_access: true,
                     session_id: Some("fixture".into()),
                     credential_transport: "https",
@@ -2384,7 +2399,12 @@ mod tests {
                 let answer = handle(&native, action, request).await;
                 assert_eq!(answer.status().as_u16(), expected, "{action:?}");
                 let bytes = to_bytes(answer.into_body(), 8192).await.unwrap();
-                assert!(!String::from_utf8_lossy(&bytes).contains("TESTONLY"));
+                let body = String::from_utf8_lossy(&bytes);
+                assert!(!body.contains("TESTONLY"));
+                if same_origin && !origin_present {
+                    // The refusal has to be the origin gate, not a later body or session check.
+                    assert!(body.contains("origin"), "{action:?}: {body}");
+                }
             }
         }
         jobs.stop().await;

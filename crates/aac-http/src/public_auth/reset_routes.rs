@@ -511,7 +511,55 @@ impl ResetRoutes {
 
 #[cfg(test)]
 mod tests {
-    use super::safe_reason;
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    fn access(origin_present: bool, same_origin: bool) -> DashboardAccess {
+        DashboardAccess {
+            auth_enabled: true,
+            principal: DashboardPrincipal::Browser {
+                username: "fixture".into(),
+            },
+            secure_transport: true,
+            same_origin,
+            origin_present,
+            local_access: true,
+            session_id: Some("fixture".into()),
+            credential_transport: "https",
+            direct_loopback: true,
+            lan_proxy: false,
+            client_address: None,
+        }
+    }
+
+    /// X2: a claim with same-origin assumed and no Origin header must be refused by the
+    /// origin gate, before the body is read. The suite sent only foreign or absent-and-
+    /// cross-site origins, so either half of the guard alone refused them all.
+    #[tokio::test]
+    async fn a_claim_without_an_origin_header_is_refused_before_the_body() {
+        let root = tempfile::tempdir().unwrap();
+        let owner = Arc::new(ResetRoutes {
+            root: root.path().to_path_buf(),
+            claims: reset_claims::ResetClaims::default(),
+            events: DashboardEvents(tokio::sync::broadcast::channel(4).0),
+            log: Arc::new(aac_log::Log::new(root.path().join("log"))),
+            requests: Arc::new(Semaphore::new(1)),
+            sources: Arc::new(Semaphore::new(1)),
+        });
+        let mut request = Request::builder()
+            .method(Method::POST)
+            .uri("/api/accounts/codex:fixture/reset-claims/prepare")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        request.extensions_mut().insert(access(false, true));
+        let reply = admitted(owner, Route::Prepare, "codex:fixture".into(), request).await;
+        assert_eq!(reply.status(), 403);
+        let bytes = axum::body::to_bytes(reply.into_body(), 2048).await.unwrap();
+        assert!(
+            String::from_utf8_lossy(&bytes).contains("origin-required"),
+            "{bytes:?}"
+        );
+    }
 
     #[test]
     fn claude_code_login_refusals_keep_their_public_reasons() {

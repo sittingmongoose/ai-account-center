@@ -480,6 +480,48 @@ mod tests {
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
     }
 
+    fn access(origin_present: bool, same_origin: bool) -> DashboardAccess {
+        DashboardAccess {
+            auth_enabled: true,
+            principal: DashboardPrincipal::Browser {
+                username: "fixture".into(),
+            },
+            secure_transport: true,
+            same_origin,
+            origin_present,
+            local_access: true,
+            session_id: Some("fixture".into()),
+            credential_transport: "direct-loopback",
+            direct_loopback: true,
+            lan_proxy: false,
+            client_address: None,
+        }
+    }
+
+    /// X2: every fixture derived origin_present from same_origin, so the case a CSRF needs —
+    /// same-origin assumed, no Origin header — could not be built, and either half of the
+    /// guard alone refused every request the suite sent. Both halves are measured here, and
+    /// the reply must be the origin refusal rather than a later body or identity refusal.
+    #[tokio::test]
+    async fn an_absent_origin_is_refused_even_when_the_request_looks_same_origin() {
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri("/api/accounts/opencode-go:usage/recheck")
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from("{}"))
+            .unwrap();
+        let reply = match input(&access(false, true), "opencode-go:usage", request).await {
+            Ok(_) => panic!("an absent origin must be refused"),
+            Err(reply) => reply,
+        };
+        assert_eq!(reply.status(), 403);
+        let bytes = axum::body::to_bytes(reply.into_body(), 4096).await.unwrap();
+        assert!(
+            String::from_utf8_lossy(&bytes).contains("origin_required"),
+            "{bytes:?}"
+        );
+    }
+
     #[test]
     fn a_signed_in_claude_profile_keeps_the_name_it_was_given() {
         let temp = tempfile::tempdir().unwrap();

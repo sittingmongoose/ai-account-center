@@ -509,6 +509,34 @@ async fn answers_read(routes: &Routes, access: &DashboardAccess, raw: Option<&st
     }
 }
 
+/// The answer write's own admission: a signed-in browser, no query string, the dashboard
+/// origin. Kept apart from the owner so both flags of the origin gate can be measured
+/// without one (TEST-AUDIT X2).
+fn answers_admission(
+    access: &DashboardAccess,
+    facts: &Facts,
+    raw: Option<&str>,
+) -> Result<(), Reply> {
+    if let Some(reply) = browser_only(access) {
+        return Err(reply);
+    }
+    if raw.is_some() {
+        return Err(no_store(super::error(
+            400,
+            "unexpected_query",
+            UNEXPECTED_QUERY_STATUS,
+        )));
+    }
+    if !facts.origin_present || !facts.same_origin {
+        return Err(no_store(super::error(
+            403,
+            "origin_required",
+            ORIGIN_REQUIRED,
+        )));
+    }
+    Ok(())
+}
+
 /// `POST /api/status/answers`: the route's guards, then the owner's own record path.
 async fn answers_post(
     routes: &Routes,
@@ -517,18 +545,8 @@ async fn answers_post(
     facts: &Facts,
     raw: Option<&str>,
 ) -> Reply {
-    if let Some(reply) = browser_only(access) {
+    if let Err(reply) = answers_admission(access, facts, raw) {
         return reply;
-    }
-    if raw.is_some() {
-        return no_store(super::error(
-            400,
-            "unexpected_query",
-            UNEXPECTED_QUERY_STATUS,
-        ));
-    }
-    if !facts.origin_present || !facts.same_origin {
-        return no_store(super::error(403, "origin_required", ORIGIN_REQUIRED));
     }
     let json_content = facts
         .content_type
@@ -1281,7 +1299,52 @@ async fn read_file(route: &'static str, input: Json) -> Reply {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
     use super::*;
+
+    /// X2: the answer write's origin gate with same-origin assumed and no Origin header.
+    /// The guard is the same one `answers_post` calls before it touches the owner.
+    #[tokio::test]
+    async fn an_answer_write_without_an_origin_header_is_refused() {
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri("/api/status/answers")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let access = DashboardAccess {
+            origin_present: false,
+            ..access_fixture()
+        };
+        let facts = Facts::of(&access, &request);
+        let reply = match answers_admission(&access, &facts, None) {
+            Ok(()) => panic!("an absent origin must be refused"),
+            Err(reply) => reply,
+        };
+        assert_eq!(reply.status(), 403);
+        let bytes = axum::body::to_bytes(reply.into_body(), 2048).await.unwrap();
+        assert!(
+            String::from_utf8_lossy(&bytes).contains("origin_required"),
+            "{bytes:?}"
+        );
+    }
+
+    fn access_fixture() -> DashboardAccess {
+        DashboardAccess {
+            auth_enabled: true,
+            principal: DashboardPrincipal::Browser {
+                username: "fixture".into(),
+            },
+            secure_transport: true,
+            same_origin: true,
+            origin_present: true,
+            local_access: true,
+            session_id: Some("fixture".into()),
+            credential_transport: "https",
+            direct_loopback: true,
+            lan_proxy: false,
+            client_address: None,
+        }
+    }
 
     #[cfg(any(target_os = "linux", windows))]
     #[tokio::test]

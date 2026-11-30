@@ -558,19 +558,24 @@ async fn composed(
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
     use super::*;
 
     const PROVIDERS: [&str; 3] = ["claude", "codex", "zai"];
 
     fn access() -> DashboardAccess {
+        access_with(true, true)
+    }
+
+    fn access_with(origin_present: bool, same_origin: bool) -> DashboardAccess {
         DashboardAccess {
             auth_enabled: true,
             principal: DashboardPrincipal::Browser {
                 username: "fixture".into(),
             },
             secure_transport: true,
-            same_origin: true,
-            origin_present: true,
+            same_origin,
+            origin_present,
             local_access: true,
             session_id: Some("fixture".into()),
             credential_transport: "direct-loopback",
@@ -578,6 +583,32 @@ mod tests {
             lan_proxy: false,
             client_address: None,
         }
+    }
+
+    /// X2: the capture write's origin gate, with same-origin assumed and no Origin header.
+    /// The fixture used to set origin_present from same_origin, so dropping the
+    /// origin_present half of the guard kept every test green.
+    #[tokio::test]
+    async fn a_capture_write_without_an_origin_header_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut request = Request::builder()
+            .method(Method::POST)
+            .uri("/api/accounts/analytics/capture")
+            .body(axum::body::Body::from("{}"))
+            .unwrap();
+        request.extensions_mut().insert(access_with(false, true));
+        let reply = capture(
+            request,
+            dir.path().to_path_buf(),
+            Arc::new(tokio::sync::Mutex::new(())),
+        )
+        .await;
+        assert_eq!(reply.status(), 403);
+        let bytes = axum::body::to_bytes(reply.into_body(), 4096).await.unwrap();
+        assert!(
+            String::from_utf8_lossy(&bytes).contains("origin_required"),
+            "{bytes:?}"
+        );
     }
 
     async fn assert_retryable_unavailable(hop: Option<Hop>) {

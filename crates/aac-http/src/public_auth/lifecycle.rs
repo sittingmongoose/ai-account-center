@@ -276,6 +276,34 @@ mod tests {
         );
     }
 
+    /// X2: the mutation admission's origin half was unmeasurable — every fixture set
+    /// origin_present with same_origin, and a request with no Origin header is refused by
+    /// either half alone. Same-origin assumed with no Origin header must be refused.
+    #[tokio::test]
+    async fn an_absent_origin_is_refused_even_when_the_request_looks_same_origin() {
+        let mut request = Request::builder()
+            .method(axum::http::Method::POST)
+            .uri("/api/accounts/signin-command")
+            .header("content-type", "application/json")
+            .header("content-length", "2")
+            .body(Body::from("{}"))
+            .unwrap();
+        request.extensions_mut().insert(DashboardAccess {
+            origin_present: false,
+            ..access()
+        });
+        let reply = match mutation_admission(&request) {
+            Ok(()) => panic!("an absent origin must be refused"),
+            Err(reply) => reply,
+        };
+        assert_eq!(reply.status(), 403);
+        let bytes = to_bytes(reply.into_body(), 2048).await.unwrap();
+        assert!(
+            String::from_utf8_lossy(&bytes).contains("origin_required"),
+            "{bytes:?}"
+        );
+    }
+
     #[tokio::test]
     async fn command_uses_only_the_two_validated_query_fields() {
         let root = tempfile::tempdir().unwrap();
