@@ -147,11 +147,12 @@ describe('the Antigravity column table owns every copy', () => {
   }>;
   const cli = columns.filter((column) => column.service === 'cli');
 
-  it('antigravity-data.mjs labels and plan-reason subsets', () => {
+  it('antigravity-data.mjs labels come from the table through the runtime seam', () => {
     const source = read('web-dashboard/public/antigravity-data.mjs');
-    expect(literals(source, 'const ANTIGRAVITY_LABELS = [', '];')).toEqual(
-      columns.flatMap((column) => [column.key, column.label])
-    );
+    // The labels are no longer carried in the page: the runtime compiles this table in and the module reads it
+    // through globalThis.aacWasm inside a memoised function (readonly/PORT-SEAM-DESIGN.md rule A1).
+    expect(source).toContain("pageTable('antigravityColumnsJson')");
+    expect(source).not.toContain('const ANTIGRAVITY_LABELS = [');
     const subset = (pattern: RegExp) => {
       const match = source.match(pattern);
       expect(match).not.toBeNull();

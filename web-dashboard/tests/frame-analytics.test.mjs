@@ -1,3 +1,7 @@
+// The page tables live in the wasm runtime; install the seam from their canonical files before any call.
+import { installWasmSeam } from './wasm-seam-stub.mjs';
+
+installWasmSeam();
 // The app frame's Analytics controller (public/frame-analytics.mjs) and the page rules it shares with bridge.js
 // (public/analytics-page.mjs), against a fake server with made-up data (tests/browser/device/analytics-fixture.mjs).
 import assert from 'node:assert/strict';

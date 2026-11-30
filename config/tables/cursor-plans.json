@@ -1,0 +1,47 @@
+{
+  "version": 1,
+  "xPlans": [
+    {
+      "code": "plus",
+      "label": "X Plus"
+    },
+    {
+      "code": "premium",
+      "label": "X Premium"
+    },
+    {
+      "code": "super",
+      "label": "X Super"
+    },
+    {
+      "code": "unified_ultra",
+      "label": "X Ultra"
+    }
+  ],
+  "legacyPlans": [
+    {
+      "code": "free",
+      "label": "Free"
+    },
+    {
+      "code": "pro",
+      "label": "Pro"
+    },
+    {
+      "code": "pro_plus",
+      "label": "Pro+"
+    },
+    {
+      "code": "ultra",
+      "label": "Cursor Ultra"
+    },
+    {
+      "code": "team",
+      "label": "Team"
+    },
+    {
+      "code": "enterprise",
+      "label": "Enterprise"
+    }
+  ]
+}

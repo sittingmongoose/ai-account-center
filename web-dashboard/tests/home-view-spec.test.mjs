@@ -1,3 +1,7 @@
+// The page tables live in the wasm runtime; install the seam from their canonical files before any call.
+import { installWasmSeam } from './wasm-seam-stub.mjs';
+
+installWasmSeam();
 // D7: the Home case table (tests/spec/views/home/cases.json) is what view-model.mjs builds today. Every stored case
 // is built again here from its stored inputs, in its display zone, and must give the stored bytes; it carries the M3
 // envelope facts the TS front door computes (src/web-server/views/home-context.ts). The Rust builder runs the same table

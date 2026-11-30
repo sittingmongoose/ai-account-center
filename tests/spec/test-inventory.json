@@ -3216,6 +3216,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "web-dashboard/leptos/src/host_labels.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "web-dashboard/leptos/src/lib.rs",
       "kind": "internal",
       "evidence": [],
@@ -3229,6 +3235,12 @@
     },
     {
       "file": "web-dashboard/leptos/src/owned.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "web-dashboard/leptos/src/page_tables.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
@@ -3440,6 +3452,12 @@
       ]
     },
     {
+      "file": "web-dashboard/tests/boot-order.test.mjs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "web-dashboard/tests/browser/checks/accounts-clicks.check.mjs",
       "kind": "internal",
       "evidence": [],
@@ -3566,6 +3584,13 @@
     },
     {
       "file": "web-dashboard/tests/browser/checks/scoreboard-page.check.mjs",
+      "kind": "HTTP",
+      "evidence": [
+        "HTTP"
+      ]
+    },
+    {
+      "file": "web-dashboard/tests/browser/checks/seam.check.mjs",
       "kind": "HTTP",
       "evidence": [
         "HTTP"
@@ -3769,6 +3794,12 @@
     },
     {
       "file": "web-dashboard/tests/no-switch-first-words.test.mjs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "web-dashboard/tests/no-wasm-import.test.mjs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"

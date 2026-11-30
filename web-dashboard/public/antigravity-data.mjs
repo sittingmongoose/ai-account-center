@@ -1,36 +1,35 @@
 import { timeLabel } from './accounts-data.mjs';
 import { visibleUsageWindows } from './visible-usage.mjs';
+import { pageTable } from './page-tables.mjs';
 
 // Google keeps separate Antigravity limits for the CLI that T3 runs (keys "cli-...") and for the
 // Antigravity app. They are never added together. Home shows only T3's (what T3 spends); the app's
 // appear only in the account's Details (the owner, 2026-11-19: "I won't often care about that").
-const ANTIGRAVITY_LABELS = [
-  { key: 'cli-gemini-5h', label: 'Gemini 5-hour, in T3 (Antigravity CLI)' },
-  { key: 'cli-gemini-weekly', label: 'Gemini weekly, in T3 (Antigravity CLI)' },
-  { key: 'cli-3p-5h', label: 'Claude and GPT 5-hour, in T3 (Antigravity CLI)' },
-  { key: 'cli-3p-weekly', label: 'Claude and GPT weekly, in T3 (Antigravity CLI)' },
-  { key: 'gemini-5h', label: 'Gemini 5-hour, in the Antigravity app' },
-  { key: 'gemini-weekly', label: 'Gemini weekly, in the Antigravity app' },
-  { key: '3p-5h', label: 'Claude and GPT 5-hour, in the Antigravity app' },
-  { key: '3p-weekly', label: 'Claude and GPT weekly, in the Antigravity app' },
-];
+// The eight column labels are the canonical table's (config/tables/antigravity-columns.json), read
+// from the runtime through the page seam, so the words are not carried here.
 const antigravityService = key => (typeof key === 'string' && key.startsWith('cli-') ? 'cli' : 'app');
+let labels;
+/** Read in a function, memoised: a page module's body runs before the wasm instance is bound. */
+function antigravityLabels() {
+  labels ??= pageTable('antigravityColumnsJson').columns.map(({ key, label }) => ({ key, label }));
+  return labels;
+}
 /** Home's canonical columns: T3's four (Antigravity CLI). */
-const ANTIGRAVITY_COLUMNS = ANTIGRAVITY_LABELS.filter(column => antigravityService(column.key) === 'cli');
+const canonicalColumns = () => antigravityLabels().filter(column => antigravityService(column.key) === 'cli');
 /** The windows Home shows for an Antigravity account: T3's (CLI) pools only, never the app's. */
 export function antigravityHomeWindows(windows) {
   return (Array.isArray(windows) ? windows : []).filter(window => antigravityService(window?.key) === 'cli');
 }
 export function antigravityWindowLabel(window) {
   return window?.key === 'google-ai-credits' ? 'AI credits (overage)'
-    : ANTIGRAVITY_LABELS.find(column => column.key === window?.key)?.label || window?.label || 'Usage';
+    : antigravityLabels().find(column => column.key === window?.key)?.label || window?.label || 'Usage';
 }
 /** Canonical provider bucket IDs identify display columns; extra windows keep their own labels. */
 export function antigravityColumns(accounts) {
   const windows = accounts.flatMap(account => visibleUsageWindows('antigravity', antigravityHomeWindows(account.windows)))
     .filter(window => !['balance', 'spend', 'extra_usage'].includes(window.kind) && window.unlimited !== true);
-  const canonical = windows.some(window => ANTIGRAVITY_COLUMNS.some(column => column.key === window.key));
-  const columns = canonical ? ANTIGRAVITY_COLUMNS.map(column => ({ ...column })) : [];
+  const canonical = windows.some(window => canonicalColumns().some(column => column.key === window.key));
+  const columns = canonical ? canonicalColumns().map(column => ({ ...column })) : [];
   // Extra T3 pools (such as Gemini 4 Argon), in the order the accounts report them.
   for (const window of windows)
     if (!columns.some(column => column.key === window.key)) columns.push({ key: window.key, label: antigravityWindowLabel(window) });
@@ -45,7 +44,7 @@ export function antigravityMissingWindow(account, key) {
   // Google reported no such quota there: that is not a failed reading, so it is never called
   // unavailable (and never shown as zero). A service that did not answer, or a cached reading
   // (the last good one after a failed refresh), stays unavailable.
-  if (!ANTIGRAVITY_COLUMNS.some(column => column.key === key) && antigravityHasLiveReading(account, antigravityService(key))) return 'Not reported';
+  if (!canonicalColumns().some(column => column.key === key) && antigravityHasLiveReading(account, antigravityService(key))) return 'Not reported';
   return 'Unavailable';
 }
 function antigravityHasLiveReading(account, service) {

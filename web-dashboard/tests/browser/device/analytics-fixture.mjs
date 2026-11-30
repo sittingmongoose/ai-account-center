@@ -3,7 +3,20 @@
 // src/web-server/services/account-analytics-types.ts. Deterministic for a given `now` (a seeded generator), and every
 // model's cost is its tokens at the page's own rates, so the cost split reconciles.
 //   analyticsFixture({ range: '7d', now: Date.now(), accounts })   accounts: the dashboard accounts to give history
-import { STATIC_RATES } from '../../../public/model-rates.mjs';
+import { readFileSync } from 'node:fs';
+
+// The rates are the canonical pricing table's (`crates/aac-views/src/pricing/data.json`), the same file the page
+// reads through the runtime seam: a fixture with rates of its own would stop reconciling against the page.
+const STATIC_RATES = Object.fromEntries(
+  Object.entries(
+    JSON.parse(
+      readFileSync(new URL('../../../../crates/aac-views/src/pricing/data.json', import.meta.url), 'utf8')
+    ).registry
+  ).map(([id, row]) => [
+    id,
+    [row.inputPerMillion, row.outputPerMillion, row.cacheCreationPerMillion, row.cacheReadPerMillion],
+  ])
+);
 
 const H = 3600_000;
 const D = 24 * H;

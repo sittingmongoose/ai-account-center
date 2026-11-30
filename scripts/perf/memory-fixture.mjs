@@ -27,11 +27,22 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { writeScoreboardFixture } from '../scoreboard-fixture.mjs';
 import { writeStatusFixture } from '../status-fixture.mjs';
-import { STATIC_RATES } from '../../web-dashboard/public/model-rates.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, '..', '..');
 const CATALOG_DIR = path.join(REPO_ROOT, 'docs', 'agent-reports', 'catalog');
+// The rates are the canonical pricing table's (`crates/aac-views/src/pricing/data.json`), the file the page
+// reads through the runtime seam, in the [input, output, cacheCreation, cacheRead] shape the fixture costs use.
+const STATIC_RATES = Object.fromEntries(
+  Object.entries(
+    JSON.parse(
+      fs.readFileSync(path.join(REPO_ROOT, 'crates', 'aac-views', 'src', 'pricing', 'data.json'), 'utf8')
+    ).registry
+  ).map(([id, row]) => [
+    id,
+    [row.inputPerMillion, row.outputPerMillion, row.cacheCreationPerMillion, row.cacheReadPerMillion],
+  ])
+);
 const MIN = 60_000;
 const HOUR = 60 * MIN;
 const DAY = 24 * HOUR;

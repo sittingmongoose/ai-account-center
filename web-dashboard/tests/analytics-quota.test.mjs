@@ -1,3 +1,8 @@
+// The page tables live in the wasm runtime; install the seam from their canonical files before any call.
+import { installWasmSeam } from './wasm-seam-stub.mjs';
+
+installWasmSeam();
+
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
