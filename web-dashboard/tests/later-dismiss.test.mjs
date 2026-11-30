@@ -14,5 +14,9 @@ const impl = src.split('#[cfg(test)]')[0];
 
 test('Later remembers the dismissed build id', () => {
 	assert.match(impl, /dismissed_build/, 'the dismissed id is remembered');
-	assert.match(impl, /fn should_offer/, 'the poll offers only a different build');
+	// The body, not the signature: an unchanged definition kept every "Later" test green.
+	const start = impl.indexOf('fn should_offer(');
+	assert.notEqual(start, -1, 'fn should_offer is present');
+	const body = impl.slice(start, impl.indexOf('\n}', start));
+	assert.match(body, /served\s*!=\s*dismissed/, 'the poll offers only a different build');
 });
