@@ -352,6 +352,17 @@ sessions again. The Antigravity CLI is held at the newest reviewed
 build, so the managed runtime never meets an unreviewed version. No update runs merely
 by opening the dashboard or reading its status.
 
+**Two Antigravity instances share one Google sign-in on a Mac.** Antigravity
+keeps that sign-in in one login-keychain entry per user, not one per instance,
+so two T3 Antigravity instances on the same Mac (one per Google account) hold
+the same entry: whichever signed in last is the account both report, and two
+runtimes renewing it at the same moment can sign the other out. The agent
+therefore follows T3's own post-install re-check, one instance at a time and
+90 seconds each, instead of refreshing a second time beside it (a T3 without
+that pass gets the single refresh, as before). One sign-in per instance needs a
+change in T3 or Antigravity, not here; until it lands, signing in to one
+instance again signs the other in as that account.
+
 **Computers run at the same time.** Each computer runs up to four independent
 updates together, with live progress. Shared installers and Codex runtime work
 stay serialized; Codex Desktop follows its CLI, and T3 waits for every other
