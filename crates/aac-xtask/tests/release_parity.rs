@@ -327,9 +327,9 @@ fn ui_fixture(dir: &Path, id: &str, shell: &str) -> Value {
 
 /// The checkout side of a staged dashboard: the Leptos crate's rendered inputs, the shell's own
 /// files and one shared source the source stamp covers.
-fn ui_source_fixture(root: &Path) {
-    let leptos = root.join("web-dashboard/leptos");
-    let public = root.join("web-dashboard/public");
+fn ui_source_fixture(checkout: &Path) {
+    let leptos = checkout.join("web-dashboard/leptos");
+    let public = checkout.join("web-dashboard/public");
     fs::create_dir_all(leptos.join("style")).expect("fixture");
     fs::create_dir_all(leptos.join("fonts")).expect("fixture");
     fs::create_dir_all(&public).expect("fixture");
@@ -348,18 +348,18 @@ fn ui_source_fixture(root: &Path) {
     .expect("fixture");
     fs::write(public.join("sw.js"), "var BUILD_ID = '__AAC_BUILD_ID__';").expect("fixture");
     fs::write(public.join("computers.json"), "[]").expect("fixture");
-    fs::create_dir_all(root.join("crates/aac-num/src")).expect("fixture");
+    fs::create_dir_all(checkout.join("crates/aac-num/src")).expect("fixture");
     fs::write(
-        root.join("crates/aac-num/Cargo.toml"),
+        checkout.join("crates/aac-num/Cargo.toml"),
         "[package]\nname = \"aac-num\"\n",
     )
     .expect("fixture");
     fs::write(
-        root.join("crates/aac-num/src/lib.rs"),
+        checkout.join("crates/aac-num/src/lib.rs"),
         "// the number layer the pages print with\n",
     )
     .expect("fixture");
-    let pricing = root.join("crates/aac-views/src/pricing/data.json");
+    let pricing = checkout.join("crates/aac-views/src/pricing/data.json");
     fs::create_dir_all(pricing.parent().expect("fixture")).expect("fixture");
     fs::write(&pricing, "{\"registry\":{},\"aliases\":{}}").expect("fixture");
 }
@@ -378,10 +378,8 @@ fn stamped_dashboard(root: &Path, dir: &Path) -> Value {
     };
     let hash = shell["sha256"].as_str().expect("shell hash");
     let shell_id = &hash[..12];
-    let list = aac_xtask::ui::precache_list(
-        &aac_xtask::ui::list_files(dir).expect("files"),
-        b"body{}",
-    );
+    let list =
+        aac_xtask::ui::precache_list(&aac_xtask::ui::list_files(dir).expect("files"), b"body{}");
     fs::write(
         dir.join("sw.js"),
         format!(
@@ -864,7 +862,10 @@ fn staging_refuses_a_complete_dashboard_from_an_older_source_tree() {
     let fresh = aac_xtask::release::stage(&root, &dir.join("stage"), None)
         .expect_err("this fixture has no usage-log scanner")
         .to_string();
-    assert!(fresh.starts_with("Missing the usage-log scanner folder"), "{fresh}");
+    assert!(
+        fresh.starts_with("Missing the usage-log scanner folder"),
+        "{fresh}"
+    );
     // A shared source the stamp covers changes: the bundle stays valid, the source stamp does not.
     let shared = root.join("crates/aac-num/src/lib.rs");
     let original = fs::read(&shared).expect("fixture");
@@ -891,7 +892,11 @@ fn staging_refuses_a_complete_dashboard_from_an_older_source_tree() {
     // A table the runtime embeds is a source input, so a table-only edit is stale too (B5).
     fs::remove_file(root.join("web-dashboard/public/copied-page.mjs")).expect("fixture");
     let table = root.join("crates/aac-views/src/pricing/data.json");
-    fs::write(&table, "{\"registry\":{\"claude-opus-4-5\":{}},\"aliases\":{}}").expect("fixture");
+    fs::write(
+        &table,
+        "{\"registry\":{\"claude-opus-4-5\":{}},\"aliases\":{}}",
+    )
+    .expect("fixture");
     assert_eq!(
         aac_xtask::release::stage(&root, &dir.join("stage"), None)
             .expect_err("a table-only edit rolls the source stamp")

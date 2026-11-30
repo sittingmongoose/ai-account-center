@@ -847,6 +847,8 @@ mod tests {
             .tempdir()
             .expect("fixture")
             .keep();
+        // The crate the stamp is anchored on has to be a real folder; its own inputs are absent.
+        fs::create_dir_all(root.join("web-dashboard/leptos")).expect("fixture");
         for table in EMBEDDED_TABLES {
             let path = root.join(table);
             fs::create_dir_all(path.parent().expect("fixture")).expect("fixture");
