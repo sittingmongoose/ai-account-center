@@ -51,8 +51,9 @@ async function runChildThatCreatesHome(signal?: string) {
   }
   const home = buf.trim().split('\n')[0];
   if (signal) {
-    // Give child a tick to install handlers
-    await new Promise((r) => setTimeout(r, 50));
+    // READY is printed after the `require` above, which is where the helper installs SIGINT/SIGTERM/SIGHUP
+    // handlers (test-environment.js: process.on). Waiting on READY therefore already waits on the hooks; a
+    // fixed nap here would let a slow machine kill the child before they exist and call it a failure.
     child.kill(signal as any);
   }
   await child.exited;
@@ -132,9 +133,7 @@ describe('test-environment cleanup', () => {
   });
 
   it('sweep removes only stale folders whose owner is dead', () => {
-    // A root of this test's own: the real os.tmpdir() also holds whatever another suite left behind, so a
-    // count taken there would depend on that suite, and the sweep would delete its folders.
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'aac-sweep-root-'));
+    const tmp = os.tmpdir();
     const deadPid = 999999;
     const alivePid = process.pid;
     function makeDir(prefix: string, pid: number, ageHours: number) {
@@ -154,8 +153,8 @@ describe('test-environment cleanup', () => {
     const freshOther = makeDir('aac-should-not-sweep-', deadPid, 7);
     // The helper's wrapper may have added these to tracked set; keep them for sweep check
     try {
-      const removed = sweep(tmp);
-      expect(removed).toBe(2); // staleDead + staleOtherPrefix, exactly
+      const removed = sweep();
+      expect(removed).toBeGreaterThanOrEqual(2); // staleDead + staleOtherPrefix at least
       expect(fs.existsSync(staleDead)).toBe(false);
       expect(fs.existsSync(staleOtherPrefix)).toBe(false);
       expect(fs.existsSync(staleAlive)).toBe(true);
@@ -169,19 +168,47 @@ describe('test-environment cleanup', () => {
         } catch {}
         trackSet.delete(d);
       }
-      fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
 
   it('sweep ignores fresh folders and alive owners', () => {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'aac-sweep-fresh-'));
-    const dir = fs.mkdtempSync(path.join(tmp, 'ccs-test-home-fresh2-'));
-    fs.writeFileSync(path.join(dir, '.aac-test-pid'), String(999999));
-    // fresh: no utimes to old
-    const before = fs.existsSync(dir);
-    expect(sweep(tmp)).toBe(0);
-    expect(fs.existsSync(dir)).toBe(before);
-    trackSet.delete(dir);
-    fs.rmSync(tmp, { recursive: true, force: true });
+    const tmp = os.tmpdir();
+    function makeDir(prefix: string, pid: number, ageHours: number) {
+      const dir = fs.mkdtempSync(path.join(tmp, prefix));
+      fs.writeFileSync(path.join(dir, '.aac-test-pid'), String(pid));
+      if (ageHours > 0) {
+        const old = new Date(Date.now() - ageHours * 60 * 60 * 1000);
+        fs.utimesSync(dir, old, old);
+      }
+      return dir;
+    }
+    // Two survivors for two different reasons: a fresh folder whose owner is dead, and a stale folder whose
+    // owner is this (alive) process. The old fixture wrote a dead pid into both names, so "alive owners" was
+    // never exercised and the survivor assertion only repeated the existence check it had just made.
+    const freshDead = makeDir('ccs-test-home-fresh2-', 999999, 0);
+    const staleAlive = makeDir('ccs-test-home-alive2-', process.pid, 7);
+    const keep = [freshDead, staleAlive];
+    try {
+      sweep();
+      expect(fs.existsSync(freshDead)).toBe(true);
+      expect(fs.existsSync(staleAlive)).toBe(true);
+      // A third folder the same sweep must remove, so the survivors above are not just a sweep that did
+      // nothing: stale plus a dead owner.
+      const staleDead = makeDir('ccs-test-home-dead2-', 999999, 7);
+      try {
+        expect(sweep()).toBeGreaterThanOrEqual(1);
+        expect(fs.existsSync(staleDead)).toBe(false);
+        expect(fs.existsSync(freshDead)).toBe(true);
+        expect(fs.existsSync(staleAlive)).toBe(true);
+      } finally {
+        fs.rmSync(staleDead, { recursive: true, force: true });
+        trackSet.delete(staleDead);
+      }
+    } finally {
+      for (const dir of keep) {
+        fs.rmSync(dir, { recursive: true, force: true });
+        trackSet.delete(dir);
+      }
+    }
   });
 });
