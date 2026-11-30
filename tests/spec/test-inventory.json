@@ -2998,6 +2998,12 @@
       ]
     },
     {
+      "file": "tests/unit/scripts/verify-agent-pins.test.ts",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "tests/unit/shared/test-environment-cleanup.test.ts",
       "kind": "helper",
       "evidence": [
