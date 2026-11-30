@@ -9,6 +9,7 @@
 //! A gate is the decision alone: `live`, `coming`, `reason`. Turning it into a control (`gated`) belongs with the
 //! rows that draw it, because that is where a slot's label, icon and probe are chosen.
 
+use super::model::Action;
 use serde_json::Value;
 use std::sync::OnceLock;
 
@@ -188,6 +189,31 @@ pub fn web_session_gate(entry: Option<&Value>, provider: &str) -> Option<Gate> {
             words
         },
     })
+}
+
+/// One action slot with the page's defaults (`accounts-view.mjs` `action()`): a plain button, off, with no words.
+/// The page's `span: 1` is not here: how wide a slot spans is the drawing layer's business, and the seam's `Action`
+/// does not carry it.
+pub fn action() -> Action {
+    Action {
+        kind: "button".into(),
+        style: "default".into(),
+        ..Action::default()
+    }
+}
+
+/// A control drawn from a gate (`accounts-view.mjs` `gated`): live and enabled with its live tip, or off with the
+/// gate's coming flag and its reason. The live branch leaves `coming` as the caller set it, exactly as the page does.
+pub fn gated(mut fields: Action, gate: &Gate, live_tip: &str) -> Action {
+    if gate.live {
+        fields.enabled = true;
+        fields.tip = live_tip.to_string();
+    } else {
+        fields.enabled = false;
+        fields.coming = gate.coming;
+        fields.tip = gate.reason.clone();
+    }
+    fields
 }
 
 #[cfg(test)]
@@ -395,6 +421,51 @@ mod tests {
             "Paste a session over a trusted connection."
         );
         assert!(!decision.coming);
+    }
+
+    #[test]
+    fn a_control_is_live_with_its_tip_or_off_with_the_gates_reason() {
+        let defaults = action();
+        assert_eq!(defaults.kind, "button");
+        assert_eq!(defaults.style, "default");
+        assert!(!defaults.enabled && !defaults.coming && defaults.tip.is_empty());
+        // Everything else keeps the seam's own defaults.
+        let mut rest = defaults.clone();
+        rest.kind = String::new();
+        rest.style = String::new();
+        assert_eq!(rest, Action::default());
+
+        let mut fields = action();
+        fields.act = "add".into();
+        fields.label = "Add account".into();
+        let live = gated(fields.clone(), &Gate::live(), "Add another account.");
+        assert!(live.enabled && !live.coming);
+        assert_eq!(live.tip, "Add another account.");
+        assert_eq!(
+            (live.act.as_str(), live.label.as_str()),
+            ("add", "Add account")
+        );
+
+        let coming = gated(
+            fields.clone(),
+            &Gate::coming("Not on this server yet.".into()),
+            "",
+        );
+        assert!(!coming.enabled && coming.coming);
+        assert_eq!(coming.tip, "Not on this server yet.");
+
+        let off = gated(
+            fields,
+            &Gate::off("Claude reads one account in this version.".into()),
+            "",
+        );
+        assert!(!off.enabled && !off.coming, "a final reason is not coming");
+        assert_eq!(off.tip, "Claude reads one account in this version.");
+
+        // The live branch keeps `coming` as the caller set it: `gated` does not clear a flag it was handed.
+        let mut preset = action();
+        preset.coming = true;
+        assert!(gated(preset, &Gate::live(), "").coming);
     }
 
     #[test]
