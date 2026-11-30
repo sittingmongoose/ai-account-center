@@ -518,6 +518,13 @@ mod tests {
             .find(|r| r.handler == Handler::Scoreboard && r.path == "/api/scoreboard")
             .expect("the scoreboard row");
         assert_eq!(status[0].budget_ms, scoreboard.budget_ms);
+        // The equality alone follows both rows wherever they go; the bound in the doc comment is
+        // the service link's 10 s deadline, so the budget itself has to stay under it.
+        assert!(
+            status[0].budget_ms <= 9_000,
+            "status budget {} ms does not fit under the 10 s service-link deadline",
+            status[0].budget_ms
+        );
         Ok(())
     }
 
