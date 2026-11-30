@@ -2630,28 +2630,30 @@ At line:1 char:28
         }
 
         assert_eq!(rows.len(), if cfg!(unix) { 23 } else { 11 });
-        if let Ok(path) = std::env::var("AAC_W4_ORACLE_JSON") {
-            let oracle: serde_json::Map<String, Value> =
-                serde_json::from_str(&std::fs::read_to_string(&path).expect("oracle json"))
-                    .expect("oracle map");
-            let mut diffs = Vec::new();
-            let count = rows.len();
-            for (name, got) in rows {
-                let Some(want) = oracle.get(&name) else {
-                    diffs.push(format!("{name}: missing in oracle"));
-                    continue;
-                };
-                if &got != want {
-                    diffs.push(format!("{name}:\n  rust:   {got}\n  python: {want}"));
-                }
+        // Every row below is checked in, so each field of each row is compared on every run.
+        // Provenance: lane W4 recorded these rows matching the Python oracle row for row
+        // (REPORT-W4.md, 23/23); that oracle file is not in the tree, so the fixture was
+        // captured from the Rust rows and now detects drift from them.
+        let oracle: serde_json::Map<String, Value> = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/app-updates/cursor-rows.json"
+        )))
+        .expect("checked-in Cursor rows");
+        let mut diffs = Vec::new();
+        for (name, got) in rows {
+            let Some(want) = oracle.get(&name) else {
+                diffs.push(format!("{name}: missing in oracle"));
+                continue;
+            };
+            if &got != want {
+                diffs.push(format!("{name}:\n  rust:    {got}\n  fixture: {want}"));
             }
-            assert!(
-                diffs.is_empty(),
-                "Cursor oracle row diffs ({}):\n{}",
-                diffs.len(),
-                diffs.join("\n")
-            );
-            eprintln!("cursor oracle diff: {count}/{count} exact row matches");
         }
+        assert!(
+            diffs.is_empty(),
+            "Cursor row diffs ({}):\n{}",
+            diffs.len(),
+            diffs.join("\n")
+        );
     }
 }

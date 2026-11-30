@@ -1,0 +1,612 @@
+{
+  "cursor_restricted_policy": {
+    "appId": "cursor-cli",
+    "platform": "windows",
+    "status": "current",
+    "previousVersion": "2026.11.11-b912975",
+    "version": "2026.11.11-b912975",
+    "manager": "native",
+    "messageCode": "current",
+    "updateAttempted": true,
+    "restartedProcesses": 0,
+    "diagnostics": {
+      "cause": "none",
+      "tool": "cursor-agent",
+      "exitCode": 0,
+      "phases": [
+        "update",
+        "verify"
+      ],
+      "owner": {
+        "manager": "native",
+        "executable": "~/AppData/Local/cursor-agent/cursor-agent.ps1",
+        "onPath": false,
+        "copies": 0,
+        "source": "versions-folder"
+      }
+    }
+  },
+  "cursor_owner_pc_401": {
+    "appId": "cursor-cli",
+    "platform": "windows",
+    "status": "action_required",
+    "previousVersion": "2026.11.11-b912975",
+    "version": "2026.11.11-b912975",
+    "manager": "native",
+    "messageCode": "cursor_signin_needed",
+    "updateAttempted": true,
+    "restartedProcesses": 0,
+    "diagnostics": {
+      "cause": "auth_required",
+      "reason": "http_401",
+      "tool": "cursor-agent",
+      "exitCode": 1,
+      "phases": [
+        "update"
+      ],
+      "owner": {
+        "manager": "native",
+        "executable": "~/AppData/Local/cursor-agent/cursor-agent.ps1",
+        "onPath": false,
+        "copies": 0,
+        "source": "versions-folder"
+      }
+    }
+  },
+  "cursor_401_undetermined": {
+    "appId": "cursor-cli",
+    "platform": "windows",
+    "status": "failed",
+    "previousVersion": "2026.11.11-b912975",
+    "version": "2026.11.11-b912975",
+    "manager": "native",
+    "messageCode": "update_failed",
+    "updateAttempted": true,
+    "restartedProcesses": 0,
+    "diagnostics": {
+      "cause": "installer_failed",
+      "tool": "cursor-agent",
+      "exitCode": 1,
+      "phases": [
+        "update"
+      ],
+      "owner": {
+        "manager": "native",
+        "executable": "~/AppData/Local/cursor-agent/cursor-agent.ps1",
+        "onPath": false,
+        "copies": 0,
+        "source": "versions-folder"
+      },
+      "notes": [
+        "signin_undetermined"
+      ]
+    }
+  },
+  "cursor_b3_enospc": {
+    "appId": "cursor-cli",
+    "platform": "windows",
+    "status": "failed",
+    "previousVersion": "2026.11.11-b912975",
+    "version": "2026.11.11-b912975",
+    "manager": "native",
+    "messageCode": "update_failed",
+    "updateAttempted": true,
+    "restartedProcesses": 0,
+    "diagnostics": {
+      "cause": "installer_failed",
+      "tool": "cursor-agent",
+      "exitCode": 1,
+      "phases": [
+        "update"
+      ],
+      "owner": {
+        "manager": "native",
+        "executable": "~/AppData/Local/cursor-agent/cursor-agent.ps1",
+        "onPath": false,
+        "copies": 0,
+        "source": "versions-folder"
+      },
+      "notes": [
+        "signin_undetermined"
+      ]
+    }
+  },
+  "cursor_group_policy_direct": {
+    "appId": "cursor-cli",
+    "platform": "windows",
+    "status": "current",
+    "previousVersion": "2026.11.11-b912975",
+    "version": "2026.11.11-b912975",
+    "manager": "native",
+    "messageCode": "current",
+    "updateAttempted": true,
+    "restartedProcesses": 0,
+    "diagnostics": {
+      "cause": "none",
+      "tool": "cursor-agent",
+      "exitCode": 0,
+      "phases": [
+        "update",
+        "verify"
+      ],
+      "owner": {
+        "manager": "native",
+        "executable": "~/AppData/Local/cursor-agent/cursor-agent.ps1",
+        "onPath": false,
+        "copies": 0,
+        "source": "versions-folder"
+      },
+      "notes": [
+        "policy_fallback_direct"
+      ]
+    }
+  },
+  "cursor_b13_direct_ok": {
+    "appId": "cursor-cli",
+    "platform": "windows",
+    "status": "current",
+    "previousVersion": "2026.11.11-b912975",
+    "version": "2026.11.11-b912975",
+    "manager": "native",
+    "messageCode": "current",
+    "updateAttempted": true,
+    "restartedProcesses": 0,
+    "diagnostics": {
+      "cause": "none",
+      "tool": "cursor-agent",
+      "exitCode": 0,
+      "phases": [
+        "update",
+        "verify"
+      ],
+      "owner": {
+        "manager": "native",
+        "executable": "~/AppData/Local/cursor-agent/cursor-agent.ps1",
+        "onPath": false,
+        "copies": 0,
+        "source": "versions-folder"
+      },
+      "notes": [
+        "policy_fallback_direct"
+      ]
+    }
+  },
+  "cursor_b13_direct_failed": {
+    "appId": "cursor-cli",
+    "platform": "windows",
+    "status": "action_required",
+    "previousVersion": "2026.11.11-b912975",
+    "version": "2026.11.11-b912975",
+    "manager": "native",
+    "messageCode": "policy_blocked",
+    "updateAttempted": true,
+    "restartedProcesses": 0,
+    "diagnostics": {
+      "cause": "policy_blocked",
+      "reason": "direct_failed",
+      "tool": "cursor-agent",
+      "exitCode": 1,
+      "phases": [
+        "update"
+      ],
+      "owner": {
+        "manager": "native",
+        "executable": "~/AppData/Local/cursor-agent/cursor-agent.ps1",
+        "onPath": false,
+        "copies": 0,
+        "source": "versions-folder"
+      },
+      "notes": [
+        "policy_fallback_direct",
+        "signin_undetermined"
+      ]
+    }
+  },
+  "cursor_staged_over_policy": {
+    "appId": "cursor-cli",
+    "platform": "windows",
+    "status": "action_required",
+    "previousVersion": "2026.11.11-b912975",
+    "version": "2026.11.11-b912975",
+    "manager": "native",
+    "messageCode": "cursor_update_staged",
+    "updateAttempted": true,
+    "restartedProcesses": 0,
+    "diagnostics": {
+      "cause": "policy_blocked",
+      "reason": "direct_failed",
+      "tool": "cursor-agent",
+      "exitCode": 1,
+      "phases": [
+        "update"
+      ],
+      "owner": {
+        "manager": "native",
+        "executable": "~/AppData/Local/cursor-agent/cursor-agent.ps1",
+        "onPath": false,
+        "copies": 0,
+        "source": "versions-folder"
+      },
+      "notes": [
+        "policy_fallback_direct",
+        "signin_undetermined"
+      ]
+    }
+  },
+  "cursor_cmd_update": {
+    "appId": "cursor-cli",
+    "platform": "windows",
+    "status": "updated",
+    "previousVersion": "2026.11.05-old",
+    "version": "2026.11.11-new",
+    "manager": "native",
+    "messageCode": "cursor_updated",
+    "updateAttempted": true,
+    "restartedProcesses": 0,
+    "diagnostics": {
+      "cause": "none",
+      "tool": "cursor-agent",
+      "exitCode": 0,
+      "phases": [
+        "update",
+        "verify"
+      ],
+      "owner": {
+        "manager": "native",
+        "executable": "~/AppData/Local/cursor-agent/cursor-agent.cmd",
+        "onPath": false,
+        "copies": 0
+      }
+    }
+  },
+  "cursor_staged_success": {
+    "appId": "cursor-cli",
+    "platform": "windows",
+    "status": "action_required",
+    "previousVersion": "2026.11.11-b912975",
+    "version": "2026.11.11-b912975",
+    "manager": "native",
+    "messageCode": "cursor_update_staged",
+    "updateAttempted": true,
+    "restartedProcesses": 0,
+    "diagnostics": {
+      "cause": "in_use",
+      "tool": "cursor-agent",
+      "exitCode": 0,
+      "phases": [
+        "update",
+        "verify"
+      ],
+      "owner": {
+        "manager": "native",
+        "executable": "~/AppData/Local/cursor-agent/cursor-agent.ps1",
+        "onPath": false,
+        "copies": 0,
+        "source": "versions-folder"
+      }
+    }
+  },
+  "cursor_staged_failure": {
+    "appId": "cursor-cli",
+    "platform": "windows",
+    "status": "action_required",
+    "previousVersion": "2026.11.11-b912975",
+    "version": "2026.11.11-b912975",
+    "manager": "native",
+    "messageCode": "cursor_update_staged",
+    "updateAttempted": true,
+    "restartedProcesses": 0,
+    "diagnostics": {
+      "cause": "in_use",
+      "tool": "cursor-agent",
+      "exitCode": 1,
+      "phases": [
+        "update"
+      ],
+      "owner": {
+        "manager": "native",
+        "executable": "~/AppData/Local/cursor-agent/cursor-agent.ps1",
+        "onPath": false,
+        "copies": 0,
+        "source": "versions-folder"
+      },
+      "notes": [
+        "signin_undetermined"
+      ]
+    }
+  },
+  "cursor_b2_shadow": {
+    "appId": "cursor-cli",
+    "platform": "ubuntu",
+    "status": "action_required",
+    "previousVersion": "2026.11.11-b912975",
+    "version": "2026.11.13-abcd",
+    "manager": "native",
+    "messageCode": "cursor_shadowed",
+    "updateAttempted": true,
+    "restartedProcesses": 0,
+    "diagnostics": {
+      "cause": "shadowed",
+      "reason": "other_copy_first",
+      "tool": "cursor-agent",
+      "exitCode": 0,
+      "phases": [
+        "update",
+        "verify"
+      ],
+      "owner": {
+        "manager": "native",
+        "executable": "~/.local/bin/cursor-agent",
+        "onPath": true,
+        "copies": 2,
+        "firstOnPath": "~/opt/bin/cursor-agent",
+        "firstOnPathVersion": "2026.01.01-old"
+      },
+      "notes": [
+        "first_on_path_older"
+      ]
+    }
+  },
+  "cursor_b4_gui_401": {
+    "appId": "cursor-cli",
+    "platform": "mac",
+    "status": "action_required",
+    "previousVersion": "2026.11.11-b912975",
+    "version": "2026.11.11-b912975",
+    "manager": "native",
+    "messageCode": "cursor_signin_needed",
+    "updateAttempted": true,
+    "restartedProcesses": 0,
+    "diagnostics": {
+      "cause": "auth_required",
+      "reason": "http_401",
+      "tool": "cursor-agent",
+      "exitCode": 1,
+      "phases": [
+        "update"
+      ],
+      "owner": {
+        "manager": "native",
+        "executable": "~/.local/bin/cursor-agent",
+        "onPath": false,
+        "copies": 0
+      }
+    }
+  },
+  "cursor_mac_update": {
+    "appId": "cursor-cli",
+    "platform": "mac",
+    "status": "updated",
+    "previousVersion": "2026.11.05-old",
+    "version": "2026.11.11-new",
+    "manager": "native",
+    "messageCode": "cursor_updated",
+    "updateAttempted": true,
+    "restartedProcesses": 0,
+    "diagnostics": {
+      "cause": "none",
+      "tool": "cursor-agent",
+      "exitCode": 0,
+      "phases": [
+        "update",
+        "verify"
+      ],
+      "owner": {
+        "manager": "native",
+        "executable": "~/.local/bin/cursor-agent",
+        "onPath": false,
+        "copies": 0
+      }
+    }
+  },
+  "cursor_linux_native": {
+    "appId": "cursor-cli",
+    "platform": "ubuntu",
+    "status": "updated",
+    "previousVersion": "2026.11.05-old",
+    "version": "2026.11.11-new",
+    "manager": "native",
+    "messageCode": "cursor_updated",
+    "updateAttempted": true,
+    "restartedProcesses": 0,
+    "diagnostics": {
+      "cause": "none",
+      "tool": "cursor-agent",
+      "exitCode": 0,
+      "phases": [
+        "update",
+        "verify"
+      ],
+      "owner": {
+        "manager": "native",
+        "executable": "~/.local/bin/cursor-agent",
+        "onPath": false,
+        "copies": 0
+      }
+    }
+  },
+  "cursor_ver_numeric_up": {
+    "appId": "cursor-cli",
+    "platform": "ubuntu",
+    "status": "updated",
+    "previousVersion": "2026.9.30-abcdef1",
+    "version": "2026.10.01-abcdef2",
+    "manager": "native",
+    "messageCode": "cursor_updated",
+    "updateAttempted": true,
+    "restartedProcesses": 0,
+    "diagnostics": {
+      "cause": "none",
+      "tool": "cursor-agent",
+      "exitCode": 0,
+      "phases": [
+        "update",
+        "verify"
+      ],
+      "owner": {
+        "manager": "native",
+        "executable": "~/.local/bin/cursor-agent",
+        "onPath": false,
+        "copies": 0
+      }
+    }
+  },
+  "cursor_ver_went_down": {
+    "appId": "cursor-cli",
+    "platform": "ubuntu",
+    "status": "failed",
+    "previousVersion": "2026.11.13-abcdef1",
+    "version": "2026.11.11-abcdef2",
+    "manager": "native",
+    "messageCode": "version_went_down",
+    "updateAttempted": true,
+    "restartedProcesses": 0,
+    "diagnostics": {
+      "cause": "installer_failed",
+      "tool": "cursor-agent",
+      "exitCode": 0,
+      "phases": [
+        "update",
+        "verify"
+      ],
+      "owner": {
+        "manager": "native",
+        "executable": "~/.local/bin/cursor-agent",
+        "onPath": false,
+        "copies": 0
+      }
+    }
+  },
+  "cursor_ver_same_day_diff_hash": {
+    "appId": "cursor-cli",
+    "platform": "ubuntu",
+    "status": "failed",
+    "previousVersion": "2026.11.11-aaaaaaa",
+    "version": "2026.11.11-bbbbbbb",
+    "manager": "native",
+    "messageCode": "version_unknown",
+    "updateAttempted": true,
+    "restartedProcesses": 0,
+    "diagnostics": {
+      "cause": "unknown",
+      "reason": "version_unknown",
+      "tool": "cursor-agent",
+      "exitCode": 0,
+      "phases": [
+        "update",
+        "verify"
+      ],
+      "owner": {
+        "manager": "native",
+        "executable": "~/.local/bin/cursor-agent",
+        "onPath": false,
+        "copies": 0
+      }
+    }
+  },
+  "cursor_ver_same_current": {
+    "appId": "cursor-cli",
+    "platform": "ubuntu",
+    "status": "current",
+    "previousVersion": "2026.11.11-aaaaaaa",
+    "version": "2026.11.11-aaaaaaa",
+    "manager": "native",
+    "messageCode": "current",
+    "updateAttempted": true,
+    "restartedProcesses": 0,
+    "diagnostics": {
+      "cause": "none",
+      "tool": "cursor-agent",
+      "exitCode": 0,
+      "phases": [
+        "update",
+        "verify"
+      ],
+      "owner": {
+        "manager": "native",
+        "executable": "~/.local/bin/cursor-agent",
+        "onPath": false,
+        "copies": 0
+      }
+    }
+  },
+  "cursor_absent": {
+    "appId": "cursor-cli",
+    "platform": "ubuntu",
+    "status": "not_installed",
+    "previousVersion": null,
+    "version": null,
+    "manager": null,
+    "messageCode": "not_installed",
+    "updateAttempted": false,
+    "restartedProcesses": 0,
+    "diagnostics": {
+      "cause": "none"
+    }
+  },
+  "cursor_unmanaged": {
+    "appId": "cursor-cli",
+    "platform": "ubuntu",
+    "status": "failed",
+    "previousVersion": null,
+    "version": null,
+    "manager": "unsupported",
+    "messageCode": "unsupported",
+    "updateAttempted": false,
+    "restartedProcesses": 0,
+    "diagnostics": {
+      "cause": "unknown",
+      "reason": "unsupported",
+      "phases": [
+        "checking"
+      ],
+      "owner": {
+        "manager": "native",
+        "executable": "~/.local/bin/cursor-agent",
+        "onPath": false,
+        "copies": 0
+      }
+    }
+  },
+  "cursor_probe_timeout": {
+    "appId": "cursor-cli",
+    "platform": "ubuntu",
+    "status": "unknown",
+    "previousVersion": null,
+    "version": null,
+    "manager": "native",
+    "messageCode": "check_timeout",
+    "updateAttempted": false,
+    "restartedProcesses": 0,
+    "diagnostics": {
+      "cause": "timeout",
+      "owner": {
+        "manager": "native",
+        "executable": "~/.local/bin/cursor-agent",
+        "onPath": false,
+        "copies": 0
+      }
+    }
+  },
+  "cursor_probe_unparsed": {
+    "appId": "cursor-cli",
+    "platform": "ubuntu",
+    "status": "unknown",
+    "previousVersion": null,
+    "version": null,
+    "manager": null,
+    "messageCode": "readiness_unknown",
+    "updateAttempted": false,
+    "restartedProcesses": 0,
+    "diagnostics": {
+      "cause": "unknown",
+      "reason": "version_probe_failed",
+      "owner": {
+        "manager": "native",
+        "executable": "~/.local/bin/cursor-agent",
+        "onPath": false,
+        "copies": 0
+      }
+    }
+  }
+}
