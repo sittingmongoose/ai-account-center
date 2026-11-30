@@ -2485,6 +2485,12 @@
       ]
     },
     {
+      "file": "crates/aac-transport/tests/shipping_swap.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "crates/aac-transport/tests/ssh_loopback.rs",
       "kind": "helper",
       "evidence": [
