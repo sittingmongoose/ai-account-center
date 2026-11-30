@@ -24,7 +24,7 @@ fn refused() -> io::Error {
 pub(crate) fn owned_directory(dir: &Path) -> io::Result<()> {
     require_absolute(dir).map_err(|_| refused())?;
     let meta = fs::symlink_metadata(dir)?;
-    if !meta.is_dir() || super::path::foreign(&meta) || fs::canonicalize(dir)? != dir {
+    if !meta.is_dir() || super::path::foreign(&meta) || !is_this_directory(dir)? {
         return Err(refused());
     }
     #[cfg(unix)]
@@ -32,6 +32,31 @@ pub(crate) fn owned_directory(dir: &Path) -> io::Result<()> {
         return Err(refused());
     }
     Ok(())
+}
+
+/// True when the canonical spelling of `dir` still names `dir` itself, so a link or junction that
+/// leads elsewhere cannot pass as the folder. Windows' `fs::canonicalize` answers in the verbatim
+/// form — `\\?\C:\…`, or `\\?\UNC\server\share\…` for a share — which never equals the plain
+/// spelling a caller writes, so that one alternative spelling is accepted and any third spelling is
+/// still refused. Measured on Windows 11: `canonicalize("C:\\…\\Temp\\.tmpX")` returns
+/// `"\\\\?\\C:\\…\\Temp\\.tmpX"`.
+fn is_this_directory(dir: &Path) -> io::Result<bool> {
+    let canonical = fs::canonicalize(dir)?;
+    if canonical == dir {
+        return Ok(true);
+    }
+    #[cfg(windows)]
+    {
+        let text = dir.to_string_lossy();
+        let verbatim = text.strip_prefix(r"\\").map_or_else(
+            || format!(r"\\?\{text}"),
+            |share| format!(r"\\?\UNC\{share}"),
+        );
+        if canonical == Path::new(&verbatim) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Open only the named leaf, including a directory on Windows.
