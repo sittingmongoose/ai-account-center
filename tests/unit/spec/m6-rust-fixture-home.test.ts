@@ -1,7 +1,8 @@
 /**
  * A spec fixture must hand the spawned server its own home, not the developer's.
  * The M6 fixture used to strip `CCS_*` and keep the inherited `HOME`, so a spec run could read
- * the real `~/.claude`, `~/.codex` and `~/.ccs`.
+ * the real `~/.claude`, `~/.codex` and `~/.ccs`. Round 2: it also kept the inherited
+ * `XDG_RUNTIME_DIR`, which cut startup reads when it sweeps reset folders.
  */
 import { describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
@@ -22,6 +23,7 @@ const sentinel: Record<string, string> = {
   XDG_DATA_HOME: path.join(realHome, '.local', 'share'),
   XDG_STATE_HOME: path.join(realHome, '.local', 'state'),
   XDG_CACHE_HOME: path.join(realHome, '.cache'),
+  XDG_RUNTIME_DIR: path.join(realHome, 'run'),
   CODEX_HOME: path.join(realHome, '.codex'),
   CLAUDE_CONFIG_DIR: path.join(realHome, '.claude'),
 };
@@ -51,6 +53,16 @@ describe('fixtureEnvironment', () => {
       }
       expect(environment.HOME).toBe(home);
       expect(environment.USERPROFILE).toBe(home);
+    });
+  });
+
+  test('points the runtime folder at the fixture, not at the caller\'s', () => {
+    withFixtureHome((home) => {
+      const environment = fixtureEnvironment(home);
+      const runtime = environment.XDG_RUNTIME_DIR ?? '';
+      expect(runtime).toBe(path.join(home, 'run'));
+      expect(fs.statSync(runtime).isDirectory()).toBe(true);
+      expect(fs.statSync(runtime).mode & 0o077).toBe(0);
     });
   });
 

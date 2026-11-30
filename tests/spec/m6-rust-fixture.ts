@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
+import fs from 'node:fs';
 import { createServer } from 'node:net';
 import { createInterface } from 'node:readline';
 import path from 'node:path';
@@ -97,8 +98,12 @@ export async function startRustFixture(
   }
 }
 
-/** A fixture supplies its own CCS overrides and its own home. */
+/** A fixture supplies its own CCS overrides, its own home and its own runtime folder. */
 export function fixtureEnvironment(home: string): NodeJS.ProcessEnv {
+  // The runtime folder is used only when it exists and is the owner's private one, so the fixture
+  // makes its own instead of inheriting the developer's.
+  const runtime = path.join(home, 'run');
+  fs.mkdirSync(runtime, { recursive: true, mode: 0o700 });
   return {
     ...Object.fromEntries(
       Object.entries(process.env).filter(([name]) => !name.startsWith('CCS_'))
@@ -111,6 +116,7 @@ export function fixtureEnvironment(home: string): NodeJS.ProcessEnv {
     XDG_DATA_HOME: path.join(home, '.local', 'share'),
     XDG_STATE_HOME: path.join(home, '.local', 'state'),
     XDG_CACHE_HOME: path.join(home, '.cache'),
+    XDG_RUNTIME_DIR: runtime,
     CODEX_HOME: path.join(home, '.codex'),
     CLAUDE_CONFIG_DIR: path.join(home, '.claude'),
   };
