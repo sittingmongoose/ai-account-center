@@ -62,12 +62,7 @@ impl Service {
         };
         assert!(
             service
-                .request(
-                    "/api/health",
-                    Some(&"b".repeat(64)),
-                    Some(&principal("session", "public")),
-                    "GET"
-                )?
+                .await_answer("/api/health", &principal("session", "public"))?
                 .starts_with("HTTP/1.1 200")
         );
         Ok(service)
@@ -80,6 +75,22 @@ impl Service {
         method: &str,
     ) -> Result<String> {
         self.request_input(path, secret, principal, method, None)
+    }
+    /// The socket path exists from `bind()` on, but the listener answers only after `listen()`:
+    /// a parallel run can meet a refused connect between the two, so probe until it answers.
+    fn await_answer(&self, path: &str, principal: &str) -> Result<String> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match self.request(path, Some(&"b".repeat(64)), Some(principal), "GET") {
+                Ok(answer) => return Ok(answer),
+                Err(error) => {
+                    if Instant::now() >= deadline {
+                        return Err(error);
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+        }
     }
     fn request_input(
         &self,
@@ -722,12 +733,7 @@ fn owned_status_answers_reads_and_writes_through_the_service() -> Result<()> {
         socket,
     };
     let admin = principal("session", "admin");
-    let read = service.request(
-        "/api/status/answers",
-        Some(&"b".repeat(64)),
-        Some(&admin),
-        "GET",
-    )?;
+    let read = service.await_answer("/api/status/answers", &admin)?;
     assert!(read.starts_with("HTTP/1.1 200"), "{read}");
     assert_eq!(
         serde_json::from_str::<Value>(read.split("\r\n\r\n").nth(1).ok_or("body")?.trim())?,
