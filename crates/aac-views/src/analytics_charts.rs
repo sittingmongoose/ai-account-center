@@ -141,6 +141,81 @@ pub fn dash_line(x0: f64, y0: f64, x1: f64, y1: f64, dash: f64, gap: f64) -> Str
     d
 }
 
+/// A dashed polyline along `points` with a `pattern` of dash and gap lengths (`dashPolyline`): the dashes are
+/// separate subpaths, because a path has no dash array. An empty pattern draws the line whole.
+pub fn dash_polyline(points: &[(f64, f64)], pattern: &[f64]) -> String {
+    if pattern.is_empty() {
+        let mut d = String::new();
+        for (i, (x, y)) in points.iter().enumerate() {
+            d.push_str(if i == 0 { "M" } else { "L" });
+            d.push_str(&format!("{} {}", pt(*x), pt(*y)));
+        }
+        return d;
+    }
+    let mut d = String::new();
+    let mut k = 0;
+    let mut left = pattern[0];
+    let mut on = true;
+    let mut pen = false;
+    for window in points.windows(2) {
+        let (mut x0, mut y0) = window[0];
+        let (x1, y1) = window[1];
+        let mut len = (x1 - x0).hypot(y1 - y0);
+        let (ux, uy) = if len > 0.0 {
+            ((x1 - x0) / len, (y1 - y0) / len)
+        } else {
+            (0.0, 0.0)
+        };
+        while len > 1e-6 {
+            let step = left.min(len);
+            let (nx, ny) = (x0 + ux * step, y0 + uy * step);
+            if on {
+                if !pen {
+                    d.push_str(&format!("M{} {}", pt(x0), pt(y0)));
+                    pen = true;
+                }
+                d.push_str(&format!("L{} {}", pt(nx), pt(ny)));
+            }
+            x0 = nx;
+            y0 = ny;
+            len -= step;
+            left -= step;
+            if left <= 1e-6 {
+                k = (k + 1) % pattern.len();
+                left = pattern[k];
+                on = !on;
+                pen = false;
+            }
+        }
+    }
+    d
+}
+
+/// A dashed rounded rectangle (3 on, 3 off) for the heatmap's hours outside the logs: the cell's own box, inset by
+/// half a pixel, with corners of radius `r` drawn as five 22.5-degree steps (`dashedRect`).
+pub fn dashed_rect(w: f64, h: f64, r: f64) -> String {
+    let (x0, y0) = (0.5, 0.5);
+    let (x1, y1) = (1.0f64.max(w - 0.5), 1.0f64.max(h - 0.5));
+    let rr = r.min((x1 - x0) / 2.0).min((y1 - y0) / 2.0);
+    let mut points: Vec<(f64, f64)> = Vec::new();
+    let arc = |cx: f64, cy: f64, a0: f64, points: &mut Vec<(f64, f64)>| {
+        for k in 0..=4 {
+            let a = (a0 + k as f64 * 22.5) * std::f64::consts::PI / 180.0;
+            points.push((cx + rr * a.cos(), cy + rr * a.sin()));
+        }
+    };
+    points.push((x0 + rr, y0));
+    points.push((x1 - rr, y0));
+    arc(x1 - rr, y0 + rr, -90.0, &mut points);
+    points.push((x1, y1 - rr));
+    arc(x1 - rr, y1 - rr, 0.0, &mut points);
+    points.push((x0 + rr, y1));
+    arc(x0 + rr, y1 - rr, 90.0, &mut points);
+    points.push((x0, y0 + rr));
+    arc(x0 + rr, y0 + rr, 180.0, &mut points);
+    dash_polyline(&points, &[3.0, 3.0])
+}
+
 /// The monotone cubic sampler the trend charts draw through (`monoFn`, Fritsch-Carlson): it passes every node and
 /// never overshoots between two of them, which is what keeps a spike a spike instead of a ringing curve.
 pub struct MonoFn {
@@ -343,6 +418,35 @@ mod tests {
         }
         assert!(MonoFn::new(&[0.0], &[] as &[f64]).is_none());
         assert!(MonoFn::new(&[0.0, 1.0], &[1.0]).is_none());
+    }
+
+    /// The dashed paths, pinned against the script's own strings (node, `dashPolyline`/`dashedRect`).
+    #[test]
+    fn dashed_paths_are_the_scripts_own() {
+        assert_eq!(
+            dash_polyline(&[(0.0, 0.0), (10.0, 0.0), (10.0, 10.0)], &[]),
+            "M0 0L10 0L10 10"
+        );
+        assert_eq!(
+            dash_polyline(&[(0.0, 0.0), (10.0, 0.0)], &[3.0, 3.0]),
+            "M0 0L3 0M6 0L9 0"
+        );
+        // a knee starts a new dash only where the pattern turns the pen back on
+        assert_eq!(
+            dash_polyline(&[(0.0, 0.0), (10.0, 0.0), (10.0, 10.0)], &[4.0, 2.0]),
+            "M0 0L4 0M6 0L10 0M10 2L10 6M10 8L10 10"
+        );
+        let rect = dashed_rect(40.0, 20.0, 4.0);
+        assert!(
+            rect.starts_with("M4.5 0.5L7.5 0.5M10.5 0.5L13.5 0.5"),
+            "{rect}"
+        );
+        assert!(rect.ends_with("M3.5 0.7L4.5 0.5"), "{rect}");
+        // the script's own string has nineteen dashes
+        assert_eq!(rect.matches('M').count(), 19, "{rect}");
+        let small = dashed_rect(6.0, 6.0, 2.0);
+        assert!(small.starts_with("M2.5 0.5L3.5 0.5L4.3 0.7"), "{small}");
+        assert!(small.ends_with("L0.5 2.5L0.7 1.7L1.1 1.1L1.1 1"), "{small}");
     }
 
     /// Rounded to a tenth by `Math.round`: halves go up, and a negative half goes to zero, never down.
