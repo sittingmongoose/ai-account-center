@@ -3444,3 +3444,54 @@ fn regular_scan_detects_in_place_corrupted_run_without_full_flag() {
     fs::remove_dir_all(db).unwrap();
     fs::remove_dir_all(share.root).unwrap();
 }
+
+/// scoreboard-acp-word: `acp` is one harness id that several surfaces record, so a run's provider is what tells them
+/// apart. Two providers on one model, harness and effort are two buckets, and each fact keeps the provider it read.
+#[test]
+fn two_acp_surfaces_of_one_model_stay_two_buckets() {
+    use aac_store::scoreboard_agg::{self, ScoreboardFilter};
+
+    let share = Share::new("sb-agg-acp-surface");
+    let ended = T0 + DAY;
+    for (local, provider) in [("vibe", "mistral-vibe"), ("devin", "devin")] {
+        let rel = share.run(
+            "vm.acp",
+            local,
+            1,
+            ended,
+            "openai/gpt-6.1-sol",
+            Some("high"),
+            Some("acp"),
+            Some("build"),
+        );
+        // The helper writes a vendor provider; this run's provider is the surface that made the ACP request.
+        let path = share.root.join("v1").join(&rel);
+        let mut doc: Json = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        doc["model"]["provider"] = json!(provider);
+        fs::write(&path, doc.to_string()).unwrap();
+    }
+    let db = temp_dir("sb-agg-acp-surface-store");
+    let engine = open(&db);
+    pass(&engine, &share, T0 + 2 * DAY, 1000, true);
+
+    let read = scoreboard_agg::read_for_scoreboard(
+        &engine,
+        &ScoreboardFilter::default(),
+        &[],
+        &std::collections::HashMap::new(),
+    )
+    .unwrap();
+    let acp: Vec<(&str, &str)> = read
+        .buckets
+        .iter()
+        .filter(|(key, _)| key.harness == "acp")
+        .map(|(key, _)| (key.provider.as_str(), key.harness.as_str()))
+        .collect();
+    let mut providers: Vec<&str> = acp.iter().map(|(provider, _)| *provider).collect();
+    providers.sort();
+    assert_eq!(
+        providers,
+        vec!["devin", "mistral-vibe"],
+        "one bucket per surface: {acp:?}"
+    );
+}

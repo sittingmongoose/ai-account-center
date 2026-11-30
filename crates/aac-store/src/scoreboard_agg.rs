@@ -179,8 +179,8 @@ const LEGACY_RUN_SB_BUCKET_MEMBERS: Index = TableDefinition::new("run_sb_bucket_
 
 /// Bump when the binary format or derivation rules of `run_sb_*` change: `ensure_migrated`
 /// rebuilds the aggregate tables once from existing `run_head` + `run_payload` rows.
-pub const SB_AGG_VERSION: u32 = 3;
-const BIN_VERSION: u8 = 3;
+pub const SB_AGG_VERSION: u32 = 4;
+const BIN_VERSION: u8 = 4;
 const META_VERSION: &str = "sb_agg_version";
 const META_SEQ: &str = "sb_agg_seq";
 const META_CATALOG: &str = "sb_agg_catalog";
@@ -469,6 +469,9 @@ pub struct BucketKey {
     pub source_benchmark: bool,
     pub model_id: String,
     pub harness: String,
+    /// The surface that recorded the run (`acp` is one harness id for several of them), so two surfaces stay two
+    /// buckets and two rows with their own words.
+    pub provider: String,
     pub effort: String,
     pub proc_id: String,
     pub proc_ver: String,
@@ -486,6 +489,7 @@ impl BucketKey {
             source_benchmark: fact.source_benchmark,
             model_id: fact.model_id.clone().unwrap_or_default(),
             harness: fact.harness.clone().unwrap_or_default(),
+            provider: fact.provider.clone().unwrap_or_default(),
             effort: fact.effort.clone().unwrap_or_default(),
             proc_id,
             proc_ver,
@@ -499,6 +503,7 @@ impl BucketKey {
         w.u8(u8::from(self.source_benchmark));
         w.str_nul(&self.model_id);
         w.str_nul(&self.harness);
+        w.str_nul(&self.provider);
         w.str_nul(&self.effort);
         w.str_nul(&self.proc_id);
         w.str_nul(&self.proc_ver);
@@ -512,6 +517,7 @@ impl BucketKey {
         let source_benchmark = r.u8()? != 0;
         let model_id = r.str_nul()?;
         let harness = r.str_nul()?;
+        let provider = r.str_nul()?;
         let effort = r.str_nul()?;
         let proc_id = r.str_nul()?;
         let proc_ver = r.str_nul()?;
@@ -521,6 +527,7 @@ impl BucketKey {
             source_benchmark,
             model_id,
             harness,
+            provider,
             effort,
             proc_id,
             proc_ver,
@@ -595,6 +602,8 @@ pub struct StoredRunFact {
     pub model_id: Option<String>,
     pub effort: Option<String>,
     pub harness: Option<String>,
+    /// The surface that recorded the run (`at::PROVIDER`): `acp` names several surfaces through one harness id.
+    pub provider: Option<String>,
     pub process: Option<(String, Option<String>)>,
     pub outcome_raw: String,
     pub outcome_code: u8,
@@ -1236,6 +1245,7 @@ impl StoredRunFact {
         w.opt_str(&self.model_id);
         w.opt_str(&self.effort);
         w.opt_str(&self.harness);
+        w.opt_str(&self.provider);
         match &self.process {
             Some((id, ver)) => {
                 w.u8(1);
@@ -1367,6 +1377,7 @@ impl StoredRunFact {
         let model_id = r.opt_str()?;
         let effort = r.opt_str()?;
         let harness = r.opt_str()?;
+        let provider = r.opt_str()?;
         let process = if r.u8()? == 0 {
             None
         } else {
@@ -1464,6 +1475,7 @@ impl StoredRunFact {
             model_id,
             effort,
             harness,
+            provider,
             process,
             outcome_raw,
             outcome_code,
@@ -1911,6 +1923,8 @@ fn extract_fact<T: ReadableTable<&'static [u8], &'static [u8]>>(
     let shown = dict.field(head, at::MODEL)?.or(dict.field(head, at::MODEL_RAW)?);
     let effort = dict.field(head, at::EFFORT)?;
     let harness = dict.field(head, at::HARNESS)?;
+    // Which surface recorded the run: `acp` is one harness id that Devin, zcode, OMP and Mistral Vibe all write.
+    let provider = dict.field(head, at::PROVIDER)?;
     let file = dict.field(head, at::PATH)?.unwrap_or_default();
     doc["model"]["id"] = shown.as_deref().map(Json::from).unwrap_or(Json::Null);
     doc["model"]["effort"] = effort.as_deref().map(Json::from).unwrap_or(Json::Null);
@@ -2054,6 +2068,7 @@ fn extract_fact<T: ReadableTable<&'static [u8], &'static [u8]>>(
         model_id: shown,
         effort,
         harness,
+        provider,
         process,
         outcome_raw,
         outcome_code: oc,

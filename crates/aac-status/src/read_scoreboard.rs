@@ -470,13 +470,12 @@ fn base_rows(
             )?);
         }
         let mut row = json!({"key":key,"model":model(&first),"runtime":first["model"]["harness"],"effort":first["model"]["effort"],"process":if task["byProcess"]==true&&first["process"].is_object(){json!({"id":first["process"]["id"],"version":first["process"]["version"]})}else{V::Null},"observed":if observed.is_empty(){V::Null}else{column(&observed,"observed",&V::Null,task,catalog,index,ctx)?},"benchmarks":benchmarks});
-        // A harness id that several surfaces share (`acp`) carries the surface's own name when the run gives one.
-        if let Some(label) = first["model"]["harnessLabel"]
-            .as_str()
-            .filter(|label| !label.trim().is_empty())
+        // A surface its harness id does not name (`acp` is one) carries its own words, but only when every run in the
+        // row agrees on it: a row that mixes surfaces keeps the harness id's word rather than one surface's name.
+        if let Some(surface) = group_surface(&runs)
             && let Some(obj) = row.as_object_mut()
         {
-            obj.insert("runtimeLabel".to_owned(), json!(label));
+            obj.insert("runtimeLabel".to_owned(), json!(surface));
         }
         // A row whose ranking used at least one joined review rests on the review source.
         let used_review = runs.iter().any(|run| !index.of(s(&run["id"])).is_empty());
@@ -492,6 +491,19 @@ fn base_rows(
     }
     Some(out)
 }
+/// The surface words one row may carry: the runs' answer when every run of the row gives the same one, else `None`.
+/// Two surfaces that share a harness id would otherwise be captioned by whichever of them ran first.
+fn group_surface(runs: &[V]) -> Option<String> {
+    let mut labels = runs.iter().map(|run| {
+        let harness = run["model"]["harness"].as_str();
+        crate::scoreboard::surface_label(run["model"]["provider"].as_str(), harness)
+    });
+    let first = labels.next().flatten()?;
+    labels
+        .all(|label| label.as_deref() == Some(first.as_str()))
+        .then_some(first)
+}
+
 fn judged_rows(base: &[V], task: &V, usage: &V, catalog: &V, ctx: &Context) -> Option<Vec<V>> {
     let observed: Vec<_> = base
         .iter()
@@ -574,6 +586,12 @@ fn judged_rows(base: &[V], task: &V, usage: &V, catalog: &V, ctx: &Context) -> O
             .into_iter()
             .find(|m| m["model"] == base["model"]);
         let mut row = json!({"key":base["key"],"model":base["model"],"label":catalog_model.as_ref().map(|m|m["label"].clone()).unwrap_or(base["model"].clone()),"inCatalog":catalog_model.is_some(),"runtime":base["runtime"],"effort":base["effort"],"process":base["process"],"n":{"observed":observed["n"].as_u64().unwrap_or(0),"benchmark":benchmarks.iter().filter_map(|c|c["n"].as_u64()).sum::<u64>()},"basis":headline.map(|h|h["source"].clone()),"benchmark":headline.map(|h|h["benchmark"].clone()),"ranked":headline.is_some(),"rank":headline.map(|h|h["rank"].clone()),"verdict":shown["verdict"],"verdictLabel":shown["verdictLabel"],"why":why,"observed":observed,"benchmarks":benchmarks});
+        // The row's surface words travel with the row: the dashboard reads them from here, not from `runtime`.
+        if let Some(surface) = base.get("runtimeLabel")
+            && let Some(obj) = row.as_object_mut()
+        {
+            obj.insert("runtimeLabel".to_owned(), surface.clone());
+        }
         if let Some(source_state) = base.get("sourceState")
             && let Some(obj) = row.as_object_mut()
         {

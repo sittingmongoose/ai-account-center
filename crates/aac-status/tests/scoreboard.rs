@@ -10,6 +10,12 @@ fn fixture(name: &str) -> String {
     std::fs::read_to_string(format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap()
 }
 
+/// A fixture the whole repository shares: the scoreboard envelopes live in the root `tests/fixtures` (the Store
+/// composer's parity tests read the same file, so one envelope feeds both answers).
+fn shared_fixture(name: &str) -> String {
+    std::fs::read_to_string(format!("{}/../../tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap()
+}
+
 /// JSON equality that treats 1 and 1.0 as the same number, as the page's JSON does.
 fn assert_same_json(actual: &Value, expected: &Value) {
     fn same(actual: &Value, expected: &Value) -> bool {
@@ -198,16 +204,162 @@ fn an_unknown_runtime_keeps_its_id_and_gets_no_mark() {
 }
 
 #[test]
-fn an_acp_run_reads_acp_and_a_run_naming_its_surface_reads_that_name() {
-    // scoreboard-acp-word: `acp` is a harness id that Devin, zcode, OMP and Mistral Vibe all record, so the word can
-    // only be the acronym; a run that names its surface says so through `runtimeLabel`, and that name wins.
-    let rows = |label: Option<&str>| {
+fn a_shared_harness_id_reads_from_the_run_s_own_provider() {
+    // scoreboard-acp-word: `acp` is one harness id that Devin, zcode, OMP and Mistral Vibe all record, so the word
+    // comes from what the run already writes, its provider; every other harness keeps its known word, and an id no
+    // rule knows stays as written.
+    for (provider, harness, expected) in [
+        (None, Some("acp"), "ACP"),
+        (Some(""), Some("acp"), "ACP"),
+        (Some("  "), Some("acp"), "ACP"),
+        (Some("mistral-vibe"), Some("acp"), "Mistral Vibe"),
+        (Some("devin"), Some("acp"), "devin"),
+        (Some("omp"), Some("acp"), "OMP"),
+        (Some("anthropic"), Some("codex"), "Codex"),
+        (Some("mistral-vibe"), None, ""),
+        (None, Some("new-runtime"), "new-runtime"),
+    ] {
+        assert_eq!(
+            aac_status::scoreboard::surface_word(provider, harness),
+            expected,
+            "provider {provider:?} on harness {harness:?}"
+        );
+    }
+}
+
+/// The precision fixture with its three runs moved onto ACP surfaces and their correction chain dropped, so all three
+/// stay effective runs: `base` and `a-newer` share one canonical model, `z-older` is another surface's model.
+fn envelope_with_acp_surfaces(vibe_providers: (&str, &str)) -> Value {
+    let mut envelope: Value =
+        serde_json::from_str(&shared_fixture("run-corrections-precision-scoreboard.json")).unwrap();
+    for model in ["mistral-vibe/mistral-medium-3", "devin/devin-2"] {
+        envelope["data"]["catalog"]["models"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "model": model,
+                "label": model,
+                "family": null,
+                "runtimes": ["acp"],
+                "efforts": ["high"],
+                "prices": null,
+                "notes": null
+            }));
+    }
+    let surfaces = [
+        ("vm.probe--base", vibe_providers.0, "mistral-vibe/mistral-medium-3"),
+        ("vm.probe--a-newer", vibe_providers.1, "mistral-vibe/mistral-medium-3"),
+        ("vm.probe--z-older", "devin", "devin/devin-2"),
+    ];
+    for (id, provider, model) in surfaces {
+        let surface = |doc: &mut Value| {
+            doc["model"] = json!({
+                "id": model,
+                "provider": provider,
+                "harness": "acp",
+                "effort": "high",
+                "account": null
+            });
+            doc["corrects"] = Value::Null;
+        };
+        for row in envelope["data"]["runs"]["runs"].as_array_mut().unwrap() {
+            if row["doc"]["id"] == id {
+                surface(&mut row["doc"]);
+            }
+        }
+        for doc in envelope["data"]["docs"].as_array_mut().unwrap() {
+            if doc["id"] == id {
+                surface(doc);
+            }
+        }
+    }
+    envelope
+}
+
+/// The composed view's rows of the `build` task type under the `building` use, as `(model, runtime, runtimeLabel)`.
+fn build_rows(composed: &Value) -> Vec<(String, String, String)> {
+    composed["uses"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|use_of| use_of["id"] == "building")
+        .unwrap()["taskTypes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|task_type| task_type["id"] == "build")
+        .unwrap()["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| {
+            (
+                row["model"].as_str().unwrap_or("").to_string(),
+                row["runtime"].as_str().unwrap_or("").to_string(),
+                row["runtimeLabel"].as_str().unwrap_or("").to_string(),
+            )
+        })
+        .collect()
+}
+
+fn compose_acp(vibe_providers: (&str, &str)) -> Value {
+    let envelope = envelope_with_acp_surfaces(vibe_providers);
+    aac_status::read_scoreboard::compose(serde_json::from_value(envelope).unwrap())
+        .expect("the fixture composes with its ACP runs")
+}
+
+#[test]
+fn a_row_of_one_acp_surface_reads_that_surface_s_own_words() {
+    // scoreboard-acp-word: `acp` is one harness id that Devin, zcode, OMP and Mistral Vibe all record, so a row of one
+    // surface reads the surface's words from the run's provider — not the acronym, and not the raw id.
+    let composed = compose_acp(("mistral-vibe", "mistral-vibe"));
+    let rows = build_rows(&composed);
+    let vibe = rows
+        .iter()
+        .find(|(model, _, _)| model == "mistral-vibe/mistral-medium-3")
+        .expect("one row for the Vibe model");
+    assert_eq!(vibe.1, "acp", "the runtime stays the harness id: {rows:#?}");
+    assert_eq!(vibe.2, "Mistral Vibe", "the row's words: {rows:#?}");
+    assert!(
+        rows.iter()
+            .any(|(model, _, label)| model == "devin/devin-2" && label == "devin"),
+        "another surface keeps its own word: {rows:#?}"
+    );
+    // Every other row keeps its bytes: only the ACP rows name a surface.
+    for (model, runtime, label) in &rows {
+        if runtime != "acp" {
+            assert!(label.is_empty(), "{model} on {runtime} carries no label");
+        }
+    }
+}
+
+#[test]
+fn a_row_of_two_acp_surfaces_keeps_the_harness_id_s_word() {
+    // The review's mixed group: one model, effort and `acp` harness from two providers. One caption must not speak for
+    // both, so the row keeps the harness id's own word ("ACP") instead of naming whichever run came first.
+    let composed = compose_acp(("mistral-vibe", ""));
+    let rows = build_rows(&composed);
+    let vibe: Vec<&(String, String, String)> = rows
+        .iter()
+        .filter(|(model, _, _)| model == "mistral-vibe/mistral-medium-3")
+        .collect();
+    assert_eq!(vibe.len(), 1, "one row, as before: {rows:#?}");
+    assert_eq!(vibe[0].1, "acp");
+    assert!(vibe[0].2.is_empty(), "a mixed row names no surface: {rows:#?}");
+}
+
+#[test]
+fn the_by_model_row_captions_a_named_surface_and_keeps_two_apart() {
+    // The dashboard's own rows: a row that names its surface reads it, and two surfaces of one model are two captions
+    // rather than one that speaks for both (`scoreboard-acp-word`).
+    let row = |label: Option<&str>, added: u64| {
         let mut row = json!({
-            "model": "x/one", "label": "One", "runtime": "acp", "effort": null, "process": null,
-            "n": { "observed": 6, "benchmark": 0 },
+            "model": "mistral-vibe/mistral-medium-3", "label": "Mistral Medium 3", "runtime": "acp",
+            "effort": "high", "process": null,
+            "n": { "observed": 6 + added, "benchmark": 0 },
             "basis": "observed", "ranked": true, "rank": 1, "verdict": "fine", "why": "Fine row",
             "observed": {
-                "n": 6, "reviews": 2, "ranked": true, "why": "",
+                "n": 6 + added, "reviews": 2, "ranked": true, "why": "",
                 "measures": { "quality": { "value": 1, "n": 6, "low": 0.5, "high": 1, "of": 6, "per": 6 } }
             },
             "benchmarks": []
@@ -217,15 +369,11 @@ fn an_acp_run_reads_acp_and_a_run_naming_its_surface_reads_that_name() {
         }
         row
     };
-    for (label, expected) in [
-        (None, "ACP"),
-        (Some("Mistral Vibe"), "Mistral Vibe"),
-        (Some("  "), "ACP"),
-    ] {
+    let view = |rows: Vec<Value>| {
         let small: Value = json!({
             "catalog": {
                 "minRuns": 5,
-                "models": [{ "model": "x/one", "label": "One" }],
+                "models": [{ "model": "mistral-vibe/mistral-medium-3", "label": "Mistral Medium 3" }],
                 "taskTypes": [{ "id": "worknode-build", "label": "WorkNode build" }]
             },
             "uses": [
@@ -237,7 +385,7 @@ fn an_acp_run_reads_acp_and_a_run_naming_its_surface_reads_that_name() {
                         "id": "worknode-build",
                         "label": "WorkNode build",
                         "unit": "task",
-                        "rows": [rows(label)]
+                        "rows": rows
                     }]
                 },
                 { "id": "pm-users", "label": "PM users", "taskTypes": [] }
@@ -245,12 +393,24 @@ fn an_acp_run_reads_acp_and_a_run_naming_its_surface_reads_that_name() {
             "sources": []
         });
         let parsed: ViewIn = serde_json::from_value(small).unwrap();
-        let view = by_model(&parsed).unwrap();
-        let model = &view.views[0].models[0];
-        assert_eq!(model.runtime, expected, "runtimeLabel {label:?}");
-        assert_eq!(model.head, format!("{expected} · "), "head for {label:?}");
-        assert_eq!(model.mark, None, "no surface mark is known for a shared harness id");
-    }
+        by_model(&parsed).unwrap()
+    };
+    let named = view(vec![row(Some("Mistral Vibe"), 0)]);
+    let model = &named.views[0].models[0];
+    assert_eq!(model.runtime, "Mistral Vibe");
+    assert_eq!(model.head, "Mistral Vibe · ");
+    // No surface words (a mixed row, or a harness id that is its own surface): the harness id's word stands.
+    let plain = view(vec![row(None, 0)]);
+    assert_eq!(plain.views[0].models[0].runtime, "ACP");
+    // Two surfaces of one model are two rows here too, each captioned on its own.
+    let both = view(vec![row(Some("Mistral Vibe"), 0), row(Some("devin"), 1)]);
+    let captions: Vec<&str> = both.views[0]
+        .models
+        .iter()
+        .map(|model| model.runtime.as_str())
+        .collect();
+    assert_eq!(captions.len(), 2, "{captions:?}");
+    assert!(captions.contains(&"Mistral Vibe") && captions.contains(&"devin"));
 }
 
 #[test]

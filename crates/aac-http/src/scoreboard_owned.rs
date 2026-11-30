@@ -459,7 +459,8 @@ fn normalized_doc(raw: Json, patch: &Option<aac_status::model_identity::Resolved
     if let Some(patch) = patch {
         doc["model"]["id"] = json!(patch.id);
         doc["model"]["effort"] = json!(patch.effort);
-        doc["model"]["provider"] = Json::Null;
+        // The provider stays as the run wrote it: the resolved id folds a vendor into the id, but `acp` runs name
+        // their surface there (`mistral-vibe`), and the row's words are read from that pair (`scoreboard-acp-word`).
     }
     doc
 }
@@ -2367,6 +2368,8 @@ impl ScoreboardOwned {
                                 .and_then(|p| p.effort.as_deref())
                                 .or(fact.effort.as_deref())
                                 .unwrap_or("");
+                            // The store's compact run fact holds no provider (the Scoreboard aggregate's bucket key
+                            // does), so this ranking word keeps the harness id alone.
                             let base_key = format!("{model_id}|{harness}|{effort}");
                             let (proc_id, proc_ver) = fact
                                 .process()
@@ -2412,7 +2415,10 @@ impl ScoreboardOwned {
                                 .and_then(|p| p.effort.as_deref())
                                 .or_else(|| doc["model"]["effort"].as_str())
                                 .unwrap_or("");
-                            let base_key = format!("{model_id}|{harness}|{effort}");
+                            let base_key = format!(
+                                "{model_id}|{harness}|{effort}{}",
+                                surface_suffix(doc["model"]["provider"].as_str(), harness)
+                            );
                             let proc_id = doc["process"]["id"].as_str().unwrap_or("");
                             let proc_ver = doc["process"]["version"].as_str().unwrap_or("");
                             let proc_key = format!("{base_key}|{proc_id}|{proc_ver}");
@@ -4147,6 +4153,14 @@ fn join_review_doc(raw: &Json) -> Json {
     })
 }
 
+/// The surface suffix a row key carries when the run's harness id is shared by several surfaces (`acp`), or nothing:
+/// the same rule both composers group and label rows by (`scoreboard-acp-word`).
+fn surface_suffix(provider: Option<&str>, harness: &str) -> String {
+    aac_status::scoreboard::surface_label(provider, Some(harness))
+        .map(|word| format!("|{word}"))
+        .unwrap_or_default()
+}
+
 /// Normalized unknown-outcome label matching `read_scoreboard::runs_source_of`.
 fn normalized_unknown_outcome(doc: &Json) -> String {
     doc["outcome"]
@@ -4232,7 +4246,10 @@ fn compose_decline_reason(
         {
             let harness = doc["model"]["harness"].as_str().unwrap_or("");
             let effort = doc["model"]["effort"].as_str().unwrap_or("");
-            let base_key = format!("{model}|{harness}|{effort}");
+            let base_key = format!(
+                "{model}|{harness}|{effort}{}",
+                surface_suffix(doc["model"]["provider"].as_str(), harness)
+            );
             let proc_id = doc["process"]["id"].as_str().unwrap_or("");
             let proc_ver = doc["process"]["version"].as_str().unwrap_or("");
             let proc_key = format!("{base_key}|{proc_id}|{proc_ver}");

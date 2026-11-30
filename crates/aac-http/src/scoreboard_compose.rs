@@ -335,6 +335,33 @@ fn summary_json(
     })
 }
 
+/// One row's key: model, harness and effort, the surface's words when its harness id does not name it, then the
+/// process when the task is scored by process. `read_scoreboard::base_rows` builds the same key from a run document.
+fn row_key(
+    model: &str,
+    harness: &str,
+    effort: &str,
+    by_process: bool,
+    proc_id: &str,
+    proc_ver: &str,
+) -> String {
+    if by_process {
+        return format!("{model}|{harness}|{effort}|{proc_id}|{proc_ver}");
+    }
+    format!("{model}|{harness}|{effort}")
+}
+
+/// The surface words one row may carry: the buckets' answer when every bucket of the row gives the same one, else
+/// `None`. Two surfaces that share a harness id would otherwise be captioned by whichever of them ran first.
+fn group_surface<'a>(buckets: impl Iterator<Item = &'a BucketKey>) -> Option<String> {
+    let mut labels = buckets
+        .map(|key| aac_status::scoreboard::surface_label(Some(&key.provider), Some(&key.harness)));
+    let first = labels.next().flatten()?;
+    labels
+        .all(|label| label.as_deref() == Some(first.as_str()))
+        .then_some(first)
+}
+
 fn stat_json(values: &[f64]) -> Option<V> {
     Some(json!({
         "value": rounded(median(values))?,
@@ -1236,14 +1263,14 @@ fn base_rows(
         }
         let harness = b.key.harness.as_str();
         let effort = b.norm_effort.as_deref().unwrap_or("");
-        let key = if by_process {
-            format!(
-                "{}|{}|{}|{}|{}",
-                b.norm_model, harness, effort, b.key.proc_id, b.key.proc_ver
-            )
-        } else {
-            format!("{}|{}|{}", b.norm_model, harness, effort)
-        };
+        let key = row_key(
+            &b.norm_model,
+            harness,
+            effort,
+            by_process,
+            &b.key.proc_id,
+            &b.key.proc_ver,
+        );
         let cand_cursor = (b.agg.min_cursor.0, b.agg.min_cursor.1.as_str());
         let make_proc = |b: &BucketRef<'_>| {
             if by_process && !b.key.proc_id.is_empty() {
@@ -1354,6 +1381,12 @@ fn base_rows(
             "observed": observed,
             "benchmarks": benchmarks,
         });
+        // The share reader's row carries the surface's words only when every run of the row agrees on it; same bytes here.
+        if let Some(surface) = group_surface(g.buckets.iter().map(|b| b.key))
+            && let Some(obj) = row.as_object_mut()
+        {
+            obj.insert("runtimeLabel".to_owned(), json!(surface));
+        }
         let mut row_problem_matched = false;
         let mut row_problem_earliest: Option<i64> = None;
         for &b in &g.buckets {
@@ -2273,4 +2306,85 @@ pub(crate) fn compose(input: &ComposeInput<'_>) -> Result<ComposedView, Decline>
 
     let _ = problems;
     Ok(ComposedView { view })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{group_surface, row_key};
+    use aac_status::scoreboard::surface_label;
+
+    /// scoreboard-acp-word: the Store composer names a row's surface from the run's provider through the same rule the
+    /// share reader uses (`aac_status::scoreboard::surface_word`), so both answers carry the same words and rows.
+    #[test]
+    fn a_row_names_the_surface_its_harness_id_cannot() {
+        assert_eq!(
+            surface_label(Some("mistral-vibe"), Some("acp")).as_deref(),
+            Some("Mistral Vibe")
+        );
+        assert_eq!(
+            surface_label(Some("devin"), Some("acp")).as_deref(),
+            Some("devin")
+        );
+        assert_eq!(
+            surface_label(Some("omp"), Some("acp")).as_deref(),
+            Some("OMP")
+        );
+        assert_eq!(
+            surface_label(Some(""), Some("acp")),
+            None,
+            "no provider, no name"
+        );
+        assert_eq!(
+            surface_label(Some("anthropic"), Some("codex")),
+            None,
+            "the id names it"
+        );
+        assert_eq!(
+            surface_label(Some("mistral-vibe"), Some("codex")),
+            None,
+            "a vendor on a named harness"
+        );
+    }
+
+    #[test]
+    fn a_row_reads_one_surface_only_when_every_bucket_agrees() {
+        use aac_store::scoreboard_agg::BucketKey;
+        let key = |provider: &str| BucketKey {
+            task_type: "build".into(),
+            source_benchmark: false,
+            model_id: "mistral-vibe/mistral-medium-3".into(),
+            harness: "acp".into(),
+            provider: provider.into(),
+            effort: "high".into(),
+            proc_id: String::new(),
+            proc_ver: String::new(),
+            benchmark: String::new(),
+        };
+        // One surface, however many runs: the row says the surface's words.
+        assert_eq!(
+            group_surface([key("mistral-vibe")].iter()).as_deref(),
+            Some("Mistral Vibe")
+        );
+        assert_eq!(
+            group_surface([key("mistral-vibe"), key("mistral-vibe")].iter()).as_deref(),
+            Some("Mistral Vibe")
+        );
+        // Two surfaces of one harness id: the row keeps the harness id's word, never one surface's name for both.
+        assert_eq!(
+            group_surface([key("mistral-vibe"), key("devin")].iter()),
+            None
+        );
+        assert_eq!(group_surface([key("mistral-vibe"), key("")].iter()), None);
+        // A harness id every surface shares no word for keeps no label either.
+        assert_eq!(group_surface([key("")].iter()), None);
+        // The key stays model|harness|effort (and the process when the task is scored by process).
+        assert_eq!(
+            row_key("openai/gpt-6.1-sol", "acp", "high", false, "", ""),
+            "openai/gpt-6.1-sol|acp|high"
+        );
+        assert_eq!(
+            row_key("m", "acp", "high", true, "proc", "1.2"),
+            "m|acp|high|proc|1.2"
+        );
+    }
 }

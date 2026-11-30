@@ -423,10 +423,42 @@ fn runtime_word(runtime: &str) -> &str {
         "muse" => "Muse",
         "omp" => "OMP",
         // A harness id, not a surface: ACP runs Devin, zcode, OMP and Mistral Vibe alike, so the acronym is all the
-        // id can say; a run that names its surface says so through `runtimeLabel` (scoreboard-acp-word).
+        // id can say; a run's own provider names the surface (see [`surface_word`]).
         "acp" => "ACP",
         other => other,
     }
+}
+
+/// How a run's provider reads as a surface: the one id that is a surface in its own right gets its name, and the ids
+/// that are also harness ids (`zcode`, `omp`, `muse`, `devin`) keep the word [`runtime_word`] gives them.
+fn provider_word(provider: &str) -> &str {
+    match provider {
+        "mistral-vibe" => "Mistral Vibe",
+        other => runtime_word(other),
+    }
+}
+
+/// The surface a run's own record names: its provider and harness, the pair every run already carries. `acp` is one
+/// harness id that Devin, zcode, OMP and Mistral Vibe all record, so the provider is what names the surface there
+/// ("Mistral Vibe", "devin", ...); for every other harness the known word for the harness id stands, and an id no arm
+/// knows stays as it is written. Both composers of a scoreboard row call this, the Store's aggregate and the share
+/// fallback, so the two answers cannot drift (`scoreboard-acp-word`).
+pub fn surface_word(provider: Option<&str>, harness: Option<&str>) -> String {
+    let harness = harness.unwrap_or("").trim();
+    if harness == "acp"
+        && let Some(provider) = provider.map(str::trim).filter(|provider| !provider.is_empty())
+    {
+        return provider_word(provider).to_string();
+    }
+    runtime_word(harness).to_string()
+}
+
+/// The words a row carries when its harness id does not name its surface (`acp`), else `None`: the share reader's row,
+/// the Store composer's row and the by-model row key all ask this one question, so no two answers can drift and every
+/// other row keeps its bytes (`scoreboard-acp-word`).
+pub fn surface_label(provider: Option<&str>, harness: Option<&str>) -> Option<String> {
+    let word = surface_word(provider, harness);
+    (word != surface_word(None, harness)).then_some(word)
 }
 
 /// The surface's words on a row: the run's own name when it gives one (the harness id `acp` is shared by several
@@ -578,8 +610,17 @@ fn shape(message: &str) -> Error {
 // The row helpers (ports of the reference's key/bestRow/column/onlyRanked)
 
 fn row_key(row: &RowIn) -> String {
+    // A surface its harness id cannot name (`acp`) keeps its own model row here too: one caption never speaks for two
+    // surfaces, and the two rows' cells are not mixed (`scoreboard-acp-word`).
+    let surface = row
+        .runtime_label
+        .as_deref()
+        .map(str::trim)
+        .filter(|label| !label.is_empty())
+        .map(|label| format!("|{label}"))
+        .unwrap_or_default();
     format!(
-        "{}|{}|{}",
+        "{}|{}|{}{surface}",
         row.model,
         row.runtime.as_deref().unwrap_or(""),
         row.effort.as_deref().unwrap_or("")
