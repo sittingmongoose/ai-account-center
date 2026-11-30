@@ -612,12 +612,39 @@ pub fn version_of(file: &Path) -> Result<Value> {
         &reader.join().map_err(|_| "Version reader failed")??,
     )?)
 }
+/// The staged local scanner, proved before anything runs it: the manifest names this target's own
+/// file, the file resolves inside the staged folder, and its bytes are the entry's. The version
+/// probe executes the file, so an entry, containment and its bytes come first.
+fn local_scanner(dir: &Path, manifest: &Value, target: &str) -> Result<PathBuf> {
+    let relative = format!("{target}/{}", Kind::Usage.binary(target));
+    let entry = &manifest["targets"][target];
+    if entry["file"].as_str() != Some(relative.as_str()) {
+        return Err(format!("The staged manifest has no {target} usage-log scanner entry.").into());
+    }
+    let folder = fs::canonicalize(dir)?;
+    let resolved = fs::canonicalize(folder.join(&relative))
+        .map_err(|e| format!("Missing the staged {target} usage-log scanner: {e}"))?;
+    if !resolved.starts_with(&folder) {
+        return Err(format!(
+            "Refusing to run {}: it resolves outside the staged usage-log scanner folder.",
+            resolved.display()
+        )
+        .into());
+    }
+    if !resolved.is_file()
+        || sha(&fs::read(&resolved)?) != entry["sha256"]
+        || json!(fs::metadata(&resolved)?.len()) != entry["size"]
+    {
+        return Err(format!("The {target} usage-log scanner does not match its manifest.").into());
+    }
+    Ok(resolved)
+}
 /// Require a current, runnable local scanner in a staged package.
 pub fn verify_local_dist(root: &Path, dir: &Path) -> Result<Value> {
     let result = verify_dist(root, Kind::Usage, dir)?;
     let target = local_target()?;
     let manifest = read_json(&dir.join("manifest.json"))?;
-    let answer = version_of(&dir.join(target).join(Kind::Usage.binary(target)))?;
+    let answer = version_of(&local_scanner(dir, &manifest, target)?)?;
     if manifest["name"] != "aac-usage-scan"
         || manifest["protocol"] != protocol(root)?
         || manifest["version"] != version(root, Kind::Usage)?
@@ -860,5 +887,97 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
             Ok(())
         }
         _ => Err(format!("Unknown build command: {sub}").into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A shell script that records that it ran, plus the record's path.
+    #[cfg(unix)]
+    fn runnable_scanner(script: &Path) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let executed = script.with_extension("executed");
+        fs::write(
+            script,
+            format!(
+                "#!/bin/sh\ntouch '{}'\necho '{{\"name\":\"aac-usage-scan\",\"target\":\"{}\",\"version\":\"1\"}}'\n",
+                executed.display(),
+                local_target().expect("target")
+            ),
+        )
+        .expect("fixture");
+        fs::set_permissions(script, fs::Permissions::from_mode(0o755)).expect("fixture");
+        executed
+    }
+
+    /// The staged usage-log folder's manifest, and the local scanner's own path inside it.
+    #[cfg(unix)]
+    fn staged(dir: &Path, manifest: &Value) -> (PathBuf, PathBuf) {
+        let target = local_target().expect("target");
+        let file = dir.join(target).join(Kind::Usage.binary(target));
+        fs::create_dir_all(file.parent().expect("parent")).expect("fixture");
+        fs::write(
+            dir.join("manifest.json"),
+            serde_json::to_string(manifest).expect("manifest"),
+        )
+        .expect("fixture");
+        (dir.join("manifest.json"), file)
+    }
+
+    /// Sol review, Medium 3: the version probe runs the scanner, so the manifest entry, containment
+    /// and the entry's bytes are proved first.
+    #[cfg(unix)]
+    #[test]
+    fn the_local_scanner_is_proved_before_its_version_probe_runs() {
+        use std::os::unix::fs::symlink;
+        let scratch = |prefix| {
+            tempfile::Builder::new()
+                .prefix(prefix)
+                .tempdir()
+                .expect("fixture")
+                .keep()
+        };
+        let root = scratch("aac-x4-source-");
+        let outside = scratch("aac-x4-outside-");
+        let dir = root.join("dist/native/aac-usage");
+
+        // No manifest entry for this target: nothing names the file, so nothing may run it.
+        let (manifest, file) = staged(&dir, &json!({"name":"aac-usage-scan","targets":{}}));
+        let executed = runnable_scanner(&file);
+        let error = verify_local_dist(&root, &dir)
+            .expect_err("a scanner no manifest entry names is refused")
+            .to_string();
+        assert!(
+            !executed.exists(),
+            "the scanner ran without a manifest entry"
+        );
+        assert!(error.contains("usage-log scanner entry"), "{error}");
+        assert!(manifest.exists());
+
+        // An entry whose file resolves outside the staged folder: the bytes match, containment refuses.
+        let outside_script = outside.join("aac-usage-scan");
+        let executed = runnable_scanner(&outside_script);
+        let bytes = fs::read(&outside_script).expect("fixture");
+        fs::remove_file(&file).expect("fixture");
+        symlink(&outside_script, &file).expect("fixture");
+        let target = local_target().expect("target");
+        let entry = json!({
+            "file": format!("{target}/{}", Kind::Usage.binary(target)),
+            "sha256": sha(&bytes),
+            "size": bytes.len(),
+        });
+        let mut targets = serde_json::Map::new();
+        targets.insert(target.to_string(), entry);
+        let (_, _) = staged(&dir, &json!({"name":"aac-usage-scan","targets":targets}));
+        let error = verify_local_dist(&root, &dir)
+            .expect_err("a scanner that resolves outside the staged folder is refused")
+            .to_string();
+        assert!(
+            !executed.exists(),
+            "the scanner ran before its containment was refused"
+        );
+        assert!(error.contains("resolves outside"), "{error}");
     }
 }
