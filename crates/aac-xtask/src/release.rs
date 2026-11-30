@@ -285,6 +285,9 @@ fn stage_source(
     // `dist/ui` holds is what ships, so a missing, stale or drifted file must stop the staging
     // boundary itself rather than a check the release lane need not run.
     bundle::verify(&root.join("dist/ui"))?;
+    // Bundle integrity alone accepts a complete dashboard built from an older source tree, so the
+    // source and shell stamps are compared with this checkout as well (B6).
+    crate::ui::validate_stamps(root)?;
     build::verify_local_dist(root, &root.join("dist/native/aac-usage"))?;
     fs::create_dir(&dest)?;
     copy_package(root, &dest)?;

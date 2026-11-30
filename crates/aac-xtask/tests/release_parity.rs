@@ -324,6 +324,79 @@ fn ui_fixture(dir: &Path, id: &str, shell: &str) -> Value {
     modes(dir);
     m
 }
+
+/// The checkout side of a staged dashboard: the Leptos crate's rendered inputs, the shell's own
+/// files and one shared source the source stamp covers.
+fn ui_source_fixture(root: &Path) {
+    let leptos = root.join("web-dashboard/leptos");
+    let public = root.join("web-dashboard/public");
+    fs::create_dir_all(leptos.join("style")).expect("fixture");
+    fs::create_dir_all(leptos.join("fonts")).expect("fixture");
+    fs::create_dir_all(&public).expect("fixture");
+    fs::write(
+        leptos.join("index.html"),
+        "<!doctype html><link rel=\"stylesheet\" href=\"{{CSS}}\"><script type=\"module\" src=\"{{PKG}}/aac_web.js\"></script>",
+    )
+    .expect("fixture");
+    fs::write(leptos.join("style/app.css"), "body{}").expect("fixture");
+    fs::write(leptos.join("fonts/MartianMono.ttf"), "font").expect("fixture");
+    fs::write(leptos.join("fonts/OFL-MartianMono.txt"), "license").expect("fixture");
+    fs::copy(
+        root().join("web-dashboard/public/bridge.js"),
+        public.join("bridge.js"),
+    )
+    .expect("fixture");
+    fs::write(public.join("sw.js"), "var BUILD_ID = '__AAC_BUILD_ID__';").expect("fixture");
+    fs::write(public.join("computers.json"), "[]").expect("fixture");
+    fs::create_dir_all(root.join("crates/aac-num/src")).expect("fixture");
+    fs::write(
+        root.join("crates/aac-num/Cargo.toml"),
+        "[package]\nname = \"aac-num\"\n",
+    )
+    .expect("fixture");
+    fs::write(
+        root.join("crates/aac-num/src/lib.rs"),
+        "// the number layer the pages print with\n",
+    )
+    .expect("fixture");
+    let pricing = root.join("crates/aac-views/src/pricing/data.json");
+    fs::create_dir_all(pricing.parent().expect("fixture")).expect("fixture");
+    fs::write(&pricing, "{\"registry\":{},\"aliases\":{}}").expect("fixture");
+}
+
+/// A complete, internally valid dashboard in `dir` whose source and shell stamps are `root`'s own,
+/// as a build of that checkout leaves them.
+fn stamped_dashboard(root: &Path, dir: &Path) -> Value {
+    let id = sha(&[0, 97, 115, 109, 1, 0, 0, 0]);
+    let id = &id[..12];
+    ui_source_fixture(root);
+    let mut m = ui_fixture(dir, id, "000000000000");
+    let shell = {
+        let app =
+            aac_xtask::ui::staged_app_files(&root.join("web-dashboard/leptos"), id).expect("app");
+        aac_xtask::ui::shell_fingerprint(&root.join("web-dashboard/public"), &app).expect("shell")
+    };
+    let hash = shell["sha256"].as_str().expect("shell hash");
+    let shell_id = &hash[..12];
+    let list = aac_xtask::ui::precache_list(
+        &aac_xtask::ui::list_files(dir).expect("files"),
+        b"body{}",
+    );
+    fs::write(
+        dir.join("sw.js"),
+        format!(
+            "var BUILD_ID = '{shell_id}';\nvar PRECACHE = {};",
+            serde_json::to_string(&list).expect("precache")
+        ),
+    )
+    .expect("fixture");
+    m["source"] = aac_xtask::ui::leptos_fingerprint(root).expect("source");
+    m["shellBuildId"] = json!(shell_id);
+    m["shell"] = shell;
+    m["files"] = json!(aac_xtask::ui::packaged_files(dir).expect("files"));
+    fs::write(dir.join("ui-build-manifest.json"), m.to_string()).expect("fixture");
+    m
+}
 #[test]
 fn bundle_complete_fixture_oracle() {
     let dir = scratch();
@@ -732,8 +805,7 @@ fn staging_verifies_the_packaged_dashboard() {
         json!({"name": "fixture", "files": ["dist/"]}).to_string(),
     )
     .expect("fixture");
-    let id = sha(&[0, 97, 115, 109, 1, 0, 0, 0]);
-    let m = ui_fixture(&ui, &id[..12], "123456789abc");
+    let m = stamped_dashboard(&root, &ui);
     fs::write(ui.join("sw-route.js"), b"router!").expect("fixture");
     assert_eq!(
         aac_xtask::release::stage(&root, &dir.join("stage"), None)
@@ -771,6 +843,60 @@ fn staging_verifies_the_packaged_dashboard() {
     assert!(
         error.starts_with("Missing the usage-log scanner folder"),
         "{error}"
+    );
+}
+/// B6: `bundle::verify` accepts a complete dashboard from an older source tree, so a schema-3
+/// payload built before a source or shell edit could ship beside current native bits. Staging
+/// compares both stamps with the checkout it is staging from.
+#[test]
+fn staging_refuses_a_complete_dashboard_from_an_older_source_tree() {
+    let dir = scratch();
+    let root = dir.join("checkout");
+    let ui = root.join("dist/ui");
+    fs::create_dir_all(&ui).expect("fixture");
+    fs::write(
+        root.join("package.json"),
+        json!({"name": "fixture", "files": ["dist/"]}).to_string(),
+    )
+    .expect("fixture");
+    stamped_dashboard(&root, &ui);
+    // The bundle and both stamps are current, so the first stop is the scanner this fixture lacks.
+    let fresh = aac_xtask::release::stage(&root, &dir.join("stage"), None)
+        .expect_err("this fixture has no usage-log scanner")
+        .to_string();
+    assert!(fresh.starts_with("Missing the usage-log scanner folder"), "{fresh}");
+    // A shared source the stamp covers changes: the bundle stays valid, the source stamp does not.
+    let shared = root.join("crates/aac-num/src/lib.rs");
+    let original = fs::read(&shared).expect("fixture");
+    fs::write(&shared, "// a number the pages print differently\n").expect("fixture");
+    assert_eq!(
+        aac_xtask::release::stage(&root, &dir.join("stage"), None)
+            .expect_err("a dashboard built from other sources may not be staged")
+            .to_string(),
+        "Dashboard source changed after the build. Run cargo run -p aac-xtask -- build ui."
+    );
+    fs::write(&shared, &original).expect("fixture");
+    // A shell file changes: the source stamp still matches, the shell stamp does not.
+    fs::write(
+        root.join("web-dashboard/public/copied-page.mjs"),
+        "export const copied = 0;\n",
+    )
+    .expect("fixture");
+    assert_eq!(
+        aac_xtask::release::stage(&root, &dir.join("stage"), None)
+            .expect_err("a dashboard with an older shell may not be staged")
+            .to_string(),
+        "Dashboard shell changed after the build. Run cargo run -p aac-xtask -- build ui."
+    );
+    // A table the runtime embeds is a source input, so a table-only edit is stale too (B5).
+    fs::remove_file(root.join("web-dashboard/public/copied-page.mjs")).expect("fixture");
+    let table = root.join("crates/aac-views/src/pricing/data.json");
+    fs::write(&table, "{\"registry\":{\"claude-opus-4-5\":{}},\"aliases\":{}}").expect("fixture");
+    assert_eq!(
+        aac_xtask::release::stage(&root, &dir.join("stage"), None)
+            .expect_err("a table-only edit rolls the source stamp")
+            .to_string(),
+        "Dashboard source changed after the build. Run cargo run -p aac-xtask -- build ui."
     );
 }
 /// The documented installer stages through that stager, not through a copy loop that follows links.
