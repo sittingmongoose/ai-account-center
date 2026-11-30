@@ -1373,6 +1373,12 @@
       ]
     },
     {
+      "file": "crates/aac-http/src/scoreboard_compose.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "crates/aac-http/src/scoreboard_owned.rs",
       "kind": "internal",
       "evidence": [],
@@ -2000,6 +2006,12 @@
     },
     {
       "file": "crates/aac-status/src/read_status_panels.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "crates/aac-status/src/read_status_strip.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
