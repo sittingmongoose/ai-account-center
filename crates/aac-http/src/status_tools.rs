@@ -1210,7 +1210,10 @@ mod tests {
     fn the_1070ti_fleet_name_maps_without_a_hostname() {
         // container-status-gaps (b): browser-check calls the machine by its fleet name `gtx1070ti`, which is not one
         // of its hostnames, so a fleet entry that carries only the name lost its browser and phone slots.
-        assert_eq!(fleet_computer(&json!({"name": "gtx1070ti"})), Some("1070ti"));
+        assert_eq!(
+            fleet_computer(&json!({"name": "gtx1070ti"})),
+            Some("1070ti")
+        );
         assert_eq!(
             fleet_computer(&json!({"name": "gtx1070ti", "hostnames": ["1070ti"]})),
             Some("1070ti")
