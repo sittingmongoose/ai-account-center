@@ -45,6 +45,9 @@ class FakeCache {
 	async keys() {
 		return [...this.store.keys()].map((url) => ({ url, method: 'GET' }));
 	}
+	async delete(request) {
+		return this.store.delete(key(request));
+	}
 }
 
 /** Cache storage with named caches; match reads every cache, as the browser's does. */
@@ -213,6 +216,25 @@ test('activation keeps the older copy while its own copy is incomplete', async (
 		throw new Error('offline');
 	}, storage).handlers;
 	assert.equal((await navigate(offline, '/')).status, 200, 'an offline launch still finds a start page');
+});
+
+test('a page cached where a module belongs is dropped at activation, even while the older copy stays', async () => {
+	// leptos-recheck1-L1: a classic-choice device that cached a page at /bridge.js sticks on Loading, because importing an
+	// HTML document never resolves. One online launch drops those entries; the rest of the older copy stays usable.
+	const storage = fakeCaches();
+	const old = await oldCopy(storage);
+	await old.put('/bridge.js', response(200, 'text/html; charset=utf-8', { body: '<!doctype html>' }));
+	await old.put('/frame-session.mjs', response(200, 'text/html', { body: '<!doctype html>' }));
+	await old.put('/pkg/000000000001/aac_web.js', response(200, 'text/javascript'));
+	const { handlers } = loadWorker(async (address) => served(address), storage);
+	await lifecycle(handlers, 'install');
+	// the browser dropped part of the new copy, so the older one stays and is the one a launch reads
+	storage.named.get(NEW).store.delete(`${ORIGIN}/pkg/0123456789ab/aac_web_bg.wasm`);
+	await lifecycle(handlers, 'activate');
+	assert.ok(storage.named.has(OLD), 'the older copy stays while the new one is incomplete');
+	assert.equal(await old.match('/bridge.js'), undefined, 'the page under /bridge.js is gone');
+	assert.equal(await old.match('/frame-session.mjs'), undefined, 'the page under a module is gone');
+	assert.ok(await old.match('/pkg/000000000001/aac_web.js'), 'a real module is kept');
 });
 
 test('an unstamped worker (a fixture or dev server) keeps the previous behaviour', async () => {

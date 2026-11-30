@@ -435,12 +435,46 @@ self.addEventListener('message', function (event) {
   }
 });
 
+// A page stored where a module belongs: an old cache can hold HTML under /bridge.js (a classic-choice device that
+// cached a page at the module's address). Importing an HTML document never resolves, so the app stays on Loading until
+// the entry is gone; one online launch drops it here, whatever this build's copy does.
+function dropPagesWhereModulesBelong() {
+  return caches.keys().then(function (names) {
+    return Promise.all(
+      names.map(function (name) {
+        return caches.open(name).then(function (cache) {
+          return cache.keys().then(function (keys) {
+            return Promise.all(
+              keys.map(function (request) {
+                try {
+                  if (!/\.(?:m?js)$/.test(new URL(request.url).pathname)) return undefined;
+                } catch {
+                  return undefined;
+                }
+                return cache.match(request).then(function (response) {
+                  var type = (response && response.headers && response.headers.get('content-type')) || '';
+                  if (type.indexOf('text/html') !== 0) return undefined;
+                  return cache.delete(request);
+                });
+              })
+            );
+          });
+        });
+      })
+    );
+  });
+}
+
 // Activate (the next launch, or the frame's Reload above): the older builds' caches go only once this build's copy is complete. Should the browser
 // have dropped part of it since the install, they stay, still answering the offline fallbacks (caches.match reads
 // every cache), until a later build's complete copy replaces them.
 self.addEventListener('activate', function (event) {
   event.waitUntil(
-    copyComplete()
+    dropPagesWhereModulesBelong()
+      .catch(function () {
+        return undefined;
+      })
+      .then(copyComplete)
       .then(function (complete) {
         if (!complete) return undefined;
         return caches.keys().then(function (names) {
