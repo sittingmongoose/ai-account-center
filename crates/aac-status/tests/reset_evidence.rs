@@ -1019,10 +1019,21 @@ fn capture_crash_child_fixture() {
     };
     let mut store = Store::open(std::path::Path::new(&path)).unwrap();
     let _: Result<((), ReadTicket)> = store.capture_read("route", || {
-        std::fs::write(std::env::var("AAC_CAPTURE_CRASH_READY").unwrap(), "locked").unwrap();
-        loop {
+        // Name ourselves in the barrier: the parent checks that the marker it finds belongs to the child it
+        // spawned, so a leftover file cannot stand in for a child that never got here.
+        std::fs::write(
+            std::env::var("AAC_CAPTURE_CRASH_READY").unwrap(),
+            std::process::id().to_string(),
+        )
+        .unwrap();
+        // Bounded: if the parent dies before killing us, this fixture still ends instead of spinning for
+        // the rest of the run.
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while std::time::Instant::now() < until {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
+        // Nobody killed us: give the capture back instead of spinning for the rest of the run.
+        Err("the parent never killed this capture")
     });
 }
 
@@ -1041,19 +1052,35 @@ fn a_crashed_capture_process_cannot_retain_the_critical_section() {
         .stderr(std::process::Stdio::null())
         .spawn()
         .unwrap();
-    for _ in 0..1000 {
-        if ready.exists() {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut marker = None;
+    while std::time::Instant::now() < deadline {
+        if let Ok(text) = std::fs::read_to_string(&ready) {
+            marker = Some(text);
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
-    if !ready.exists() {
+    let Some(marker) = marker else {
         let _ = child.kill();
         let _ = child.wait();
         panic!("capture child did not reach its barrier");
-    }
+    };
+    assert_eq!(
+        marker.trim(),
+        child.id().to_string(),
+        "the barrier must be this child's, not a file left behind by another run"
+    );
     child.kill().unwrap();
-    child.wait().unwrap();
+    let status = child.wait().unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        assert!(
+            status.signal().is_some(),
+            "the child must be killed while holding the barrier, not exit on its own: {status:?}"
+        );
+    }
     let mut store = Store::open(&db).unwrap();
     let (identity, ticket) = store.capture_read("route", || Ok("replacement")).unwrap();
     assert_eq!(identity, "replacement");
