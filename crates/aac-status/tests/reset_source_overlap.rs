@@ -175,6 +175,9 @@ fn stable(mut v: Value) -> Value {
     }
     v
 }
+/// The committed browser fixture for `name`, compared with `value`. `AAC_RESET_FIXTURE_DIR`
+/// records as well and the comparison still runs, so the variable cannot silence the check
+/// (readonly/TEST-AUDIT.md STATUS-5).
 fn golden(name: &str, value: &Value) {
     if let Ok(dir) = std::env::var("AAC_RESET_FIXTURE_DIR") {
         std::fs::write(
@@ -182,13 +185,12 @@ fn golden(name: &str, value: &Value) {
             serde_json::to_string_pretty(value).unwrap() + "\n",
         )
         .unwrap();
-    } else {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../web-dashboard/leptos/tests/fixtures")
-            .join(name);
-        let saved: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-        assert_eq!(stable(value.clone()), stable(saved));
     }
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../web-dashboard/leptos/tests/fixtures")
+        .join(name);
+    let saved: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    assert_eq!(stable(value.clone()), stable(saved));
 }
 
 fn setup() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {

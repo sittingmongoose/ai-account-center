@@ -14,21 +14,27 @@ fn vectors() -> Value {
     serde_json::from_str(include_str!("../../../tests/spec/readers-check-vectors.json")).unwrap()
 }
 
-/// The service's boot owners with the readers-check row given to the Rust service, as the
-/// supervisor hands it over once the R4 groups own it. The row's move is declared here (the
-/// bundled registry still says `movesWith: null`), so the owners this test builds are the ones
-/// the handoff produces.
+/// The service's boot owners with the readers-check row given to the Rust service, built from the
+/// shipped registry exactly as the supervisor builds them: the row must already declare
+/// `movesWith: "status"` (asserted here), and `Owners::from_boot` refuses the boot map if it does
+/// not. Patching the registry inside the test would only test the patch
+/// (readonly/TEST-AUDIT.md STATUS-2).
 fn rust_owns_readers_check() -> (Vec<registry::Row>, Owners) {
-    let source = include_str!("../../../config/private-files.json").replace(
-        r#""id": "readers-check", "root": "share", "path": "v1/readers/aac/*.json", "class": "state", "maxBytes": 1048576, "mode": "0644", "owner": "ts", "agent": false, "movesWith": null"#,
-        r#""id": "readers-check", "root": "share", "path": "v1/readers/aac/*.json", "class": "state", "maxBytes": 1048576, "mode": "0644", "owner": "ts", "agent": false, "movesWith": "status""#,
+    let rows = registry::parse(include_str!("../../../config/private-files.json")).unwrap();
+    let row = rows
+        .iter()
+        .find(|row| row.id == "readers-check")
+        .expect("the shipped registry carries the readers-check row");
+    assert_eq!(
+        row.moves_with.as_deref(),
+        Some("status"),
+        "the shipped registry must hand the readers-check row to the Rust service"
     );
-    let rows = registry::parse(&source).unwrap();
     let files: BTreeMap<String, String> = rows
         .iter()
         .map(|row| {
             let word = if row.id == "readers-check" {
-                "rust-service"
+                registry::Role::RustService.word()
             } else {
                 row.owner.word()
             };

@@ -191,23 +191,24 @@ fn two_distinct_grants_produce_ordered_attempts_for_ui_delivery() {
     response["history"] = history;
     response["pendingAttempt"] = pending;
     let fixture = json!({"oldResult":result1,"replayedResult":old_check,"newInventory":response,"firstKey":first,"secondKey":second});
+    // Recording writes the same bytes; the comparison still runs, so the variable cannot turn
+    // this parity check into a rewrite (readonly/TEST-AUDIT.md STATUS-5).
     if let Ok(dir) = std::env::var("AAC_RESET_FIXTURE_DIR") {
         std::fs::write(
             std::path::Path::new(&dir).join("reset-ordered-grants.json"),
             serde_json::to_string_pretty(&fixture).unwrap() + "\n",
         )
         .unwrap();
-    } else {
-        let saved: Value = serde_json::from_str(
-            &std::fs::read_to_string(
-                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .join("../../web-dashboard/leptos/tests/fixtures/reset-ordered-grants.json"),
-            )
-            .unwrap(),
-        )
-        .unwrap();
-        assert_eq!(fixture, saved);
     }
+    let saved: Value = serde_json::from_str(
+        &std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../web-dashboard/leptos/tests/fixtures/reset-ordered-grants.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(fixture, saved);
     println!(
         "real Store response: attempt1 settled; inventory says attempt2 pending; replay of attempt1 remains a settled answer while attempt2 is durably pending"
     );

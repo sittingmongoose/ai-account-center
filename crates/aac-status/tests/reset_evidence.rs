@@ -73,6 +73,12 @@ fn confirmed(before: &Snapshot) -> Snapshot {
 fn revision(v: &serde_json::Value) -> u64 {
     v["evidence"]["revision"].as_str().unwrap().parse().unwrap()
 }
+/// The committed browser fixture for `name`, compared with `value`.
+///
+/// `AAC_RESET_FIXTURE_DIR` records the same bytes into that folder as well, and the comparison
+/// still runs: an environment variable must not turn this parity check into a rewrite
+/// (readonly/TEST-AUDIT.md STATUS-5). To re-pin, record into a folder, copy the files over the
+/// committed ones, and re-run.
 fn golden(name: &str, value: &serde_json::Value) {
     if let Ok(dir) = std::env::var("AAC_RESET_FIXTURE_DIR") {
         std::fs::write(
@@ -80,16 +86,15 @@ fn golden(name: &str, value: &serde_json::Value) {
             serde_json::to_string_pretty(value).unwrap() + "\n",
         )
         .unwrap();
-    } else {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../web-dashboard/leptos/tests/fixtures")
-            .join(name);
-        let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
-        assert_eq!(
-            *value, saved,
-            "committed browser fixtures are real transactional Store responses"
-        );
     }
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../web-dashboard/leptos/tests/fixtures")
+        .join(name);
+    let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    assert_eq!(
+        *value, saved,
+        "committed browser fixtures are real transactional Store responses"
+    );
 }
 #[test]
 fn recorded_three_attempt_snapshots_are_ordered_coherent_and_durable() {
