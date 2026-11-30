@@ -3011,6 +3011,12 @@
       ]
     },
     {
+      "file": "tests/unit/spec/agent-harness-imports.test.ts",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "tests/unit/spec/inventory-needs-git.test.ts",
       "kind": "helper",
       "evidence": [

@@ -634,7 +634,9 @@ def main():
         wrapper = Path(tmp)/'agent-proxy'
         wrapper.write_text('#!/usr/bin/python3\nimport sys\nsys.path.insert(0,'+repr(str(Path(__file__).parent))+')\nfrom transport import proxy\nsys.exit(proxy('+repr(agent)+','+repr(service)+','+repr(collection)+'))\n')
         wrapper.chmod(0o700)
-        for suite in [('quota.py',), ('quota-review.py',), ('deadline_review.py',)]:
+        # `quota.py` and `quota-review.py` ran the retired Python reference (`plan_usage`/`plan_common`, deleted with
+        # the approved Python cut 88e8f9856), so only the deadline review is left to compare through the proxy.
+        for suite in [('deadline_review.py',)]:
             outputs=[]
             for binary in [agent,str(wrapper)]:
                 run=subprocess.run([sys.executable,str(Path(__file__).parent/suite[0]),binary,*suite[1:]], text=True, stdout=subprocess.PIPE,stderr=subprocess.STDOUT, cwd=ROOT)

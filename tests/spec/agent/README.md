@@ -244,12 +244,18 @@ These checks retain the filesystem/native/transport coverage limits above.
 
 ## M2 plan quotas
 
-`python3 tests/spec/agent/quota.py /path/to/fixture-enabled/aac-agent` starts one
-loopback HTTP fake, then runs the unchanged Python `plan_usage.collect` and the
-agent against the same response queue. All homes and tokens are synthetic.
-It checks complete DTO equality or the exact whole-verb fallback, terminal
-protocol/id/type/exit, request headers and Qwen GET/POST sequence. JSON numeric
-integer/float spellings compare by numeric value. No fields or states are dropped.
+`quota.py` ran one loopback HTTP fake and compared the unchanged Python
+`plan_usage.collect` against the agent on the same response queue (complete DTO
+equality or the exact whole-verb fallback, terminal protocol/id/type/exit, request
+headers, Qwen GET/POST sequence, numeric integer/float spellings by value). Its
+reference side is gone: the approved Python cut (`88e8f9856`) deleted
+`scripts/account-usage/plan_usage.py` and `plan_common.py`, so the harness, its
+`quota-review.py` round-1 companion and `quota_readers.py` (all three `import
+plan_usage`/`plan_common`, directly or through `quota`) were **dropped, not
+restored** (lead decision). What stays is what does not need that reference: the
+Rust unit tests over the frozen tables (`python-round8.json`, the `plan_common`
+M0 vectors) and `quota-review.json`, which is the round-1 record and is read by
+nothing.
 
 The table includes all four providers, HTTP 401/403/429/5xx, integer/date/invalid
 Retry-After, timeout, malformed/oversized bodies, fractional and Unicode grammar,
@@ -270,13 +276,10 @@ not covered. The artifact catalog stays empty pending authorized packaging.
 ### Quota fix round 1
 
 `quota-review.json` records the review's provider objects and the exact six-slice,
-one-second-interval HTTP stream schedule. Run
-`python3 tests/spec/agent/quota-review.py /path/to/fixture-agent` on the build host.
-The original Python helper and the full quota verb use the same loopback replies
-and synthetic fixture credential store. Every case validates the process exit
-and terminal envelope, compares the complete reference DTO or required exact
-fallback, and rejects reflected dummy credential text. `--baseline` expects the
-regressions to fail at `4e3e77c62`; it never uses real credentials/providers.
+one-second-interval HTTP stream schedule. Its runner `quota-review.py` is retired
+with the Python cut above (it loaded `quota.py` for the reference side), so the
+JSON is the record only: nothing reads it. It never held real credentials or
+provider responses.
 
 Qwen unwrapping now uses a typed Result instead of provider-controlled status
 keys to distinguish internal errors. Unused upstream status/message fields are
@@ -361,8 +364,8 @@ The artifact catalog remains empty; this change does not ship or install agents.
 ## M2 part 4: failover inventory
 
 `python3 tests/spec/agent/run.py target/debug/aac-agent --part3 --part4` adds
-`failover-inventory` same-home tests to the existing M2 harness. Run quota's
-`quota.py` and `quota-review.py` separately as before. Build with
+`failover-inventory` same-home tests to the existing M2 harness. The quota
+harnesses that ran beside it are retired with the Python cut (see above). Build with
 `--features parity-fixtures` after any `cargo test`; the latter rebuilds the
 agent without the fixture feature. `part4.py` also runs unchanged against a
 production binary, with no injected filesystem, clock, platform or native receipt.
@@ -408,11 +411,12 @@ an absent `homeDir` the way it normalizes an explicit one; the other verbs deleg
 spelling Python's pathlib would rewrite). Each verb still maps an outcome to its own
 reference. Witnesses:
 
-- `quota-review.py`: Kimi rounding ties and their neighbours through the whole collector
-  (CPython `round(x, 8)` is half-even on the exact binary value), and plan credentials
-  behind a final link, a link below the home or a FIFO (fallback, no request sent).
-  `python3 tests/spec/agent/make-round-table.py` rewrites `python-round8.json`, CPython's
-  own answers for the Rust unit test.
+- Kimi rounding ties and their neighbours through the whole collector (CPython
+  `round(x, 8)` is half-even on the exact binary value), and plan credentials behind a
+  final link, a link below the home or a FIFO (fallback, no request sent). The retired
+  `quota-review.py` was the witness; the values it pinned stay in `python-round8.json`,
+  which `python3 tests/spec/agent/make-round-table.py` rewrites from CPython for the Rust
+  unit test.
 - `deadline_review.py <aac-agent>` (Linux, needs `cc`): `slow-read.c` is preloaded so the
   first read of one fixture file sleeps 3 s. A 100 ms `deadlineMs` must answer a timeout or
   the fallback within 1.5 s for signin-expiry and quota-read; the long-deadline control
@@ -524,8 +528,6 @@ cargo build -p aac-agent --features parity-fixtures
 python3 tests/spec/agent/run.py target/debug/aac-agent                 # signin-expiry + inventory
 python3 tests/spec/agent/run.py target/debug/aac-agent --part3         # + t3-pins, keys, history
 python3 tests/spec/agent/run.py target/debug/aac-agent --part3 --part4 # + failover-inventory
-python3 tests/spec/agent/quota.py target/debug/aac-agent               # quota-read
-python3 tests/spec/agent/quota-review.py target/debug/aac-agent
 # scan-usage: build native/aac-usage's scanner, then
 python3 tests/spec/agent/run.py target/debug/aac-agent --scan-bin native/aac-usage/target/debug/aac-usage-scan
 ```
@@ -540,23 +542,16 @@ install scripts are lead-run, and no live computer is touched by this lane.
 
 ## Plan quota reader parity
 
-Use separate production and fixture binaries: `quota.py --production` must run
-against a binary built **without** `parity-fixtures`. A fixture binary deliberately
-accepts loopback endpoint/time injection and therefore fails that production gate.
-
-```sh
-cargo build --locked -p aac-agent -j2
-python3 tests/spec/agent/quota.py target/debug/aac-agent --production
-cargo build --locked -p aac-agent --features parity-fixtures -j2
-python3 tests/spec/agent/quota.py target/debug/aac-agent
-python3 tests/spec/agent/quota_readers.py target/debug/aac-agent
-```
-
-`quota_readers.py` compares OMP SQLite discovery and Safari binarycookies against
-the Python oracle, including replies, selected authentication, request sequence,
-forms, region/domain/path scope, expiry, malformed input and unchanged source
-files. It accepts no fallback. Its fixture homes are retained under `~/aac-lanes`
-for the lane lead to clean up.
+Retired with the quota harnesses above: `quota.py` was the one place that chose
+between a production and a fixture binary (a fixture binary deliberately accepts
+loopback endpoint/time injection, so `quota.py --production` was the gate that
+proved a shipped binary refuses it), and `quota_readers.py` compared OMP SQLite
+discovery and Safari binarycookies against the same Python oracle. Both needed the
+deleted `plan_usage`/`plan_common` to answer. **Nothing in this repo now checks a
+production build's refusal of the fixture endpoint/clock overrides** — the feature
+gate is still `parity-fixtures` in `crates/aac-agent`, but the harness that ran a
+non-fixture binary against a live-looking injection is gone, and a replacement
+needs a native oracle or a request-capture test to stand on.
 
 On the Windows seat, run the CurrentUser DPAPI runtime check as the owning user:
 
