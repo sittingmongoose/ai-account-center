@@ -78,7 +78,12 @@ fn fixture_transport_and_service_api() {
     ])
     .expect("fixture PATH");
     let child = Command::new(std::env::current_exe().expect("test bin"))
-        .args(["--exact", "service_fixture_child", "--nocapture"])
+        .args([
+            "--exact",
+            "service_fixture_child",
+            "--nocapture",
+            "--ignored",
+        ])
         .env_clear()
         .env("PATH", path)
         .env("HOME", &root)
@@ -99,9 +104,12 @@ fn fixture_transport_and_service_api() {
         let errors = fs::read_to_string(root.join("fixture-errors")).unwrap_or_default();
         eprintln!("{errors}");
     }
+    // The child holds the whole service contract, so its exit status alone would also be green for a
+    // filter that matched nothing: require its own report that one case ran and passed.
+    let ran = String::from_utf8_lossy(&child.stdout);
     assert!(
-        child.status.success(),
-        "{}",
+        child.status.success() && ran.contains("test result: ok. 1 passed"),
+        "the isolated service case did not run and pass:\n{ran}\n{}",
         String::from_utf8_lossy(&child.stderr)
     );
     // libtest exits 0 when a filter matches nothing, so a renamed or moved child would leave
@@ -142,10 +150,13 @@ fn package(root: &Path) -> PathBuf {
     not(target_os = "linux"),
     ignore = "the fixture is a Linux-hosted dashboard; elsewhere that OS's own computer is the dashboard's (vm-ssh placement), so its aliased Mac is no longer remote"
 )]
+#[ignore = "spawned by fixture_transport_and_service_api, which sets AAC_TEST_UPDATE_SERVICE_ROOT; running it here asserts nothing"]
 async fn service_fixture_child() {
-    let Some(root) = std::env::var_os("AAC_TEST_UPDATE_SERVICE_ROOT").map(PathBuf::from) else {
-        return;
-    };
+    let root = std::env::var_os("AAC_TEST_UPDATE_SERVICE_ROOT")
+        .map(PathBuf::from)
+        .expect(
+            "AAC_TEST_UPDATE_SERVICE_ROOT must be set: this case is a child of the service run",
+        );
     let owner = AppUpdates::new(root.clone());
     assert_eq!(owner.status().await.body, json!({"job":null}));
     assert_eq!(owner.cancel().await.status, 200);
