@@ -25,6 +25,9 @@ pub struct AliasTable<'a> {
 pub struct Resolved {
     pub id: String,
     pub effort: Option<String>,
+    /// `id` is the catalog's own id (the written id resolved to it), not the id as the run wrote it. A resolved id
+    /// is canonical: nothing qualifies it again, and the run's recorded surface stays beside it, not inside it.
+    pub resolved: bool,
 }
 
 fn utf16_len(text: &str) -> usize {
@@ -64,6 +67,7 @@ pub fn normalize_model(
         return Resolved {
             id: direct,
             effort: effort.map(str::to_string),
+            resolved: true,
         };
     }
     // The suffix set: the table's first, then each model's catalog efforts, in order, deduped.
@@ -95,6 +99,7 @@ pub fn normalize_model(
             candidates.push(Resolved {
                 id: base,
                 effort: Some(effort.map(str::to_string).unwrap_or_else(|| suffix[1..].to_string())),
+                resolved: true,
             });
         }
     }
@@ -104,5 +109,6 @@ pub fn normalize_model(
     Resolved {
         id: id.to_string(),
         effort: effort.map(str::to_string),
+        resolved: false,
     }
 }

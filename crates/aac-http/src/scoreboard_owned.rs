@@ -461,6 +461,11 @@ fn normalized_doc(raw: Json, patch: &Option<aac_status::model_identity::Resolved
         doc["model"]["effort"] = json!(patch.effort);
         // The provider stays as the run wrote it: the resolved id folds a vendor into the id, but `acp` runs name
         // their surface there (`mistral-vibe`), and the row's words are read from that pair (`scoreboard-acp-word`).
+        // A resolved id is the catalog's own, so the recorded surface must not qualify it a second time
+        // (`read_measures::model_id`).
+        if patch.resolved {
+            doc["model"]["resolved"] = json!(true);
+        }
     }
     doc
 }
@@ -2368,16 +2373,21 @@ impl ScoreboardOwned {
                                 .and_then(|p| p.effort.as_deref())
                                 .or(fact.effort.as_deref())
                                 .unwrap_or("");
-                            // The store's compact run fact holds no provider (the Scoreboard aggregate's bucket key
-                            // does), so this ranking word keeps the harness id alone.
-                            let base_key = format!("{model_id}|{harness}|{effort}");
                             let (proc_id, proc_ver) = fact
                                 .process()
                                 .map(|(id, ver)| (id, ver.unwrap_or("")))
                                 .unwrap_or(("", ""));
-                            let proc_key = format!("{base_key}|{proc_id}|{proc_ver}");
-                            words.insert(base_key);
-                            words.insert(proc_key);
+                            // The row's key is the grouping rule's (`read_scoreboard::row_key`), which is what the
+                            // composer compares; the surface's words are the row's label, never part of its key.
+                            words.insert(aac_status::read_scoreboard::row_key(
+                                model_id, harness, effort, None,
+                            ));
+                            words.insert(aac_status::read_scoreboard::row_key(
+                                model_id,
+                                harness,
+                                effort,
+                                Some((proc_id, proc_ver)),
+                            ));
                         }
                         if aac_store::scoreboard_agg::outcome_code(&fact.outcome) == 0 {
                             let norm = fact
@@ -2415,15 +2425,19 @@ impl ScoreboardOwned {
                                 .and_then(|p| p.effort.as_deref())
                                 .or_else(|| doc["model"]["effort"].as_str())
                                 .unwrap_or("");
-                            let base_key = format!(
-                                "{model_id}|{harness}|{effort}{}",
-                                surface_suffix(doc["model"]["provider"].as_str(), harness)
-                            );
                             let proc_id = doc["process"]["id"].as_str().unwrap_or("");
                             let proc_ver = doc["process"]["version"].as_str().unwrap_or("");
-                            let proc_key = format!("{base_key}|{proc_id}|{proc_ver}");
-                            words.insert(base_key);
-                            words.insert(proc_key);
+                            // The same grouping rule as the share reader's rows (`read_scoreboard::row_key`), so the
+                            // rank of a key the composer compares is always present.
+                            words.insert(aac_status::read_scoreboard::row_key(
+                                model_id, harness, effort, None,
+                            ));
+                            words.insert(aac_status::read_scoreboard::row_key(
+                                model_id,
+                                harness,
+                                effort,
+                                Some((proc_id, proc_ver)),
+                            ));
                         }
                         if aac_status::read_measures::outcome(&doc) == 0 {
                             words.insert(normalized_unknown_outcome(&doc));
@@ -4153,14 +4167,6 @@ fn join_review_doc(raw: &Json) -> Json {
     })
 }
 
-/// The surface suffix a row key carries when the run's harness id is shared by several surfaces (`acp`), or nothing:
-/// the same rule both composers group and label rows by (`scoreboard-acp-word`).
-fn surface_suffix(provider: Option<&str>, harness: &str) -> String {
-    aac_status::scoreboard::surface_label(provider, Some(harness))
-        .map(|word| format!("|{word}"))
-        .unwrap_or_default()
-}
-
 /// Normalized unknown-outcome label matching `read_scoreboard::runs_source_of`.
 fn normalized_unknown_outcome(doc: &Json) -> String {
     doc["outcome"]
@@ -4246,13 +4252,16 @@ fn compose_decline_reason(
         {
             let harness = doc["model"]["harness"].as_str().unwrap_or("");
             let effort = doc["model"]["effort"].as_str().unwrap_or("");
-            let base_key = format!(
-                "{model}|{harness}|{effort}{}",
-                surface_suffix(doc["model"]["provider"].as_str(), harness)
-            );
             let proc_id = doc["process"]["id"].as_str().unwrap_or("");
             let proc_ver = doc["process"]["version"].as_str().unwrap_or("");
-            let proc_key = format!("{base_key}|{proc_id}|{proc_ver}");
+            // The composer compares these keys, so the ranking above must hold exactly them (`read_scoreboard::row_key`).
+            let base_key = aac_status::read_scoreboard::row_key(model, harness, effort, None);
+            let proc_key = aac_status::read_scoreboard::row_key(
+                model,
+                harness,
+                effort,
+                Some((proc_id, proc_ver)),
+            );
             if ctx.rank(&base_key).is_none() || ctx.rank(&proc_key).is_none() {
                 return "missing-row-key-rank";
             }
@@ -6971,6 +6980,228 @@ mod tests {
             );
             assert_eq!(agg_etag, legacy_etag, "etag mismatch for case {label}");
         }
+    }
+
+    /// A share catalog with the surfaces a parity test names: `models` as `(id, label)` and `aliases` as
+    /// `(written id, catalog id)`. Both answers read this one folder, so both resolve the runs the same way.
+    fn write_surface_catalog(root: &Path, models: &[(&str, &str)], aliases: &[(&str, &str)]) {
+        let dir = root.join("v1/catalog");
+        std::fs::create_dir_all(&dir).expect("catalog folder");
+        let models: Vec<serde_json::Value> = models
+            .iter()
+            .map(|(model, label)| {
+                json!({
+                    "model": model,
+                    "label": label,
+                    "family": "Mistral",
+                    "runtimes": ["acp"],
+                    "efforts": ["high"],
+                    "prices": serde_json::Value::Null,
+                    "notes": ""
+                })
+            })
+            .collect();
+        std::fs::write(
+            dir.join("models.json"),
+            json!({ "schema": "catalog-models@1", "models": models }).to_string(),
+        )
+        .expect("models");
+        let aliases: serde_json::Map<String, serde_json::Value> = aliases
+            .iter()
+            .map(|(from, to)| ((*from).to_string(), json!(to)))
+            .collect();
+        std::fs::write(
+            dir.join("model-aliases.json"),
+            json!({
+                "schema": "agent-reports/model-aliases@1",
+                "aliases": aliases,
+                "effortSuffixes": ["-high"]
+            })
+            .to_string(),
+        )
+        .expect("aliases");
+    }
+
+    /// One observed ACP run, written as the surface `provider` records it.
+    fn write_surface_run(root: &Path, id: &str, model: &str, provider: &str, ended: &str) {
+        let dir = root.join("v1/writers/vm.lead/runs/2026-11-04");
+        std::fs::create_dir_all(&dir).expect("run folder");
+        let doc = json!({
+            "schema": "agent-reports/run@1",
+            "id": id,
+            "writer": "vm.lead",
+            "seq": 1,
+            "writtenAt": ended,
+            "source": "observed",
+            "project": "proj",
+            "stream": serde_json::Value::Null,
+            "task": {"id": id, "type": "build", "title": "Surface row", "size": {"tasks": 1}},
+            "model": {"provider": provider, "id": model, "harness": "acp", "effort": "high"},
+            "startedAt": serde_json::Value::Null,
+            "endedAt": ended,
+            "wallSeconds": 100,
+            "outcome": "done",
+            "benchmark": serde_json::Value::Null,
+        });
+        std::fs::write(dir.join(format!("{id}.json")), doc.to_string()).expect("run file");
+    }
+
+    /// Both answers to one unfiltered feed over the same share: the Store aggregate composer's view (an owner with a
+    /// store), and the share fallback's (an owner with none, which reads the run files themselves).
+    async fn both_answers(root: &Path, now: u64) -> (serde_json::Value, serde_json::Value) {
+        let ccs = tempfile::tempdir().expect("ccs");
+        let store_dir = ccs.path().join("store");
+        std::fs::create_dir_all(&store_dir).expect("store dir");
+        let store = StoreHost::new(boot(store_dir));
+        store.open_at_boot();
+        let stored = owner(root.to_path_buf(), Some(Arc::clone(&store)));
+        stored.seed().await;
+        stored.catalog_pass(now);
+        stored.ingest_pass_at(true, now).await;
+        let shared = owner(root.to_path_buf(), None);
+        shared.catalog_pass(now);
+        let feed = feed_text_bare(now, "UTC");
+        let (store_bytes, _) = stored.answer_fresh(&feed).await.expect("the Store answer");
+        let (share_bytes, _) = shared.answer_fresh(&feed).await.expect("the share answer");
+        (
+            serde_json::from_slice(&store_bytes).expect("Store view"),
+            serde_json::from_slice(&share_bytes).expect("share view"),
+        )
+    }
+
+    /// One view's `build` rows under the `building` use as `(key, model, runtime, runtimeLabel, rank)`, in the
+    /// board's own order.
+    fn build_rows(
+        view: &serde_json::Value,
+    ) -> Vec<(String, String, String, String, serde_json::Value)> {
+        let text = |value: &serde_json::Value| value.as_str().unwrap_or("").to_string();
+        let building = view["uses"]
+            .as_array()
+            .expect("uses")
+            .iter()
+            .find(|used| used["id"] == json!("building"))
+            .expect("the building use");
+        let task = building["taskTypes"]
+            .as_array()
+            .expect("task types")
+            .iter()
+            .find(|task| task["id"] == json!("build"))
+            .expect("the build task type");
+        task["rows"]
+            .as_array()
+            .expect("rows")
+            .iter()
+            .map(|row| {
+                (
+                    text(&row["key"]),
+                    text(&row["model"]),
+                    text(&row["runtime"]),
+                    text(&row["runtimeLabel"]),
+                    row["rank"].clone(),
+                )
+            })
+            .collect()
+    }
+
+    /// r3 REVIEW row 9 (a): one collation rule. The share owner's ranked words must be the grouping rule's keys, so
+    /// the Store answer and the share fallback answer the same Vibe rows, and a row tie — which compares two rows by
+    /// those keys with the presented collation — never marks the composition invalid.
+    #[tokio::test]
+    async fn a_vibe_row_tie_answers_the_same_rows_from_the_store_and_the_share_fallback() {
+        let now = large_now();
+        let root = tempfile::tempdir().expect("reports");
+        write_surface_catalog(
+            root.path(),
+            &[
+                ("mistral-vibe/mistral-medium-3", "Mistral Medium 3"),
+                ("mistral-vibe/mistral-small-1", "Mistral Small 1"),
+            ],
+            &[],
+        );
+        write_surface_run(
+            root.path(),
+            "vm.lead--medium",
+            "mistral-vibe/mistral-medium-3",
+            "mistral-vibe",
+            "2026-11-04T12:00:00Z",
+        );
+        write_surface_run(
+            root.path(),
+            "vm.lead--small",
+            "mistral-vibe/mistral-small-1",
+            "mistral-vibe",
+            "2026-11-04T12:10:00Z",
+        );
+        let (store_view, share_view) = both_answers(root.path(), now).await;
+        let store_rows = build_rows(&store_view);
+        let share_rows = build_rows(&share_view);
+        assert_eq!(
+            store_rows.len(),
+            2,
+            "the Store answers both Vibe rows: {store_view}"
+        );
+        assert_eq!(
+            share_rows, store_rows,
+            "the share fallback answers other rows"
+        );
+        // Each key is the grouping rule's (model, harness, effort) and the row's words travel beside it.
+        let mut keys: Vec<&str> = share_rows.iter().map(|(key, ..)| key.as_str()).collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [
+                "mistral-vibe/mistral-medium-3|acp|high",
+                "mistral-vibe/mistral-small-1|acp|high"
+            ],
+            "a key that is not the grouping rule's cannot be ranked"
+        );
+        assert!(
+            share_rows
+                .iter()
+                .all(|(_, _, runtime, label, _)| { runtime == "acp" && label == "Mistral Vibe" }),
+            "the ACP rows keep the harness id and the surface's words: {share_rows:#?}"
+        );
+    }
+
+    /// r3 REVIEW row 9 (b): a resolved catalog id is canonical. The recorded surface stays on the doc for the row's
+    /// words, but the share fallback never prefixes it onto the resolved id a second time, so a vendor-differing alias
+    /// reads the alias's own model row — the same one the Store answer reads.
+    #[tokio::test]
+    async fn a_resolved_alias_keeps_its_catalog_id_on_the_share_fallback() {
+        let now = large_now();
+        let root = tempfile::tempdir().expect("reports");
+        write_surface_catalog(
+            root.path(),
+            &[("mistral/mistral-medium-3", "Mistral Medium 3 (API)")],
+            &[("vibe-medium-3", "mistral/mistral-medium-3")],
+        );
+        write_surface_run(
+            root.path(),
+            "vm.lead--alias",
+            "vibe-medium-3",
+            "mistral-vibe",
+            "2026-11-04T12:00:00Z",
+        );
+        let (store_view, share_view) = both_answers(root.path(), now).await;
+        let store_rows = build_rows(&store_view);
+        let share_rows = build_rows(&share_view);
+        assert_eq!(
+            store_rows.len(),
+            1,
+            "the Store reads the alias: {store_view}"
+        );
+        assert_eq!(
+            share_rows, store_rows,
+            "the share fallback reads another row"
+        );
+        assert_eq!(
+            share_rows[0].1, "mistral/mistral-medium-3",
+            "the alias's catalog id, never the surface on top of it: {share_rows:#?}"
+        );
+        assert_eq!(
+            share_rows[0].3, "Mistral Vibe",
+            "the recorded surface still names the row: {share_rows:#?}"
+        );
     }
 
     /// Phase 4 Step 2: store-backed Scoreboard does not recompose on a 60 s timer when the

@@ -335,8 +335,8 @@ fn summary_json(
     })
 }
 
-/// One row's key: model, harness and effort, the surface's words when its harness id does not name it, then the
-/// process when the task is scored by process. `read_scoreboard::base_rows` builds the same key from a run document.
+/// One row's key: model, harness and effort, then the process when the task is scored by process. One rule with
+/// `read_scoreboard::row_key`, which builds the same key from a run document.
 fn row_key(
     model: &str,
     harness: &str,
@@ -345,10 +345,12 @@ fn row_key(
     proc_id: &str,
     proc_ver: &str,
 ) -> String {
-    if by_process {
-        return format!("{model}|{harness}|{effort}|{proc_id}|{proc_ver}");
-    }
-    format!("{model}|{harness}|{effort}")
+    aac_status::read_scoreboard::row_key(
+        model,
+        harness,
+        effort,
+        by_process.then_some((proc_id, proc_ver)),
+    )
 }
 
 /// The surface words one row may carry: the buckets' answer when every bucket of the row gives the same one, else
@@ -1527,6 +1529,13 @@ fn judged_rows(base: &[V], task: &V, usage: &V, catalog: &V, ctx: &ClockCtx<'_>)
             "observed": observed,
             "benchmarks": benchmarks,
         });
+        // The row's surface words travel with the row: the page reads them from here, not from `runtime`, exactly as
+        // the share reader's own judged row carries them (`read_scoreboard::judged_rows`).
+        if let Some(surface) = base.get("runtimeLabel")
+            && let Some(obj) = row.as_object_mut()
+        {
+            obj.insert("runtimeLabel".to_owned(), surface.clone());
+        }
         if let Some(source_state) = base.get("sourceState")
             && let Some(obj) = row.as_object_mut()
         {

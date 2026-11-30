@@ -409,6 +409,18 @@ fn catalog_verdict_health(catalog: &V, now: i64, ctx: &Context) -> Option<(V, V,
         .min()?;
     Some((json!("unreadable"), ctx.iso(Some(at)), age(now, Some(at))))
 }
+
+/// One row's key from its parts: the model, the harness, the effort, then the process when the task is scored by
+/// process. This is the one grouping rule — the share reader's rows, the Store composer's rows and the words the
+/// service ranks for its collation are all built by this function, so a row key is always a ranked word
+/// (`scoreboard-acp-word`).
+pub fn row_key(model: &str, harness: &str, effort: &str, process: Option<(&str, &str)>) -> String {
+    match process {
+        Some((id, version)) => format!("{model}|{harness}|{effort}|{id}|{version}"),
+        None => format!("{model}|{harness}|{effort}"),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn base_rows(
     task: &V,
@@ -431,11 +443,12 @@ fn base_rows(
         } else {
             V::Null
         };
-        let mut parts = vec![s(&model), s(&run["model"]["harness"]), s(&run["model"]["effort"])];
-        if task["byProcess"] == true {
-            parts.extend([s(&process["id"]), s(&process["version"])]);
-        }
-        let key = parts.join("|");
+        let key = row_key(
+            s(&model),
+            s(&run["model"]["harness"]),
+            s(&run["model"]["effort"]),
+            (task["byProcess"] == true).then(|| (s(&process["id"]), s(&process["version"]))),
+        );
         let at = grouped.iter().position(|(id, _, _, _)| id == &key).unwrap_or_else(|| {
             grouped.push((key.clone(), run.clone(), Vec::new(), Vec::new()));
             grouped.len() - 1
