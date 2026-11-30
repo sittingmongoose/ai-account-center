@@ -861,6 +861,152 @@ mod tests {
         }
     }
 
+    /// UPD-2: the wire target reaches this through the binary; this drives the
+    /// coordinator itself, so a moved frame or an unsaved journal fails without a
+    /// subprocess being spawned.
+    #[cfg(feature = "parity-fixtures")]
+    #[tokio::test]
+    async fn an_update_run_emits_its_frames_and_saves_the_journal_for_a_one_app_scope() {
+        let dir = tempfile::tempdir().expect("root");
+        let root = dir.path().to_path_buf();
+        std::fs::write(root.join("fixture-install-all"), "").expect("install marker");
+        let worker = Worker {
+            root: root.clone(),
+            helper_lock_root: root.clone(),
+            installer: Installer::Fixture,
+        };
+        let request = Request {
+            protocol: aac_protocol::PROTOCOL_VERSION,
+            verb: "apps".into(),
+            id: "upd2".into(),
+            deadline_ms: 60_000,
+            args: json!({"action":"update","platform":"ubuntu","jobId":"job","apps":["zcode"]}),
+        };
+        let mut sink = Vec::new();
+        let payload = worker
+            .update(
+                &request,
+                &mut sink,
+                Platform::Ubuntu,
+                "job",
+                Some(&["zcode"]),
+            )
+            .await
+            .expect("a fixture update");
+        let frames: Vec<Value> = String::from_utf8(sink)
+            .expect("frames are UTF-8")
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("one frame per line"))
+            .collect();
+        assert_eq!(
+            frames.len(),
+            4,
+            "checking, app checking, app updating, result: {frames:?}"
+        );
+        assert_eq!(
+            frames[0]["data"],
+            json!({"event":"app","appId":null,"phase":"checking"})
+        );
+        assert_eq!(
+            frames[1]["data"],
+            json!({"event":"app","appId":"zcode","phase":"checking"})
+        );
+        assert_eq!(
+            frames[2]["data"],
+            json!({"event":"app","appId":"zcode","phase":"updating"})
+        );
+        assert_eq!(frames[3]["id"], "upd2");
+        assert_eq!(frames[3]["data"]["event"], "result");
+        assert_eq!(frames[3]["data"]["result"]["appId"], "zcode");
+        assert_eq!(frames[3]["data"]["result"]["status"], "updated");
+        assert_eq!(payload["results"].as_array().expect("rows").len(), 1);
+        assert_eq!(payload["results"][0]["messageCode"], "updated");
+        let journal: Journal = serde_json::from_slice(
+            &std::fs::read(root.join("fixture-journal.json")).expect("saved journal"),
+        )
+        .expect("journal JSON");
+        assert_eq!(journal.job, "job");
+        assert_eq!(journal.apps.as_deref(), Some(&["zcode".to_owned()][..]));
+        assert!(journal.running.is_empty());
+        assert_eq!(
+            journal.results.get("zcode").expect("saved row")["status"],
+            "updated"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("fixture-installed-zcode.txt")).expect("receipt"),
+            NEXT_VERSION
+        );
+    }
+
+    /// UPD-2: `follow_up` is the entry point no wire test reaches. A cancelled job
+    /// must be recorded as skipped rather than refused, and an installer that cannot
+    /// follow up must refuse instead of inventing a row.
+    #[cfg(feature = "parity-fixtures")]
+    #[tokio::test]
+    async fn a_cancelled_follow_up_saves_the_skipped_row_and_a_fixture_never_follows_up() {
+        let dir = tempfile::tempdir().expect("root");
+        let root = dir.path().to_path_buf();
+        let worker = Worker {
+            root: root.clone(),
+            helper_lock_root: root.clone(),
+            installer: Installer::Fixture,
+        };
+        // No journal at all: nothing is followed up, and no cancel marker is created.
+        assert!(matches!(
+            worker.follow_up("job", 60_000).await,
+            Err(failure) if failure.cause == Cause::Refused
+        ));
+        let mut journal = saved(Platform::Ubuntu, Some(&["t3-code", ACP]));
+        journal.finish(
+            "t3-code",
+            row(
+                Platform::Ubuntu,
+                "t3-code",
+                "updated",
+                "t3_restart_scheduled",
+            ),
+        );
+        journal.finish(
+            ACP,
+            row(
+                Platform::Ubuntu,
+                ACP,
+                "action_required",
+                "t3_restart_pending",
+            ),
+        );
+        assert!(journal.acp_pending());
+        {
+            let store = claim(&root, "fixture-journal.json").expect("journal store");
+            journal.save(&store).expect("journal saved");
+        }
+        // A fixture installer cannot follow up: the row is refused, never invented.
+        assert!(matches!(
+            worker.follow_up("job", 60_000).await,
+            Err(failure) if failure.cause == Cause::Refused
+        ));
+        claim(&root, "fixture-cancel-job.json")
+            .expect("cancel store")
+            .write(b"true")
+            .expect("cancel marker");
+        let answer = worker
+            .follow_up("job", 60_000)
+            .await
+            .expect("a cancelled follow-up");
+        assert_eq!(answer["results"][0]["appId"], ACP);
+        assert_eq!(answer["results"][0]["status"], "skipped");
+        assert_eq!(answer["results"][0]["messageCode"], "skipped_cancelled");
+        let after = worker
+            .journal()
+            .expect("journal read")
+            .expect("saved journal");
+        assert_eq!(
+            after.results.get(ACP).expect("acp row")["messageCode"],
+            "skipped_cancelled"
+        );
+        assert!(!after.acp_pending());
+    }
+
     /// W6: no helper fallback answer is left: another computer's platform is refused.
     #[tokio::test]
     async fn a_foreign_platform_is_refused_never_a_helper_fallback() {
