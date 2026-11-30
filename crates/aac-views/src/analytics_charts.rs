@@ -4,6 +4,9 @@
 //! tenth first (`pt`), by `Math.round`'s rule and written as `String(x)` writes it: a path is byte-identical to the
 //! script's, which is what lets the renderer keep drawing paths it was handed before.
 
+use crate::analytics_time;
+use crate::analytics_view;
+
 /// How many round steps an axis may divide into: 1, 1.5, 2, 2.5, 3, 4, 5, 6, 8 or 10 times a power of ten.
 const STEPS: [f64; 10] = [1.0, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0];
 
@@ -298,9 +301,395 @@ impl MonoFn {
     }
 }
 
+// ---------------------------------------------------------------- the x axis' calendar ticks
+
+/// What the trend's x axis spans: the plotted range `[a2, b)` and the bucket size the rows were cut at. The step
+/// decides the finest tick that may be tried (a chart of day buckets never labels an hour).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TickRange {
+    /// The first plotted instant.
+    pub a2: i64,
+    /// The exclusive end of the plot.
+    pub b: i64,
+    /// The bucket size the rows were cut at, in ms.
+    pub step: i64,
+}
+
+/// One x-axis tick: its instant, its x in plot-local pixels, whether it sits on a local midnight (a major
+/// gridline), and the word beside it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tick {
+    /// The instant the tick marks.
+    pub t: i64,
+    /// Its x in plot-local pixels.
+    pub x: f64,
+    /// True on a local midnight, which the page draws as a major gridline.
+    pub major: bool,
+    /// The label: "Nov 5", "Mon 12", "3 PM", "Sep" or a year.
+    pub label: String,
+}
+
+/// The nearest edge of the plot a label may still sit on.
+const PLOT_EDGE: f64 = 18.0;
+
+/// The candidate steps, in the order the script tries them: hours, days, weeks, then whole months.
+#[derive(Clone, Copy)]
+enum Candidate {
+    Ms(i64),
+    Months(i64),
+}
+
+/// The x-axis ticks: the finest step whose labels fit the plot width `pw` — hours, days, a week, two weeks, then
+/// local month starts every 1, 2, 3, 6 or 12 months and every 2, 5 or 10 years. When no step fits, the coarsest one
+/// is thinned: labels are dropped, never drawn over each other.
+///
+/// `None` when the zone facts do not cover the range: an axis of labels the layer cannot prove is not written.
+pub fn x_ticks(
+    zone: &aac_num::intl::Zone,
+    style: aac_num::intl::Style,
+    range: TickRange,
+    plot_width: f64,
+) -> Option<Vec<Tick>> {
+    let span = range.b - range.a2;
+    if span <= 0 || plot_width.is_nan() || plot_width <= 0.0 {
+        return Some(Vec::new());
+    }
+    let span_ms = span as f64;
+    let multi_year = analytics_time::parts(zone, range.a2)?.year
+        != analytics_time::parts(zone, (range.a2).max(range.b - 1))?.year;
+    // k local days on from a local midnight: noon of the k-th day is inside it whatever the clock change
+    let jump_days = |t: i64, k: i64| -> Option<i64> {
+        analytics_time::day_start(zone, t + k * analytics_time::D + 12 * analytics_time::H)
+    };
+
+    let mut candidates: Vec<Candidate> = [1, 2, 3, 6, 12, 24, 48, 72, 168, 336]
+        .into_iter()
+        .map(|hours| Candidate::Ms(hours * analytics_time::H))
+        .filter(|c| match c {
+            Candidate::Ms(ms) => *ms >= range.step.min(analytics_time::D),
+            Candidate::Months(_) => true,
+        })
+        .collect();
+    // month starts only where a month is a small part of the range
+    if span > 40 * analytics_time::D {
+        for months in [1_i64, 2, 3, 6, 12, 24, 60, 120] {
+            candidates.push(Candidate::Months(months));
+        }
+    }
+
+    // a step whose ticks average closer than the shortest label pair ("Sep" and "Oct") need can never fit
+    let too_dense = |c: &Candidate| -> f64 {
+        let period = match c {
+            Candidate::Ms(ms) => *ms as f64,
+            #[allow(clippy::cast_precision_loss)]
+            Candidate::Months(months) => *months as f64 * 30.44 * analytics_time::D as f64,
+        };
+        plot_width / (span_ms / period) - (label_width("Sep") + LABEL_GAP)
+    };
+
+    let mut choices: Vec<Vec<Tick>> = Vec::new();
+    for (index, candidate) in candidates.iter().enumerate() {
+        let last = index + 1 == candidates.len();
+        if too_dense(candidate) < 0.0 && !last {
+            continue;
+        }
+        let list = ticks_for(
+            zone, style, range, plot_width, *candidate, multi_year, &jump_days,
+        )?;
+        let pairs: Vec<(f64, &str)> = list.iter().map(|t| (t.x, t.label.as_str())).collect();
+        if list.len() >= 2 && axis_labels_fit(&pairs) {
+            return Some(list);
+        }
+        choices.push(list);
+    }
+    // nothing fits: each step with every label that would touch its left neighbour dropped; the one that keeps the
+    // most labels wins, the coarser on a tie (its spacing stays even)
+    let mut best: Vec<Tick> = Vec::new();
+    for list in choices {
+        let mut kept: Vec<Tick> = Vec::new();
+        for tick in list {
+            let pairs: Vec<(f64, &str)> = kept
+                .last()
+                .map(|left| vec![(left.x, left.label.as_str()), (tick.x, tick.label.as_str())])
+                .unwrap_or_default();
+            if pairs.is_empty() || axis_labels_fit(&pairs) {
+                kept.push(tick);
+            }
+        }
+        if kept.len() >= best.len() {
+            best = kept;
+        }
+    }
+    Some(best)
+}
+
+/// The ticks of one candidate step, in ascending time, with only the labels that sit inside the plot's edges.
+#[allow(clippy::too_many_arguments)]
+fn ticks_for(
+    zone: &aac_num::intl::Zone,
+    style: aac_num::intl::Style,
+    range: TickRange,
+    plot_width: f64,
+    candidate: Candidate,
+    multi_year: bool,
+    jump_days: &dyn Fn(i64, i64) -> Option<i64>,
+) -> Option<Vec<Tick>> {
+    let span = (range.b - range.a2) as f64;
+    let x_of = |t: i64| -> f64 {
+        #[allow(clippy::cast_precision_loss)]
+        {
+            (t - range.a2) as f64 / span * plot_width
+        }
+    };
+    let in_plot = |x: f64| x >= PLOT_EDGE && x <= plot_width - PLOT_EDGE;
+    let mut out: Vec<Tick> = Vec::new();
+    if let Candidate::Months(months) = candidate {
+        for (t, year, month) in month_starts(zone, range)? {
+            // two, three, six and twelve months count from January; whole years from a year divisible by them
+            if (month - 1) % months.min(12) != 0 || (months > 12 && year % (months / 12) != 0) {
+                continue;
+            }
+            let x = x_of(t);
+            if !in_plot(x) {
+                continue;
+            }
+            let label = if month == 1 && (multi_year || months >= 12) {
+                analytics_view::year_txt(zone, t)?
+            } else {
+                analytics_view::month_txt(zone, t)?
+            };
+            out.push(Tick {
+                t,
+                x,
+                major: true,
+                label,
+            });
+        }
+        return Some(out);
+    }
+    let Candidate::Ms(step) = candidate else {
+        return Some(out);
+    };
+    // the first tick: the day after the range's day, or the next bucket boundary after the range's
+    let mut t = if step >= analytics_time::D {
+        analytics_time::add_days(zone, analytics_time::day_start(zone, range.a2)?, 1)?
+    } else {
+        analytics_time::next_bucket(
+            zone,
+            analytics_time::bucket_start(zone, range.a2, step)?,
+            step,
+        )?
+    };
+    if step >= analytics_time::D && analytics_time::day_start(zone, range.a2)? == range.a2 {
+        t = range.a2;
+    }
+    for _ in 0..400 {
+        if t >= range.b {
+            break;
+        }
+        let midnight = analytics_time::hour(zone, t)? == 0;
+        let x = x_of(t);
+        if in_plot(x) {
+            let label = if step >= analytics_time::D {
+                analytics_view::md_txt(zone, t)?
+            } else if midnight {
+                format!(
+                    "{} {}",
+                    analytics_view::wd_txt(zone, t)?,
+                    analytics_time::parts(zone, t)?.day
+                )
+            } else {
+                analytics_view::hour_txt(zone, style, t)?
+            };
+            out.push(Tick {
+                t,
+                x,
+                major: midnight,
+                label,
+            });
+        }
+        // the step after the last label may leave the proven window; that ends the axis, it does not lose it
+        let next = if step >= analytics_time::D {
+            jump_days(t, (step + analytics_time::D / 2) / analytics_time::D)
+        } else {
+            analytics_time::next_bucket(zone, t, step)
+        };
+        let Some(next) = next else { break };
+        t = next;
+    }
+    Some(out)
+}
+
+/// `monthsIn`: the local month starts in the range, each with its year and month, found once for every month step.
+fn month_starts(zone: &aac_num::intl::Zone, range: TickRange) -> Option<Vec<(i64, i64, i64)>> {
+    let mut starts = Vec::new();
+    let mut t = analytics_time::month_start(zone, range.a2)?;
+    for _ in 0..1200 {
+        if t >= range.b {
+            break;
+        }
+        let part = analytics_time::parts(zone, t)?;
+        if t >= range.a2 {
+            starts.push((t, part.year, part.month));
+        }
+        let days = aac_num::civil::days_in_month(part.year, part.month);
+        // a month start past the grid's end may leave the proven window: stop there, do not lose the axis
+        let Some(next) =
+            analytics_time::day_start(zone, t + days * analytics_time::D + 12 * analytics_time::H)
+        else {
+            break;
+        };
+        t = next;
+    }
+    Some(starts)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The page's zone facts from 2024 through 2027: the seven instants `Intl.DateTimeFormat` with
+    /// `timeZoneName: 'longOffset'` reports for New York in that window (Node 26 on Nas1), day boundaries and
+    /// daylight-saving transitions alike.
+    fn new_york() -> aac_num::intl::Zone {
+        aac_num::intl::Zone::proven(
+            1_704_067_200_000,
+            1_798_761_600_000,
+            &[
+                [1_704_067_200_000, -300],
+                [1_710_054_000_000, -240],
+                [1_730_613_600_000, -300],
+                [1_741_503_600_000, -240],
+                [1_762_063_200_000, -300],
+                [1_772_953_200_000, -240],
+                [1_793_512_800_000, -300],
+            ],
+        )
+        .expect("New York from 2024 through 2027")
+    }
+
+    fn style() -> aac_num::intl::Style {
+        aac_num::intl::Style {
+            sep: " ",
+            joiner: ", ",
+        }
+    }
+
+    fn range(a2: i64, b: i64, step: i64) -> TickRange {
+        TickRange { a2, b, step }
+    }
+
+    fn labels(ticks: &[Tick]) -> Vec<&str> {
+        ticks.iter().map(|t| t.label.as_str()).collect()
+    }
+
+    /// The axis the script draws, pinned against `xTicks` itself (node, display zone `America/New_York`): two days
+    /// of four-hour buckets on a 700 px plot has no hourly label that fits, so the day step wins and every label
+    /// sits on a midnight.
+    #[test]
+    fn the_axis_falls_back_to_the_finest_step_whose_labels_fit() {
+        let zone = new_york();
+        let ticks = x_ticks(
+            &zone,
+            style(),
+            range(1_793_534_400_000, 1_793_707_200_000, 4 * analytics_time::H),
+            700.0,
+        )
+        .expect("the zone covers the range");
+        assert_eq!(
+            ticks,
+            vec![
+                Tick {
+                    t: 1_793_595_600_000,
+                    x: 247.91666666666669,
+                    major: true,
+                    label: "Nov 2".into()
+                },
+                Tick {
+                    t: 1_793_682_000_000,
+                    x: 597.9166666666666,
+                    major: true,
+                    label: "Nov 3".into()
+                },
+            ]
+        );
+        // the same range on a 240 px plot: the same two ticks, at the narrower plot's x
+        let narrow = x_ticks(
+            &zone,
+            style(),
+            range(1_793_534_400_000, 1_793_707_200_000, 4 * analytics_time::H),
+            240.0,
+        )
+        .expect("the zone covers the range");
+        assert_eq!(
+            narrow.iter().map(|t| t.x).collect::<Vec<_>>(),
+            vec![85.0, 205.0]
+        );
+        assert_eq!(labels(&narrow), vec!["Nov 2", "Nov 3"]);
+    }
+
+    /// A week of day buckets labels every day; a quarter labels one a week; three years label the months that a
+    /// 320 px plot can hold, with the year on each January.
+    #[test]
+    fn days_weeks_and_months_label_the_axis_as_the_script_labels_it() {
+        let zone = new_york();
+        let week = x_ticks(
+            &zone,
+            style(),
+            range(1_793_534_400_000, 1_794_225_600_000, analytics_time::D),
+            700.0,
+        )
+        .expect("the zone covers the range");
+        assert_eq!(
+            labels(&week),
+            vec![
+                "Nov 2", "Nov 3", "Nov 4", "Nov 5", "Nov 6", "Nov 7", "Nov 8", "Nov 9"
+            ]
+        );
+        assert!(week.iter().all(|t| t.major));
+        let quarter = x_ticks(
+            &zone,
+            style(),
+            range(1_788_264_000_000, 1_796_126_400_000, analytics_time::D),
+            700.0,
+        )
+        .expect("the zone covers the range");
+        assert_eq!(
+            labels(&quarter),
+            vec![
+                "Sep 9", "Sep 16", "Sep 23", "Sep 30", "Oct 7", "Oct 14", "Oct 21", "Oct 28",
+                "Nov 4", "Nov 11", "Nov 18", "Nov 25"
+            ]
+        );
+        let years = x_ticks(
+            &zone,
+            style(),
+            range(1_704_110_400_000, 1_796_126_400_000, analytics_time::WEEK),
+            320.0,
+        )
+        .expect("the zone covers the range");
+        assert_eq!(labels(&years), vec!["Jul", "2025", "Jul", "2026", "Jul"]);
+    }
+
+    /// A range the zone facts do not cover has no proven labels, so the axis declines instead of guessing hours.
+    #[test]
+    fn an_axis_outside_the_zone_says_nothing() {
+        let zone = new_york();
+        assert_eq!(
+            x_ticks(&zone, style(), range(0, 1000, analytics_time::H), 700.0),
+            None
+        );
+        // an empty or inverted range is an empty axis, not a refusal
+        assert_eq!(
+            x_ticks(
+                &zone,
+                style(),
+                range(1_793_534_400_000, 1_793_534_400_000, analytics_time::H),
+                700.0
+            ),
+            Some(Vec::new())
+        );
+    }
 
     #[test]
     fn axis_steps_are_round_numbers() {
