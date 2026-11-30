@@ -195,10 +195,32 @@ const usd = new Intl.NumberFormat('en-US', {
   maximumFractionDigits: 2,
 });
 const compact = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 2 });
+// The Analytics page's own words (analytics-usage.mjs): whole tokens, one-decimal shares, whole-dollar axes and the
+// compact token counts.
+const nf0 = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 });
+const nf1 = new Intl.NumberFormat('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+const usd0 = new Intl.NumberFormat('en-US', {
+  style: 'currency',
+  currency: 'USD',
+  maximumFractionDigits: 0,
+});
+const compactSig3 = new Intl.NumberFormat('en-US', {
+  notation: 'compact',
+  maximumSignificantDigits: 3,
+});
 const intlValues = values.concat([NaN, Infinity, -Infinity]);
 write('intl.json', {
   icu: process.versions.icu,
-  rows: intlValues.map((x) => [bitsOf(x), nf2.format(x), usd.format(x), compact.format(x)]),
+  rows: intlValues.map((x) => [
+    bitsOf(x),
+    nf2.format(x),
+    usd.format(x),
+    compact.format(x),
+    nf0.format(x),
+    nf1.format(x),
+    usd0.format(x),
+    compactSig3.format(x),
+  ]),
 });
 
 // Dates.

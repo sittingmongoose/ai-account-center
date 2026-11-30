@@ -8,6 +8,7 @@
 pub mod analytics;
 pub mod analytics_activity;
 pub mod analytics_owned;
+pub mod analytics_view;
 pub mod antigravity;
 pub mod claude_desktop;
 pub mod codex_profiles;

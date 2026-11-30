@@ -279,6 +279,12 @@ fn intl_number_format_matches_node_on_its_domain() -> Result {
         c.eq(intl::decimal2(x), want(1), || format!("nf2 {x:e}"));
         c.eq(intl::usd(x), want(2), || format!("usd {x:e}"));
         c.eq(intl::compact(x), want(3), || format!("compact {x:e}"));
+        c.eq(intl::decimal0(x), want(4), || format!("nf0 {x:e}"));
+        c.eq(intl::decimal1(x), want(5), || format!("nf1 {x:e}"));
+        c.eq(intl::usd0(x), want(6), || format!("usd0 {x:e}"));
+        c.eq(intl::compact_sig3(x), want(7), || {
+            format!("compactSig3 {x:e}")
+        });
     }
     println!("intl: {admitted} values admitted");
     c.done()

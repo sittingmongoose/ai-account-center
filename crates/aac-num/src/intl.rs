@@ -164,6 +164,48 @@ fn decimal2_with(x: f64, split: fn(f64) -> Option<Split>) -> Option<String> {
     ))
 }
 
+/// `new Intl.NumberFormat('en-US', {maximumFractionDigits: 0}).format(x)`. Same domain as [`decimal2`].
+pub fn decimal0(x: f64) -> Option<String> {
+    decimal0_with(x, split)
+}
+
+fn decimal0_with(x: f64, split: fn(f64) -> Option<Split>) -> Option<String> {
+    if !x.is_finite() {
+        return non_finite(x, "");
+    }
+    Some(format!(
+        "{}{}",
+        sign(x),
+        written(&round(&split(x)?, 0), 0, 1)
+    ))
+}
+
+/// `new Intl.NumberFormat('en-US', {minimumFractionDigits: 1, maximumFractionDigits: 1}).format(x)`: one fraction
+/// digit, always written (so 100 writes `100.0`). Same domain as [`decimal2`].
+pub fn decimal1(x: f64) -> Option<String> {
+    decimal1_with(x, split)
+}
+
+fn decimal1_with(x: f64, split: fn(f64) -> Option<Split>) -> Option<String> {
+    if !x.is_finite() {
+        return non_finite(x, "");
+    }
+    Some(format!(
+        "{}{}",
+        sign(x),
+        written(&round(&split(x)?, 1), 1, 1)
+    ))
+}
+
+/// `NaN` and `∞` as `Intl` writes them, `prefix` first with the sign in front of it.
+fn non_finite(x: f64, prefix: &str) -> Option<String> {
+    Some(if x.is_nan() {
+        format!("{prefix}NaN")
+    } else {
+        format!("{}{prefix}∞", sign(x))
+    })
+}
+
 /// `new Intl.NumberFormat('en-US', {style: 'currency', currency: 'USD', maximumFractionDigits: 2}).format(x)`.
 /// Same domain as [`decimal2`].
 pub fn usd(x: f64) -> Option<String> {
@@ -185,6 +227,23 @@ fn usd_with(x: f64, split: fn(f64) -> Option<Split>) -> Option<String> {
     ))
 }
 
+/// `new Intl.NumberFormat('en-US', {style: 'currency', currency: 'USD', maximumFractionDigits: 0}).format(x)`: whole
+/// dollars (`$1,235`). Same domain as [`decimal2`].
+pub fn usd0(x: f64) -> Option<String> {
+    usd0_with(x, split)
+}
+
+fn usd0_with(x: f64, split: fn(f64) -> Option<Split>) -> Option<String> {
+    if !x.is_finite() {
+        return non_finite(x, "$");
+    }
+    Some(format!(
+        "{}${}",
+        sign(x),
+        written(&round(&split(x)?, 0), 0, 1)
+    ))
+}
+
 /// `new Intl.NumberFormat('en-US', {notation: 'compact', maximumFractionDigits: 2}).format(x)`: ICU's short compact
 /// patterns K, M, B and T; a rounding that reaches the next power takes that power's pattern; grouping from five
 /// digits. Same domain as [`decimal2`].
@@ -193,6 +252,22 @@ pub fn compact(x: f64) -> Option<String> {
 }
 
 fn compact_with(x: f64, split: fn(f64) -> Option<Split>) -> Option<String> {
+    compact_rounded(x, split, |d| round(d, 2))
+}
+
+/// `new Intl.NumberFormat('en-US', {notation: 'compact', maximumSignificantDigits: 3}).format(x)`: the same compact
+/// patterns, its significand kept to three significant digits (so 12,345.678 writes `12.3K`, where [`compact`]
+/// writes `12.35K`). Same domain as [`decimal2`].
+pub fn compact_sig3(x: f64) -> Option<String> {
+    compact_rounded(x, split, |d| round_sig(d, 3))
+}
+
+/// The shared body of the compact words: `place` rounds the scaled significand.
+fn compact_rounded(
+    x: f64,
+    split: fn(f64) -> Option<Split>,
+    place: fn(&Split) -> Split,
+) -> Option<String> {
     if !x.is_finite() {
         return Some(if x.is_nan() {
             "NaN".into()
@@ -201,44 +276,92 @@ fn compact_with(x: f64, split: fn(f64) -> Option<Split>) -> Option<String> {
         });
     }
     let d = split(x)?;
-    let magnitude = |d: &Split| -> i64 {
-        if d.int != "0" {
-            d.int.len() as i64 - 1
-        } else {
-            match d.frac.bytes().position(|c| c != b'0') {
-                Some(i) => -(i as i64) - 1,
-                None => 0,
-            }
-        }
-    };
-    let multiplier = |m: i64| -> usize {
-        match m {
-            ..=2 => 0,
-            3..=5 => 3,
-            6..=8 => 6,
-            9..=11 => 9,
-            _ => 12,
-        }
-    };
-    let zero = |d: &Split| d.int == "0" && d.frac.bytes().all(|c| c == b'0');
     let mag = magnitude(&d);
-    let mut mult = multiplier(mag);
-    let mut r = round(&shift_left(&d, mult), 2);
-    if !zero(&r) && magnitude(&r) != mag - mult as i64 {
-        let next = multiplier(mag + 1);
+    let mut mult = multiplier_of(mag);
+    let mut r = place(&shift_left(&d, mult));
+    if !zero_split(&r) && magnitude(&r) != mag - mult as i64 {
+        let next = multiplier_of(mag + 1);
         if next != mult {
-            r = round(&shift_left(&r, next - mult), 2);
+            r = place(&shift_left(&r, next - mult));
             mult = next;
         }
     }
-    let suffix = match mult {
+    let unit = suffix(mult);
+    Some(format!("{}{}{unit}", sign(x), written(&r, 0, 2)))
+}
+
+/// The decimal magnitude (power of ten) of the leading digit of `d`.
+fn magnitude(d: &Split) -> i64 {
+    if d.int != "0" {
+        d.int.len() as i64 - 1
+    } else {
+        match d.frac.bytes().position(|c| c != b'0') {
+            Some(i) => -(i as i64) - 1,
+            None => 0,
+        }
+    }
+}
+
+/// The power of ten a compact word divides by: none below 1,000, then K, M, B and T.
+fn multiplier_of(m: i64) -> usize {
+    match m {
+        ..=2 => 0,
+        3..=5 => 3,
+        6..=8 => 6,
+        9..=11 => 9,
+        _ => 12,
+    }
+}
+
+fn suffix(mult: usize) -> &'static str {
+    match mult {
         3 => "K",
         6 => "M",
         9 => "B",
         12 => "T",
         _ => "",
-    };
-    Some(format!("{}{}{suffix}", sign(x), written(&r, 0, 2)))
+    }
+}
+
+fn zero_split(d: &Split) -> bool {
+    d.int == "0" && d.frac.bytes().all(|c| c == b'0')
+}
+
+/// `d` rounded to `sig` significant digits (half away from zero): 62.5 keeps all three, 12.345678 writes 12.3, and
+/// 9007.2 writes 9010 — three digits also round inside the integer part, which a fraction-digit count cannot say.
+fn round_sig(d: &Split, sig: usize) -> Split {
+    if d.int == "0" {
+        // a fraction below one: the leading zeros are no part of the significand
+        let lead = d
+            .frac
+            .bytes()
+            .position(|c| c != b'0')
+            .unwrap_or(d.frac.len());
+        return round(d, if lead == d.frac.len() { 0 } else { lead + sig });
+    }
+    if d.int.len() <= sig {
+        return round(d, sig - d.int.len());
+    }
+    let drop = d.int.len() - sig;
+    shift_right(&round(&shift_left(d, drop), 0), drop)
+}
+
+/// Moves the point right by `places` (multiplies by `10^places`), padding the fraction with zeros first.
+fn shift_right(d: &Split, places: usize) -> Split {
+    let mut frac = d.frac.clone();
+    while frac.len() < places {
+        frac.push('0');
+    }
+    let packed = format!("{}{}", d.int, &frac[..places]);
+    let int = packed.trim_start_matches('0');
+    Split {
+        int: if int.is_empty() {
+            "0".into()
+        } else {
+            int.into()
+        },
+        frac: frac[places..].into(),
+    }
 }
 
 // ---------------------------------------------------------------- clock and day words
@@ -518,6 +641,56 @@ mod tests {
         assert_eq!(decimal2(2251799813685247.2), None);
     }
 
+    /// The page's Analytics words: whole tokens, one-decimal shares and whole-dollar axes.
+    #[test]
+    fn the_analytics_guards_round_as_icu_does() {
+        for (x, want) in [
+            (0.0, "0"),
+            (-0.0, "-0"),
+            (0.5, "1"),
+            (2.5, "3"),
+            (1049.99, "1,050"),
+            (1e12, "1,000,000,000,000"),
+        ] {
+            assert_eq!(decimal0(x).as_deref(), Some(want), "decimal0 {x}");
+        }
+        for (x, want) in [
+            (0.0, "0.0"),
+            (100.0, "100.0"),
+            (99.995, "100.0"),
+            (0.04, "0.0"),
+            (62.5, "62.5"),
+        ] {
+            assert_eq!(decimal1(x).as_deref(), Some(want), "decimal1 {x}");
+        }
+        for (x, want) in [
+            (0.0, "$0"),
+            (-0.0, "-$0"),
+            (1234.565, "$1,235"),
+            (0.4, "$0"),
+            (2.5, "$3"),
+        ] {
+            assert_eq!(usd0(x).as_deref(), Some(want), "usd0 {x}");
+        }
+        for (x, want) in [
+            (999.0, "999"),
+            (999.995, "1K"),
+            (1234.0, "1.23K"),
+            (12_345.678, "12.3K"),
+            (62_500.0, "62.5K"),
+            (1_234_567.0, "1.23M"),
+            (1e12, "1T"),
+            (-62_500.0, "-62.5K"),
+            (0.5, "0.5"),
+            (0.000_123, "0.000123"),
+            (99.995, "100"),
+        ] {
+            assert_eq!(compact_sig3(x).as_deref(), Some(want), "compact_sig3 {x}");
+        }
+        assert_eq!(compact_sig3(f64::NAN).as_deref(), Some("NaN"));
+        assert_eq!(compact_sig3(1e13), None);
+    }
+
     /// The formatting itself is exact on every value of the Node corpus, admitted or not; only the domain declines.
     #[test]
     fn the_formatting_is_exact_beyond_the_admitted_domain() {
@@ -538,6 +711,10 @@ mod tests {
                 decimal2_with(x, any),
                 usd_with(x, any),
                 compact_with(x, any),
+                decimal0_with(x, any),
+                decimal1_with(x, any),
+                usd0_with(x, any),
+                compact_rounded(x, any, |d| round_sig(d, 3)),
             ]
             .into_iter()
             .enumerate()
