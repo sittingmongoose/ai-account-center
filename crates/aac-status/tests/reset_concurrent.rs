@@ -35,6 +35,35 @@ fn snap() -> Snapshot {
         account_label: "fixture-principal".into(),
     }
 }
+/// The round's regression: an unconfirmed row *after* the confirmed settlement, a round with no
+/// confirmed settlement at all, or a leftover attempt. An unconfirmed row the stale reader records
+/// before the settlement is the concurrent case the test drives, not the bug.
+fn regression_round(outcomes: &[&str], pending: &Value) -> bool {
+    let Some(settled) = outcomes.iter().position(|o| *o == "claimed") else {
+        return true;
+    };
+    outcomes[settled + 1..].iter().any(|o| *o == "claimed-unconfirmed") || *pending != Value::Null
+}
+
+#[test]
+fn the_round_counter_catches_any_unconfirmed_row_after_the_settlement() {
+    assert!(!regression_round(&["claimed"], &Value::Null));
+    // The stale reader records its row before the settlement: that is the concurrent case, not the bug.
+    assert!(!regression_round(&["claimed-unconfirmed", "claimed"], &Value::Null));
+    for outcomes in [
+        vec!["claimed", "claimed-unconfirmed"],
+        vec!["claimed", "claimed-unconfirmed", "claimed"],
+        vec!["claimed-unconfirmed"],
+        vec![],
+    ] {
+        assert!(regression_round(&outcomes, &Value::Null), "{outcomes:?}");
+    }
+    assert!(
+        regression_round(&["claimed"], &Value::String("attempt".into())),
+        "a leftover attempt is the regression too"
+    );
+}
+
 #[test]
 fn concurrent_checks_must_not_append_unconfirmed_after_a_confirmed_settlement() {
     let mut regressions = 0;
@@ -102,7 +131,7 @@ fn concurrent_checks_must_not_append_unconfirmed_after_a_confirmed_settlement() 
         let pending = store.pending("route", NOW).unwrap()["attemptKey"].clone();
         assert_eq!(ra["outcome"], "claimed");
         assert_eq!(pending, Value::Null);
-        if outcomes == ["claimed", "claimed-unconfirmed"] && pending == Value::Null {
+        if regression_round(&outcomes, &pending) {
             regressions += 1;
             eprintln!(
                 "round {round}: confirmed check={ra:?}; stale check={rb:?}; audit={outcomes:?}; pending={pending}"

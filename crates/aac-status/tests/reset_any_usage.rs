@@ -129,12 +129,15 @@ for line in sys.stdin:
         )
         .unwrap()
     }
+    /// The consume calls the fake app-server logged. A missing file is the child never writing one (no
+    /// consume yet); any other read error is a harness fault, not an empty log.
     fn sent(&self) -> Vec<Value> {
-        std::fs::read_to_string(self.home.join("sent.jsonl"))
-            .unwrap_or_default()
-            .lines()
-            .map(|l| serde_json::from_str(l).unwrap())
-            .collect()
+        let text = match std::fs::read_to_string(self.home.join("sent.jsonl")) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+            Err(e) => panic!("sent.jsonl: {e}"),
+        };
+        text.lines().map(|l| serde_json::from_str(l).unwrap()).collect()
     }
     fn store(&self) -> Store {
         Store::open(&self.db).unwrap()
@@ -190,6 +193,20 @@ fn a_codex_credit_is_claimable_at_partial_zero_and_full_usage() {
         assert_eq!(prepared["grant"]["claimable"], true);
         assert!(f.sent().is_empty(), "prepare sends nothing");
     }
+}
+
+/// The control for `sent()`: a consume call really does write the log, so "prepare sends nothing" is
+/// about the claim, not about a log the harness never writes.
+#[test]
+fn a_consume_call_is_logged_before_sent_can_be_trusted() {
+    let f = Fixture::new();
+    f.state(json!({"five":2.0,"week":60.0,"fiveMins":300,"weekMins":10080,"spent":false,"outcome":"reset"}));
+    let mut s = f.store();
+    let (_, write, _) = reserve(&f, &mut s, &nonce(4));
+    assert!(f.sent().is_empty(), "nothing is sent before the claim");
+    let answer = f.send(&write);
+    assert_eq!(answer["outcome"], "reset", "{answer}");
+    assert_eq!(f.sent().len(), 1, "the consume call is logged");
 }
 
 #[test]

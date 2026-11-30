@@ -236,16 +236,16 @@ fn a_dropped_write_never_publishes() {
     });
     assert_eq!(steps[0].state, "failed");
     assert!(!v1.join("answers").join("vm.lead--Q1.json").exists());
-    // No temp file is left behind either.
-    let leftovers: Vec<_> = std::fs::read_dir(v1.join("keys"))
-        .map(|d| {
-            d.flatten()
-                .filter(|e| e.file_name().to_string_lossy().starts_with('.'))
-                .count()
-        })
-        .into_iter()
+    // No temp file is left behind either — and `keys/` itself must be there, or "no temp file" would
+    // pass over a folder the delivery never made.
+    let keys = v1.join("keys");
+    let leftovers: Vec<String> = std::fs::read_dir(&keys)
+        .unwrap_or_else(|e| panic!("keys/ after the delivery started ({}): {e}", keys.display()))
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .filter(|name| name.starts_with('.'))
         .collect();
-    assert!(leftovers.iter().all(|n| *n == 0));
+    assert_eq!(leftovers, Vec::<String>::new(), "no temp file in keys/");
     // A missing v1 is the unavailable share, nothing created.
     let gone = reports.path().join("missing").join("v1");
     let steps = deliver_share(&gone, &entries, &entries[0].id, &key, &|| true);

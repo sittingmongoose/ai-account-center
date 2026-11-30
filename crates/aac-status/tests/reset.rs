@@ -875,7 +875,26 @@ fn prepare_reports_cooldown_before_rate_limit() {
 }
 #[test]
 fn native_dispatch_never_echoes_provider_bodies() {
-    assert!(aac_status::reset::dispatch(&json!({"providerBody":"synthetic-untrusted"}).to_string()).is_err());
+    // The refusal word, not the request: the provider's words are untrusted and the status service logs
+    // what it returns, so an error that echoed them would write them to the log.
+    let err = aac_status::reset::dispatch(&json!({"providerBody":"synthetic-untrusted"}).to_string())
+        .expect_err("an unknown request field is refused");
+    assert_eq!(err, "shape");
+    assert!(!err.contains("synthetic-untrusted"), "{err}");
+    assert!(!err.contains("providerBody"), "{err}");
+    // The same words inside fields the parser does know: refused, and the refusal is a word rather than a
+    // message built from them.
+    let err = aac_status::reset::dispatch(
+        &json!({"dbPath":"/nonexistent/claims.sqlite","op":"synthetic-untrusted","account":"route",
+                "nowMs":0,"key":"","caller":"","token":"","entropy":"","reason":null})
+        .to_string(),
+    )
+    .expect_err("an unknown request is refused");
+    assert!(!err.contains("synthetic-untrusted"), "{err}");
+    assert!(
+        err.chars().all(|c| c.is_ascii_lowercase() || c == '-'),
+        "the refusal is a word, not a message: {err}"
+    );
 }
 #[test]
 fn normalizers_preserve_ids_and_unknowns() {

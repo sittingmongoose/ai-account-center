@@ -56,6 +56,18 @@ fn every_case_resolves_as_the_typescript_lookup_does() {
         aliases: &corpus.aliases,
         effort_suffixes: &corpus.effort_suffixes,
     };
+    // Floors from the committed table: an emptied or shrunken corpus would leave the loop below
+    // iterating over nothing and pass.
+    assert!(
+        corpus.cases.len() >= 2_618,
+        "the case table shrank to {} cases",
+        corpus.cases.len()
+    );
+    assert!(
+        corpus.models.len() >= 28,
+        "the model list shrank to {} models",
+        corpus.models.len()
+    );
     for case in &corpus.cases {
         let override_aliases = case.override_aliases.as_ref();
         let case_table = AliasTable {
