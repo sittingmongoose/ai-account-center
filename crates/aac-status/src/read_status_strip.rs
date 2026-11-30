@@ -300,4 +300,75 @@ mod tests {
         );
         assert_eq!(item(&strip, "done").expect("done")["value"], "5/10");
     }
+
+    /// The reviewer's probe (REVIEW-r4, section 2): the snapshot read is handed the headline and the strip the front
+    /// door composed while both streams were fresh, then the second stream goes stale with its last-known counts. The
+    /// read recomposes the strip over the adjusted headline, so none of the stale stream's numbers or names ride in on
+    /// the strip it was handed.
+    #[test]
+    fn the_snapshot_read_recomposes_a_supplied_strip() {
+        let supplied = json!({
+            "version": 1,
+            "headline": {"strip": null},
+            "sources": [{"id": "agent-reports", "state": "ok", "label": "Agent reports", "detail": "Read 1:00 PM."}],
+            "cards": {"open": []},
+            "threads": {"rows": []},
+            "machines": {"rows": []},
+            "usage": {"warnings": []},
+            "pinned": {"updates": []},
+            "spend": {"overLimitBudgets": 0},
+            "projects": [{
+                "counts": counts(6, 3, 3, 0, 0, 0),
+                "streams": [
+                    {
+                        "id": "fresh", "label": "Fresh", "stale": false,
+                        "counts": counts(3, 1, 2, 0, 0, 0),
+                        "items": [
+                            {"id": "f1", "title": "Fresh blocker", "state": "blocked"},
+                            {"id": "f2", "title": "Fresh landed", "state": "landed"},
+                            {"id": "f3", "title": "Fresh landed", "state": "landed"}
+                        ]
+                    },
+                    {
+                        "id": "old", "label": "Old", "stale": false,
+                        "counts": counts(3, 2, 1, 0, 0, 0),
+                        "items": [
+                            {"id": "o1", "title": "Old blocker", "state": "blocked"},
+                            {"id": "o2", "title": "Old blocker", "state": "blocked"},
+                            {"id": "o3", "title": "Old landed", "state": "landed"}
+                        ]
+                    }
+                ]
+            }]
+        });
+        let mut forwarded = crate::http_views::status_owned(supplied).expect("the headline composes");
+        forwarded["headline"]["strip"] = compose(&forwarded).expect("the fresh strip composes");
+        let fresh = &forwarded["headline"]["strip"];
+        assert_eq!(item(fresh, "blocked").expect("blocked")["value"], "3");
+        assert_eq!(item(fresh, "done").expect("done")["value"], "3/6");
+        // The second stream goes stale with its last-known counts; the supplied headline and strip stay as composed.
+        forwarded["projects"][0]["streams"][1]["stale"] = json!(true);
+        let answered = crate::http_views::status(&forwarded).expect("the snapshot read answers");
+        assert_eq!(
+            answered["headline"]["counts"]["blockedItems"], 1,
+            "the headline leaves it out"
+        );
+        let strip = &answered["headline"]["strip"];
+        let blocked = item(strip, "blocked").expect("the fresh blocker is still news");
+        assert_eq!(
+            blocked["value"], "1",
+            "the strip reads the adjusted headline, not the one it was handed"
+        );
+        let detail = blocked["detail"].as_str().unwrap_or_default();
+        assert!(detail.contains("f1"), "the fresh item is named: {detail:?}");
+        assert!(
+            !detail.contains("o1") && !detail.contains("o2"),
+            "no stale item is named: {detail:?}"
+        );
+        assert_eq!(
+            item(strip, "done").expect("done")["value"],
+            "2/3",
+            "and the completion leaves the stale stream's items out"
+        );
+    }
 }

@@ -54,17 +54,20 @@ fn owner(update: &V) -> Option<String> {
     }
 }
 
-/// Rebuild the Status headline from its source panels. Complex strip wording still belongs to
-/// TS; it is retained verbatim until its own port, and equality is checked at the front door.
+/// Rebuild the Status headline and the strip over it from its source panels. A snapshot read can be handed the
+/// headline and strip of an older generation — one composed while a stream that has since gone stale was still
+/// current — so the strip is composed again from the adjusted headline, by the same shared composer the envelope
+/// read uses.
 pub fn status(snapshot: &V) -> Option<V> {
-    let headline = headline(snapshot)?;
     let mut result = snapshot.clone();
-    result["headline"] = headline;
+    result["headline"] = headline(snapshot)?;
+    result["headline"]["strip"] = crate::read_status::headline_strip(&result)?;
     Some(result)
 }
 
 /// [`status`] on a view the caller owns: the headline is set in place (R2: the copy of the whole view cost about a
-/// millisecond on the large share).
+/// millisecond on the large share). The strip over that headline is the caller's: each composer sets it itself
+/// (`read_status::headline_strip` for the shared view, its port for the fed generations).
 pub fn status_owned(mut snapshot: V) -> Option<V> {
     snapshot["headline"] = headline(&snapshot)?;
     Some(snapshot)
