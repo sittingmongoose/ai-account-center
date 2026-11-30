@@ -5616,9 +5616,21 @@ mod tests {
         (field("VmRSS:"), field("VmHWM:"))
     }
 
-    /// M3 measurement (not a gate): RSS over cold answer, 20 warm hits, 5 rescans and one
-    /// inputs() call on the 9,000-file fixture. Run in release, one test:
+    /// Twenty warm answers over the 9,000-file fixture may not grow RSS beyond this (measured: 0.4
+    /// MiB in a debug run).
+    const WARM_GROWTH_CEILING_MIB: f64 = 16.0;
+    /// The fixture's steady state, cold answer and warm hits included (measured: 445.6 MiB in a debug
+    /// run, less in release). A doubled steady state trips this.
+    const STEADY_RSS_CEILING_MIB: f64 = 768.0;
+
+    /// M3 measurement with one regression gate: RSS over cold answer, 20 warm hits, 5 rescans and
+    /// one inputs() call on the 9,000-file fixture. Run in release, one test:
     /// `cargo test --release -p aac-http --lib memory_over_time -- --ignored --nocapture`.
+    ///
+    /// The readings used to reach `eprintln!` only, so a warmer pass that kept every answer, or a
+    /// steady state twice its size, printed a bigger number and passed. The two ceilings below are
+    /// taken from what the test already measures: a debug run reads about 445 MiB after the cold
+    /// answer, 0.4 MiB more after twenty warm hits, and 454 MiB after the five rescans.
     #[tokio::test]
     #[ignore = "memory measurement: run explicitly in release"]
     async fn memory_over_time_9000_files() {
@@ -5639,6 +5651,7 @@ mod tests {
             .await
             .expect("cold answer");
         let (rss, hwm) = rss_mib();
+        let cold = rss;
         eprintln!(
             "rss cold {:?} {rss:.1} MiB (hwm {hwm:.1})",
             started.elapsed()
@@ -5651,9 +5664,24 @@ mod tests {
                 .expect("warm answer");
         }
         let (rss, hwm) = rss_mib();
+        let warm = rss;
         eprintln!(
             "rss warm-20 {:?} {rss:.1} MiB (hwm {hwm:.1})",
             started.elapsed()
+        );
+        // Twenty warm answers are cache reads: they must not accumulate. A doubling of the steady
+        // state itself does not show up as growth (it is already in `cold`), so the absolute ceiling
+        // is the other half of the same regression.
+        assert!(
+            warm - cold < WARM_GROWTH_CEILING_MIB,
+            "twenty warm answers grew RSS by {:.1} MiB ({cold:.1} -> {warm:.1}), ceiling \
+             {WARM_GROWTH_CEILING_MIB} MiB",
+            warm - cold
+        );
+        assert!(
+            warm < STEADY_RSS_CEILING_MIB,
+            "steady RSS {warm:.1} MiB over the 9,000-file fixture, ceiling \
+             {STEADY_RSS_CEILING_MIB} MiB"
         );
         let base: serde_json::Value = serde_json::from_str(BENCH).expect("bench doc");
         let mut clock = now;
