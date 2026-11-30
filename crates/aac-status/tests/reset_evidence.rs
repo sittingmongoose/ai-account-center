@@ -551,23 +551,29 @@ fn review_dispatch_must_recheck_expiry_after_database_lock_wait() {
     let prep = store
         .prepare("route", key, "local", &before, issued, &nonce(911))
         .unwrap();
-    let expiry = prep["expiresAtMs"].as_i64().unwrap();
+    let confirm_key = prep["confirmationKey"].as_str().unwrap().to_owned();
     before.observed_at_ms = wall();
     let dbpath = dir.path().join("claims.sqlite");
     let args = serde_json::json!({"dbPath":dbpath,"op":"begin","account":"route","nowMs":wall(),"key":key,"caller":"local","token":prep["confirmationToken"],"snapshot":before,"entropy":nonce(912)}).to_string();
     let lock = rusqlite::Connection::open(&dbpath).unwrap();
     lock.execute_batch("BEGIN IMMEDIATE").unwrap();
+    // The token expires while the begin waits: rewrite its row inside the lock this connection holds, so
+    // the new expiry becomes visible at exactly the moment the waiting execution may read it -- COMMIT.
+    // No sleep and no wall-clock assertion: a store that judged expiry before the lock would still see the
+    // old, live token and admit the begin.
+    for table in ["confirmations", "claim_tokens"] {
+        let changed = lock
+            .execute(
+                &format!("UPDATE {table} SET expires = ?1 WHERE token = ?2"),
+                rusqlite::params![wall() - 1, &confirm_key],
+            )
+            .unwrap();
+        assert_eq!(changed, 1, "{table}: one row for the issued token");
+    }
     let worker = std::thread::spawn(move || dispatch(&args));
-    std::thread::sleep(std::time::Duration::from_millis(1800));
-    assert!(wall() >= expiry);
     lock.execute_batch("COMMIT").unwrap();
     let got = worker.join().unwrap();
-    assert_eq!(
-        got.unwrap_err(),
-        "confirmation-invalid",
-        "execution wall={} expiry={expiry}",
-        wall()
-    );
+    assert_eq!(got.unwrap_err(), "confirmation-invalid");
 }
 #[test]
 fn execution_and_pending_sample_their_clock_after_begin_immediate_waits() {
@@ -582,12 +588,24 @@ fn execution_and_pending_sample_their_clock_after_begin_immediate_waits() {
             .prepare("route", &key, "local", &before, issued, &nonce(921))
             .unwrap();
         let path = dir.path().join("claims.sqlite");
+        let confirm_key = prep["confirmationKey"].as_str().unwrap().to_owned();
         // Open first, so this wait occurs in execution's BEGIN, after migration has finished.
         let mut executor = Store::open_with_clock(&path, |_| Ok(wall())).unwrap();
         let lock = rusqlite::Connection::open(&path).unwrap();
         lock.execute_batch("BEGIN IMMEDIATE").unwrap();
         before.observed_at_ms = wall();
         let queued_at = wall();
+        // Expire the token inside the held lock, so it is expired by the time execution may read it and
+        // still live for anything that judged it before the wait. Nobody sleeps waiting for the wall clock.
+        for table in ["confirmations", "claim_tokens"] {
+            let changed = lock
+                .execute(
+                    &format!("UPDATE {table} SET expires = ?1 WHERE token = ?2"),
+                    rusqlite::params![wall() - 1, &confirm_key],
+                )
+                .unwrap();
+            assert_eq!(changed, 1, "{table}: one row for the prepared token");
+        }
         let worker = std::thread::spawn(move || {
             if recovery {
                 let got = executor.pending("route", queued_at).unwrap();
@@ -609,7 +627,6 @@ fn execution_and_pending_sample_their_clock_after_begin_immediate_waits() {
                 );
             }
         });
-        std::thread::sleep(std::time::Duration::from_millis(1800));
         lock.execute_batch("COMMIT").unwrap();
         worker.join().unwrap();
     }
