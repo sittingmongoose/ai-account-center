@@ -181,8 +181,8 @@ function isOwnerAlive(pid) {
   }
 }
 
-function sweepStaleTestHomes() {
-  const tmp = os.tmpdir();
+function sweepStaleTestHomes(root = os.tmpdir()) {
+  const tmp = root;
   let entries;
   try {
     entries = fs.readdirSync(tmp);

@@ -132,7 +132,9 @@ describe('test-environment cleanup', () => {
   });
 
   it('sweep removes only stale folders whose owner is dead', () => {
-    const tmp = os.tmpdir();
+    // A root of this test's own: the real os.tmpdir() also holds whatever another suite left behind, so a
+    // count taken there would depend on that suite, and the sweep would delete its folders.
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'aac-sweep-root-'));
     const deadPid = 999999;
     const alivePid = process.pid;
     function makeDir(prefix: string, pid: number, ageHours: number) {
@@ -152,8 +154,8 @@ describe('test-environment cleanup', () => {
     const freshOther = makeDir('aac-should-not-sweep-', deadPid, 7);
     // The helper's wrapper may have added these to tracked set; keep them for sweep check
     try {
-      const removed = sweep();
-      expect(removed).toBeGreaterThanOrEqual(2); // staleDead + staleOtherPrefix at least
+      const removed = sweep(tmp);
+      expect(removed).toBe(2); // staleDead + staleOtherPrefix, exactly
       expect(fs.existsSync(staleDead)).toBe(false);
       expect(fs.existsSync(staleOtherPrefix)).toBe(false);
       expect(fs.existsSync(staleAlive)).toBe(true);
@@ -167,18 +169,19 @@ describe('test-environment cleanup', () => {
         } catch {}
         trackSet.delete(d);
       }
+      fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
 
   it('sweep ignores fresh folders and alive owners', () => {
-    const tmp = os.tmpdir();
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'aac-sweep-fresh-'));
     const dir = fs.mkdtempSync(path.join(tmp, 'ccs-test-home-fresh2-'));
     fs.writeFileSync(path.join(dir, '.aac-test-pid'), String(999999));
     // fresh: no utimes to old
     const before = fs.existsSync(dir);
-    sweep();
+    expect(sweep(tmp)).toBe(0);
     expect(fs.existsSync(dir)).toBe(before);
-    fs.rmSync(dir, { recursive: true, force: true });
     trackSet.delete(dir);
+    fs.rmSync(tmp, { recursive: true, force: true });
   });
 });
