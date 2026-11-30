@@ -75,6 +75,53 @@ pub fn int_text(value: f64) -> Option<String> {
     aac_num::intl::decimal0(aac_num::ecma::math_round(finite(value)?))
 }
 
+// ---------------------------------------------------------------- the clocks a reading carries
+
+/// `duration`: a span in its largest two units — "40s", "7m", "2h 5m", "1d 3h". A span under a second is one
+/// second, never zero. A non-finite span is not a span: the callers ([`rel_txt`], [`until_txt`]) guard it first.
+pub fn duration(ms: f64) -> String {
+    let ms = ms.max(0.0);
+    let minutes = (ms / 60_000.0).floor();
+    let hours = (minutes / 60.0).floor();
+    let days = (hours / 24.0).floor();
+    if days >= 1.0 {
+        return format!("{}d {}h", days as i64, hours as i64 % 24);
+    }
+    if hours >= 1.0 {
+        return format!("{}h {}m", hours as i64, minutes as i64 % 60);
+    }
+    if minutes >= 1.0 {
+        return format!("{}m", minutes as i64);
+    }
+    format!("{}s", ((ms / 1000.0).floor() as i64).max(1))
+}
+
+/// `relTxt`: when a reading was taken — "just now" under ten seconds, then "10s ago", "2h 5m ago", and the word a
+/// missing one gets: "time unavailable".
+pub fn rel_txt(at: f64, now: f64) -> String {
+    if !at.is_finite() {
+        return "time unavailable".into();
+    }
+    if now - at < 10_000.0 {
+        "just now".into()
+    } else {
+        format!("{} ago", duration(now - at))
+    }
+}
+
+/// `untilTxt`: how long a window has left — "reset due" at or past its instant, "in 2h 4m" before it, and nothing
+/// at all when there is no instant.
+pub fn until_txt(at: f64, now: f64) -> String {
+    if !at.is_finite() {
+        return String::new();
+    }
+    if at - now <= 0.0 {
+        "reset due".into()
+    } else {
+        format!("in {}", duration(at - now))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -112,6 +159,25 @@ mod tests {
         assert_eq!(share2(12.345).as_deref(), Some("12.35"));
         assert_eq!(share2(99.996).as_deref(), Some(">99.99"));
         assert_eq!(share2(100.0).as_deref(), Some("100"));
+    }
+
+    /// The spans and clocks, pinned against the script's own answers (node, analytics-usage.mjs).
+    #[test]
+    fn spans_and_clocks_say_what_the_script_says() {
+        assert_eq!(duration(0.0), "1s");
+        assert_eq!(duration(1400.0), "1s");
+        assert_eq!(duration(-500.0), "1s");
+        assert_eq!(duration(60_000.0), "1m");
+        assert_eq!(duration(3_600_000.0), "1h 0m");
+        assert_eq!(duration(7_500_000.0), "2h 5m");
+        assert_eq!(duration(100_000_000.0), "1d 3h");
+        assert_eq!(rel_txt(1000.0, 10_499.0), "just now");
+        assert_eq!(rel_txt(1000.0, 11_000.0), "10s ago");
+        assert_eq!(rel_txt(f64::NAN, 5.0), "time unavailable");
+        assert_eq!(until_txt(0.0, 10.0), "reset due");
+        assert_eq!(until_txt(10.0, 10.0), "reset due");
+        assert_eq!(until_txt(7_210_000.0, 10_000.0), "in 2h 0m");
+        assert_eq!(until_txt(f64::NAN, 5.0), "");
     }
 
     /// A value outside the proven layer says nothing rather than a guessed word; the caller writes
