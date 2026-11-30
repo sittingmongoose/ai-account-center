@@ -237,6 +237,16 @@ fn unknown_storage_entries_hold_safely() {
     fs::write(&canary, b"PRIVATE_CANARY").expect("write");
     fs::set_permissions(&canary, fs::Permissions::from_mode(0o600)).expect("chmod");
     assert!(held(&root));
+    // Held means left alone, not merely reported: the foreign entry keeps its bytes and its mode,
+    // so a hold that "cleans" or normalizes what it does not understand fails here (TEST-AUDIT HD-5).
+    assert_eq!(
+        fs::read(&canary).expect("the foreign entry is still there"),
+        b"PRIVATE_CANARY"
+    );
+    assert_eq!(
+        fs::metadata(&canary).expect("meta").permissions().mode() & 0o777,
+        0o600
+    );
 }
 
 #[test]
