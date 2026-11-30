@@ -1567,6 +1567,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "crates/aac-http/tests/private_root_mode.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "crates/aac-http/tests/profile_reads.rs",
       "kind": "internal",
       "evidence": [],

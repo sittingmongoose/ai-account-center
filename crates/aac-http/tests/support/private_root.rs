@@ -29,15 +29,26 @@ pub fn private_root(prefix: &str) -> std::io::Result<tempfile::TempDir> {
     private_root_in(&std::env::temp_dir(), prefix)
 }
 
-/// A fresh root that only the test may enter. `tempfile` leaves the mode to the ambient umask, and a
-/// base such as `/tmp` is shared: without this the fixture's data — its store, its status answers —
-/// would sit in a group-writable folder.
+/// A fresh root that only the test may enter. The mode is set at creation — `tempfile::Builder::permissions`
+/// reaches `DirBuilderExt::mode` — so the folder is never briefly the ambient mode: on a shared base such as
+/// `/tmp`, a permissive umask would otherwise leave the fixture's data — its store, its status answers — in a
+/// group- or world-writable folder until a later chmod ran.
 fn private_root_in(base: &Path, prefix: &str) -> std::io::Result<tempfile::TempDir> {
     use std::os::unix::fs::PermissionsExt;
-    let dir = tempfile::Builder::new().prefix(prefix).tempdir_in(base)?;
-    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700))?;
+    let dir = tempfile::Builder::new()
+        .prefix(prefix)
+        .permissions(std::fs::Permissions::from_mode(OWNER_ONLY))
+        .tempdir_in(base)?;
+    // Created 0700. A umask that strips an owner bit is the only way `mkdir` can narrow that; the repair widens
+    // back up to 0700 and nothing ever widens a root past it, so there is no window at the ambient mode.
+    if std::fs::metadata(dir.path())?.permissions().mode() & OWNER_ONLY != OWNER_ONLY {
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(OWNER_ONLY))?;
+    }
     Ok(dir)
 }
+
+/// `0700`: only this user may list the root, enter it or write the fixture's data.
+const OWNER_ONLY: u32 = 0o700;
 
 fn bases() -> Vec<PathBuf> {
     let candidates = [
