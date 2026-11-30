@@ -470,6 +470,14 @@ fn base_rows(
             )?);
         }
         let mut row = json!({"key":key,"model":model(&first),"runtime":first["model"]["harness"],"effort":first["model"]["effort"],"process":if task["byProcess"]==true&&first["process"].is_object(){json!({"id":first["process"]["id"],"version":first["process"]["version"]})}else{V::Null},"observed":if observed.is_empty(){V::Null}else{column(&observed,"observed",&V::Null,task,catalog,index,ctx)?},"benchmarks":benchmarks});
+        // A harness id that several surfaces share (`acp`) carries the surface's own name when the run gives one.
+        if let Some(label) = first["model"]["harnessLabel"]
+            .as_str()
+            .filter(|label| !label.trim().is_empty())
+            && let Some(obj) = row.as_object_mut()
+        {
+            obj.insert("runtimeLabel".to_owned(), json!(label));
+        }
         // A row whose ranking used at least one joined review rests on the review source.
         let used_review = runs.iter().any(|run| !index.of(s(&run["id"])).is_empty());
         if let Some((as_of, age_seconds)) = traced_run_problem(&files, problems, now, ctx)

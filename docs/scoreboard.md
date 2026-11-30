@@ -14,6 +14,8 @@ Puppet Master's Models System names them:
 - `model`: canonical `provider_id/model_id` (for example `anthropic/claude-opus-5-5`, `zai/glm-5.3`). Display labels
   never change it.
 - `runtime`: the surface that ran it (`claude-code`, `codex`, `zcode`, `muse`, `omp`, `cursor`, `antigravity`, ...).
+  A harness id that several surfaces share is not a surface: `acp` reads "ACP" and the row's optional `runtimeLabel`
+  (the run's `model.harnessLabel`) names the surface instead, as "Mistral Vibe" does for a Vibe run.
 - `effort`: the effort or thinking level as the runtime names it (`high`, `xhigh`, `max`), or null.
 Accounts are not part of the identity (they change cost, not the model); they stay on the run for cost attribution.
 

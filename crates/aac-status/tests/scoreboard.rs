@@ -198,6 +198,62 @@ fn an_unknown_runtime_keeps_its_id_and_gets_no_mark() {
 }
 
 #[test]
+fn an_acp_run_reads_acp_and_a_run_naming_its_surface_reads_that_name() {
+    // scoreboard-acp-word: `acp` is a harness id that Devin, zcode, OMP and Mistral Vibe all record, so the word can
+    // only be the acronym; a run that names its surface says so through `runtimeLabel`, and that name wins.
+    let rows = |label: Option<&str>| {
+        let mut row = json!({
+            "model": "x/one", "label": "One", "runtime": "acp", "effort": null, "process": null,
+            "n": { "observed": 6, "benchmark": 0 },
+            "basis": "observed", "ranked": true, "rank": 1, "verdict": "fine", "why": "Fine row",
+            "observed": {
+                "n": 6, "reviews": 2, "ranked": true, "why": "",
+                "measures": { "quality": { "value": 1, "n": 6, "low": 0.5, "high": 1, "of": 6, "per": 6 } }
+            },
+            "benchmarks": []
+        });
+        if let Some(label) = label {
+            row["runtimeLabel"] = json!(label);
+        }
+        row
+    };
+    for (label, expected) in [
+        (None, "ACP"),
+        (Some("Mistral Vibe"), "Mistral Vibe"),
+        (Some("  "), "ACP"),
+    ] {
+        let small: Value = json!({
+            "catalog": {
+                "minRuns": 5,
+                "models": [{ "model": "x/one", "label": "One" }],
+                "taskTypes": [{ "id": "worknode-build", "label": "WorkNode build" }]
+            },
+            "uses": [
+                { "id": "planning", "label": "Planning", "taskTypes": [] },
+                {
+                    "id": "building",
+                    "label": "Building",
+                    "taskTypes": [{
+                        "id": "worknode-build",
+                        "label": "WorkNode build",
+                        "unit": "task",
+                        "rows": [rows(label)]
+                    }]
+                },
+                { "id": "pm-users", "label": "PM users", "taskTypes": [] }
+            ],
+            "sources": []
+        });
+        let parsed: ViewIn = serde_json::from_value(small).unwrap();
+        let view = by_model(&parsed).unwrap();
+        let model = &view.views[0].models[0];
+        assert_eq!(model.runtime, expected, "runtimeLabel {label:?}");
+        assert_eq!(model.head, format!("{expected} · "), "head for {label:?}");
+        assert_eq!(model.mark, None, "no surface mark is known for a shared harness id");
+    }
+}
+
+#[test]
 fn a_job_with_only_not_enough_data_rows_has_no_column_and_is_named_in_the_foot() {
     let view = by_model(&golden_view()).unwrap();
     let pipeline = &view.views[0];

@@ -98,6 +98,9 @@ pub struct RowIn {
     pub model: String,
     pub label: String,
     pub runtime: Option<String>,
+    /// The surface's own name, when one harness id is shared by several (see [`runtime_text`]).
+    #[serde(default)]
+    pub runtime_label: Option<String>,
     pub effort: Option<String>,
     pub process: Option<ProcessIn>,
     pub n: CountsIn,
@@ -419,7 +422,19 @@ fn runtime_word(runtime: &str) -> &str {
         "zcode" => "zcode",
         "muse" => "Muse",
         "omp" => "OMP",
+        // A harness id, not a surface: ACP runs Devin, zcode, OMP and Mistral Vibe alike, so the acronym is all the
+        // id can say; a run that names its surface says so through `runtimeLabel` (scoreboard-acp-word).
+        "acp" => "ACP",
         other => other,
+    }
+}
+
+/// The surface's words on a row: the run's own name when it gives one (the harness id `acp` is shared by several
+/// surfaces), else the known word for the id, else the id itself.
+fn runtime_text(runtime: Option<&str>, label: Option<&str>) -> String {
+    match label.map(str::trim).filter(|label| !label.is_empty()) {
+        Some(label) => label.to_string(),
+        None => runtime.map(runtime_word).unwrap_or("").to_string(),
     }
 }
 
@@ -1368,6 +1383,7 @@ struct ModelWork {
     label: String,
     effort: Option<String>,
     runtime: Option<String>,
+    runtime_label: Option<String>,
     /// The chosen row of each job this model ran, by that job's own row index.
     rows: Vec<(String, usize)>,
     cells: HashMap<String, CellOut>,
@@ -1415,6 +1431,7 @@ fn select_models<'a>(view: &'a ViewIn, use_ids: &[&str]) -> Result<(Vec<&'a Task
                         label: best.label.clone(),
                         effort: best.effort.clone(),
                         runtime: best.runtime.clone(),
+                        runtime_label: best.runtime_label.clone(),
                         rows: Vec::new(),
                         cells: HashMap::new(),
                         real: 0,
@@ -1516,7 +1533,7 @@ fn build_view(view: &ViewIn, id: &str, label: &str, short: &str, use_ids: &[&str
     let out_models: Vec<ModelOut> = grouped
         .iter()
         .map(|model| {
-            let runtime = model.runtime.as_deref().map(runtime_word).unwrap_or("").to_string();
+            let runtime = runtime_text(model.runtime.as_deref(), model.runtime_label.as_deref());
             let runs = model.real + model.bench;
             let model_rows: Vec<&RowIn> = jobs
                 .iter()
@@ -1577,10 +1594,10 @@ fn build_view(view: &ViewIn, id: &str, label: &str, short: &str, use_ids: &[&str
                 label: model.label.clone(),
                 effort: model.effort.clone(),
                 effort_text: model.effort.clone().unwrap_or_else(|| "effort unknown".to_string()),
-                runtime,
+                runtime: runtime.clone(),
                 mark: model.runtime.as_deref().and_then(mark_of),
                 runs,
-                head: format!("{} · ", model.runtime.as_deref().map(runtime_word).unwrap_or("")),
+                head: format!("{runtime} · "),
                 head_runs: vec![
                     strong(runs.to_string()),
                     run(format!(
@@ -1593,8 +1610,7 @@ fn build_view(view: &ViewIn, id: &str, label: &str, short: &str, use_ids: &[&str
                     )),
                 ],
                 sheet_head: format!(
-                    "{} · {runs} {} · {} blind {}",
-                    model.runtime.as_deref().map(runtime_word).unwrap_or(""),
+                    "{runtime} · {runs} {} · {} blind {}",
                     runs_word(runs),
                     model.reviews,
                     if model.reviews == 1 { "review" } else { "reviews" }
