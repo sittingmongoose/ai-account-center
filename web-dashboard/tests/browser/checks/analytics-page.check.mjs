@@ -868,18 +868,31 @@ export const tests = {
 				}));
 				await t.check(`${f.name}: quota rows drawn`, rows.length > 3, `${rows.length}`);
 				// r50 device recheck, shot 06: the "Google Antigravity CLI" group head wrapped to 2-3 lines at 402 px and on
-				// the folded Duo. Every group head is one line now: the name truncates, and a phone keeps the name's line.
-				const heads = await t.page.evaluate(() => [...document.querySelectorAll('.ax-page .qh-ghead')].map((head) => {
-					const name = head.querySelector('b');
-					const range = document.createRange();
-					range.selectNodeContents(name);
-					const rects = [...range.getClientRects()].filter((r) => r.width > 0 && r.height > 0);
-					const box = head.getBoundingClientRect();
-					return { text: name.textContent.trim(), lines: rects.length, height: Math.round(box.height), width: Math.round(box.width), meta: !!head.querySelector('.qh-meta')?.getClientRects().length };
-				}));
+				// the folded Duo. Every group head is one 40 px line now, and which head shows the counts is the stylesheet's
+				// container query on the content box: under 600 px of content the counts leave whatever the window is. The
+				// Duo on its side is 951 px wide but its 84 px rail leaves 867 px of content, so its heads keep the counts.
+				const groups = await t.page.evaluate(() => {
+					const content = document.querySelector('.content');
+					const box = content?.getBoundingClientRect();
+					const style = content && getComputedStyle(content);
+					const contentWidth = box && style ? Math.round(box.width - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)) : 0;
+					const heads = [...document.querySelectorAll('.ax-page .qh-ghead')].map((head) => {
+						const name = head.querySelector('b');
+						const range = document.createRange();
+						range.selectNodeContents(name);
+						const rects = [...range.getClientRects()].filter((r) => r.width > 0 && r.height > 0);
+						const counts = head.querySelector('.qh-meta');
+						return { text: name.textContent.trim(), lines: rects.length, height: Math.round(head.getBoundingClientRect().height), hasCounts: !!counts, counts: !!counts?.getClientRects().length };
+					});
+					return { contentWidth, heads };
+				});
+				const { contentWidth, heads } = groups;
+				const narrow = contentWidth < 600;
+				await t.check(`${f.name}: ${contentWidth} px of content drawn`, contentWidth > 0);
 				await t.check(`${f.name}: quota groups drawn`, heads.length > 1, heads.map((h) => h.text).join(' | '));
-				for (const h of heads) await t.check(`${f.name} group "${h.text}": one line, ${h.height} px`, h.lines === 1 && h.height <= 40, JSON.stringify(h));
-				if (f.mobile) await t.check(`${f.name}: a phone head keeps only the group name`, heads.every((h) => !h.meta), JSON.stringify(heads.map((h) => h.meta)));
+				for (const h of heads) await t.check(`${f.name} group "${h.text}": one 40 px line`, h.lines === 1 && h.height === 40, JSON.stringify(h));
+				await t.check(`${f.name}: every head carries the counts`, heads.every((h) => h.hasCounts), JSON.stringify(heads.map((h) => h.hasCounts)));
+				await t.check(`${f.name}: ${contentWidth} px of content ${narrow ? 'hides' : 'keeps'} the counts`, heads.every((h) => h.counts === !narrow), JSON.stringify(heads.map((h) => ({ text: h.text, counts: h.counts }))));
 				await t.check(`${f.name}: a row with a long no-history note is drawn`, rows.some((r) => r.na.length > 30), rows.map((r) => r.na).join(' | '));
 				const hit = (a, b) => a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5;
 				for (const r of rows) {
