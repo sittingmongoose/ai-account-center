@@ -113,7 +113,11 @@ fn fixture_transport_and_service_api() {
         String::from_utf8_lossy(&child.stderr)
     );
     // libtest exits 0 when a filter matches nothing, so a renamed or moved child would leave
-    // this parent green with the service case never run.
+    // this parent green with the service case never run (TEST-AUDIT HD-4).
+    assert!(
+        stdout.contains("test service_fixture_child ... ok"),
+        "the child did not run its test: {stdout}"
+    );
     assert!(
         stdout.contains("test result: ok. 1 passed"),
         "the isolated service case did not run and pass:\n{stdout}"
@@ -145,7 +149,12 @@ fn package(root: &Path) -> PathBuf {
     package
 }
 
+/// The child body: `fixture_transport_and_service_api` builds the fixture tree and runs this test
+/// binary again with `AAC_TEST_UPDATE_SERVICE_ROOT` set. It is `#[ignore]`d so a standalone run
+/// reports it filtered instead of passing with zero assertions, and the missing variable is a
+/// failure rather than a quiet return (TEST-AUDIT HD-4).
 #[tokio::test]
+#[ignore = "driven by fixture_transport_and_service_api, which exports AAC_TEST_UPDATE_SERVICE_ROOT; on its own there is no fixture tree"]
 #[cfg_attr(
     not(target_os = "linux"),
     ignore = "the fixture is a Linux-hosted dashboard; elsewhere that OS's own computer is the dashboard's (vm-ssh placement), so its aliased Mac is no longer remote"

@@ -1092,7 +1092,7 @@ fn live_scale_compact_status_and_check_are_byte_identical_and_fast() {
 
     let t0 = std::time::Instant::now();
     let (legacy_view, _) = read_status::compose_with_reports(
-        legacy_parts,
+        legacy_parts.clone(),
         Some(&legacy_rv),
         Arc::clone(&legacy_pres),
         (now, Date::of_now(now, clock.clone(), day.clone()).unwrap()),
@@ -1126,13 +1126,13 @@ fn live_scale_compact_status_and_check_are_byte_identical_and_fast() {
 
     let t1 = std::time::Instant::now();
     let (compact_view, _) = compose_compact(
-        compact_parts,
+        compact_parts.clone(),
         ReportsInput::Compact(&owned_reports),
         RegistryInput::Compact(&compact_registry),
         &FactsSource::OwnedZone(zone.clone()),
         now,
-        clock,
-        day,
+        clock.clone(),
+        day.clone(),
         [None, None],
     )
     .unwrap();
@@ -1147,6 +1147,41 @@ fn live_scale_compact_status_and_check_are_byte_identical_and_fast() {
     eprintln!(
         "live-scale Status compose: legacy={legacy_ms:.2}ms compact={compact_ms:.2}ms bytes={}",
         compact_bytes.len()
+    );
+    // "and fast" was a printed number nothing checked. Both paths are timed in three alternating
+    // rounds and compared by their fastest run, with 5 ms of slack for a timer-heavy runner: a
+    // compact compose ten times slower than the legacy one fails here (TEST-AUDIT HD-10).
+    let (mut legacy_min, mut compact_min) = (f64::MAX, f64::MAX);
+    for _ in 0..3 {
+        let started = std::time::Instant::now();
+        let _ = read_status::compose_with_reports(
+            legacy_parts.clone(),
+            Some(&legacy_rv),
+            Arc::clone(&legacy_pres),
+            (now, Date::of_now(now, clock.clone(), day.clone()).unwrap()),
+            [None, None],
+        )
+        .unwrap();
+        legacy_min = legacy_min.min(started.elapsed().as_secs_f64() * 1000.0);
+        let owned = OwnedReportsView::new(Arc::clone(&compact_reports_state), &closed);
+        let started = std::time::Instant::now();
+        let _ = compose_compact(
+            compact_parts.clone(),
+            ReportsInput::Compact(&owned),
+            RegistryInput::Compact(&compact_registry),
+            &FactsSource::OwnedZone(zone.clone()),
+            now,
+            clock.clone(),
+            day.clone(),
+            [None, None],
+        )
+        .unwrap();
+        compact_min = compact_min.min(started.elapsed().as_secs_f64() * 1000.0);
+    }
+    assert!(
+        compact_min <= legacy_min * 2.0 + 5.0,
+        "the compact compose must stay within twice the legacy one: compact={compact_min:.2}ms \
+         legacy={legacy_min:.2}ms"
     );
 
     // Also prove CompactReadersCheckWriter matches ReadersCheckWriter on multi-writer scan + runs.

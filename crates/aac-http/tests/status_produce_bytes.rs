@@ -17,11 +17,23 @@ use aac_status::produce::sources::{self, Readings};
 use aac_status::produce::usage::UsageInput;
 use serde_json::Value as Json;
 
+/// The corpus is a frozen artifact: its generator (`tests/spec/status-produce-vectors.ts`) was
+/// retired with `src/`, so a red comparison here cannot be settled by re-recording anything. The
+/// file's sha256 is pinned, which makes "edit the vectors until Rust matches" a visible change
+/// instead of the quiet one the audit found (TEST-AUDIT HD-6).
+const VECTORS_SHA256: &str = "e5c466929dd00c923f0b00f67ebf261a7642d4e08a113920dd5383f2f553a835";
+
 fn vectors() -> Json {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/spec/status-produce-vectors.json");
-    serde_json::from_str(&std::fs::read_to_string(path).expect("status-produce-vectors.json"))
-        .expect("vectors parse")
+    let text = std::fs::read_to_string(&path).expect("status-produce-vectors.json");
+    assert_eq!(
+        aac_core::sha256_hex(text.as_bytes()),
+        VECTORS_SHA256,
+        "{} changed; its generator is gone, so say why in the commit",
+        path.display()
+    );
+    serde_json::from_str(&text).expect("vectors parse")
 }
 
 fn entry(value: &Json) -> HistoryEntry {
@@ -57,6 +69,7 @@ fn the_six_generations_are_the_front_doors_bytes() {
             .map(|row| [row[0].as_i64().unwrap(), row[1].as_i64().unwrap()])
             .collect(),
     };
+    let (proved_from, proved_to) = (facts.from, facts.to);
     let zone = facts.zone().expect("the fixture zone proves");
     let now = vectors["now"].as_i64().unwrap();
     let answers = AnswersFeed {
@@ -115,4 +128,23 @@ fn the_six_generations_are_the_front_doors_bytes() {
     for (at, date) in rust_dates {
         assert_eq!(Some(date), ts_dates.get(at), "date {at}");
     }
+    // The other direction: a date word this build stopped emitting for an instant is a dropped
+    // fact, not a difference. The one documented exception is the reference `Intl`, which writes a
+    // date for any instant while this build keeps none outside the display zone's proved window
+    // (TEST-AUDIT HD-3).
+    let mut dropped = Vec::new();
+    for at in ts_dates.keys() {
+        if rust_dates.contains_key(at) {
+            continue;
+        }
+        let instant: i64 = at.parse().expect("an epoch-milliseconds key");
+        if instant < proved_from || instant > proved_to {
+            continue;
+        }
+        dropped.push(at.clone());
+    }
+    assert!(
+        dropped.is_empty(),
+        "dates the reference has inside the proved window and this build dropped: {dropped:?}"
+    );
 }

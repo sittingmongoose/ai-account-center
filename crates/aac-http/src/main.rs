@@ -204,8 +204,8 @@ async fn run() {
     } else {
         aac_http::serve(boot, shutdown).await
     };
-    if result.is_err() {
-        eprintln!("aac-http: private service failed");
+    if let Err(error) = result {
+        eprintln!("aac-http: private service failed: {error}");
         std::process::exit(1);
     }
     // Tokio stdin uses a blocking reader; do not wait for it after a termination signal.

@@ -292,14 +292,38 @@ mod tests {
             "answeredAt": "2026-11-19T06:00:00.000Z", "device": "Mac",
             "cardSha256": "ab",
         });
-        let row = entry_view(&entry(card, answer), &IndexMap::new());
+        let row = entry_view(&entry(card.clone(), answer.clone()), &IndexMap::new());
         assert_eq!(row["id"], "0123456789abcdef0123456789abcdef");
         assert_eq!(row["card"]["cardSha256"], "ab");
         assert_eq!(
             row["card"]["options"],
             json!([{"key": "A", "label": "First"}])
         );
-        assert!(row["answer"]["delivery"]["state"].is_string());
+        // The projection's own answer, not "it is a string": a pending entry is `pending` with no
+        // instant (TEST-AUDIT HD-14).
+        assert_eq!(row["answer"]["delivery"]["state"], "pending");
+        assert_eq!(row["answer"]["delivery"]["at"], Json::Null);
+        assert_eq!(row["answer"]["delivery"]["detail"], "Delivering.");
+        // A delivered answer carries the doorbell's instant and the `rang` word.
+        let mut delivered = entry(card.clone(), answer.clone());
+        delivered.share = aac_status::answers_engine::StepState {
+            state: "done".into(),
+            at: Some("2026-11-19T06:00:01.000Z".into()),
+            detail: None,
+            attempts: 1,
+        };
+        delivered.doorbell = aac_status::answers_engine::StepState {
+            state: "done".into(),
+            at: Some("2026-11-19T06:00:02.000Z".into()),
+            detail: None,
+            attempts: 1,
+        };
+        let row = entry_view(&delivered, &IndexMap::new());
+        assert_eq!(row["answer"]["delivery"]["state"], "rang");
+        assert_eq!(
+            row["answer"]["delivery"]["at"], "2026-11-19T06:00:02.000Z",
+            "a delivered answer carries its own instant"
+        );
     }
 
     #[test]

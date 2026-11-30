@@ -398,6 +398,15 @@ pub(crate) struct Produce {
     jobs_now_override: Arc<AtomicU64>,
     #[cfg(test)]
     zone_walk_threads: Arc<Mutex<Vec<std::thread::ThreadId>>>,
+    /// One increment per `jobs` tick, so a test can count the ticks it needs instead of sleeping
+    /// past a fixed window in the hope that three of them fired (TEST-AUDIT HD-7).
+    #[cfg(test)]
+    jobs_ticks: Arc<std::sync::atomic::AtomicU64>,
+    /// The `jobs` tick period in milliseconds (0 keeps the five seconds) and the per-tick counter
+    /// beside it, so a test can count three real ticks without sleeping 11.5 s hoping they fired
+    /// (TEST-AUDIT HD-7).
+    #[cfg(test)]
+    jobs_tick_ms: Arc<std::sync::atomic::AtomicU64>,
     #[cfg(test)]
     pins_reader_override: Mutex<Option<Arc<dyn Fn() -> Pins + Send + Sync>>>,
     #[cfg(test)]
@@ -454,6 +463,10 @@ impl Produce {
             jobs_now_override: Arc::new(AtomicU64::new(0)),
             #[cfg(test)]
             zone_walk_threads: Arc::new(Mutex::new(Vec::new())),
+            #[cfg(test)]
+            jobs_ticks: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            #[cfg(test)]
+            jobs_tick_ms: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             #[cfg(test)]
             pins_reader_override: Mutex::new(None),
             #[cfg(test)]
@@ -564,6 +577,8 @@ impl Produce {
             if stop.load(Ordering::Acquire) {
                 return;
             }
+            #[cfg(test)]
+            self.jobs_ticks.fetch_add(1, Ordering::SeqCst);
             let now = now_ms();
             #[cfg(test)]
             let now = {
@@ -638,7 +653,14 @@ impl Produce {
                     tokio::spawn(async move { owner.collect_pins().await });
                 }
             }
-            tokio::time::sleep(Duration::from_millis(5_000)).await;
+            #[cfg(test)]
+            let tick_ms = match self.jobs_tick_ms.load(Ordering::SeqCst) {
+                0 => 5_000,
+                ms => ms,
+            };
+            #[cfg(not(test))]
+            let tick_ms = 5_000u64;
+            tokio::time::sleep(Duration::from_millis(tick_ms)).await;
         }
     }
 
@@ -2800,24 +2822,53 @@ mod flicker_tests {
         std::fs::create_dir_all(&reports).unwrap();
 
         let produce = Produce::new(Feeds::new(), AnswersOwned::new(ccs.clone(), reports), ccs);
+        let limits = Limits::new();
         let now = 1_795_000_000_000_u64;
         let zone = utc_zone(now);
-        let unpublished = RequestZone {
-            name: "Etc/UTC".to_owned(),
-            zone: zone.zone().expect("the proven zone"),
-            sample_now: now,
-        };
 
-        produce.decline_published(&unpublished, Decline::Stale);
+        // The first pass cannot prove its inputs: an exact `Object.prototype` member name in the
+        // report. It must be reported by name, and no answer may be invented for the zone - the
+        // test used to plant the decline itself and assert the getter echoed it (TEST-AUDIT HD-2).
+        let unprovable = scan_with_thread_doc(
+            "vm.bad",
+            now,
+            json!({
+                "schema": "agent-reports/thread@1",
+                "writer": "vm.bad",
+                "seq": 1,
+                "writtenAt": "2026-11-24T00:00:00.000Z",
+                "project": "aac",
+                "stream": "status",
+                "state": "active",
+                "summary": "constructor",
+                "blockedOn": null,
+                "ttlSeconds": 3600,
+                "links": [],
+            }),
+        );
+        produce.after_scan(unprovable).await;
+        assert_eq!(
+            produce
+                .view_async(Some(&limits), now, "Etc/UTC", &zone)
+                .await
+                .unwrap_err(),
+            Decline::Shape,
+            "an unprovable first pass is reported by name"
+        );
+        // A provable pass for the same zone answers: the `shape` decline was the scan's, never an
+        // invented empty answer kept in its place.
+        produce
+            .after_scan(scan_with_thread("vm.good", now + 1000))
+            .await;
+        let (bytes, _) = produce
+            .view_async(Some(&limits), now + 1000, "Etc/UTC", &zone)
+            .await
+            .expect("a provable pass for the same zone answers");
         assert!(
-            matches!(
-                produce.current_published(),
-                Some(PublishedState::Declined {
-                    reason: Decline::Stale,
-                    ..
-                })
-            ),
-            "a zone with no good answer records the reason"
+            String::from_utf8(bytes)
+                .unwrap()
+                .contains("\"writer\":\"vm.good\""),
+            "the zone answers from the provable pass"
         );
     }
 
@@ -3043,11 +3094,23 @@ mod low_tests {
         produce
             .jobs_now_override
             .store(1_795_000_000_000, Ordering::SeqCst);
+        // A 50 ms tick and a counted wait: three ticks cost ~150 ms and are observed, where the old
+        // version slept 11.5 s of real time and a single tick satisfied `checks == 1` just as well
+        // (TEST-AUDIT HD-7). The base walks the zone on a Tokio worker every tick (>= 2); the fix
+        // walks once (the UTC day does not advance) and off the workers.
+        produce.jobs_tick_ms.store(50, Ordering::SeqCst);
         let stop = Arc::new(AtomicBool::new(false));
         let jobs = tokio::spawn(Produce::jobs(Arc::clone(&produce), Arc::clone(&stop)));
-        // Let several 5 s ticks pass. The base walks the zone on a Tokio worker every tick
-        // (>= 2); the fix walks once (the UTC day does not advance) and off the workers.
-        tokio::time::sleep(Duration::from_millis(11_500)).await;
+        let ticks = Arc::clone(&produce.jobs_ticks);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(12);
+        while ticks.load(Ordering::SeqCst) < 3 {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the jobs loop fired only {} ticks before the deadline",
+                ticks.load(Ordering::SeqCst)
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
         stop.store(true, Ordering::Release);
         jobs.await.unwrap();
         assert_eq!(

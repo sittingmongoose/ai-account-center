@@ -25,8 +25,17 @@ fn private(path: &Path) {
     fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
 }
 
-/// Start the service with `files` (or none) and report whether it answered health.
-fn starts(files: Option<Value>) -> bool {
+/// What a start attempt left behind: whether health answered, its stderr, and its exit code.
+struct Started {
+    healthy: bool,
+    stderr: String,
+    code: Option<i32>,
+}
+
+/// Start the service with `files` (or none) and report whether it answered health, plus what it
+/// said on the way out: a refusal that crashes, panics or misses the deadline is not the refusal
+/// this test is about (TEST-AUDIT HD-13).
+fn starts(files: Option<Value>) -> Started {
     let dir = support::private_root("aac-http-").unwrap();
     let root = fs::canonicalize(dir.path()).unwrap();
     fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
@@ -37,7 +46,7 @@ fn starts(files: Option<Value>) -> bool {
     let mut child = Command::new(env!("CARGO_BIN_EXE_aac-http"))
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .env_clear()
         .env("HOME", &root)
         .env("CCS_HOME", &root)
@@ -62,8 +71,16 @@ fn starts(files: Option<Value>) -> bool {
         std::thread::sleep(Duration::from_millis(20));
     };
     let _ = child.kill();
-    let _ = child.wait();
-    healthy
+    let status = child.wait().ok();
+    let mut stderr = String::new();
+    if let Some(mut pipe) = child.stderr.take() {
+        let _ = pipe.read_to_string(&mut stderr);
+    }
+    Started {
+        healthy,
+        stderr,
+        code: status.and_then(|status| status.code()),
+    }
 }
 
 fn health(socket: &Path) -> bool {
@@ -94,11 +111,13 @@ fn owners() -> Map<String, Value> {
 #[test]
 fn the_service_starts_only_with_the_registrys_owners() {
     // Without the map (a test harness), and with TS's resolved map: every row's own owner.
-    assert!(starts(None));
-    assert!(starts(Some(Value::Object(owners()))));
+    for started in [starts(None), starts(Some(Value::Object(owners())))] {
+        assert!(started.healthy, "{}", started.stderr);
+        assert_eq!(started.stderr, "", "a boot that starts says nothing");
+    }
     let mut settings = owners();
     settings.insert("account-refresh-settings".into(), json!("rust-service"));
-    assert!(starts(Some(Value::Object(settings))));
+    assert!(starts(Some(Value::Object(settings))).healthy);
     // A row missing, an unknown row, a row given to the service that moves with no group, or
     // an owner word the registry does not know: the boot is refused.
     let mut missing = owners();
@@ -115,7 +134,32 @@ fn the_service_starts_only_with_the_registrys_owners() {
         ("moved", moved),
         ("word", word),
     ] {
-        assert!(!starts(Some(Value::Object(files))), "{name}");
+        let started = starts(Some(Value::Object(files)));
+        assert!(!started.healthy, "{name}: a mismatched map must refuse");
+        // The refusal names the reason and is not a panic, a crash or the ten-second deadline: the
+        // boot parsed and the owners check refused it (TEST-AUDIT HD-13).
+        assert_eq!(started.code, Some(1), "{name}: {}", started.stderr);
+        assert!(
+            started
+                .stderr
+                .contains("boot owners differ from the registry"),
+            "{name}: the refusal must name the reason: {}",
+            started.stderr
+        );
+        assert!(!started.stderr.contains("panicked"), "{name}");
+        assert!(
+            !started.stderr.contains("invalid boot input"),
+            "{name}: the boot parsed; the owners check is what refused: {}",
+            started.stderr
+        );
     }
-    assert!(!starts(Some(json!(["ts"]))));
+    // A `files` value that is not the map shape never reaches the owners check.
+    let shape = starts(Some(json!(["ts"])));
+    assert!(!shape.healthy);
+    assert_eq!(shape.code, Some(1));
+    assert!(
+        shape.stderr.contains("invalid boot input"),
+        "{}",
+        shape.stderr
+    );
 }

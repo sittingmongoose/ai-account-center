@@ -290,7 +290,13 @@ impl Boot {
     pub fn owners(&self) -> io::Result<Owners> {
         let rows = registry::rows().map_err(|_| failure())?;
         match &self.files {
-            Some(files) => Owners::from_boot(rows, files).map_err(|_| failure()),
+            // The reason travels: TS and the service disagreeing about a row's writer is the one
+            // boot failure an operator has to act on, and "invalid private service boundary" said
+            // nothing about it (TEST-AUDIT HD-13). The detail is `aac_core::Failure`'s scrubbed
+            // text, so no path or secret reaches stderr.
+            Some(files) => Owners::from_boot(rows, files).map_err(|error| {
+                io::Error::new(io::ErrorKind::PermissionDenied, error.to_string())
+            }),
             None => Ok(Owners::defaults(rows)),
         }
     }

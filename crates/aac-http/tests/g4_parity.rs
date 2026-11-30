@@ -150,12 +150,24 @@ fn target(value: &Value, ccs_dir: PathBuf) -> UsageFailoverTarget {
     }
 }
 
+/// The corpus is a frozen artifact: its generator (`g4-fixtures.ts`) was retired with `src/`, so a
+/// red byte comparison here cannot be settled by re-recording anything. The file's sha256 is
+/// pinned, which makes "edit the corpus until Rust matches" a visible change instead of the quiet
+/// one the audit found (TEST-AUDIT HD-6).
+const G4_CORPUS_SHA256: &str = "8699e4e75b3a0ac7bb12667af523835f6e449984f2eaa46715b40e2a3bda5774";
+
 fn load_corpus() -> Value {
     let file = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests")
         .join("fixtures")
         .join("g4-corpus.json");
-    let text = std::fs::read_to_string(file).expect("corpus");
+    let text = std::fs::read_to_string(&file).expect("corpus");
+    assert_eq!(
+        aac_core::sha256_hex(text.as_bytes()),
+        G4_CORPUS_SHA256,
+        "{} changed; its generator is gone, so say why in the commit",
+        file.display()
+    );
     serde_json::from_str(&text).expect("corpus parse")
 }
 

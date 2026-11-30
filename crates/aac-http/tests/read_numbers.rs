@@ -10,6 +10,14 @@ fn locale_equivalent_strings_keep_a_stable_tie() {
     let context = aac_status::read_context::Context::new(envelope.presentation);
     assert_eq!(context.compare("é", "e\u{301}"), std::cmp::Ordering::Equal);
     assert!(context.valid());
+    // A name the envelope gave no rank for cannot be ordered, so the context must decline rather
+    // than fall back to a byte order: `valid()` was only ever read on a fixture whose two names the
+    // envelope ranks (TEST-AUDIT HD-12).
+    assert_eq!(context.compare("alpha", "beta"), std::cmp::Ordering::Less);
+    assert!(
+        !context.valid(),
+        "an unranked pair must invalidate the context"
+    );
 }
 
 #[test]
