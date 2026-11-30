@@ -132,12 +132,29 @@ export async function build(recorded) {
     });
   }
   setDisplayTimeZone('America/New_York');
-  const facts = presentations(cases.map(({ ctx, dashboard, profiles, antigravity }) => ({ ctx, dashboard, profiles, antigravity })));
-  cases.forEach((c, i) => {
+  // The TS envelope recorder retired with src/, so a case keeps the `presentation` cases.json already
+  // freezes; the JS rebuilds `expected` and leaves those facts alone. Only a case the table does not
+  // have yet cannot be filled, because nothing can compute it.
+  const frozen = new Map(
+    (existsSync(out) ? JSON.parse(readFileSync(out, 'utf8')).cases : []).map((c) => [c.name, c.presentation])
+  );
+  const skipped = [];
+  const kept = [];
+  for (const c of cases) {
+    if (!frozen.has(c.name)) {
+      skipped.push(c.name);
+      continue;
+    }
+    const facts = frozen.get(c.name);
     // `facts: 'no-dates'` (decline/facts): the envelope without its clock and day words; Rust must refuse.
-    c.presentation = c.facts === 'no-dates' ? { ...facts[i], dates: {} } : facts[i];
-  });
-  return cases;
+    c.presentation = c.facts === 'no-dates' ? { ...facts, dates: {} } : facts;
+    kept.push(c);
+  }
+  if (skipped.length)
+    console.warn(
+      `[!] ${skipped.length} Home case(s) are not in cases.json and were left out: ${skipped.join(', ')}. Adding one needs its envelope facts, and the recorder that computed them retired with src/.`
+    );
+  return kept;
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
