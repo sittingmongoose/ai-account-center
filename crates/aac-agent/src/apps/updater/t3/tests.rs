@@ -2126,6 +2126,38 @@ fn ws_server_frame(payload: &[u8], opcode: u8, fin: bool) -> Vec<u8> {
     out
 }
 
+/// Every client frame in one read. A TCP read can carry two frames: under load the ack for a chunk
+/// and the Interrupt sent when the subscription drops arrive together, and `decode_client_frame`
+/// (which reads the first frame only) then waits out the read timeout and calls the drop a miss.
+/// TOOL-ISSUES `tools-t3-session-flake`: that is the 1-in-N failure of the session test at load
+/// average ~13, not a budget the client needs.
+fn client_frames(raw: &[u8]) -> Vec<(u8, Vec<u8>)> {
+    let mut frames = Vec::new();
+    let mut rest = raw;
+    while rest.len() >= 6 {
+        let opcode = rest[0] & 0x0f;
+        assert!(rest[1] & 0x80 != 0, "client frames must be masked");
+        let len_byte = rest[1] & 0x7f;
+        let (offset, length) = match len_byte {
+            n if n < 126 => (2, n as usize),
+            126 if rest.len() >= 4 => (4, u16::from_be_bytes([rest[2], rest[3]]) as usize),
+            _ => break,
+        };
+        if rest.len() < offset + 4 + length {
+            break;
+        }
+        let mask = &rest[offset..offset + 4];
+        let payload: Vec<u8> = rest[offset + 4..offset + 4 + length]
+            .iter()
+            .enumerate()
+            .map(|(i, b)| b ^ mask[i % 4])
+            .collect();
+        frames.push((opcode, payload));
+        rest = &rest[offset + 4 + length..];
+    }
+    frames
+}
+
 fn decode_client_frame(raw: &[u8]) -> (u8, Vec<u8>) {
     let opcode = raw[0] & 0x0f;
     assert!(raw[1] & 0x80 != 0, "client frames must be masked");
@@ -2144,6 +2176,29 @@ fn decode_client_frame(raw: &[u8]) -> (u8, Vec<u8>) {
         .map(|(i, b)| b ^ mask[i % 4])
         .collect();
     (opcode, payload)
+}
+
+#[test]
+fn a_read_that_carries_the_ack_and_the_interrupt_decodes_both() {
+    let masked = |payload: &[u8], opcode: u8| {
+        let mask = [1_u8, 2, 3, 4];
+        let mut raw = vec![0x80 | opcode, 0x80 | payload.len() as u8];
+        raw.extend_from_slice(&mask);
+        raw.extend(payload.iter().enumerate().map(|(i, b)| b ^ mask[i % 4]));
+        raw
+    };
+    let ack = masked(br#"{"_tag":"Ack","requestId":"1"}"#, 1);
+    let interrupt = masked(br#"{"_tag":"Interrupt","requestId":"1"}"#, 1);
+    let mut one_read = ack.clone();
+    one_read.extend_from_slice(&interrupt);
+
+    // The single-frame decoder sees only the ack here; a test that waited for the Interrupt with it
+    // sat out its read timeout and reported the drop as a miss (the flake at load average ~13).
+    assert!(String::from_utf8_lossy(&decode_client_frame(&one_read).1).contains("Ack"));
+    let frames = client_frames(&one_read);
+    assert_eq!(frames.len(), 2);
+    assert!(String::from_utf8_lossy(&frames[0].1).contains("Ack"));
+    assert!(String::from_utf8_lossy(&frames[1].1).contains("Interrupt"));
 }
 
 #[test]
@@ -2709,15 +2764,18 @@ async fn session_api_start_once_ambiguous_start_subscribe_reconnect_and_watch_se
                     .expect("json");
                     let _ = stream.write_all(&ws_server_frame(&chunk, 1, true));
                     let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-                    // Expect Ack then Interrupt
+                    // Expect Ack then Interrupt, in one read or two.
                     for _ in 0..2 {
                         let n = stream.read(&mut fbuf).unwrap_or(0);
-                        if n >= 6 {
-                            let (_, body) = decode_client_frame(&fbuf[..n]);
-                            if String::from_utf8_lossy(&body).contains("Interrupt") {
-                                int_ref.fetch_add(1, Ordering::SeqCst);
-                                break;
-                            }
+                        if n == 0 {
+                            break;
+                        }
+                        if client_frames(&fbuf[..n])
+                            .iter()
+                            .any(|(_, body)| String::from_utf8_lossy(body).contains("Interrupt"))
+                        {
+                            int_ref.fetch_add(1, Ordering::SeqCst);
+                            break;
                         }
                     }
                 }
