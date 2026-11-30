@@ -73,11 +73,11 @@ boundary; quota results still bind provider, platform and account before use.
 ## Sign-in projection (gap G5)
 
 `transport.py <aac-agent> <aac-http> --signin` starts the real private service
-with the fixture SSH recorder and runs `signin-projection.ts`. The recorder
-answers `signin-expiry` from `signin-fixture.json`; the script compares the
-Rust poll to TS `parseRows`, then compares the service's settle (crossed
-deadlines, TTL, missing Ubuntu route) and Claude renewal merge to
-`downgradeCrossedRows`/`cacheTtlFor`/`mergeRenewal` on the same inputs. Fixture
+with the fixture SSH recorder. The recorder answers `signin-expiry` from
+`signin-fixture.json`. The `signin-projection.ts` comparison this section once
+described went with `src/` on 2026-11-27; the settle (crossed deadlines, TTL,
+missing Ubuntu route) and the Claude renewal merge now have no TypeScript side to
+compare against. Fixture
 rows only; no host or credential is read.
 
 `aac-agent` uses the existing `native/aac-usage` library through a path dependency.
@@ -121,11 +121,9 @@ calls: `python3 tests/spec/agent/capture-signin.py`. The table lists all 90
 source tests, including helper/safety checks that still run in Python; 96 calls
 become agent requests. Synthetic credentials only.
 
-`bun tests/spec/agent/capture-inventory.ts` extracts literal machine probe
-requests from the status collector tests and evaluates the real TS
-parser. `bun tests/spec/agent/inventory.ts /path/to/aac-agent` can re-evaluate
-these TS expectations against a fixture-enabled binary. Inventory has no prior
-Python helper; its reference is `status-collectors.ts`.
+The `capture-inventory.ts` / `inventory.ts` pair this section once described was
+deleted with `src/` on 2026-11-27; `inventory.json` stays as the record of the
+inventory it captured against `status-collectors.ts`.
 
 Build **on Nas1 or Mac only** with `cargo build -p aac-agent --features
 parity-fixtures`. Run `python3 tests/spec/agent/run.py target/debug/aac-agent`
@@ -464,9 +462,9 @@ behaviour (no folder fsync, no lease).
 ## M4c sign-in sessions
 
 `bun tests/spec/agent/signin-session.mjs /path/to/aac-agent` (build host, Linux or Mac: the
-PTY relay is Unix) drives fake-CLI scripts per provider — Claude, Codex, Antigravity, Muse —
-through the real TypeScript `SignInJobRunner` with the real `spawnSignInProcess` relay, and
-through the Rust `signin-session` verb on the same fixtures. The full job event sequences
+PTY relay is Unix) drove fake-CLI scripts per provider — Claude, Codex, Antigravity, Muse —
+through the TypeScript `SignInJobRunner` and the Rust `signin-session` verb on the same
+fixtures. The harness and its TypeScript side were deleted with `src/` on 2026-11-27. The full job event sequences
 must match: states, verification facts, fixed error messages, results, ISO timestamp shape
 and the `expiresAt - startedAt` window. The install commit stays in TypeScript until M5, so
 the harness appends the unchanged `complete` tail to the Rust `installPending` terminal
@@ -488,7 +486,7 @@ of the harness, and the real provider CLIs' screen variants beyond the fixture s
 ## Lane E: packaging and per-family turn-on
 
 M3D4 (ship in stages, VM first) and M3D5 (the VM's current key, AAC-pinned known_hosts)
-are answered. The trusted catalog `src/web-server/services/agent-artifacts.json` carries
+are answered. The trusted catalog `config/agent-artifacts.json` carries
 one reviewed pin per built target; `scripts/build-agent.js` (`bun run agent:build`) builds
 `aac-agent` on each build computer (Nas1, the Mac, aac-winbuild; never the VM) into
 `crates/aac-agent/prebuilt/<target>/` with a source-hash note, `--copy-only` carries the
@@ -532,7 +530,7 @@ python3 tests/spec/agent/quota-review.py target/debug/aac-agent
 python3 tests/spec/agent/run.py target/debug/aac-agent --scan-bin native/aac-usage/target/debug/aac-usage-scan
 ```
 
-`tests/unit/web-server/agent-verb-families.test.ts` covers the family map, the ceiling cap,
+`cargo test -p aac-agent` covers the family map, the ceiling cap,
 invalid-map safety, the write-verb shadow refusal, glibc admission, and the shadow
 comparison outcomes at the collector and scan boundaries with fake closures only.
 

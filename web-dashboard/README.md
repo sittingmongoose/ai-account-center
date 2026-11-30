@@ -91,8 +91,8 @@ offline; unknown `/app/*` paths and assets do not get that fallback.
   token breakdown, cache efficiency, a weekday x hour heatmap, daily cost by
   provider, the compact quota history with focus charts and the upcoming resets
   and expiries, all in local time from the version 3 analytics view model.
-  Per-type costs use the rates mirrored from `src/web-server/model-pricing.ts`
-  (`public/model-rates.mjs`) and are kept only when they add up to each model's
+  Per-type costs use the rates mirrored from the Rust rate resolver
+  (`crates/aac-views/src/pricing/`) in `public/model-rates.mjs` and are kept only when they add up to each model's
   logged estimate; otherwise the split shows token shares and says so. Usage
   from OMP, Muse Code and zcode (Ubuntu, Mac, Windows and Nas1) is grouped under the
   dashboard provider that served it, from the route each log records (Qwen,
@@ -153,7 +153,7 @@ cargo test --locked          # in web-dashboard/leptos, on a build host
 ```
 
 The data tests cover unknown versus genuine zero, credit units/expiration, additional counters, complete
-details, the version 3 dashboard view models (sections, Fable, the live login, hidden providers) and the version 7 analytics model (rate mirror parity with `model-pricing.ts`, per-type
+details, the version 3 dashboard view models (sections, Fable, the live login, hidden providers) and the version 7 analytics model (rate mirror parity with `crates/aac-views/src/pricing/`, per-type
 cost reconciliation, unavailable activity and cost, ranges and local-time buckets, the provider filter, heatmap gaps,
 quota history, focus-chart label placement and the resets agenda), the version 3 Accounts & Settings model, the
 Accounts & Settings controller against a fake server, the frame's controllers (`frame-dashboard.test.mjs`, with

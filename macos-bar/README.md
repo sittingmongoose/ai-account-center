@@ -14,7 +14,7 @@ colours; Increase Contrast adds borders.
 Text is the system font (SF Pro) with tabular digits, and every percent sign is part of its number's run.
 
 The layout and order are today's: header (Apex Soft mark, name, "9 of 9 reporting · cached · updated 3:15 PM", menu);
-Claude; Codex; Antigravity; the other providers (Cursor, Muse Code, Kimi Code, Qwen, Z.ai, OpenCode Go) in that order;
+Claude; Codex; Antigravity; the other providers (Cursor, Muse Code, Kimi Code, Qwen, Z.ai, OpenCode Go, Mistral Vibe) in that order;
 and a footer that floats over the list (Dashboard, Refresh, Settings). Account switching (Activate, auto-switch and
 its threshold notch) was removed on 2026-11-14: the tray reads usage and opens Claude profiles; it switches no login.
 

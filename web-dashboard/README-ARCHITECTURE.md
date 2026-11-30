@@ -1,7 +1,7 @@
 # Dashboard UI architecture (Leptos 0.9, Daylight Atlas)
 
 This is the map of the web dashboard: one Leptos app, the app frame, client-side rendered and compiled to
-WebAssembly, served by the TypeScript server at every page address, and the tested JavaScript data layer it loads.
+WebAssembly, served by `aac-http`'s static owner at every page address, and the tested JavaScript data layer it loads.
 The design is Daylight Atlas (`~/PM-Experiments/ccs-accounts-20260930/redesign-concepts-20261001/c-daylight-atlas/`)
 as redesigned for the frame (the Leptos plan, `share/ai-account-center/2026-11-08-leptos-redesign/`, and its
 DESIGN-SYSTEM.md). Until Leptos finish (step 9, 2026-11-14) a Slint 1.18.1 canvas app drew Home, Analytics and
@@ -138,7 +138,7 @@ The Analytics page (W3) is built like the concept's `app-analytics.js`. Four pur
   daily, Month and custom by span), validates and de-duplicates rows, and splits each provider's logged cost
   by type at its models' blended rates so the parts add up to the logged total (exact for the whole window).
   A missing cost estimate makes every cost unavailable; unavailable activity makes every block unavailable.
-- `public/model-rates.mjs`: the rate table, aliases and fallback mirrored from `src/web-server/model-pricing.ts`
+- `public/model-rates.mjs`: the rate table, aliases and fallback mirrored from `crates/aac-views/src/pricing/`
   (read only; `tests/model-rates.test.mjs` fails when they drift), the models.dev rates CCS resolved for the
   logged Codex models, and `reconcile(row)`: a model's split is kept only when its four parts add up to its
   logged `estimatedCostUsd`, otherwise it shows token shares and the card footnote says so.
@@ -169,7 +169,7 @@ fetched window differs from the range, cost by model, the donut and session stat
 
 Usage sources (activity `scope: multi-host-cli`): the server reads Claude Code and Codex on Ubuntu plus OMP,
 Muse Code and zcode on Ubuntu, Mac, Windows, Nas1 (a second Ubuntu computer) and Alexis PC (a second Windows computer), and groups every row under the
-dashboard provider that served it (`src/web-server/services/account-analytics-attribution.ts`): Claude Code,
+dashboard provider that served it (`crates/aac-views`' analytics attribution): Claude Code,
 Codex and the Muse Code CLI are their own provider; OMP and zcode record a route per call (`alibaba-token-plan`
 is Qwen, `zai` and zcode's
 `builtin:zai-coding-plan` are Z.ai, `kimi-code`, `opencode-go` and `opencode-zen` (OpenCode Go), `cursor`,
@@ -300,7 +300,7 @@ page did (`GET /api/auth/check` and `/api/auth/setup`, `POST /api/auth/login`, `
 ### Addresses
 
 The frame's addresses are `/app/home`, `/app/analytics`, `/app/accounts`, `/app/status` and `/app/scoreboard`. The
-server answers every page address with the frame page (`src/web-server/static-ui.ts`): those five and the classic
+server answers every page address with the frame page (`crates/aac-http`'s static owner): those five and the classic
 app's `/`, `/login`, `/analytics`, `/accounts`, `/accounts/<provider>`, `/status` and `/scoreboard`; `/settings` and
 `/home` redirect. The page reads its tab from the address (`?view=<page>` first, the classic alias) and writes its own
 `/app/<tab>` address, dropping `view`, `classic` and `content`. The installed app starts at `/`. A device that once

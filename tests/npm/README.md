@@ -37,7 +37,7 @@ then runs the root buckets.
 | Config-directory selection | A valid `--config-dir` takes precedence in reported configuration paths. |
 | Invalid directory | A missing global config directory fails before command execution. |
 | Retired commands | Old profile, provider, Docker, API, install/uninstall, and doctor invocations fail with product migration guidance. |
-| Retired Codex shell commands | `codex-auth use` and `switch` emit no shell exports and point to `codex-auth activate <saved-login>`. |
+| Retired Codex shell commands | `codex-auth use` and `switch` emit no shell exports; both it and `activate` are retired with a pointer to the dashboard. |
 | Five retired launcher bins | `ccsx`, `ccs-codex`, `ccsd`, `ccs-droid`, and `ccsxp` run native migration guidance and write no shell output. |
 | Retired self-update | Old self-update forms return migration guidance without invoking package installation; installed-application updates remain a separate product control. |
 

@@ -10,7 +10,7 @@ malformed variants, quota suppression, video generation and signed answers.
 sequence changes. The Scoreboard catalog is embedded directly from the source
 catalog with `include_bytes!`, so catalog edits do not require recapturing data.
 
-`tests/fixture-parity.mjs` independently invokes the existing JS generators at
+`crates/aac-xtask/tests/fixture-parity.mjs` independently invokes the existing JS generators at
 two different dates and compares output bytes, file lists, board times and
 metadata. It also validates signatures, card hashes, key compatibility, history
 append, private file modes, and the synchronous browser-kit module adapter.

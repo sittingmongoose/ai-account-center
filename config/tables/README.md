@@ -1,11 +1,10 @@
 # config/tables — the canonical tables and their carried copies
 
-One table per list, per language. TypeScript reads these files through
-`src/shared/tables.ts`; Rust generates typed constants from them
+One table per list, per language. Rust generates typed constants from these files
 (`crates/aac-providers/build.rs`, checked by `crates/aac-providers/tests/drift.rs`);
-the drift tests in `tests/spec/tables.test.ts` compare every remaining hand list
-(the page's JS, the Python helpers, the native bars and the carried TS lists)
-against its projection of the table, so a one-sided edit of either side fails.
+the page JS, the Python helpers and the native bars still carry hand literals, pinned by
+`tests/spec/tables.test.ts` against its projection of the table, so a one-sided edit of
+either side fails.
 
 | Table | Owns |
 | --- | --- |
@@ -28,8 +27,6 @@ met. Words and their order belong to the table, never to the copy.
 | `view-model.mjs` `shortWindowLabel` map, `CARD_PROVIDERS`, `PROVIDER_REGISTRY`, zone constants | Dashboard page (view model) | Same page-build emission; the zone constants stay pinned against `crates/aac-http/src/zone_facts.rs` while both engines exist |
 | `TrayModel.swift` `antigravityKeys`, `antigravityLabel` | Mac bar | The bar package script generates Swift from the table; until then `CCSBarCheck` and the drift test pin the CLI subset |
 | `MainWindow.xaml.cs` `AntigravityKeys` | Windows bar | The bar build generates C# from the table; until then `Checks.cs` and the drift test pin the CLI subset |
-| `account-key-store.ts` `KEY_PROVIDERS` | Key-store service | Derive from `providerIds(row => row.keyStore)` in the next touch of the module |
-| `agent-usage-projection.ts` and `usage-backfill.ts` provider order | Agent-usage projection; store backfill | Derive from the table's Analytics order (codex and claude first) in the next touch of either module |
 | Page provider lists (`account-actions.mjs`, `accounts-controller.mjs`, `analytics-usage.mjs`, `accounts-data.mjs`, `analytics-data.mjs`) | Dashboard page | Same page-build emission as the view model |
 
 ## Zone facts
@@ -45,8 +42,6 @@ the two producers by the drift test; behavior parity is the Home spec corpus
 
 ## Reset predicate
 
-`crates/aac-views/src/js.rs` `reading_predates_reset` is the one Rust port;
-`src/web-server/services/account-window-reset.ts` `readingPredatesReset` is the
-live TS reference. The agent-usage projection's variant is pinned equal to the
-reference on every reset/sampled shape by
-`tests/unit/web-server/account-window-reset.test.ts`.
+`crates/aac-views/src/js.rs` `reading_predates_reset` is the one implementation
+(variants in `crates/aac-snapshot/src/projection.rs`), pinned by the Home spec corpus
+(`crates/aac-views/tests/home_spec.rs`).

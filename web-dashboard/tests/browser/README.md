@@ -87,7 +87,9 @@ computed-padding seam. Each edge must update safe properties and content clearan
 and enables the kit's Rust renderer for fixture data. The kit runs
 `dist/native/aac-http` (`--set rustBinary=<path>` for another build) so `t.app.stub` can offer the server view on the dashboard answer and
 answers `/api/views/home` with the Rust view of the stubbed data, from the first read. The envelope is the real
-front door's (`homeReadInput`, run under Bun by `tests/spec/views/home/envelope.ts`, so `bun` must be on PATH).
+front door's `homeReadInput`, frozen in `tests/spec/views/home/cases.json`: the TypeScript recorder that computed it
+(`envelope.ts`) was deleted with `src/` on 2026-11-27, and no native recorder exists yet, so `--set rustHome=1`
+cannot complete until one replaces it.
 `t.app.rustHome()` and the run folder's `rust-home.json` count what it built and refused. `checks/home-server-view.check.mjs` covers the
 switch, the real front-door wiring, and the fixture Home drawn from Rust against the page's own draw (same JSON,
 DOM and pixels). The device fixture proxy takes `AAC_FIXTURE_RUST_HOME=<aac-http>` for the same, and then serves
