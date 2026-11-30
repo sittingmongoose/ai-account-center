@@ -1,0 +1,15 @@
+{
+  "labels": {
+    "https": "HTTPS to {host}",
+    "loopback": "This computer, {host}",
+    "http": "Plain HTTP to {host}"
+  },
+  "trusted": "Local network trusted. Passwords, keys and sign-in codes cross your home network without encryption.",
+  "notes": {
+    "https": "This address uses HTTPS, so the password is encrypted on its way to the dashboard.",
+    "loopback": "You are on the dashboard computer itself, so the password never crosses the network.",
+    "untrusted": "This address is not on your trusted local network. Sign-in works, but password changes, keys and tray pairing stay off here.",
+    "plainTrustOff": "This address is plain HTTP and local network trust is off, so the password crosses your network unencrypted. Password changes, keys and tray pairing work once trust is turned on from the dashboard computer (Accounts & Settings, Sign-in & connection).",
+    "plain": "This address is plain HTTP, so the password crosses your network unencrypted."
+  }
+}

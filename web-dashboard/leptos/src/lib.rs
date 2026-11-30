@@ -34,6 +34,7 @@ pub mod scoreboard_arrange;
 mod session;
 mod status;
 mod summary;
+pub mod transport;
 mod ui;
 
 use leptos::prelude::*;

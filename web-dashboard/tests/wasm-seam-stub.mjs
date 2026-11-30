@@ -7,6 +7,8 @@ import { readFileSync } from 'node:fs';
 const OWNERS = {
   // Rust's own list (`web-dashboard/leptos/src/page_actions.rs`), read here so the stub has no copy of it either.
   pageActionsJson: 'web-dashboard/leptos/src/page_actions.rs',
+  // The transport words, compiled into the runtime by `web-dashboard/leptos/src/transport.rs`.
+  transportWordsJson: 'config/words/transport.json',
   antigravityColumnsJson: 'config/tables/antigravity-columns.json',
   cursorPlansJson: 'config/tables/cursor-plans.json',
   modelRatesJson: 'crates/aac-views/src/pricing/data.json',

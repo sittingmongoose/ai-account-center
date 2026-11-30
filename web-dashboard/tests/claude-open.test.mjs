@@ -1,3 +1,8 @@
+// The sign-in card's words come from the runtime (`config/words/transport.json`), so install the seam
+// before any module reads them.
+import { installWasmSeam } from './wasm-seam-stub.mjs';
+
+installWasmSeam();
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {

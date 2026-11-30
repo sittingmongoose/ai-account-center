@@ -1,5 +1,10 @@
 // Frame recheck 3 (M3) regression: Sign out's fallback check is answered only after the frame signed out and signed in again;
 // finishSignOut then ends the NEW session. Real frame-session.mjs; a fake server with cookie-bound sessions.
+// The sign-in card's words come from the runtime (`config/words/transport.json`), so install the seam
+// before any module reads them.
+import { installWasmSeam } from './wasm-seam-stub.mjs';
+
+installWasmSeam();
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 const mod = await import(process.env.FRAME_SESSION ?? new URL('../public/frame-session.mjs', import.meta.url).href);

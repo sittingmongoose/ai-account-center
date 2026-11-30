@@ -3388,6 +3388,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "web-dashboard/leptos/src/transport.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "web-dashboard/leptos/src/ui/charts.rs",
       "kind": "internal",
       "evidence": [],
@@ -3925,6 +3931,12 @@
     },
     {
       "file": "web-dashboard/tests/time-format.test.mjs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "web-dashboard/tests/transport-words.test.mjs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"

@@ -20,7 +20,7 @@ import {
   networkView,
   devicesView,
   claudeDefaultProfile,
-  TRUSTED_NOTE,
+  trustedNote,
   installView,
 } from '../public/accounts-view.mjs';
 
@@ -1622,7 +1622,7 @@ test('connection facts and the sign-in block say only what the browser and serve
       trustedLocalNetwork: true,
       connection: { peer: '192.168.10.20', trusted: true },
     }),
-    TRUSTED_NOTE
+    trustedNote()
   );
   assert.match(
     transportNote('http', { trustedLocalNetwork: false, connection: { trusted: false } }),
@@ -1711,7 +1711,7 @@ test('connection facts and the sign-in block say only what the browser and serve
     /^Mac · version 2\.1 · last seen 2m ago from 192\.0\.2\.20$/
   );
   assert.equal(vm.signin.network.line, 'This connection: 192.168.10.20, trusted local network');
-  assert.equal(vm.signin.network.note, TRUSTED_NOTE);
+  assert.equal(vm.signin.network.note, trustedNote());
   assert.deepEqual(
     [vm.signin.network.act, vm.signin.network.actLabel],
     ['network-off', 'Turn off']
@@ -1749,14 +1749,14 @@ test('connection facts and the sign-in block say only what the browser and serve
       },
     },
   });
-  assert.notEqual(provider(turnedOffFlow, 'zai').flow.note, TRUSTED_NOTE);
+  assert.notEqual(provider(turnedOffFlow, 'zai').flow.note, trustedNote());
   const stillOn = accountsViewModel(data([account()]), {
     now,
     transport: 'http',
     check: { trustedLocalNetwork: true, connection: { peer: '192.168.10.20', trusted: true } },
     flows: { zai: { type: 'key-add', step: 'key' } },
   });
-  assert.equal(provider(stillOn, 'zai').flow.note, TRUSTED_NOTE);
+  assert.equal(provider(stillOn, 'zai').flow.note, trustedNote());
   // without a trusted connection the password form stays closed and says why
   const untrusted = accountsViewModel(data([account()]), {
     now,
@@ -1926,7 +1926,7 @@ test('flows: a Codex device-code sign-in from naming to signed in, with the code
   const waiting = flowView(
     'codex',
     { type: 'job-add', step: 'job', name: 'codex-4', job, serial: 1 },
-    { now, trustNote: TRUSTED_NOTE }
+    { now, trustNote: trustedNote() }
   );
   assert.deepEqual(
     [waiting.codeShown, waiting.codeUrl, waiting.codeText, waiting.cur],
@@ -1938,7 +1938,7 @@ test('flows: a Codex device-code sign-in from naming to signed in, with the code
     waiting.actions.map((a) => a.act),
     ['flow-open-url', 'flow-copy', 'flow-cancel']
   );
-  assert.equal(waiting.note, TRUSTED_NOTE);
+  assert.equal(waiting.note, trustedNote());
   // a redacted job (plain connection) never shows a code
   assert.equal(
     flowView(
@@ -2053,7 +2053,7 @@ test('flows: Claude profiles, API keys that are never echoed, and guided app or 
   const landed = flowView('claude', { type: 'claude-add', step: 'created', name: 'party', host: 'mac', accountId: 'claude:party', opened: true, checked: true, found: true, accountEmail: 'party@example.com' });
   assert.match(landed.body, /Signed in as party@example\.com/);
   assert.deepEqual(landed.actions.map(a => a.act), ['flow-done']);
-  const key = flowView('zai', { type: 'key-add', step: 'key' }, { trustNote: TRUSTED_NOTE });
+  const key = flowView('zai', { type: 'key-add', step: 'key' }, { trustNote: trustedNote() });
   assert.deepEqual(
     [key.inputKind, key.inputPassword, key.labelField, key.inputSeed],
     ['key', true, true, '']

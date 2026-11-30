@@ -1,5 +1,10 @@
 // The app frame's sign-in session (public/frame-session.mjs): the same server calls and words as bridge.js's sign-in,
 // against a fake server. No real account data; test passwords only.
+// The sign-in card's words come from the runtime (`config/words/transport.json`), so install the seam before any read.
+import { installWasmSeam } from './wasm-seam-stub.mjs';
+
+installWasmSeam();
+
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createFrameSession, OFFLINE_RETRY_MS } from '../public/frame-session.mjs';

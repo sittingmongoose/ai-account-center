@@ -1,5 +1,10 @@
 // The Accounts & Settings controller against a fake server: every action sends the request the CLIENT API SHEET
 // names, and every answer (success or error code) ends in the state and words the page shows.
+// The sign-in card's words come from the runtime (`config/words/transport.json`), so install the seam
+// before any module reads them.
+import { installWasmSeam } from './wasm-seam-stub.mjs';
+
+installWasmSeam();
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createAccountsController, JOB_POLL_MS, LEGACY_HIDDEN_KEY, MUTATING_ACTIONS } from '../public/accounts-controller.mjs';

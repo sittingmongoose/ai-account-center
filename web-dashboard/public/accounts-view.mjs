@@ -13,8 +13,8 @@ import { unavailableText, jobErrorText, PROVIDER_LABELS } from './account-action
 import { strength as passwordStrength } from './auth-view.mjs';
 import { lazyFormat } from './time-format.mjs';
 import { antigravityView } from './antigravity-data.mjs';
-import { transportOf, transportNote, TRANSPORT_TEXT, TRUSTED_NOTE } from './transport.mjs';
-export { transportOf, transportNote, TRUSTED_NOTE };
+import { transportOf, transportNote, transportText, trustedNote } from './transport.mjs';
+export { transportOf, transportNote, trustedNote };
 
 export const ACCOUNTS_VIEW_VERSION = 4;
 
@@ -1015,7 +1015,7 @@ export function updateResultsView(job, now = Date.now()) {
 }
 
 // ---------------------------------------------------------------- connection, the trusted local network and sign-in
-// transportOf, TRANSPORT_TEXT, TRUSTED_NOTE and transportNote live in transport.mjs, so the frame's sign-in reads them
+// transportOf, transportText, trustedNote and transportNote live in transport.mjs, so the frame's sign-in reads them
 // without loading this module (re-exported below for its callers).
 
 /** True when a GET /api/auth/network answer says whether the trust is on. */
@@ -1037,7 +1037,7 @@ export function networkView(net, check, transport, busyAct = '') {
       : proxied && transport === 'https' ? `This connection: ${peer}, encrypted through the HTTPS proxy`
         : transport === 'https' ? `This connection: ${peer}, encrypted`
           : `This connection: ${peer}, not trusted`;
-  const note = on ? TRUSTED_NOTE
+  const note = on ? trustedNote()
     : 'Local network trust is off. Password changes, keys, sign-in codes and tray pairing work only on the dashboard computer itself.';
   if (on) return { known: true, on, line, note, act: 'network-off', actLabel: 'Turn off', actEnabled: true, tip: 'Stop trusting the local network; it can be turned on again only from the dashboard computer.', busy: busyAct === 'network' };
   if (source.canTurnOn === true) return { known: true, on, line, note, act: 'network-on', actLabel: 'Turn on', actEnabled: true, tip: 'Trust plain HTTP from your home network and WireGuard addresses for passwords, keys and tray pairing.', busy: busyAct === 'network' };
@@ -1098,7 +1098,7 @@ function signinFacts(ctx, now) {
       : '';
   return {
     username: text(session?.username) || text(ctx.username) || 'Not reported',
-    connection: TRANSPORT_TEXT[transport](host),
+    connection: transportText(transport, host),
     session: ends && ends > now ? `ends in ${duration(ends - now)}` : `lasts ${lasts}`,
     sessionSub: ends && ends > now ? `sessions last ${lasts}` : '',
     sessionTip: ends && ends > now ? `This session ends ${dateTime.format(new Date(ends))}` : `Sessions on this dashboard end after ${lasts} without use`,
@@ -1205,7 +1205,7 @@ export function accountsViewModel(data, ctx = {}) {
   const home = dashboardViewModel(data, { ...c, refreshing: false, includeHidden: true });
   const homeRows = new Map(home.sections.flatMap(section => section.rows.map(row => [row.id, row])));
   // GET /api/auth/network (read with the block, and after Turn off) is newer than the check read at sign-in
-  const trustNote = (networkKnown(c.signin?.network) ? c.signin.network.connection?.trusted === true : c.check?.connection?.trusted === true) ? TRUSTED_NOTE : '';
+  const trustNote = (networkKnown(c.signin?.network) ? c.signin.network.connection?.trusted === true : c.check?.connection?.trusted === true) ? trustedNote() : '';
   const visWaiting = prefix => (Array.isArray(c.visPending) ? c.visPending : []).some(key => String(key).startsWith(prefix));
 
   const providers = PROVIDER_REGISTRY.map(entry => {
