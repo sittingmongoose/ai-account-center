@@ -20,12 +20,19 @@ fn positive(v: &Value) -> bool {
         .is_some_and(|n| n > 0 && n <= 9_007_199_254_740_991)
 }
 /// Whether a manifest path stays inside its package directory.
+///
+/// A single trailing slash names that directory (`dist/`, `scripts/`), which is how `package.json`
+/// `files` lists packaged folders; the slash is dropped before the segments are checked, so `..`,
+/// absolute paths, backslashes and empty segments stay refused.
 pub fn safe_path(v: &str) -> bool {
     !v.is_empty()
         && v.len() <= 512
         && !v.starts_with('/')
         && !v.contains(['\\', '\0'])
-        && v.split('/').all(|s| !["", ".", ".."].contains(&s))
+        && v.strip_suffix('/')
+            .unwrap_or(v)
+            .split('/')
+            .all(|s| !["", ".", ".."].contains(&s))
 }
 fn gzip(bytes: &[u8]) -> Result<usize> {
     let mut encoder = flate2::Compress::new(flate2::Compression::default(), false);

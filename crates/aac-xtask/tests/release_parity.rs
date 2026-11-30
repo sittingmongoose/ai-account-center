@@ -213,9 +213,41 @@ fn bundle_rejects_manifest_and_traversal() {
         err,
         "The packaged dashboard must be Leptos 0.9.0-rc1 for WebAssembly."
     );
-    for bad in ["../x", "/x", "x//y", "x/./y", "x\\y", ""] {
-        assert!(!bundle::safe_path(bad));
+    for bad in [
+        "../x", "/x", "x//y", "x/./y", "x\\y", "", "x/../y", "..", ".", "/", "x//", "../", "x/./",
+        "x/..", "\\\\x",
+    ] {
+        assert!(!bundle::safe_path(bad), "{bad:?}");
     }
+}
+#[test]
+fn bundle_accepts_the_manifest_directory_entries() {
+    for good in [
+        "package.json",
+        "dist/",
+        "dist/ui/",
+        "scripts/",
+        "crates/aac-core/",
+        "config/tables/",
+        "web-dashboard/public/",
+    ] {
+        assert!(bundle::safe_path(good), "{good:?}");
+    }
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(root().join("package.json")).expect("fixture"))
+            .expect("fixture");
+    let files = manifest["files"].as_array().expect("fixture");
+    assert!(!files.is_empty());
+    for item in files {
+        let item = item.as_str().expect("fixture");
+        assert!(bundle::safe_path(item), "{item:?}");
+    }
+    assert!(
+        files
+            .iter()
+            .any(|item| item.as_str().is_some_and(|s| s.ends_with('/'))),
+        "the packaged manifest must keep listing folders with a trailing slash"
+    );
 }
 #[test]
 fn bundle_complete_fixture_oracle() {
