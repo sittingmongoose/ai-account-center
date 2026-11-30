@@ -1320,6 +1320,13 @@
       ]
     },
     {
+      "file": "crates/aac-http/src/public_auth/routes/limits.rs",
+      "kind": "safety",
+      "evidence": [
+        "safety"
+      ]
+    },
+    {
       "file": "crates/aac-http/src/public_auth/tests/analytics.rs",
       "kind": "safety",
       "evidence": [
@@ -1335,6 +1342,12 @@
     },
     {
       "file": "crates/aac-http/src/read_files.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "crates/aac-http/src/read_routes.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
@@ -2363,6 +2376,12 @@
       ]
     },
     {
+      "file": "crates/aac-store/tests/provider_table.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "crates/aac-store/tests/replay_memory.rs",
       "kind": "internal",
       "evidence": [],
@@ -2981,6 +3000,12 @@
       "evidence": [
         "helper"
       ]
+    },
+    {
+      "file": "tests/unit/scripts/rust-home-builder.test.ts",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
     },
     {
       "file": "tests/unit/scripts/scratch-space.test.ts",
