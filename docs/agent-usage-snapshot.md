@@ -73,7 +73,7 @@ itself.
 ## Readings, pace and privacy
 
 The snapshot never starts a provider read: it publishes what the dashboard's own refresh read.
-Every account and window field is copied from an allowlist (`agent-usage-projection.ts`): messages,
+Every account and window field is copied from an allowlist (`crates/aac-snapshot/src/projection.rs`): messages,
 file paths, raw provider answers, credentials and tokens never reach the folder. A missing
 percentage, amount or reset stays missing.
 

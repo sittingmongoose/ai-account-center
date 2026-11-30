@@ -15,8 +15,7 @@ Leptos browser app / native Mac or Windows bar
 
 The Leptos 0.9 dashboard compiles to WebAssembly. The Rust public service owns
 HTTP, authentication, sessions, devices, WebSocket, the usage hub and static
-assets. Rust supervises the private collection and Store owners. Remote Codex
-stop/start still uses its standalone Node bundle. The native bars
+assets. Rust supervises the private collection and Store owners. Remote Codex stop/start is native too (`crates/aac-agent/src/codex_update/`). The native bars
 remain Swift/WPF. Use `ai-account-center dashboard` or `ccs config` to start the service.
 
 ## Computers
@@ -111,7 +110,7 @@ Usage activity covers Claude Code, Codex, OMP, Muse, zcode and Antigravity
 each call (attribution):
 Claude Code, Codex, the Muse CLI and Antigravity are their own provider, OMP and zcode
 record a route per call (Qwen, Z.ai, Kimi Code, OpenCode Go, Cursor, Muse Code,
-Antigravity), and a route no provider claims is `other`. Every model with usage
+Antigravity, Mistral Vibe), and a route no provider claims is `other`. Every model with usage
 is published. Ubuntu logs are parsed in bounded worker
 scans with per-file checkpoints (each log is read from where the last pass
 stopped; a truncated, rotated or rewritten log is read again from its start).

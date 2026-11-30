@@ -11,12 +11,11 @@ record of what happened, and **redb** tables are projections of that log that an
 Puppet Master's storage plan (`Plans/storage-plan.md`: seglog, projectors, redb), so AAC is that plan's
 first working trial. Section 2.7 lists what is mirrored and what is left out.
 
-**Boundary.** The store is a storage library: a small Rust crate (`crates/aac-store/`) loaded by the
-TypeScript server as a native Node module (napi-rs). It appends, projects, queries and maintains, and
-nothing else. Routes, authentication, collectors, provider parsing, switching, signing and every product
-rule stay in TypeScript. The crate makes no network or provider calls. The TypeScript server
-stays; a new server piece is a native module like this one, and existing TypeScript is not ported
-unless the owner asks (AGENTS.md).
+**Boundary.** The store is a storage library: the Rust crate `crates/aac-store/`, linked by `aac-http`
+and `aac-status`. It appends, projects, queries and maintains, and nothing else: routes, authentication,
+collectors, provider parsing and every product rule live in their own crates. The crate makes no
+network or provider calls. (The napi-rs Node binding that once let the TypeScript server call it was
+retired with that server on 2026-11-27.)
 
 ## Current storage policy (2026-11-13)
 
@@ -748,7 +747,9 @@ Phases 0 and 1 are built on branch `t3/aac-store`. Phases 2 to 5 remain design.
 
 ### 11.4 Measured size and query cost (Windows, synthetic busy workload)
 
-Run it with `bun run store:size` (`tests/manual/store-size-run.ts`, a temporary folder only): 16 accounts
+The 2026-10-2x run used the retired `bun run store:size` harness (`tests/manual/store-size-run.ts`, gone
+with the TypeScript server), so the numbers below are that run's record and are not reproducible from
+this checkout: 16 accounts
 with 4 windows each, a sample every minute for 30 days, daily maintenance and a final compaction request.
 "Before" is the layout with `reading`, `reading_by_time` and `rollup_hour`, on the same workload.
 
@@ -921,8 +922,8 @@ milliseconds; a session's folder is at most 1,024 characters, home written as `~
 Every label a report carries (model, route, account, target, folder) is checked with the shared AAC
 secret policy (`aac_store::secret_policy`, [secret-policy.md](secret-policy.md)): a report holding a
 credential or an email address is refused whole, before anything reaches the log.
-Today's TypeScript collectors are adapted on the TypeScript side (`src/store/activity-reports.ts`,
-`src/web-server/usage/activity-cells.ts`).
+Today's collectors are adapted in Rust (`crates/aac-http/src/analytics_writers/`), covered by
+`crates/aac-store/tests/activity.rs`.
 
 **Nothing after now.** The store clamps a report's `readAt` to its own clock, and a cell or session
 dated more than five minutes after that clock (`FUTURE_SLACK_MS`) is not written; a session that

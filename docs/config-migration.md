@@ -1,5 +1,8 @@
 # Config root migration: TS loader to Rust loader
 
+> Historical comparison: the TypeScript loader named below was deleted with `src/` on 2026-11-27.
+> Only the Rust loader ships now; this page is the record of how the two spellings differ.
+
 The private config root is selected the same way by both loaders — `--config-dir`
 (CLI `config_dir`) over `CCS_DIR` over `CCS_HOME` (with `.ccs` appended) over the
 default home's `.ccs`; an empty value is skipped. The TS resolver

@@ -1,16 +1,16 @@
 # Analytics tool and computer vocabulary
 
-`src/web-server/usage/analytics-tools.ts` owns the wire tool names and the
-experiment-discovery subset. Collector kinds, remote requests, remote source
-states and worker payloads derive their types from that registry. A new tool
-must have a worker payload: the mapped request union enforces that at compile
-time. `jsonl` and `experiment-roots` are explicit collection work, not tools;
+`config/tables/tools.json` owns the wire tool names and the experiment-discovery
+subset; `crates/aac-providers/build.rs` generates the typed constants and
+`crates/aac-providers/tests/drift.rs` fails when a consumer keeps its own list. A
+new tool must have a worker payload in `native/aac-usage`: the mapped request union
+enforces that at compile time. `jsonl` and `experiment-roots` are explicit collection work, not tools;
 retired `droid` is not added to the tool list. Source display ordering and saved
 folder formats keep their existing values, including `claude-code` in saved
 folder preferences.
 
-Computers remain in the existing `dashboard-hosts.ts` registry.
-`DashboardPlatform` aliases its `HelperPlatform`, and `helperPlatform(host)`
+Computers remain in `config/tables/hosts.json`.
+`DashboardPlatform` aliases its `HelperPlatform`, and `helper_platform(host)`
 derives the persisted platform from each computer's OS. Linux hosts retain
 `ubuntu`; Mac and Windows retain `mac` and `windows`. No API, DTO or saved-file
 value changes. `sourceComputer` resolves the host of existing saved sources.

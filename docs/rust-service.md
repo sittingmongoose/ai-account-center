@@ -7,6 +7,12 @@ supervises the native collection and Store owners. The native launcher enables t
 Rust service groups by default. See [Native supervision and reference fixtures](#native-supervision-and-reference-fixtures)
 for the current boundary and verification commands.
 
+> **Status: historical (migration record).** The TypeScript server this document
+> names was deleted on 2026-11-27; every server piece is Rust today. Read every
+> "TS answers / TS keeps / TS fallback" sentence as the boundary that existed
+> while the Rust owners were being proven, not as the shipped runtime. Current
+> boundary: [system-architecture](system-architecture/index.md).
+
 ## Historical M3 read-route reference
 
 In the legacy TypeScript test entry point, `ServerOptions.rustService`
@@ -23,12 +29,13 @@ Starting the dashboard never builds, downloads or installs this binary.
 | `on` | The owned read routes below use Rust after their existing TS guards. Missing/unhealthy service, deadline, response cap or invalid DTO uses the TS handler and logs `rust.service.fallback`. |
 
 The one ownership table is [`rust-service-routes.json`](../config/rust-service-routes.json),
-imported by TS and embedded by Rust. GET `/api/health`, `/api/accounts/settings`
+now embedded in Rust alone (the deleted TypeScript server also imported it). GET `/api/health`, `/api/accounts/settings`
 and `/api/diag` are `rust`. The table also names `/api/store/status`, `/api/status`,
 `/api/scoreboard`, `/api/status/files/*` and `/api/status/deliverable` as conservative
 read candidates. Its final wildcard marks all other routes `ts-fallback`.
-HEAD uses the same guarded read handlers. The table's final wildcard keeps writes and
-other routes with TS.
+HEAD uses the same guarded read handlers. The table's final wildcard marked all other
+routes `ts-fallback` while that server lived; today the wildcard row is only a table
+invariant.
 
 Status and Scoreboard receive immutable accepted reader states. In on mode, Rust
 composes their panels, cards, source explanations, spend, summary strip, measures,
@@ -354,8 +361,9 @@ L2 of the M3 completion design (`DESIGN-M3-COMPLETE.md` section 2.2). No answer 
 - **One writer.** `OwnedStore` stages a 0600 file with `O_EXCL` beside the target, fsyncs it,
   renames it and fsyncs the folder, under a kernel lease (`<name>.lock`, or a lease on the
   folder itself where another implementation counts the folder's entries).
-- **One registry,** `config/private-files.json`, read by TS (`src/shared/private-files.ts`) and
-  embedded in Rust (`aac_files::registry`): each file's root, path, class, cap, mode, writer
+- **One registry,** `config/private-files.json`, embedded in Rust (`aac_files::registry`; the
+  deleted TypeScript server read it as `src/shared/private-files.ts`): each file's root, path,
+  class, cap, mode, writer
   on the dashboard host, whether the agent writes it on other computers, and the route group
   whose `on` hands it to the service (`movesWith`; none yet). TS resolves the owners at start
   and sends them in the boot JSON (`files`); the service refuses a map that differs from its
@@ -1058,7 +1066,7 @@ service refuses owned flags without a store boot.
   request path, the composer and its cache stay the proven ones), recomposes pinned and
   spend-by-stream over them, and pushes the merged pins as `owned-pins` for the check file.
   Each new generation publishes `status-changed` on the event stream. Three failed input
-  fetches in a row restart the TypeScript share readers (they are stateless and catch up in
+  fetches in a row restart the share readers (they are stateless and catch up in
   one cycle); the page keeps answering through today's handler meanwhile.
 - **Scoreboard** (`crates/aac-http/src/scoreboard_owned.rs`): the catalog seed at boot (the
   packaged seeds embedded in the binary; a new file is admitted by hard link, an existing

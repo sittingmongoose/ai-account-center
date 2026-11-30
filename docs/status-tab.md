@@ -12,16 +12,17 @@ Agents report through the files described in
 
 | Piece | Where | Owns |
 |---|---|---|
-| Agent reports reader | `src/web-server/status/` | reading `<reports>/v1/**`, last good copy, staleness |
-| Collectors | `src/web-server/status/` | pm-mail registry, machines (ssh), `browser-check slots --json`, `simlock status`, usage |
-| Status view | `src/web-server/status/status-view.ts` | every number, word, state and warning the page shows (pure, tested) |
-| Answers | `src/web-server/status/answers.ts` | the owner's answers: validation, signing, private store, share copy, pm-mail doorbell |
-| Routes | `src/web-server/routes/status-routes.ts` | `/api/status`, `/api/status/answers*` |
+| Agent reports reader | `crates/aac-status/src/` (readers in `aac-status::share`) | reading `<reports>/v1/**`, last good copy, staleness |
+| Collectors | `crates/aac-status/src/produce/`, `crates/aac-http/src/status_tools.rs` | pm-mail registry, machines (ssh), `browser-check slots --json`, `simlock status`, usage |
+| Status view | `crates/aac-status/src/read_status*.rs` | every number, word, state and warning the page shows (pure, tested) |
+| Answers | `crates/aac-status/src/answers_engine.rs`, `crates/aac-http/src/answers_owned.rs` | the owner's answers: validation, signing, private store, share copy, pm-mail doorbell |
+| Routes | `crates/aac-http/src/status_answers_route.rs` | `/api/status`, `/api/status/answers*` |
 | Page | `web-dashboard/leptos/` (Leptos 0.9.0-rc1, client-side rendered) | drawing only: never computes a reading |
 | Frame tab | `web-dashboard/leptos/src/frame.rs`, `web-dashboard/leptos/src/ui/chrome.rs` | the Status and Scoreboard tabs of the app frame |
 
 The reports root is `/mnt/Cursor/agent-reports` unless `AAC_AGENT_REPORTS_DIR` names another (tests and the phone test
-server always set it to a temporary fixture folder). The private store is `<ccsDir>/status/` (`getCcsDir()`).
+server always set it to a temporary fixture folder). The private store is `<ccsDir>/status/` (`--config-dir`/`CCS_DIR`/`CCS_HOME`, resolved by
+`aac_config::private_dir`).
 Test servers also set `AAC_PM_MAIL_REGISTRY_DIR` (default `/mnt/Cursor/Inbox/registry`, read-only) and
 `AAC_STATUS_DOORBELL=off` (answers are stored and signed, nobody is rung). `cargo run --locked -p aac-xtask -- fixture status <dir> --ccs-dir <dir>` writes a realistic fixture and prints that environment.
 
@@ -37,7 +38,7 @@ id)>` for a T3 thread with no pm-mail name. After creating the folders AAC publi
 them, and the view shows null as unknown.
 
 **Runs** (`writers/<writer>/runs/<YYYY-MM-DD>/<run>.json`, 32 KB cap) carry `seq` like every other document. The
-validator (`src/web-server/status/run-schema.ts`) accepts `model.account`, `process { id, version, sha256 }`,
+validator (`crates/aac-status/src/validate.rs`) accepts `model.account`, `process { id, version, sha256 }`,
 `metrics { name: number | null }`, `imported { from, at }`, `review.by`, `review.disputed` and `cost.estimate` (`{
 source, method, credits, quota, tokens: { in, out, cached } }`, kept apart from measured cost). The Status server does
 not read runs; they feed the Model Scoreboard (`docs/scoreboard.md`).
@@ -621,9 +622,9 @@ all the answer is `500 answers_failed`: some entries may have been recorded.
   top-level `signature` removed; `signature.value` is standard base64 of the 64-byte signature. The key pair lives in
   `<ccsDir>/status/answer-key.pem` (PKCS#8, 0600), created on first use; the public key (SPKI PEM) is published at
   both `<reports>/v1/keys/aac-answers.pub` and `<reports>/v1/keys/<keyId>.pub` (verifiers try `<keyId>.pub` first), with
-  `keyId` = first 16 hex characters of the SHA-256 of the public key's DER (SPKI) bytes. `canonicalJson(value)` and
-  `verifySignedAnswer(fileText, publicKeyPem)` in `src/web-server/status/answer-signing.ts` are what a reporter
-  mirrors. **A reporter must pin the key id it trusts.** `signature.keyId` comes from the file being checked, so anyone
+  `keyId` = first 16 hex characters of the SHA-256 of the public key's DER (SPKI) bytes. `canonical_json(value)` and
+  `verify_signed_answer(file_text, public_key_pem)` in `crates/aac-status/src/answer_signing.rs` are what a
+  reporter mirrors. **A reporter must pin the key id it trusts.** `signature.keyId` comes from the file being checked, so anyone
   able to write to the share could add `keys/<theirs>.pub` and sign with it: looking the key up by that id alone proves
   nothing. Pin the id (or the key) out of band, and treat a new one as a rotation to confirm, not as proof.
 - **Doorbell:** one ring per asker (`replyTo.pmMail`) per send, not one per card: `pm-mail --as aac-answers send
@@ -644,6 +645,6 @@ all the answer is `500 answers_failed`: some entries may have been recorded.
 Share deliverables can be opened through the session-only [deliverable route](share-deliverables.md).
 That guide defines the relative URL contract, sandbox, allowed roots, limits and supported hosts.
 
-The owner approved moving the web UI from Slint to Leptos on 2026-11-06 (Leptos 0.9.0-rc1, client-side rendered, served by
-this TypeScript server). The Status and Scoreboard pages were the first Leptos pages; every page has been drawn by the
+The owner approved moving the web UI from Slint to Leptos on 2026-11-06 (Leptos 0.9.0-rc1, client-side rendered;
+served by the TypeScript server at the time, by the Rust listener since 2026-11-27). The Status and Scoreboard pages were the first Leptos pages; every page has been drawn by the
 Leptos app frame since the Slint UI was retired on 2026-11-14. The JavaScript view-model layer (`web-dashboard/public/*.mjs`) stays.

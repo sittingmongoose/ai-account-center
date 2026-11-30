@@ -1,16 +1,16 @@
 # AI Account Center Code Standards
 
 Enforced source configuration and tests take precedence over prose. Use the
-existing ESLint, TypeScript,
-[package scripts](../package.json) and [commitlint](../commitlint.config.cjs)
-contracts.
+existing [package scripts](../package.json), `cargo fmt` and clippy on the
+crates you touch, and the [commitlint](../commitlint.config.cjs) contract.
 
 ## Boundaries
 
 Keep the public dashboard and native service owners in Rust, web presentation
-in Leptos 0.9 and native bars in Swift/WPF. Keep TypeScript compatibility and
-remote Codex update code at their documented boundaries. Reuse existing
-account DTOs, browser helpers and guard services.
+in Leptos 0.9 and native bars in Swift/WPF. There is no TypeScript server left to
+stay compatible with; the only JavaScript that ships is the browser data layer
+under `web-dashboard/public/`. Reuse existing account DTOs, browser helpers and
+guard services.
 Do not introduce a runtime dispatcher or resurrect React/Vite to solve a view
 change. Keep imports within the domain that owns the behavior.
 
@@ -21,7 +21,7 @@ quota snapshots are not additive token totals.
 
 ## Private state and mutation
 
-Resolve private paths through config-manager.
+Resolve private paths through `aac_config` and `aac_files::path`.
 Test with temporary `CCS_HOME`; preserve `~/.ccs/`, session/profile aliases and
 native host identities. Keep tokens, cookies and raw provider payloads out of
 logs, fixtures and client models.
@@ -55,7 +55,7 @@ depends on a value is listed in the guard's allowlist with an exact count.
 
 ## Verification
 
-Run focused offline tests and the relevant TypeScript gate. Dashboard changes
+Run focused offline tests and the relevant package-script or `cargo test` gate. Dashboard changes
 need the actual [Leptos build](../crates/aac-xtask/src/ui.rs) and
 [UI validation](../crates/aac-xtask/src/ui.rs), including the source fingerprint.
 Native/bridge changes use their platform checks. Do not silently substitute

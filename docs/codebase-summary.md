@@ -17,7 +17,7 @@ the account and private-state contracts from the original CCS fork.
 | Browser controllers | [frame-dashboard.mjs](../web-dashboard/public/frame-dashboard.mjs), [frame-session.mjs](../web-dashboard/public/frame-session.mjs), [frame-analytics.mjs](../web-dashboard/public/frame-analytics.mjs) |
 | Native clients | [macos-bar](../macos-bar/), [windows-bar](../windows-bar/) |
 | Existing-host and pasted-session usage | [native producer](../crates/aac-http/src/account_usage/producer.rs), [Rust provider readers](../crates/aac-agent/src/failover.rs), [Rust pasted-session readers](../crates/aac-agent/src/web_session/), remote analytics scan |
-| Private paths | config-manager |
+| Private paths | [aac_files::path](../crates/aac-files/src/path.rs), [aac_config](../crates/aac-config/src/lib.rs) |
 
 `ai-account-center dashboard` and compatible `ccs config` reach the same
 authenticated dashboard. Retired runtime bins provide guidance rather than

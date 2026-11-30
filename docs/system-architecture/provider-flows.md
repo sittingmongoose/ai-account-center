@@ -129,7 +129,7 @@ empty: the dashboard keeps the last good lists, sets `settings.visibilityAvailab
 to false, and shows nothing hidden only when it has never read the file. Every
 private store refuses a folder that others can write.
 
-API keys added from the dashboard (Kimi Code, Z.ai, OpenCode Go) are kept by the
+API keys added from the dashboard (Kimi Code, Z.ai, OpenCode Go, Mistral Vibe) are kept by the
 [native key store](../../crates/aac-agent/src/key_store.rs) in
 `account-usage/keys/<provider>-<keyId>.json` (0600 in a 0700 folder) on the host that
 collects them; another host is written through the pinned agent's `key-store` verb

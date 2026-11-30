@@ -4,10 +4,8 @@ AI Account Center retains the CCS structured log schema as a machine-readable JS
 runtime events. They are separate from terminal UX output and must never be
 used as a substitute for user-facing recovery messages.
 
-The canonical schema is
-`src/services/logging/log-types.ts`.
-Defaults are defined in
-`src/config/schemas/logging.ts`.
+The canonical schema is `crates/aac-log/src/lib.rs` (`Log::entry` writes exactly the field order
+below). Defaults come from the `logging` block of `config.yaml` through `LogConfig::from_yaml`.
 
 ## Entry Schema
 
@@ -33,7 +31,7 @@ error.
 
 ## Lifecycle Stages
 
-Use `logger.stage()` for events that map to the canonical lifecycle:
+Stages ride on `Extra.stage`; there is no `logger.stage()` helper.
 
 | Stage | Meaning |
 | --- | --- |
@@ -52,26 +50,34 @@ including streaming chunk metrics, belong at `debug`.
 
 Example:
 
-```ts
-logger.stage('respond', 'request.completed', 'Request completed', {
-  statusCode: 200,
-}, {
-  latencyMs: 42,
-});
+```rust
+let mut context = Map::new();
+context.insert("statusCode".into(), json!(200));
+log.entry(
+    &config,
+    "http",
+    Level::Info,
+    "request.completed",
+    "Request completed",
+    &context,
+    &Extra {
+        stage: Some("respond".into()),
+        latency_ms: Some(42.0),
+        ..Extra::default()
+    },
+);
 ```
 
-See `src/services/logging/logger.ts` for the
-compiler-checked signature.
+Set those optional parts on `Extra` (`crates/aac-log/src/lib.rs`).
 
 ## Request Correlation
 
-`src/services/logging/log-context.ts`
-uses Node async-local storage within a process. Entry edges establish a
-context; loggers created downstream read its `requestId` automatically.
+Request correlation is the `requestId` field on the entry. Entry edges establish the
+id; code downstream reads it from the entry, not from ambient storage.
 
-Async-local context does not cross child processes or worker threads. A child
+The id does not cross child processes or worker threads by itself. A child
 process can inherit the active id through `CCS_REQUEST_ID` and establish a new
-local context. HTTP edges may use `x-ccs-request-id`; each edge owns whether it
+one. HTTP edges may use `x-ccs-request-id`; each edge owns whether it
 accepts an incoming id or mints a new one.
 
 Only the characters and length accepted by `REQUEST_ID_PATTERN` are valid for
@@ -84,7 +90,7 @@ reconstructing a request.
 
 ## Redaction and Data Minimization
 
-`src/services/logging/log-redaction.ts`
+`crates/aac-log/src/redact.rs`
 is the implementation source of truth. With the default `logging.redact: true`,
 the logger:
 

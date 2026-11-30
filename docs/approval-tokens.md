@@ -1,8 +1,7 @@
 # Approval tokens for new guarded actions
 
-Use `AccountConfirmationStore` in `src/web-server/services/account-confirmations.ts`
-for every new guarded action. Extend its action union and use the existing
-review/consume pattern in `src/web-server/services/account-lifecycle-removal.ts`.
+Use `Approvals` in `crates/aac-http/src/account_approvals.rs` for every new guarded
+action. Extend its `Action` enum and use the existing issue/consume operation pair.
 The routes derive the session key and shape the requests. Do not add another issuer.
 
 Bind each offer to the action, exact subject (account, trash entry or other target), authenticated session key and a
@@ -26,10 +25,9 @@ Existing guarded actions keep their issuers and tests:
 `signin-again-active` is reserved in the action union; no current caller issues it.
 
 Account switching was removed on 2026-11-14, and with it the Codex activation
-offer (`codex-activation-confirmation.ts`), the Antigravity activation offer
-(`antigravity/confirmation.ts`) and the `ConfirmationBindings` caller overlay.
-`callerKey` (`src/web-server/routes/caller-key.ts`) stays: reset claims bind
-their transactions to it.
+offer, the Antigravity activation offer and the caller-binding overlay of the
+deleted TypeScript server. The caller key (`crates/aac-http`, reset-claim routes)
+stays: reset claims bind their transactions to it.
 
 Do not migrate existing tokens or change lifetimes or caps as part of this
 decision. Reset-claim tokens retain their separate transaction protocol.
