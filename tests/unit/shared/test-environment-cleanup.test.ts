@@ -133,7 +133,14 @@ describe('test-environment cleanup', () => {
   });
 
   it('sweep removes only stale folders whose owner is dead', () => {
-    const tmp = os.tmpdir();
+    // Point TMPDIR at a folder of this test's own: the sweep reads `os.tmpdir()` when it runs, so
+    // the count and the survivors are the ones planted here and not whatever another suite on the
+    // machine happened to leave behind (TEST-AUDIT U-6).
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'aac-sweep-root-'));
+    const savedTmp = process.env.TMPDIR;
+    process.env.TMPDIR = root;
+    expect(os.tmpdir()).toBe(root);
+    const tmp = root;
     const deadPid = 999999;
     const alivePid = process.pid;
     function makeDir(prefix: string, pid: number, ageHours: number) {
@@ -154,7 +161,8 @@ describe('test-environment cleanup', () => {
     // The helper's wrapper may have added these to tracked set; keep them for sweep check
     try {
       const removed = sweep();
-      expect(removed).toBeGreaterThanOrEqual(2); // staleDead + staleOtherPrefix at least
+      // Exactly the two the sweep owns and whose owner is dead; nothing else can be in this root.
+      expect(removed).toBe(2);
       expect(fs.existsSync(staleDead)).toBe(false);
       expect(fs.existsSync(staleOtherPrefix)).toBe(false);
       expect(fs.existsSync(staleAlive)).toBe(true);
@@ -168,6 +176,9 @@ describe('test-environment cleanup', () => {
         } catch {}
         trackSet.delete(d);
       }
+      if (savedTmp === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = savedTmp;
+      fs.rmSync(root, { recursive: true, force: true });
     }
   });
 
