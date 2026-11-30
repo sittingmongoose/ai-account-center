@@ -73,9 +73,11 @@ fn max1_config_paths_match_ts_in_an_isolated_process() {
         .env("AAC_MAX1_PATH_CHILD", root.path())
         .output()
         .unwrap();
+    // The whole comparison runs in the child; `--exact` matching nothing would make this green.
+    let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stdout)
+        output.status.success() && stdout.contains("test result: ok. 1 passed"),
+        "the isolated config case did not run and pass:\n{stdout}\n{}",
+        String::from_utf8_lossy(&output.stderr)
     );
 }

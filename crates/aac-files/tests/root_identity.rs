@@ -69,9 +69,12 @@ fn max1_relative_root_cannot_redirect_a_held_writer() {
         .env("AAC_MAX1_STORE_CHILD", root.path())
         .output()
         .unwrap();
+    // `--exact` silently matches nothing, so a renamed case would leave every assertion above
+    // unrun: the harness prints this line only when the named case ran and passed.
+    let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stdout)
+        output.status.success() && stdout.contains("test result: ok. 1 passed"),
+        "the isolated writer case did not run and pass:\n{stdout}\n{}",
+        String::from_utf8_lossy(&output.stderr)
     );
 }

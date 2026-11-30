@@ -95,9 +95,11 @@ fi
         )
         .output()
         .unwrap();
+    // The child holds every assertion; `--exact` matching nothing would leave this green.
+    let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        output.status.success(),
-        "isolated artifact call failed: {}",
+        output.status.success() && stdout.contains("test result: ok. 1 passed"),
+        "the isolated artifact call did not run and pass:\n{stdout}\n{}",
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(
