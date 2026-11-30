@@ -2471,7 +2471,9 @@ mod tests {
         assert_eq!(keys.len(), 1, "one key pinned twice: {:?}", reg.computers);
         let put = parse_put(&put_body(TOKEN, &["nas1"]), &accounts(), &known).unwrap();
         let receipt = deliver(&fake, &mut reg, &known, put, AT).await.unwrap();
-        assert_ne!(states(&receipt), ["delivered"]);
+        // X7: `assert_ne!(["delivered"])` accepted changed/unreachable/empty too; the misrouted
+        // target must be named as the wrong computer, not merely "not delivered".
+        assert_eq!(states(&receipt), ["wrong-computer"]);
         assert!(!file_exists(&fake, "ubuntu"));
         // Enrolled correctly, then swapped: trusting the other computer's key is refused.
         fake.routes.clear();
@@ -2521,7 +2523,10 @@ mod tests {
         assert_ne!(nas1.state, "enrolled");
         assert_eq!(nas1.seen_key, "", "no Trust for another operating system");
         let key = reg.pin("nas1").unwrap().key.clone();
-        assert!(
+        // X6: a bare `is_err()` accepted any refusal (shape, identity, a typo'd body). A wrong
+        // operating system is refused for the confirmation, exactly as the sibling case is. The
+        // check above has blanked the observation, so the refusal comes from the pin gate.
+        assert_eq!(
             trust(
                 &fake,
                 &mut reg,
@@ -2529,8 +2534,8 @@ mod tests {
                 &body(json!({"computer":"nas1","key":key,"confirm":"trust"})),
                 AT
             )
-            .await
-            .is_err()
+            .await,
+            Err(Refuse::Confirm)
         );
         assert_eq!(reg.pin("nas1").unwrap().key, pinned.key);
         // Same OS, another computer, then answers without `computer`: still "other".
