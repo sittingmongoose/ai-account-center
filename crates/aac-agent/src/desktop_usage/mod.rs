@@ -12,10 +12,10 @@ mod muse;
 pub use helpers::ReqwestDesktopTransport;
 
 use crate::failover_additional::{
-    CollectionError, PlanTransport, PortalTransport, cursor as shared_cursor, desktop,
+    PlanTransport, PortalTransport, cursor as shared_cursor, desktop,
 };
 use aac_providers::ProviderId;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     future::Future,
@@ -406,30 +406,9 @@ pub fn cursor_normalize_shared(payload: &Value, plan_info: &Value, plan: &str) -
     shared_cursor::normalize_shared(payload, plan_info, plan)
 }
 
-/// Normalize Cursor additional on-demand spend (`cursor_usage.normalize_additional`).
-pub fn cursor_normalize_additional(payload: &Value) -> Vec<Value> {
-    shared_cursor::normalize_additional(payload)
-}
-
-/// Parse Cursor Stripe membership tier (`cursor_usage.membership`).
-pub fn cursor_membership(value: &Value) -> Option<String> {
-    shared_cursor::membership(value)
-}
-
 /// Parse Cursor millisecond reset timestamp (`cursor_usage._milliseconds_reset`).
 pub fn cursor_milliseconds_reset(value: &Value) -> Option<String> {
     shared_cursor::milliseconds_reset(Some(value))
-}
-
-/// Collect Cursor usage (`cursor_usage.collect`).
-pub async fn cursor_collect(
-    credential: &Credential,
-    result: &mut Value,
-    client: &dyn PlanTransport,
-    now_secs: Option<f64>,
-) -> Result<Map<String, Value>, CollectionError> {
-    let internal = helpers::to_internal_cred(credential);
-    shared_cursor::collect(&internal, result, client, now_secs).await
 }
 
 fn parse_desktop_provider(provider: &str) -> Option<ProviderId> {

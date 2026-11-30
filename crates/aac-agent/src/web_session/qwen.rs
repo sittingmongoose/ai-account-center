@@ -24,10 +24,6 @@ const CN_ORIGIN: &str = "https://bailian.console.aliyun.com";
 const CN_REFERER: &str = "https://bailian.console.aliyun.com/cn-beijing?tab=plan";
 const CN_GATEWAY: &str = "https://bailian-cs.console.aliyun.com/data/api.json";
 
-const QWEN_INTL_BASE: &str =
-    "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1";
-const QWEN_CN_BASE: &str = "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1";
-
 /// Successful Qwen Token Plan reading.
 #[derive(Clone, Debug, PartialEq)]
 pub struct QwenReading {
@@ -403,48 +399,6 @@ pub async fn collect_stored(
             "The saved Qwen console session is invalid.".into(),
         ));
     };
-    fetch(transport, cookie, gateway_cookie, region, now_ms).await
-}
-
-/// Fetch Qwen usage from an OMP/legacy packed JSON string (`{cookie, gatewayCookie?, baseUrl?}`).
-pub async fn collect_packed(
-    transport: &dyn HttpTransport,
-    secret_json: &str,
-    now_ms: i64,
-) -> Result<QwenReading, QwenError> {
-    let packed: Value = serde_json::from_str(secret_json).unwrap_or(Value::Null);
-    if packed.get("baseUrl").is_some_and(|v| !v.is_string()) {
-        return Err(QwenError::Unavailable(
-            "The saved Qwen token-plan region is unsupported.".into(),
-        ));
-    }
-    let Some(cookie) = packed["cookie"].as_str().filter(|s| !s.trim().is_empty()) else {
-        return Err(QwenError::Unavailable(
-            "The saved Qwen API key has no console session; live token-plan usage requires its existing console cookie."
-                .into(),
-        ));
-    };
-    let base = packed
-        .get("baseUrl")
-        .and_then(Value::as_str)
-        .unwrap_or(QWEN_INTL_BASE)
-        .trim_end_matches('/');
-    let region = if base == QWEN_INTL_BASE {
-        "intl"
-    } else if base == QWEN_CN_BASE {
-        "cn"
-    } else {
-        return Err(QwenError::Unavailable(
-            "The saved Qwen token-plan region is unsupported.".into(),
-        ));
-    };
-    let gateway_cookie = packed
-        .get("gatewayCookie")
-        .unwrap_or(&packed["cookie"])
-        .as_str()
-        .ok_or_else(|| {
-            QwenError::Unavailable("The saved Qwen gateway session is invalid.".into())
-        })?;
     fetch(transport, cookie, gateway_cookie, region, now_ms).await
 }
 
