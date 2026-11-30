@@ -1,6 +1,3 @@
 {
-  "crates/aac-http/src/public_auth/reset_routes.rs": "1b5e00095a5c157437e86eecb6bacb2050a692ce025edd8002699843d72b3a17",
-  "scripts/account-usage/muse_console.py": "201f860539c55252ab2b623f93a4e10ea6970a00165292a7425917128cff790b",
-  "scripts/account-usage/plan_common.py": "6ced4a835e907e42bc025cc2e1f7f06eadca0cc88adfced9ee72122cbe7812e5",
-  "scripts/account-usage/plan_usage.py": "2068ada2192e54889a68a732b0a4a77040558bec885767ab4824b388797e118c"
+  "crates/aac-http/src/public_auth/reset_routes.rs": "1b5e00095a5c157437e86eecb6bacb2050a692ce025edd8002699843d72b3a17"
 }

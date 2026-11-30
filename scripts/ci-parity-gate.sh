@@ -140,7 +140,6 @@ run_fixture_check bun run test:fast
 run_fixture_check bun run test:slow
 case "$(uname -s)" in
   Linux|Darwin)
-    run_fixture_check python3 tests/unit/account-usage/plan_usage_test.py
     run_fixture_check python3 macos-bar/Scripts/migration_check.py
     ;;
 esac

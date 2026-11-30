@@ -50,12 +50,9 @@ describe('pr ci workflow', () => {
     expect(workflow).toContain('path: dist/');
     expect(workflow).toContain('needs: [build]');
     expect(workflow).toContain('run: bun run test:all');
-    expect(workflow).toContain('name: Test offline Qwen plan collector');
-    expect(workflow).toContain('env -i PATH="$PATH" HOME="$TEST_FIXTURE_ROOT"');
-    expect(workflow).toContain('CCS_HOME="$TEST_FIXTURE_ROOT"');
-    expect(workflow).toContain(
-      'PYTHONDONTWRITEBYTECODE=1 python3 tests/unit/account-usage/plan_usage_test.py'
-    );
+    // The retained Qwen bridge collector and its fixture are deleted, so no job runs Python.
+    expect(workflow).not.toContain('name: Test offline Qwen plan collector');
+    expect(workflow).not.toContain('plan_usage_test.py');
     expect(workflow).not.toContain('CCS_E2E_SKIP_BUILD');
     expect(workflow).not.toContain('test:e2e');
   });

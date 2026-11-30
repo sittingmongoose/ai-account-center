@@ -2804,13 +2804,6 @@
       "behaviourTest": "uncovered"
     },
     {
-      "file": "tests/unit/account-usage/plan_usage_test.py",
-      "kind": "helper",
-      "evidence": [
-        "helper"
-      ]
-    },
-    {
       "file": "tests/unit/agent-reports/schemas.test.ts",
       "kind": "internal",
       "evidence": [],
@@ -2896,17 +2889,15 @@
     },
     {
       "file": "tests/unit/scripts/github/ci-workflow.test.ts",
-      "kind": "helper",
-      "evidence": [
-        "helper"
-      ]
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
     },
     {
       "file": "tests/unit/scripts/github/push-ci-workflow.test.ts",
-      "kind": "helper",
-      "evidence": [
-        "helper"
-      ]
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
     },
     {
       "file": "tests/unit/scripts/github/release-workflow.test.ts",

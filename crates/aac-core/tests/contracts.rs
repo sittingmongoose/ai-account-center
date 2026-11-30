@@ -98,7 +98,10 @@ const RETIRED_SOURCE_FILES: &[&str] = &[
     "scripts/account-usage/failover_core.py",
     "scripts/account-usage/failover_special.py",
     "scripts/account-usage/failover_usage.py",
+    "scripts/account-usage/muse_console.py",
     "scripts/account-usage/muse_native.py",
+    "scripts/account-usage/plan_common.py",
+    "scripts/account-usage/plan_usage.py",
     "scripts/account-usage/signin_expiry.py",
 ];
 #[test]

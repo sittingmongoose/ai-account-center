@@ -1,6 +1,5 @@
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { requirePython3 } from './python3.mjs';
 const cwd = fileURLToPath(new URL('../..', import.meta.url));
 const legacyResetGroup = process.argv.includes('--group=reset-claims');
 const routeGroup = process.argv.find((arg) => arg.startsWith('--route-group='));
@@ -23,11 +22,9 @@ if (routeGroup || recording || process.argv.includes('--cut-rust-only') || legac
   );
   process.exit(0);
 }
-const python3 = requirePython3();
 // The TypeScript server (src/) and its parity harnesses were retired; what remains checks the
 // shared tables, the vectors and the native binary.
 for (const [program, args] of [
-  [python3.file, [...python3.args, 'tests/unit/account-usage/plan_usage_test.py']],
   ['node', ['tests/spec/inventory.mjs']],
   ['bun', ['test', 'tests/spec/tables.test.ts']],
   // L2: one file policy (no raw file mechanics outside aac-files).

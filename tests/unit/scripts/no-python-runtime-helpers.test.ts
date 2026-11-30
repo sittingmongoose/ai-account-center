@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'bun:test';
 
 const retiredHelpers = [
@@ -11,7 +11,10 @@ const retiredHelpers = [
   'scripts/account-usage/failover_special.py',
   'scripts/account-usage/failover_usage.py',
   'scripts/account-usage/key_store.py',
+  'scripts/account-usage/muse_console.py',
   'scripts/account-usage/muse_native.py',
+  'scripts/account-usage/plan_common.py',
+  'scripts/account-usage/plan_usage.py',
   'scripts/account-usage/signin_expiry.py',
   'scripts/antigravity',
   'scripts/claude-history',
@@ -28,14 +31,10 @@ const retiredHelpers = [
 describe('the shipped runtime has no retired Python helper surface', () => {
   it('does not package or execute the replaced helper trees', () => {
     expect(retiredHelpers.filter((path) => existsSync(path))).toEqual([]);
-    expect(readdirSync('scripts/account-usage').sort()).toEqual([
-      '.gitignore',
-      '.npmignore',
-      'README.md',
-      'muse_console.py',
-      'plan_common.py',
-      'plan_usage.py',
-    ]);
+    // The browser-bridge collector tree went with the bridges: the Rust agent reads the
+    // same providers natively, so no account-usage Python module is left to run.
+    expect(existsSync('scripts/account-usage')).toBe(false);
+    expect(existsSync('tests/unit/account-usage')).toBe(false);
 
     // The container runs the Rust dashboard alone: no Python runtime is installed there.
     const dockerfile = readFileSync('docker/Dockerfile', 'utf8');

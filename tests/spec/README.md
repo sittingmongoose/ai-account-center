@@ -13,8 +13,6 @@ AAC_RUST_PUBLIC_BINARY=/path/to/aac-http node tests/spec/run.mjs   # adds the na
 
 `run.mjs` runs, in order:
 
-- `tests/unit/account-usage/plan_usage_test.py`: the retained Qwen installer collector fixture;
-  Python remains only for that bridge and the native-messaging bridge, not account fallbacks.
 - `inventory.mjs`: the deterministic test inventory (`test-inventory.json`). After adding or
   removing a test file, run `node tests/spec/inventory.mjs --regenerate` and review the diff.
 - `tables.test.ts`: `config/tables/*.json` against every remaining hand list (the page's JS,
