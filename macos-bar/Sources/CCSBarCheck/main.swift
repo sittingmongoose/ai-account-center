@@ -3347,7 +3347,7 @@ private func checkDynamicClaudeWindows() throws {
   try expect(allowance.isMeter == false, "Session allowance is an amount, not a meter")
   try expect(TrayFormat.nextAvailable(allowance.resetAt).hasPrefix("Next available "), "Allowance shows Next available for details")
   try expect(TrayFormat.nextAvailable(nil) == "", "Missing resetAt yields no Next available text")
-  let past = "2026-10-01T10:00:00Z", future = "2026-10-09T09:43:00Z"
+  let past = "2026-10-01T10:00:00Z"
   let pastAllowance = try window("session_reset_allowance","Allowance",["resetAt": past, "kind": "balance"])
   let now = AccountFormatting.date("2026-10-02T12:00:00Z")!
   try expect(TrayReset.pending(pastAllowance, accountSampledAt: "2026-10-01T09:00:00Z", now: now) == nil,
@@ -3575,7 +3575,7 @@ private func checkAntigravityCLIOnly() throws {
       "Weekly only and Not on plan apply to T3's columns")
   }
   scenario("legacy cached flag") {
-    var object = try JSONSerialization.jsonObject(with: Data(contentsOf: fixture)) as! [String: Any]
+    let object = try JSONSerialization.jsonObject(with: Data(contentsOf: fixture)) as! [String: Any]
     var account = (object["accounts"] as! [[String: Any]])[0]
     account["status"] = "ok"
     account["windows"] = [["key": "cli-gemini-weekly", "label": "Gemini Models · Weekly", "usedPercent": 0, "cached": true]]
