@@ -48,6 +48,7 @@ impl Home {
             config_home: None,
             env_names: vec!["HOME".into(), "PATH".into(), "LANG".into()],
             path: Some(self.path().join("bin").into_os_string()),
+            system: Vec::new(),
         }
     }
 
@@ -507,18 +508,20 @@ fn one_unsettled_profile_reads_the_whole_computer_with_the_cli() {
 fn other_computers_the_mac_and_windows_keep_the_cli() {
     let home = dashboard_home();
     let read = home.read();
-    for hosts in [
-        r#"[{"name":"nas1","os":"linux","ssh":"nas1"}]"#,
-        r#"[{"name":"mac","os":"mac"}]"#,
-        r#"[{"name":"windows","os":"windows"}]"#,
+    for (name, hosts) in [
+        ("nas1", r#"[{"name":"nas1","os":"linux","ssh":"nas1"}]"#),
+        ("mac", r#"[{"name":"mac","os":"mac"}]"#),
+        ("windows", r#"[{"name":"windows","os":"windows"}]"#),
     ] {
+        let cli = "AACCLAUDE\t/u/claude\n";
         let remote = Counting {
-            stdout: "AACCLAUDE\t/u/claude\n".into(),
+            stdout: cli.into(),
             ..Counting::default()
         };
         let (out, _) = scan_with(&cfg(hosts), &remote, Some(&read));
         assert_eq!(remote.runs.load(Ordering::SeqCst), 1, "{hosts}");
-        assert!(out.is_ok());
+        // The parsed answer, not just Ok: a scan that dropped the CLI's stdout also reads Ok.
+        assert_eq!(out, Ok(parse_scan(name, cli)), "{hosts}");
     }
 }
 
@@ -553,18 +556,25 @@ fn claude_is_found_as_the_scan_script_finds_it() {
     // AACNOCLAUDE, and still no process.
     std::fs::remove_file(home.path().join(".local/bin/claude")).expect("rm");
     read.path = None;
-    let system = ["/opt/homebrew/bin/claude", "/usr/local/bin/claude"];
-    if system.iter().all(|p| !executable(Path::new(p))) {
-        assert_eq!(read.find_claude(&host(None)), None);
-        let remote = Counting::default();
-        let (out, _) = scan_with(
-            &cfg(r#"[{"name":"ubuntu","os":"linux"}]"#),
-            &remote,
-            Some(&read),
-        );
-        assert_eq!(out, Err("claude_not_found".into()));
-        assert_eq!(remote.runs.load(Ordering::SeqCst), 0);
-    }
+    // Nowhere: the install paths are the fixture's, so this branch is decided here instead of by
+    // whatever `/usr/local/bin/claude` the machine running the suite happens to have.
+    assert_eq!(read.find_claude(&host(None)), None);
+    let remote = Counting::default();
+    let (out, _) = scan_with(
+        &cfg(r#"[{"name":"ubuntu","os":"linux"}]"#),
+        &remote,
+        Some(&read),
+    );
+    assert_eq!(out, Err("claude_not_found".into()));
+    assert_eq!(remote.runs.load(Ordering::SeqCst), 0);
+    // And a shared install path is tried in order, after `~/.local/bin`.
+    read.system = vec![home.path().join("system/bin/claude")];
+    home.write("system/bin/claude", "#!/bin/sh\n");
+    set_mode(&home.path().join("system/bin/claude"), 0o700);
+    assert_eq!(
+        read.find_claude(&host(None)),
+        Some(format!("{}/system/bin/claude", home.text()))
+    );
 }
 
 #[test]

@@ -626,14 +626,21 @@ mod tests {
     async fn the_timer_runs_cycles_on_cadence_and_stops() {
         let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let runner_runs = Arc::clone(&runs);
+        let stamps = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let runner_stamps = Arc::clone(&stamps);
         let (_root, deps) = temp_deps();
         let service = Arc::new(CodexProfileRenewalService::new(
             CodexProfileRenewalServiceDeps {
                 random: Arc::new(|| 0.5),
                 run_cycle: Some(Arc::new(move |_options| {
                     let runs = Arc::clone(&runner_runs);
+                    let stamps = Arc::clone(&runner_stamps);
                     Box::pin(async move {
                         runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        stamps
+                            .lock()
+                            .expect("lock")
+                            .push(tokio::time::Instant::now());
                         Ok(cycle(None))
                     })
                 })),
@@ -654,7 +661,19 @@ mod tests {
         tokio::task::yield_now().await;
         let _ = tx.send(true);
         let _ = driver.await;
-        assert!(runs.load(std::sync::atomic::Ordering::SeqCst) >= 2);
+        // Exactly one cycle per cadence, spaced by the cadence: `>= 2` could not tell this from a
+        // timer re-armed with no delay, which busy-fires inside a single advance.
+        let stamps = stamps.lock().expect("lock").clone();
+        assert_eq!(
+            runs.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "one cycle per cadence: {stamps:?}"
+        );
+        assert_eq!(stamps.len(), 2, "{stamps:?}");
+        assert_eq!(
+            stamps[1].duration_since(stamps[0]),
+            Duration::from_secs(6 * 60 * 60)
+        );
         assert!(service.get_status().await.next_cycle_at.is_none());
     }
 }

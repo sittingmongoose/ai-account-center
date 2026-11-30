@@ -62,6 +62,10 @@ pub struct LocalRead {
     pub env_names: Vec<String>,
     /// `$PATH`, where `command -v claude` looked.
     pub path: Option<OsString>,
+    /// The shared install paths `command -v claude` does not see, tried after `$PATH` and before
+    /// `~/.claude/local/claude`. Data rather than a literal so a test can decide the not-found
+    /// branch on a machine that has claude installed.
+    pub system: Vec<PathBuf>,
 }
 
 /// The outcome of a native scan of this computer.
@@ -103,6 +107,10 @@ impl LocalRead {
                 .map(|(name, _)| name.to_string_lossy().into_owned())
                 .collect(),
             path: std::env::var_os("PATH"),
+            system: vec![
+                PathBuf::from("/opt/homebrew/bin/claude"),
+                PathBuf::from("/usr/local/bin/claude"),
+            ],
         })
     }
 
@@ -311,14 +319,14 @@ impl LocalRead {
             }
         }
         let home = self.home.to_str()?;
-        [
-            format!("{home}/.local/bin/claude"),
-            "/opt/homebrew/bin/claude".to_owned(),
-            "/usr/local/bin/claude".to_owned(),
-            format!("{home}/.claude/local/claude"),
-        ]
-        .into_iter()
-        .find(|p| executable(Path::new(p)))
+        let mut candidates = vec![format!("{home}/.local/bin/claude")];
+        candidates.extend(
+            self.system
+                .iter()
+                .map(|path| path.to_string_lossy().into_owned()),
+        );
+        candidates.push(format!("{home}/.claude/local/claude"));
+        candidates.into_iter().find(|p| executable(Path::new(p)))
     }
 }
 
