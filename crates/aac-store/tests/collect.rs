@@ -163,11 +163,17 @@ fn kimi_code_scan_rows_are_routed_to_kimi_code_not_moonshotai() {
 
 #[test]
 fn session_keys_match_the_published_digest() {
-    // sha256("aac-session-v1:claude:raw-session") first 16 hex; the full hash is 64 hex.
-    let key = collect::session_key("claude", "raw-session");
-    let hash = collect::session_hash("claude", "raw-session");
-    assert_eq!(key.len(), 16);
-    assert_eq!(hash.len(), 64);
-    assert!(hash.starts_with(&key));
-    assert!(key.bytes().all(|b| b.is_ascii_hexdigit()));
+    // sha256("aac-session-v1:<tool>:<id>"): the published key is its first 16 hex, the hash all 64. The
+    // literals pin the domain string, so a changed prefix or separator re-keys nothing silently.
+    assert_eq!(
+        collect::session_hash("claude", "raw-session"),
+        "48ceff41e5c8568f7e35a08decd939da3cc11b56463b9c83be8edb66a5ee05e2"
+    );
+    assert_eq!(collect::session_key("claude", "raw-session"), "48ceff41e5c8568f");
+    // a second tool, so the `{tool}` slot of the domain string is pinned too
+    assert_eq!(
+        collect::session_hash("codex", "raw-session"),
+        "42b49cff765f0d7d86e8512cd3874f59e868c64c25634f83214d72171a87fe6e"
+    );
+    assert_eq!(collect::session_key("codex", "raw-session"), "42b49cff765f0d7d");
 }
