@@ -222,10 +222,11 @@ fn a_status_read_never_waits_for_a_writer() {
     let dir = temp_dir("status-no-write-txn");
     let engine = std::sync::Arc::new(open(&dir));
     write_events(&engine, 50);
-    let (held, release) = (std::sync::mpsc::channel::<()>(), std::sync::mpsc::channel::<()>());
+    let (held_tx, held_rx) = std::sync::mpsc::channel::<()>();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
     let holder = {
         let engine = std::sync::Arc::clone(&engine);
-        let (held_tx, release_rx) = (held.0, release.1);
         std::thread::spawn(move || {
             engine
                 .with_db(|db| {
@@ -236,15 +237,22 @@ fn a_status_read_never_waits_for_a_writer() {
                     Ok(())
                 })
                 .unwrap();
+            let _ = done_tx.send(());
         })
     };
-    held.1.recv().unwrap();
+    held_rx.recv().unwrap();
     let started = Instant::now();
     let status = ops::call(&engine, "status", "{}").unwrap();
     let took = started.elapsed();
-    let _ = release.0.send(());
+    // The writer has not aborted its transaction yet, so this answer was read while the writer still held
+    // the write lock — that ordering is the assertion, not the elapsed time: a loaded or instrumented
+    // runner makes the read slower without making it wait.
+    assert!(done_rx.try_recv().is_err(), "status waited for the writer to finish");
+    let _ = release_tx.send(());
     holder.join().unwrap();
-    assert!(took < Duration::from_secs(2), "status waited {took:?} for the writer");
+    assert!(done_rx.try_recv().is_ok(), "the writer aborted its transaction");
+    // A hang guard only, well above the read's cost.
+    assert!(took < Duration::from_secs(10), "status waited {took:?} for the writer");
     assert!(status["redbStats"].is_object());
     assert!(status["capture"].is_object());
     std::sync::Arc::try_unwrap(engine).ok().unwrap().close().unwrap();
