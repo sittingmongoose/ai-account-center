@@ -37,6 +37,7 @@ mod status;
 mod summary;
 pub mod transport;
 mod ui;
+pub mod words;
 
 use leptos::prelude::*;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
