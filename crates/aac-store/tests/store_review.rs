@@ -1146,10 +1146,15 @@ fn a_release_marker_above_u32_is_newer_not_unreleased() {
     for (i, (text, code)) in [
         ("4294967297", "newer_store"),
         ("18446744073709551615", "newer_store"),
+        // Digits too long for u64 are still a number, and a number above this build's release is
+        // a newer store, not an unreleased one.
+        ("18446744073709551616", "newer_store"),
+        ("99999999999999999999999", "newer_store"),
         ("2", "newer_store"),
         ("0", "unreleased_store"),
         ("", "unreleased_store"),
         ("abc", "unreleased_store"),
+        ("-2", "unreleased_store"),
     ]
     .into_iter()
     .enumerate()

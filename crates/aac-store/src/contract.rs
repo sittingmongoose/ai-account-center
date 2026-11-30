@@ -765,6 +765,26 @@ mod tests {
         assert!(scanner_report(|v| v["sessions"][0]["cwd"] = serde_json::Value::Null).is_ok());
     }
 
+    /// The Windows reader writes its own home as `~\...` (`discover::tilde` keeps the platform
+    /// separator), so that form names the home too; and no folder climbs back out of the home with
+    /// a `..` segment. Both halves were wrong: every Windows session's folder refused the whole
+    /// report, while `~/../etc` was accepted and read as if it were inside the home.
+    #[test]
+    fn a_cwd_path_may_use_the_windows_tilde_and_never_climbs_out_of_the_home() {
+        for ok in ["~", "~\\", "~\\AppData\\Local\\Temp\\x", "~/projects/aac", "~/a.b/c..d"] {
+            assert!(
+                scanner_report(|v| v["sessions"][0]["cwd"]["path"] = ok.into()).is_ok(),
+                "{ok:?} names the home"
+            );
+        }
+        for refused in ["~/../etc", "~\\..\\Windows", "~/a/../../b", "~/..", "~\\.."] {
+            assert!(
+                scanner_report(|v| v["sessions"][0]["cwd"]["path"] = refused.into()).is_err(),
+                "{refused:?} climbs out of the home"
+            );
+        }
+    }
+
     #[test]
     fn labels_follow_the_shared_secret_policy() {
         for ok in [
