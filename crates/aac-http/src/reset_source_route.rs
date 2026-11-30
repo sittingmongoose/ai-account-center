@@ -1911,6 +1911,11 @@ mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
 
+    // The off-host spelling this pins is a POSIX absolute path, which the Windows route policy
+    // refuses on purpose (it requires a drive-letter path); the quoted-scalar and comment
+    // decoding itself is covered on every platform by
+    // aac_status::computers::quoted_ssh_paths_read_the_way_the_yaml_loader_reads_them.
+    #[cfg(unix)]
     #[test]
     fn quoted_global_ssh_paths_with_comments_build_the_ssh_options() {
         // Astra review finding 2: the supported `config.yaml` spelling quotes both paths and
