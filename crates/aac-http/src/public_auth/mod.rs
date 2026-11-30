@@ -3142,12 +3142,21 @@ mod tests {
         let (_home, auth, addr, _handle) = server().await;
         let cookie = login(addr).await;
         let mut runtime = auth.0.runtime.lock().unwrap();
+        // The hop this reply came in on, not a bare fixture: the cookie is bound to the transport
+        // it was minted over (AUTH-AUDIT F1), and `login` above reaches the server over loopback
+        // with the loopback `Host` the real page sends, so the connection here must be that same
+        // hop or `read` refuses its own session and this test would be checking nothing.
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            axum::http::header::HOST,
+            axum::http::HeaderValue::from_str(&addr.to_string()).unwrap(),
+        );
         let connection =
             runtime
                 .load_config()
                 .unwrap()
                 .network
-                .connection(&HeaderMap::new(), addr.ip(), false);
+                .connection(&headers, addr.ip(), false);
         let at = now();
         // A reply reads its session here; the browser then rotates (a password change, or a
         // sign-out of the other windows), which deletes that record.
