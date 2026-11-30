@@ -66,6 +66,13 @@ node --test web-dashboard/tests/*.test.mjs
 cargo test -p <touched crate>
 ```
 
+`crates/*` are workspace members and take `-p`. `native/*` crates are standalone packages with
+their own `Cargo.lock` and `rust-toolchain.toml` and the root workspace excludes them, so `-p` from
+the repository root resolves one without its dev-dependencies and fails in its test targets
+(`E0433 cannot find module tempfile`) whatever the change is: run those checks inside the crate
+(`cd native/aac-usage && cargo fmt -- --check && cargo clippy --locked --all-targets -- -D warnings
+&& cargo test --locked`), as each crate's README says.
+
 Authorized dashboard changes need `bun run build` and `bun run ui:validate` to
 verify the actual Leptos runtime/source fingerprint. Native/bridge guides describe
 their offline checks. Report precisely what ran and any limits.

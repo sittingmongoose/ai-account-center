@@ -3008,6 +3008,12 @@
       ]
     },
     {
+      "file": "tests/unit/scripts/native-crates.test.ts",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "tests/unit/scripts/no-python-runtime-helpers.test.ts",
       "kind": "helper",
       "evidence": [
