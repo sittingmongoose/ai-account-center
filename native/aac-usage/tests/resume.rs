@@ -206,6 +206,18 @@ fn a_plain_log_resumes_by_seeking() {
     fs::write(&path, text).unwrap();
     let whole = read_in_calls(home.path(), None, 60.0, Map::new());
     let parts = read_in_calls(home.path(), Some(41), 60.0, Map::new());
+    // The whole file, pinned: `i`/`o`/`cr`/`cw`/`n` over 300 turns of 500 filler bytes, in the two hours
+    // the log spans. Both sides of the comparison below come from this one reader, so without these a
+    // reader that halved an uncompressed log's tokens would agree with itself and stay green.
+    assert_eq!(whole.totals.sessions, [30_000, 3_000, 270_000, 0, 300]);
+    assert_eq!(whole.totals.hours.len(), 2, "{:?}", whole.totals.hours);
+    for (hour, cell) in [
+        ("2026-11-03 03:00", [12_800, 1_280, 115_200, 0, 128]),
+        ("2026-11-03 04:00", [17_200, 1_720, 154_800, 0, 172]),
+    ] {
+        let key = (hour.to_string(), "gpt-6.1-sol".to_string());
+        assert_eq!(whole.totals.hours.get(&key), Some(&cell), "{hour}");
+    }
     assert!(parts.calls > 10);
     assert_eq!(parts.totals, whole.totals);
 }
@@ -251,6 +263,10 @@ fn a_saved_place_past_the_end_reads_the_log_whole() {
         print["readState"] = json!({});
     }
     let again = read_in_calls(home.path(), None, 60.0, prints);
+    // Pinned whole-file totals (100 turns), so the comparison below is not the reader agreeing with itself.
+    assert_eq!(whole.totals.sessions, [10_000, 1_000, 90_000, 0, 100]);
+    let hour = ("2026-11-03 03:00".to_string(), "gpt-6.1-sol".to_string());
+    assert_eq!(whole.totals.hours.get(&hour), Some(&[10_000, 1_000, 90_000, 0, 100]));
     assert_eq!(again.totals, whole.totals);
 }
 
@@ -268,6 +284,10 @@ fn a_saved_place_for_another_session_reads_the_log_whole() {
     }
     let whole = read_in_calls(home.path(), None, 60.0, Map::new());
     let again = read_in_calls(home.path(), None, 60.0, prints);
+    // Pinned whole-file totals (120 turns), so the comparison below is not the reader agreeing with itself.
+    assert_eq!(whole.totals.sessions, [12_000, 1_200, 108_000, 0, 120]);
+    let hour = ("2026-11-03 03:00".to_string(), "gpt-6.1-sol".to_string());
+    assert_eq!(whole.totals.hours.get(&hour), Some(&[12_000, 1_200, 108_000, 0, 120]));
     assert_eq!(again.calls, 1);
     assert_eq!(again.totals, whole.totals);
 }
