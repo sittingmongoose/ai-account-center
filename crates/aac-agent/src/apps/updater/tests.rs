@@ -478,11 +478,9 @@ fn a_stage_is_private_and_only_replaces_its_own_marker() {
     );
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn the_native_runner_records_a_tool_and_exit_code() {
-    if cfg!(not(unix)) {
-        return;
-    }
     let record = Mutex::new(Diagnostics::default());
     let spec = CommandSpec::new(["/bin/sh", "-c", "echo out; echo err >&2; exit 4"]).capture();
     let failure = common::Native
@@ -513,6 +511,99 @@ async fn the_native_runner_records_a_tool_and_exit_code() {
         runs.map(|run| (run.tool, run.exit_code)),
         Some(("unlisted", None))
     );
+}
+
+/// The same four properties on the platform the updater ships to as well: Windows has no
+/// `/bin/sh`, so the child is a batch file and the wins are the exit code, the stderr capture,
+/// the bounded timeout (a stopped root child leaves no marker) and the console decode fallback.
+#[cfg(windows)]
+#[tokio::test]
+async fn the_native_runner_records_a_tool_and_exit_code_on_windows() {
+    let root = tempfile::tempdir().expect("root");
+    let record = Mutex::new(Diagnostics::default());
+    let batch = root.path().join("child.cmd");
+    std::fs::write(
+        &batch,
+        "@echo off\r\necho out\r\necho err 1>&2\r\nexit /b 4\r\n",
+    )
+    .expect("child");
+    let batch = batch.to_string_lossy().into_owned();
+    let spec = CommandSpec::new(["cmd", "/c", batch.as_str()]).capture();
+    let failure = common::Native
+        .run(&spec, &record)
+        .await
+        .expect_err("exit 4");
+    assert_eq!(
+        (failure.code, failure.exit_code),
+        ("update_failed", Some(4))
+    );
+    assert_eq!(failure.output.trim(), "err");
+    let ok = root.path().join("ok.cmd");
+    std::fs::write(&ok, "@echo off\r\necho ok\r\n").expect("ok");
+    let ok = ok.to_string_lossy().into_owned();
+    let spec = CommandSpec::new(["cmd", "/c", ok.as_str()]).capture();
+    assert_eq!(
+        common::Native.run(&spec, &record).await.expect("ok").stdout,
+        "ok\r\n"
+    );
+    // The unix twin ends on its timeout, so the last deciding run carries no exit code; the
+    // Windows twin ends the same way to compare the same record.
+    let slow = root.path().join("slow.cmd");
+    std::fs::write(&slow, "@echo off\r\nping -n 3 127.0.0.1 >NUL\r\n").expect("slow");
+    let slow = slow.to_string_lossy().into_owned();
+    let spec = CommandSpec::new(["cmd", "/c", slow.as_str()]).timeout(Duration::from_millis(250));
+    assert_eq!(
+        common::Native
+            .run(&spec, &record)
+            .await
+            .expect_err("timeout")
+            .code,
+        "timeout"
+    );
+    let runs = record.lock().expect("record").deciding(false).cloned();
+    assert_eq!(
+        runs.map(|run| (run.tool, run.exit_code)),
+        Some(("unlisted", None))
+    );
+}
+
+/// A timed-out child on Windows is stopped by `kill_on_drop` (the POSIX group kill has no
+/// Windows twin here), so the batch file must never reach its next line.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_timed_out_windows_child_never_reaches_its_next_line() {
+    let root = tempfile::tempdir().expect("root");
+    let marker = root.path().join("survived.txt");
+    let batch = root.path().join("slow.cmd");
+    std::fs::write(
+        &batch,
+        format!(
+            "@echo off\r\nping -n 2 127.0.0.1 >NUL\r\necho survived > \"{}\"\r\n",
+            marker.display()
+        ),
+    )
+    .expect("child");
+    let batch = batch.to_string_lossy().into_owned();
+    let record = Mutex::new(Diagnostics::default());
+    let spec = CommandSpec::new(["cmd", "/c", batch.as_str()]).timeout(Duration::from_millis(250));
+    let failure = common::Native
+        .run(&spec, &record)
+        .await
+        .expect_err("timeout");
+    assert_eq!(failure.code, "timeout");
+    // The child's own bound is about a second; give it twice that to prove it stopped.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(
+        !marker.exists(),
+        "a timed-out Windows child kept running and wrote its marker"
+    );
+}
+
+/// Python `decode_console`: a non-UTF-8 console byte keeps its byte value on Windows.
+#[cfg(windows)]
+#[test]
+fn a_non_utf8_console_byte_keeps_its_value_on_windows() {
+    assert_eq!(common::decode(&[0xE9], true), "\u{e9}");
 }
 
 /// A stored (uncompressed) ZIP, with optional symlink entries, for the archive checks.
