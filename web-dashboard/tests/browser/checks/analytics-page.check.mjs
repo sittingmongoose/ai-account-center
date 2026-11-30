@@ -7,6 +7,16 @@ import { analyticsFixture } from '../device/analytics-fixture.mjs';
 import { dashboard as richDashboard } from '../accounts-fixture.mjs';
 
 const at = (minutes) => new Date(Date.now() + minutes * 60_000).toISOString();
+
+/** A pop's open transition starts at opacity 0: wait for it to be fully painted before clicking in. */
+const painted = (t, selector, label) =>
+	t.until(label, (s) => {
+		const e = document.querySelector(s);
+		if (!e) return false;
+		let value = 1;
+		for (let n = e; n; n = n.parentElement) value *= parseFloat(getComputedStyle(n).opacity);
+		return value >= 1;
+	}, selector, { timeout: 5000 });
 const quota = (key, label, used, minutes, reset) => ({ key, label, usedPercent: used, remainingPercent: 100 - used, resetAt: at(reset), windowMinutes: minutes });
 const account = (id, provider, email, plan, windows, extra = {}) => ({
 	id, provider, providerLabel: provider, label: email, email, plan, platform: 'ubuntu', host: 'ubuntu', source: 'fixture', status: 'ok', message: null,
@@ -399,6 +409,7 @@ export const tests = {
 		await t.step('a custom range from the calendar', async () => {
 			await t.page.click('.date-btn');
 			await t.visible('.cal', 'calendar open');
+			await painted(t, '.cal', 'calendar painted');
 			await t.page.click('.cal-quick button:has-text("7 days")');
 			await t.page.click('.cal-acts .btn.primary');
 			await t.until('custom range drawn', () => document.querySelector('.date-btn .on') !== null, null, { timeout: 15000 });
@@ -412,6 +423,7 @@ export const tests = {
 		await t.step('a custom range across months, from the month grid', async () => {
 			await t.page.click('.date-btn');
 			await t.visible('.cal', 'calendar open');
+			await painted(t, '.cal', 'calendar painted');
 			const thisMonth = await t.page.textContent('.cal-month');
 			await t.page.click('.cal-nav button[aria-label="Previous month"]');
 			await t.until('the previous month is shown', (m) => document.querySelector('.cal-month')?.textContent !== m, thisMonth, { timeout: 5000 });
