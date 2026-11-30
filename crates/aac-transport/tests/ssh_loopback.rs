@@ -175,10 +175,10 @@ async fn capability_cache_follows_symlink_and_path_changes() {
 }
 
 #[tokio::test]
+#[ignore = "requires AAC_TEST_OPENSSH_81 (an actual OpenSSH 8.1 binary); nothing in the tree sets it"]
 async fn actual_openssh_81_replaced_at_its_path_is_reprobed() {
-    let Some(old) = std::env::var_os("AAC_TEST_OPENSSH_81") else {
-        return;
-    };
+    let old = std::env::var_os("AAC_TEST_OPENSSH_81")
+        .expect("AAC_TEST_OPENSSH_81 must name an actual OpenSSH 8.1 binary for this case");
     let root = tempfile::tempdir().unwrap();
     let ssh = root.path().join("ssh");
     install(std::path::Path::new(&old), &ssh);
