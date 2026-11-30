@@ -16,12 +16,14 @@ are retired.
   `crates/aac-store/prebuilt/` and `crates/aac-status/prebuilt/` when it is already there
   and otherwise print that the dashboard runs without stored history (or without Status
   readers) and return without one. `bun run build:all` still exits zero in that case.
-- Release packages need current-platform native Store and Status addons, and those two
-  commands are their producers. Run `bun run store:build` and `bun run status:build` on
-  the target platform, then `bun run build:all`. Stage into a new directory with
+- Release packages do not carry the Store and Status addons: the native dashboard links the
+  Store and Status code directly, and staging leaves any addon binaries and receipts out.
+  `bun run store:build` and `bun run status:build` remain optional producers of local
+  addon artifacts for the legacy scripts that still load them. For a package, run
+  `bun run build:all`, stage into a new directory with
   `cargo run --locked -p aac-xtask -- release stage <stage>`, then pack from that
-  directory with `npm pack --ignore-scripts`. Staging verifies the native
-  commit and addon receipts and writes the platform's `bin` targets.
+  directory with `npm pack --ignore-scripts`. Staging verifies the native build commit
+  and the pinned agent and scanner artifacts, and writes the platform's `bin` targets.
 - [dev-install.sh](../scripts/dev-install.sh) builds and validates this checkout,
   creates a local package tarball and installs it on explicit invocation. It
   keeps the tarball for local reinstall/rollback.
