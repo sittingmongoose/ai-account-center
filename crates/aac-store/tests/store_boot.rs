@@ -163,6 +163,9 @@ fn a_segment_file_changed_in_size_after_a_clean_close_is_checked_in_full() {
     bytes.extend_from_slice(b"tail");
     fs::write(&path, &bytes).unwrap();
     let engine = open(&dir);
+    // The name claims the size change forces a full re-read: pin the ledger before the finding, as the
+    // same-size sibling above already does.
+    assert_eq!(open_check(&engine)["ledger"], "full");
     assert!(
         kinds(&engine).iter().any(|k| k == "segment_degraded"),
         "{:#?}",

@@ -388,10 +388,38 @@ fn a_shift_from_an_expired_reset_starts_a_new_period() {
         ],
     );
     let periods = dump(&engine, &["period"]);
+    // The name is about where the second period starts and what it carries, not only how many rows there
+    // are: read them the way a caller does, at minute offsets from `t`, and pin both.
+    let series = aac_store::usage::SeriesRef {
+        identity: identity(1),
+        window: "[\"five_hour\",\"rate_limit\",null]".into(),
+    };
+    let read = aac_store::usage::periods(&engine, &[series], (t - MIN) as u64, (t + 3 * MIN) as u64).unwrap();
+    let rows: Vec<(i64, i64, Option<i64>, f64, f64, bool)> = read[0]["periods"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|period| {
+            (
+                (period["start"].as_i64().unwrap() - t) / MIN,
+                (period["end"].as_i64().unwrap() - t) / MIN,
+                period["resetAt"].as_i64().map(|reset| (reset - t) / MIN),
+                period["startUsed"].as_f64().unwrap(),
+                period["consumed"].as_f64().unwrap(),
+                period["final"].as_bool().unwrap(),
+            )
+        })
+        .collect();
     engine.close().unwrap();
     drop(engine);
     fs::remove_dir_all(&dir).unwrap();
     assert_eq!(periods.len(), 2);
+    // start, end, resetAt (minutes from t), startUsed, consumed, final.
+    assert_eq!(
+        rows,
+        vec![(0, 1, Some(-2), 0.0, 5.0, true), (2, 2, Some(300), 39.0, 39.0, false),],
+        "the expired reset closes the first period and the future one opens the second"
+    );
 }
 
 #[test]
