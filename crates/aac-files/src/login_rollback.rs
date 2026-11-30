@@ -894,13 +894,45 @@ mod tests {
         let done = quarantine_with_probe(&p, &plan, None, AT, "restore", Some(&probe)).unwrap();
         assert_eq!(done.moved.len(), 1);
         assert_eq!(done.moved[0].size, replacement.len() as u64);
-        assert_eq!(done.moved[0].digest, digest(replacement));
+        // The literal is the first 16 hex of sha256("replacement-before-rename"), so this also pins
+        // `digest` itself: `digest(replacement)` would move with the function under test.
+        assert_eq!(done.moved[0].digest, "3b941277fc8a46c1");
         let recorded = read_manifest(&p.ccs).unwrap().unwrap();
         assert_eq!(recorded.moved[0].size, replacement.len() as u64);
-        assert_eq!(recorded.moved[0].digest, digest(replacement));
+        assert_eq!(recorded.moved[0].digest, "3b941277fc8a46c1");
         let back = restore(&p).unwrap();
         assert!(back.kept.is_empty(), "{back:?}");
         assert_eq!(std::fs::read(&codex).unwrap(), replacement);
+    }
+
+    /// A copy rewritten inside the quarantine is refused at restore time: the record's own size and
+    /// digest are checked, so a tampered copy can never be put back over the sign-in place.
+    #[test]
+    fn a_rewritten_quarantine_copy_is_never_restored() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = places(dir.path());
+        let codex = p.codex_copy("work").unwrap();
+        private_file(&codex, b"moved-as-is");
+        let one = [Planned {
+            kind: Kind::CodexSaved,
+            profile: "work".into(),
+        }];
+        let done = quarantine(&p, &one, Some(&switch()), AT, "restore").unwrap();
+        assert_eq!(done.moved.len(), 1);
+        // Same length, other bytes: the digest half of the restore check is what must refuse this.
+        private_file(&moved_path(&p, &done.moved[0].id), b"tampered!!!");
+        let back = restore(&p).unwrap();
+        assert_eq!(back.back.len(), 0);
+        assert_eq!(back.kept.len(), 1);
+        assert_eq!(back.kept[0].1, Kept::Changed);
+        assert!(
+            !codex.exists(),
+            "a rewritten quarantine copy must never be restored"
+        );
+        assert!(
+            read_manifest(&p.ccs).unwrap().unwrap().moved.len() == 1,
+            "the refused entry stays recorded, so nothing is lost"
+        );
     }
 
     /// A newer sign-in made after the quarantine is never overwritten: the old copy stays in the
