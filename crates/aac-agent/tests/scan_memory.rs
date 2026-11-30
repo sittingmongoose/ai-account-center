@@ -11,7 +11,8 @@
 //! does it: a cold first pass, then the settle pass the dashboard sends every ten minutes
 //! (settled prints packed, the next settle slot, new lines on the active transcripts). Sizes
 //! follow the VM's live counts (MEM4: 3,371 Claude transcripts, the agent's peak 66-70 MiB).
-//! `AAC_R4_*` variables change the shape; `AAC_R4_MAX_MIB` turns the printed peak into a check.
+//! `AAC_R4_*` variables change the shape. The printed peak is a check: [`DEFAULT_MAX_MIB`] unless
+//! `AAC_R4_MAX_MIB` overrides it.
 #![cfg(target_os = "linux")]
 #![allow(clippy::unwrap_used)]
 
@@ -21,6 +22,18 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const DAY_MS: i64 = 86_400_000;
+
+/// The ceiling the printed peaks are held to when `AAC_R4_MAX_MIB` is unset. Measured on the VM
+/// (2026-11-30, release): Claude cold 39.4, settle 20.9, steady 27.1 MiB; Antigravity 23.3 MiB.
+/// Twice the worst reading leaves room for shape drift and still fails a doubled pass.
+const DEFAULT_MAX_MIB: f64 = 80.0;
+
+fn ceiling_mib() -> f64 {
+    std::env::var("AAC_R4_MAX_MIB")
+        .ok()
+        .and_then(|v| v.parse::<f64>().ok())
+        .unwrap_or(DEFAULT_MAX_MIB)
+}
 
 fn knob(name: &str, default: usize) -> usize {
     std::env::var(name)
@@ -294,21 +307,18 @@ fn a_live_shaped_claude_settle_pass_peak() {
         settle_frame.len() as f64 / 1048576.0,
         answer_bytes as f64 / 1048576.0,
     );
-    if let Some(max) = std::env::var("AAC_R4_MAX_MIB")
-        .ok()
-        .and_then(|v| v.parse::<f64>().ok())
-    {
-        assert!(
-            mib(settle_kib) <= max,
-            "settle pass peak {:.1} MiB > {max} MiB",
-            mib(settle_kib)
-        );
-        assert!(
-            mib(steady_kib) <= max,
-            "steady pass peak {:.1} MiB > {max} MiB",
-            mib(steady_kib)
-        );
-    }
+    // The peak is the budget, with a default: an unset variable used to mean "no ceiling at all".
+    let max = ceiling_mib();
+    assert!(
+        mib(settle_kib) <= max,
+        "settle pass peak {:.1} MiB > {max} MiB",
+        mib(settle_kib)
+    );
+    assert!(
+        mib(steady_kib) <= max,
+        "steady pass peak {:.1} MiB > {max} MiB",
+        mib(steady_kib)
+    );
 }
 
 fn varint(mut value: u64, out: &mut Vec<u8>) {
@@ -418,14 +428,10 @@ fn a_live_shaped_antigravity_pass_peak() {
         kib as f64 / 1024.0,
         sizes_mib.len()
     );
-    if let Some(max) = std::env::var("AAC_R4_MAX_MIB")
-        .ok()
-        .and_then(|v| v.parse::<f64>().ok())
-    {
-        assert!(
-            kib as f64 / 1024.0 <= max,
-            "antigravity pass peak {:.1} MiB > {max} MiB",
-            kib as f64 / 1024.0
-        );
-    }
+    let max = ceiling_mib();
+    assert!(
+        kib as f64 / 1024.0 <= max,
+        "antigravity pass peak {:.1} MiB > {max} MiB",
+        kib as f64 / 1024.0
+    );
 }

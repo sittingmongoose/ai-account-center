@@ -309,3 +309,12 @@ jobs:
       # under the plain workspace run. One extra target build enables it.
       - name: Test the agent's parity fixtures
         run: cargo test -p aac-agent --locked --features parity-fixtures
+
+      # The R4 peak-RSS benches spawn the release agent against a live-shaped home (thousands of
+      # transcripts). They are `#[ignore]`d and their ceiling is now a default, so a job has to run
+      # them: main only, because the release build costs about six minutes.
+      - name: Build the release agent for the R4 memory benches
+        run: cargo build --release -p aac-agent
+
+      - name: R4 scan memory ceilings
+        run: AAC_AGENT_BENCH_BIN=target/release/aac-agent cargo test --release -p aac-agent --test scan_memory -- --ignored --nocapture --test-threads=1
