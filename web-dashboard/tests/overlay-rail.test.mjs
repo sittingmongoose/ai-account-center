@@ -14,12 +14,12 @@ const chartsSrc = fs.readFileSync(path.join(dir, '../leptos/src/ui/charts.rs'), 
 const chartsImpl = chartsSrc.split('#[cfg(test)]')[0];
 
 test('the popover sheet ends at the rail', () => {
-	assert.match(css, /:root\[data-chrome='rail'\] \.pop/, 'pop sheet right offset');
-	assert.match(css, /:root\[data-chrome='rail'\]\[data-rail-side='left'\] \.pop/, 'pop sheet left offset');
+	assert.match(css, /:root\[data-chrome='rail'\] \.pop[^{]*\{[^}]*right: var\(--rail-w\)/, 'pop sheet right offset');
+	assert.match(css, /:root\[data-chrome='rail'\]\[data-rail-side='left'\] \.pop[^{]*\{[^}]*left: var\(--rail-w\)/, 'pop sheet left offset');
 });
 
 test('the viewer clears the rail even when the strip inset is missing', () => {
-	assert.match(css, /:root\[data-chrome='rail'\] \.viewer/, 'viewer rail padding');
+	assert.match(css, /:root\[data-chrome='rail'\] \.viewer[^{]*\{[^}]*padding-right: max\(var\(--safe-right\), var\(--rail-w\)\)/, 'viewer rail padding');
 });
 
 test('popover and tip placement clear the rail', () => {
@@ -28,8 +28,8 @@ test('popover and tip placement clear the rail', () => {
 });
 
 test('the help popover and the tip stay inside the content', () => {
-	assert.match(css, /:root\[data-chrome='rail'\] \.hpop/, 'hpop rail offset');
-	assert.match(css, /:root\[data-chrome='rail'\] \.tip-card/, 'tip rail width');
+	assert.match(css, /:root\[data-chrome='rail'\] \.hpop[^{]*\{[^}]*right: 0;/, 'hpop rail offset');
+	assert.match(css, /:root\[data-chrome='rail'\] \.tip-card[^{]*\{[^}]*max-width: min\(340px, calc\(100vw - var\(--rail-w\) - 24px\)\)/, 'tip rail width');
 });
 
 test('the popover height and kit measure the panel and the last button (review N3)', () => {
