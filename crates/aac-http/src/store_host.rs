@@ -1120,8 +1120,12 @@ mod tests {
             matches!(&unknown, Err(e) if e.starts_with("invalid:")),
             "{unknown:?}"
         );
-        // Status from the engine in process is admitted, as the writer's snapshot is.
-        assert!(host.status_value().is_ok());
+        // Status from the engine in process, and it is the healthy document rather than any
+        // `Ok`: `read_status` admits `degraded` too, so a store that opened with loss passed here.
+        let status = host
+            .status_value()
+            .expect("status while the engine is open");
+        assert_eq!(status["state"], "ready", "{status}");
         host.close_engine();
         assert!(host.status_value().is_err());
         // The lock went with the engine: the same folder opens again.
