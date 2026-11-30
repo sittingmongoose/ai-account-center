@@ -795,8 +795,14 @@ fn view(i: &Inputs) -> Option<V> {
     view["usage"] = panels::usage(i, &usage_source)?;
     view["spend"] = spend::compose(i)?;
     let mut view = crate::http_views::status_owned(view)?;
-    view["headline"]["strip"] = strip::compose(&view)?;
+    view["headline"]["strip"] = headline_strip(&view)?;
     Some(view)
+}
+
+/// The headline strip over a composed view: the shared composer's answer. The compact composer in `aac-http` holds a
+/// port of the same rule, so the two are read together.
+pub fn headline_strip(view: &V) -> Option<V> {
+    strip::compose(view)
 }
 
 #[cfg(test)]

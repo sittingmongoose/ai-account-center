@@ -9,6 +9,35 @@ fn rows<'a>(value: &'a V, key: &str) -> Option<&'a Vec<V>> {
 fn count(value: &V, field: &str) -> Option<u64> {
     value.get(field)?.as_u64().filter(|n| *n <= 1_000_000)
 }
+const STATES: [&str; 9] = [
+    "todo", "working", "review", "fixing", "blocked", "ready", "landed", "done", "dropped",
+];
+fn zero_counts() -> V {
+    let mut counts = json!({"total": 0});
+    for state in STATES {
+        counts[state] = json!(0);
+    }
+    counts
+}
+/// The last-known numbers a headline must leave out: every stale stream's counts, summed. A stale stream keeps its
+/// place under its project, its label and its own numbers; a headline that added them would call an older reading
+/// current. A board-only stream carries no counts (`null`) and adds nothing, so its stale chip cannot cost the view.
+pub fn stale_counts(projects: &[V]) -> V {
+    let mut stale = zero_counts();
+    for project in projects {
+        for stream in rows(project, "streams").into_iter().flatten() {
+            if stream["stale"] != true {
+                continue;
+            }
+            for field in std::iter::once("total").chain(STATES) {
+                if let Some(n) = stream["counts"].get(field).and_then(|n| n.as_u64()) {
+                    stale[field] = json!(stale[field].as_u64().unwrap_or(0).saturating_add(n));
+                }
+            }
+        }
+    }
+    stale
+}
 fn plural(n: usize, word: &str) -> String {
     format!("{n} {word}{}", if n == 1 { "" } else { "s" })
 }
@@ -75,6 +104,14 @@ fn headline(snapshot: &V) -> Option<V> {
         dropped += count(c, "dropped")?;
         completed += count(c, "landed")? + count(c, "done")?;
     }
+    // The project list keeps a stale stream's numbers; every headline sum leaves them out (saturating, so a document
+    // that already left them out reads the same).
+    let last_known = stale_counts(projects);
+    let behind = |field: &str| last_known[field].as_u64().unwrap_or(0);
+    let blocked = blocked.saturating_sub(behind("blocked"));
+    let total = total.saturating_sub(behind("total"));
+    let dropped = dropped.saturating_sub(behind("dropped"));
+    let completed = completed.saturating_sub(behind("landed") + behind("done"));
     let of = total.checked_sub(dropped)?;
     let quota_ok = sources.iter().any(|s| s["id"] == "quota-watch" && s["state"] == "ok");
     let over = if quota_ok {

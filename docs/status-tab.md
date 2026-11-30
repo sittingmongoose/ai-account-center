@@ -135,7 +135,9 @@ content alone, without the frame's chrome.
     "runs": [ { "text": "3 questions", "strong": true, "tone": "warn" }, { "text": " for you · 41 of 88 items landed" } ],
     // `openCards` counts every open card; `questions` only question, judgement and action
     // cards ("questions for you"), `decisions` the objection cards ("decisions to look at").
-    // Sample cards are in `openCards` and in neither of the other two.
+    // Sample cards are in `openCards` and in neither of the other two. `blockedItems` and
+    // the "N of M items landed" wording leave out every stale stream's numbers (see Project
+    // below); a stale stream still lists its own last-known numbers.
     "counts": { "openCards": 3, "questions": 3, "decisions": 0, "blockedItems": 2, "workingThreads": 9, "staleSources": 1 },
     // The same facts as the page's summary strip: counts, then the worst pinned thread (see below).
     "strip": { "items": [ StripItem ], "worst": StripWorst | null }
@@ -322,7 +324,9 @@ of: M }, items: [ Item ] }`. `completion.done` = landed + done, `of` = every ite
 **Item**: the `tasks.json` item (`id, title, state, owner, branch, head, reviews[], landed, blockedOn, why,
 updatedAt`) plus `ageSeconds`. A stream that has only a board (a reporting thread with a `Board` link and no
 `tasks.json` for its project and stream) shows its board link and age, `counts: null` and `completion: null`. A
-`tasks` stream is `stale` when its file is unreadable or was not rewritten for a day. Board ages come from the file's
+`tasks` stream is `stale` when its file is unreadable or was not rewritten for a day. A stale stream keeps its place,
+its label and its last-known `counts`, `completion` and `items`, and those numbers are left out of every headline
+count, the completion and the wording. Board ages come from the file's
 modification time, read only for paths inside the share that holds the reports folder (VM, Mac and Windows spellings
 of the share are mapped); elsewhere `ageSeconds` is null.
 

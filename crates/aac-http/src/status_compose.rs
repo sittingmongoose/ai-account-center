@@ -3297,11 +3297,18 @@ fn strip_compose(view: &V) -> Option<V> {
             )
         }));
     }
+    // A stale stream's numbers are its last-known ones: the headline composer already leaves them out
+    // (`aac_status::http_views::stale_counts`), and both strip composers read that count. Each stream keeps its own
+    // stale chip in the project list, where its numbers stay.
     let blocked = counts["blockedItems"].as_u64()? as usize;
     if blocked > 0 {
         let mut names = Vec::new();
         for p in view["projects"].as_array()? {
-            for st in p["streams"].as_array()? {
+            for st in p["streams"]
+                .as_array()?
+                .iter()
+                .filter(|st| st["stale"] != true)
+            {
                 for item in st["items"].as_array()? {
                     if item["state"] == "blocked" {
                         names.push(
@@ -3353,6 +3360,14 @@ fn strip_compose(view: &V) -> Option<V> {
     let mut total = empty_counts();
     for p in view["projects"].as_array()? {
         add_counts(&mut total, &p["counts"])?;
+    }
+    let stale = aac_status::http_views::stale_counts(view["projects"].as_array()?);
+    for key in std::iter::once("total").chain(STATES) {
+        total[key] = json!(
+            total[key]
+                .as_u64()?
+                .saturating_sub(stale[key].as_u64().unwrap_or(0))
+        );
     }
     let done = completion(&total)?;
     if done.is_object() {

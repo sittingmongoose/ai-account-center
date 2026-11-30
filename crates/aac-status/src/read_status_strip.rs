@@ -91,18 +91,10 @@ pub(super) fn compose(view: &V) -> Option<V> {
         let n = waiting.len();
         items.push(json!({"key":"waiting","value":n.to_string(),"label":"waiting on you","short":one(n,"waits on you","wait on you"),"tone":"warn","section":"pinned","detail":format!("{n} pinned {} on you: {}.",one(n,"thread waits","threads wait"),listed(&waiting.iter().map(|u|s(&u["title"]).to_owned()).collect::<Vec<_>>()))}));
     }
-    // A stale stream's numbers are its last-known ones, so they stay out of the headline (each stream carries its own
-    // stale chip and the sources line already says which reading is behind). Subtracting rather than recomputing keeps
-    // an all-fresh view exactly as it was.
-    let mut stale = empty_counts();
-    for p in view["projects"].as_array()? {
-        for st in p["streams"].as_array()? {
-            if st["stale"] == true {
-                add_counts(&mut stale, &st["counts"])?;
-            }
-        }
-    }
-    let blocked = (counts["blockedItems"].as_u64()? as usize).saturating_sub(stale["blocked"].as_u64()? as usize);
+    // A stale stream's numbers are its last-known ones: the headline composer already leaves them out
+    // (`http_views::stale_counts`), and the strip reads that count. Each stream keeps its own stale chip in the
+    // project list, where its numbers stay.
+    let blocked = counts["blockedItems"].as_u64()? as usize;
     if blocked > 0 {
         let mut names = Vec::new();
         for p in view["projects"].as_array()? {
@@ -132,8 +124,9 @@ pub(super) fn compose(view: &V) -> Option<V> {
     for p in view["projects"].as_array()? {
         add_counts(&mut total, &p["counts"])?;
     }
+    let stale = crate::http_views::stale_counts(view["projects"].as_array()?);
     for key in std::iter::once("total").chain(STATES) {
-        total[key] = json!(total[key].as_u64()?.saturating_sub(stale[key].as_u64()?));
+        total[key] = json!(total[key].as_u64()?.saturating_sub(stale[key].as_u64().unwrap_or(0)));
     }
     let done = completion(&total)?;
     if done.is_object() {
@@ -188,11 +181,17 @@ mod tests {
         })
     }
 
-    /// One project: a fresh stream and a stale one whose last-known numbers are the ones the doc's totals carry too.
-    fn view() -> V {
+    /// A view before its headline is composed: one project, a fresh stream and a stale one whose last-known numbers the
+    /// project totals carry too.
+    fn body() -> V {
         json!({
-            "headline": {"counts": {"questions": 0, "decisions": 0, "blockedItems": 3}},
-            "sources": [{"id": "agent-reports", "state": "ok", "detail": "Read 1:00 PM."}],
+            "version": 1,
+            "headline": {"strip": null},
+            "sources": [{"id": "agent-reports", "state": "ok", "label": "Agent reports", "detail": "Read 1:00 PM."}],
+            "cards": {"open": []},
+            "threads": {"rows": []},
+            "machines": {"rows": []},
+            "usage": {"warnings": []},
             "pinned": {"updates": []},
             "spend": {"overLimitBudgets": 0},
             "projects": [{
@@ -217,13 +216,49 @@ mod tests {
         })
     }
 
+    /// The same view after the shared headline composer: the strip reads its numbers from there.
+    fn view() -> V {
+        crate::http_views::status_owned(body()).expect("the headline composes")
+    }
+
     fn item<'a>(strip: &'a V, key: &str) -> Option<&'a V> {
         strip["items"].as_array()?.iter().find(|item| item["key"] == key)
     }
 
+    fn runs(view: &V) -> String {
+        view["headline"]["runs"]
+            .as_array()
+            .map(|runs| runs.iter().map(|run| s(&run["text"])).collect())
+            .unwrap_or_default()
+    }
+
     #[test]
-    fn a_stale_stream_is_not_counted_in_the_headline() {
-        let strip = compose(&view()).expect("the strip composes");
+    fn a_stale_stream_stays_listed_and_out_of_the_headline_counts() {
+        let view = view();
+        let streams = view["projects"][0]["streams"]
+            .as_array()
+            .expect("the project keeps its streams");
+        let stale = streams
+            .iter()
+            .find(|st| st["id"] == "stale")
+            .expect("the stale stream stays listed");
+        assert_eq!(stale["stale"], true, "the stale stream keeps its chip");
+        assert_eq!(stale["label"], "Stale", "and its own label");
+        assert_eq!(stale["counts"]["blocked"], 3, "and its last-known numbers");
+        assert_eq!(
+            view["headline"]["counts"]["blockedItems"], 0,
+            "but no headline count says them"
+        );
+        let text = runs(&view);
+        assert!(
+            text.contains("4 of 6 items landed"),
+            "the completion leaves the stale items out: {text:?}"
+        );
+        assert!(
+            !text.contains("3 blocked"),
+            "no headline sentence count says them: {text:?}"
+        );
+        let strip = compose(&view).expect("the strip composes");
         assert!(
             item(&strip, "blocked").is_none(),
             "the stale stream's blocked items are not headline news: {:?}",
@@ -234,10 +269,28 @@ mod tests {
     }
 
     #[test]
+    fn a_board_only_stale_stream_keeps_the_view() {
+        let mut body = body();
+        // A board-only stream has no items, so the project's own totals are the fresh stream's.
+        body["projects"][0]["counts"] = counts(6, 0, 3, 1, 1, 1);
+        body["projects"][0]["streams"][1] = json!({
+            "id": "stale", "label": "Stale", "stale": true, "source": "board-only",
+            "counts": null, "completion": null, "items": []
+        });
+        let view =
+            crate::http_views::status_owned(body).expect("a board-only stale stream does not take the headline away");
+        let strip = compose(&view).expect("nor the strip: a stream with no counts has nothing to subtract");
+        assert_eq!(strip["items"][0]["key"], "questions");
+        assert_eq!(item(&strip, "done").expect("the done item")["value"], "4/6");
+    }
+
+    #[test]
     fn an_all_fresh_view_counts_every_stream() {
-        let mut fresh = view();
-        fresh["projects"][0]["streams"][1]["stale"] = json!(false);
-        let strip = compose(&fresh).expect("the strip composes");
+        let mut body = body();
+        body["projects"][0]["streams"][1]["stale"] = json!(false);
+        let view = crate::http_views::status_owned(body).expect("the headline composes");
+        assert_eq!(view["headline"]["counts"]["blockedItems"], 3);
+        let strip = compose(&view).expect("the strip composes");
         let blocked = item(&strip, "blocked").expect("the blocked item is there");
         assert_eq!(blocked["value"], "3");
         assert!(

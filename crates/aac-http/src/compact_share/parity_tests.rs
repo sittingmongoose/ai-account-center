@@ -1644,3 +1644,128 @@ fn quota_bad_unattributed_row_is_skipped_and_counted_without_rejecting_report() 
     );
     assert_eq!(refused["good"]["doc"]["seq"], 42);
 }
+
+/// REVIEW-r3 row 10: a stale tasks stream keeps its place, its label and its last-known numbers, and none of them
+/// reaches a headline count, the completion or the wording. Both composers must say the same fresh-only totals.
+#[test]
+fn a_stale_tasks_stream_stays_listed_and_out_of_every_headline_count() {
+    let now: i64 = 1_795_985_000_000;
+    let iso = |at: i64| aac_num::ecma::to_iso_string(at).unwrap();
+    let day = 86_400_000_i64;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let fresh_dir = root.join("v1/writers/vm.fresh-scout");
+    let stale_dir = root.join("v1/writers/vm.stale-scout");
+    std::fs::create_dir_all(&fresh_dir).unwrap();
+    std::fs::create_dir_all(&stale_dir).unwrap();
+    let item = |id: &str, title: &str, state: &str, at: i64| json!({"id": id, "title": title, "state": state, "updatedAt": iso(at)});
+    // One project, two streams: one written a minute ago, one whose last write is two days old (stale).
+    let fresh = json!({
+        "schema": "agent-reports/tasks@1",
+        "writer": "vm.fresh-scout",
+        "seq": 1,
+        "writtenAt": iso(now - 60_000),
+        "project": "aac",
+        "projectLabel": "AAC",
+        "stream": "fresh",
+        "streamLabel": "Fresh",
+        "owner": "fresh-scout",
+        "goal": "Keep the numbers current",
+        "board": null,
+        "items": [
+            item("a1", "Landed one", "landed", now - 60_000),
+            item("a2", "Landed two", "landed", now - 60_000),
+            item("a3", "Landed three", "landed", now - 60_000),
+            item("a4", "Done one", "done", now - 60_000),
+            item("a5", "To do one", "todo", now - 60_000),
+            item("a6", "Working one", "working", now - 60_000)
+        ]
+    });
+    let stale = json!({
+        "schema": "agent-reports/tasks@1",
+        "writer": "vm.stale-scout",
+        "seq": 1,
+        "writtenAt": iso(now - 2 * day),
+        "project": "aac",
+        "projectLabel": "AAC",
+        "stream": "behind",
+        "streamLabel": "Behind",
+        "owner": "stale-scout",
+        "goal": null,
+        "board": null,
+        "items": [
+            item("b1", "Blocked in a stale stream", "blocked", now - 2 * day),
+            item("b2", "Blocked in a stale stream", "blocked", now - 2 * day),
+            item("b3", "Blocked in a stale stream", "blocked", now - 2 * day),
+            item("b4", "Landed before the stream fell behind", "landed", now - 2 * day)
+        ]
+    });
+    std::fs::write(
+        fresh_dir.join("tasks.json"),
+        serde_json::to_vec(&fresh).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(
+        stale_dir.join("tasks.json"),
+        serde_json::to_vec(&stale).unwrap(),
+    )
+    .unwrap();
+    let mut reader = CompactAgentReportsReader::new(root.to_path_buf(), Limits::default());
+    assert!(reader.scan(&NodeFs, (now - 5_000) as u64));
+    let view = compose_status_for_test(Arc::new(reader.snapshot()), &Json::Null, now);
+
+    // The stream stays listed, labelled stale, with the numbers of its last write.
+    let behind = view["projects"][0]["streams"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|stream| stream["id"] == "behind")
+        .expect("the stale stream stays listed");
+    assert_eq!(behind["stale"], true);
+    assert_eq!(behind["label"], "Behind");
+    assert_eq!(behind["counts"]["blocked"], 3);
+
+    // No headline count, completion or sentence says them.
+    assert_eq!(view["headline"]["counts"]["blockedItems"], 0);
+    let runs: String = view["headline"]["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|run| run["text"].as_str().unwrap_or_default())
+        .collect();
+    assert!(
+        runs.contains("4 of 6 items landed"),
+        "the completion leaves the stale stream out: {runs:?}"
+    );
+    assert!(
+        !runs.contains("3 blocked"),
+        "no headline sentence says them: {runs:?}"
+    );
+
+    // Both composers over this one view say the same fresh-only totals.
+    let stem = |strip: &Json, key: &str| {
+        strip["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["key"] == key)
+            .cloned()
+    };
+    let compact = &view["headline"]["strip"];
+    let shared = aac_status::read_status::headline_strip(&view).expect("the shared strip composes");
+    for key in ["blocked", "done"] {
+        assert_eq!(
+            stem(compact, key),
+            stem(&shared, key),
+            "both composers agree on {key}"
+        );
+    }
+    assert!(
+        stem(compact, "blocked").is_none(),
+        "the stale stream's blocked items are not headline news"
+    );
+    assert_eq!(
+        stem(compact, "done").expect("the done item")["value"],
+        "4/6"
+    );
+}
