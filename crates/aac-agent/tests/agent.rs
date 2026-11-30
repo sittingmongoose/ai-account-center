@@ -26,7 +26,23 @@ fn computer() -> Computer {
 async fn built_agent_hash_handshake_and_health_work_through_local_transport() {
     let binary = std::path::PathBuf::from(env!("CARGO_BIN_EXE_aac-agent"));
     let hash = sha256_hex(std::fs::read(&binary).unwrap());
-    let artifact = AgentArtifact::load(binary, hash, aac_agent::handshake()).unwrap();
+    let size = std::fs::metadata(&binary).unwrap().len();
+    let loaded = AgentArtifact::load(binary, hash, aac_agent::handshake());
+    if size > artifact_cap() as u64 {
+        // A debug build carries its symbols and can be larger than the shipping cap, so the guard
+        // must refuse it. The handshake itself runs where the binary fits (release), and the
+        // transport case below covers the protocol in every profile.
+        match loaded {
+            Err(failure) => assert_eq!(failure.cause, Cause::AgentMismatch),
+            Ok(_) => panic!(
+                "an artifact over the {}-byte cap was accepted",
+                artifact_cap()
+            ),
+        }
+        eprintln!("over-cap test binary ({size} bytes): the artifact guard refused it as expected");
+        return;
+    }
+    let artifact = loaded.unwrap();
     let client = AgentClient::new(computer(), artifact);
     let request = Request {
         protocol: 1,
