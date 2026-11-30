@@ -25,7 +25,7 @@ test('no transport word is copied into public/transport.mjs', () => {
 test('every address label is the runtime\'s, with the address the browser asked for', () => {
   assert.equal(transportText('https', 'nas1:8443'), 'HTTPS to nas1:8443');
   assert.equal(transportText('loopback', 'localhost:8080'), 'This computer, localhost:8080');
-  assert.equal(transportText('http', '192.168.50.136:8080'), 'Plain HTTP to 192.168.50.136:8080');
+  assert.equal(transportText('http', '192.0.2.10:8080'), 'Plain HTTP to 192.0.2.10:8080');
   assert.equal(transportText('carrier-pigeon', 'nas1'), '');
 });
 
@@ -50,7 +50,7 @@ test('the transport itself is still the address\'s, not the network\'s', () => {
   assert.equal(transportOf('http:', '[::1]'), 'loopback');
   // Any 127.x is this computer, and the rule has always read the prefix rather than the whole address.
   assert.equal(transportOf('http:', '127.0.0.53'), 'loopback');
-  assert.equal(transportOf('http:', '192.168.50.136'), 'http');
+  assert.equal(transportOf('http:', '192.0.2.10'), 'http');
   assert.equal(transportOf('http:', 'NAS1.LAN'), 'http');
 });
 

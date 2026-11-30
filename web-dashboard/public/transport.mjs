@@ -27,7 +27,7 @@ export function transportOf(protocol, hostname) {
   return 'http';
 }
 
-/** The address label: `HTTPS to 192.168.50.136`, `This computer, localhost:8080`, `Plain HTTP to NAS1`, or '' for a transport the words do not name. */
+/** The address label: `HTTPS to 192.0.2.10`, `This computer, localhost:8080`, `Plain HTTP to NAS1`, or '' for a transport the words do not name. */
 export function transportText(transport, host) {
   const label = transportWords().labels?.[transport];
   // A replacer function, so a host that carries `$&` cannot rewrite the label.
