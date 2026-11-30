@@ -58,6 +58,27 @@ describe('push ci workflow', () => {
     );
   });
 
+  test('fails the fast bucket past its ceiling and keeps the elapsed seconds', () => {
+    const workflow = fs.readFileSync(
+      resolvePath('../../../../.github/workflows/push-ci.yml'),
+      'utf8'
+    );
+
+    // A warning alone kept a five-times-over-budget bucket green (TEST-AUDIT U-3).
+    expect(workflow).toContain("FAST_TEST_CEILING_SECONDS: '180'");
+    expect(workflow).toContain('budget_status=1');
+    expect(workflow).toContain('exit "$budget_status"');
+    expect(workflow).toContain('if (( test_status != 0 )); then exit "$test_status"; fi');
+    // The step writes down what it measured, and the run keeps that file.
+    expect(workflow).toContain('> fast-bucket.json');
+    expect(workflow).toContain('name: fast-bucket-timing');
+    expect(workflow).toContain('if-no-files-found: warn');
+    // The ceiling sits above the budget, so the budget keeps warning instead of failing.
+    const budget = Number(workflow.match(/FAST_TEST_BUDGET_SECONDS: '(\d+)'/)?.[1]);
+    const ceiling = Number(workflow.match(/FAST_TEST_CEILING_SECONDS: '(\d+)'/)?.[1]);
+    expect(ceiling).toBeGreaterThan(budget);
+  });
+
   test('ships the Linux history store and status readers the spec suite needs', () => {
     const workflow = fs.readFileSync(
       resolvePath('../../../../.github/workflows/push-ci.yml'),
