@@ -2842,9 +2842,12 @@ mod flicker_tests {
             })
             .expect("the /api/status row")
             .budget_ms;
+        // Bounded both ways: the row's own budget is 8000 ms today and the service link cuts at 10 s,
+        // so widening it is the knob that would hide a slow compose. The delay below is half of it,
+        // which is what makes the wait prove the budget rather than a fixed 600 ms.
         assert!(
-            budget > 400,
-            "/api/status must budget more than 400 ms for its in-flight compose"
+            (401..=9_000).contains(&budget),
+            "/api/status must budget 401..=9000 ms for its in-flight compose, not {budget}"
         );
 
         let produce = Produce::new(Feeds::new(), AnswersOwned::new(ccs.clone(), reports), ccs);
@@ -2853,7 +2856,7 @@ mod flicker_tests {
         let zone = utc_zone(now);
         // The boot zone's starting view is published at construction; this request names another
         // zone, so it must wait for that zone's own first pass.
-        produce.publish_delay_ms.store(600, Ordering::SeqCst);
+        produce.publish_delay_ms.store(budget / 2, Ordering::SeqCst);
 
         let read = tokio::time::timeout(
             Duration::from_millis(budget),
