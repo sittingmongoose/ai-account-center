@@ -450,11 +450,13 @@ fn route_ok(s: &str) -> bool {
     s.is_empty() || (s.len() <= 64 && label_ok(s, 64) && s == s.to_lowercase())
 }
 
-/// A cwd path names the reader's home: `~` or `~/...`. The contract carries no home pattern, so
-/// a bare absolute path cannot be attributed to the reader's home; it is refused, never
-/// rewritten into a different one.
+/// A cwd path names the reader's home: `~`, `~/...` (POSIX) or `~\...` (the Windows reader's own
+/// tilde, as `discover::tilde` writes it). The contract carries no home pattern, so a bare
+/// absolute path cannot be attributed to the reader's home; it is refused, never rewritten into a
+/// different one. A `..` segment is refused for the same reason: a folder written under the home
+/// cannot climb back out of it.
 fn cwd_path_ok(s: &str) -> bool {
-    s == "~" || s.starts_with("~/")
+    (s == "~" || s.starts_with("~/") || s.starts_with("~\\")) && !s.split(['/', '\\']).any(|segment| segment == "..")
 }
 
 fn usd_ok(v: f64) -> bool {

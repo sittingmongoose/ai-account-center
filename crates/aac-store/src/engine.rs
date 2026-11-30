@@ -81,14 +81,26 @@ fn admit_release(dir: &Path) -> Result<()> {
     match fs::read_to_string(&marker) {
         // Parsed as u64 so a marker above u32::MAX is still read as a number and reported as a
         // newer store, not as an unreleased one.
-        Ok(text) => match text.trim().parse::<u64>() {
-            Ok(n) if n == u64::from(STORE_RELEASE) => Ok(()),
-            Ok(n) if n > u64::from(STORE_RELEASE) => fail!(
-                "newer_store",
-                "store release {n} is newer than this build ({STORE_RELEASE})"
-            ),
-            _ => fail!("unreleased_store", "{UNRELEASED}"),
-        },
+        Ok(text) => {
+            let written = text.trim();
+            match written.parse::<u64>() {
+                Ok(n) if n == u64::from(STORE_RELEASE) => Ok(()),
+                Ok(n) if n > u64::from(STORE_RELEASE) => fail!(
+                    "newer_store",
+                    "store release {n} is newer than this build ({STORE_RELEASE})"
+                ),
+                // Digits too long for u64 are a number too: a number above this build's release
+                // is a newer store, never an unreleased test build's.
+                Err(_) if !written.is_empty() && written.bytes().all(|b| b.is_ascii_digit()) => {
+                    let shown: String = written.chars().take(20).collect();
+                    fail!(
+                        "newer_store",
+                        "store release {shown} is newer than this build ({STORE_RELEASE})"
+                    )
+                }
+                _ => fail!("unreleased_store", "{UNRELEASED}"),
+            }
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             // A pending restore intent or staged `tmp/restore-*` entry is evidence of an existing
             // store even when top-level `log/` and `aac.redb` are absent (for example an
