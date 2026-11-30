@@ -423,8 +423,10 @@ fn runtime_word(runtime: &str) -> &str {
         "muse" => "Muse",
         "omp" => "OMP",
         // A harness id, not a surface: ACP runs Devin, zcode, OMP and Mistral Vibe alike, so the acronym is all the
-        // id can say; a run's own provider names the surface (see [`surface_word`]).
+        // id can say; a run's own provider names the surface (see [`surface_word`]). The catalog's other new runtime
+        // is OpenCode Go's own, and its word is the provider table's (`config/tables/providers.json`).
         "acp" => "ACP",
+        "opencode-go" => "OpenCode Go",
         other => other,
     }
 }
@@ -476,7 +478,36 @@ fn mark_of(runtime: &str) -> Option<&'static str> {
         "codex" => Some("codex"),
         "zcode" => Some("zai"),
         "muse" => Some("muse"),
+        // No mark for "acp" on purpose: a Vibe or Devin badge would be wrong on the other vendors'
+        // rows (the same reason "omp" has none).
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{mark_of, runtime_word};
+
+    /// Every runtime the catalog records gets a word of its own: an unmapped one prints raw
+    /// (`acp`), which is what the scoreboard did for Mistral Vibe's rows until this was measured.
+    #[test]
+    fn every_recorded_runtime_has_a_word() {
+        for (runtime, word) in [
+            ("claude-code", "Claude Code"),
+            ("codex", "Codex"),
+            ("zcode", "zcode"),
+            ("muse", "Muse"),
+            ("omp", "OMP"),
+            ("acp", "ACP"),
+            ("opencode-go", "OpenCode Go"),
+        ] {
+            assert_eq!(runtime_word(runtime), word, "{runtime}");
+        }
+        // A runtime nobody has taught this table about still passes through rather than guessing.
+        assert_eq!(runtime_word("some-new-harness"), "some-new-harness");
+        // The shared protocol carries no vendor mark.
+        assert_eq!(mark_of("acp"), None);
+        assert_eq!(mark_of("claude-code"), Some("claude"));
     }
 }
 
