@@ -50,6 +50,23 @@ fn private_root_in(base: &Path, prefix: &str) -> std::io::Result<tempfile::TempD
 /// `0700`: only this user may list the root, enter it or write the fixture's data.
 const OWNER_ONLY: u32 = 0o700;
 
+/// The runtime folder a fixture hands its child, owner-only, inside the fixture root.
+///
+/// The dashboard reads the runtime folder during startup: its reset sweep enumerates
+/// `<runtime>/aac-reset-codex-<tag>` and reclaims dead reset homes there. A child that inherits the
+/// caller's folder therefore enumerates — and deletes — the developer's own homes, and
+/// `AAC_RUST_RUN_DIR` takes priority over `XDG_RUNTIME_DIR` when the socket path is long, so both
+/// are pointed at this folder.
+// Not every test binary that includes this module spawns a child that reads a runtime folder.
+#[allow(dead_code)]
+pub fn runtime_dir(root: &Path) -> std::io::Result<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = root.join("runtime");
+    std::fs::create_dir_all(&dir)?;
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(OWNER_ONLY))?;
+    Ok(dir)
+}
+
 fn bases() -> Vec<PathBuf> {
     let candidates = [
         std::env::temp_dir(),

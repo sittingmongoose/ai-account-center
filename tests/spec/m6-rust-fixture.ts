@@ -101,7 +101,8 @@ export async function startRustFixture(
 /** A fixture supplies its own CCS overrides, its own home and its own runtime folder. */
 export function fixtureEnvironment(home: string): NodeJS.ProcessEnv {
   // The runtime folder is used only when it exists and is the owner's private one, so the fixture
-  // makes its own instead of inheriting the developer's.
+  // makes its own instead of inheriting the developer's. `AAC_RUST_RUN_DIR` outranks
+  // `XDG_RUNTIME_DIR` when the socket path is long, so both point at it.
   const runtime = path.join(home, 'run');
   fs.mkdirSync(runtime, { recursive: true, mode: 0o700 });
   return {
@@ -117,6 +118,7 @@ export function fixtureEnvironment(home: string): NodeJS.ProcessEnv {
     XDG_STATE_HOME: path.join(home, '.local', 'state'),
     XDG_CACHE_HOME: path.join(home, '.cache'),
     XDG_RUNTIME_DIR: runtime,
+    AAC_RUST_RUN_DIR: runtime,
     CODEX_HOME: path.join(home, '.codex'),
     CLAUDE_CONFIG_DIR: path.join(home, '.claude'),
   };

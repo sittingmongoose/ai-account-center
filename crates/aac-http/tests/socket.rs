@@ -40,7 +40,12 @@ impl Service {
             fs::set_permissions(p, fs::Permissions::from_mode(0o700))?;
         }
         let socket = directory.join("http.sock");
+        // The reset sweep reads `XDG_RUNTIME_DIR` (and `AAC_RUST_RUN_DIR` outranks it), so the
+        // child gets the fixture's folder, never the caller's.
+        let runtime = support::runtime_dir(root.path())?;
         let mut child = Command::new(env!("CARGO_BIN_EXE_aac-http"))
+            .env("XDG_RUNTIME_DIR", &runtime)
+            .env("AAC_RUST_RUN_DIR", &runtime)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -702,7 +707,11 @@ fn owned_status_answers_reads_and_writes_through_the_service() -> Result<()> {
         fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
     }
     let socket = directory.join("http.sock");
+    // The fixture's own runtime folder, not the caller's: startup's reset sweep reads it.
+    let runtime = support::runtime_dir(root.path())?;
     let mut child = Command::new(env!("CARGO_BIN_EXE_aac-http"))
+        .env("XDG_RUNTIME_DIR", &runtime)
+        .env("AAC_RUST_RUN_DIR", &runtime)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())

@@ -34,7 +34,13 @@ fn principal(kind: &str, role: &str) -> String {
 
 impl Service {
     fn start() -> Result<Self> {
-        let root = support::private_root("aac-http-")?;
+        Self::start_in(support::private_root("aac-http-")?, None)
+    }
+
+    /// `root` is the fixture's own root, which a test may own when it must build a synthetic caller
+    /// runtime beside it. `caller` holds the runtime folders a developer's shell would export: the
+    /// fixture's own folder still wins, so a test can prove the caller's folder is never read.
+    fn start_in(root: tempfile::TempDir, caller: Option<&Path>) -> Result<Self> {
         fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700))?;
         let run = root.path().join("run");
         let directory = run.join(format!("aac-http-{}", "a".repeat(24)));
@@ -43,7 +49,16 @@ impl Service {
             fs::set_permissions(p, fs::Permissions::from_mode(0o700))?;
         }
         let socket = directory.join("http.sock");
-        let mut child = Command::new(env!("CARGO_BIN_EXE_aac-http"))
+        let runtime = support::runtime_dir(root.path())?;
+        let mut command = Command::new(env!("CARGO_BIN_EXE_aac-http"));
+        if let Some(caller) = caller {
+            command
+                .env("XDG_RUNTIME_DIR", caller)
+                .env("AAC_RUST_RUN_DIR", caller);
+        }
+        let mut child = command
+            .env("XDG_RUNTIME_DIR", &runtime)
+            .env("AAC_RUST_RUN_DIR", &runtime)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -332,5 +347,30 @@ fn compositions_answer_valid_inputs_and_refuse_the_rest() -> Result<()> {
         503,
         "an ISO word without its engine fact is refused"
     );
+    Ok(())
+}
+
+/// Astra review row 4: the fixture gave the child its own socket root but let it inherit the
+/// caller's runtime folder, so startup's reset sweep enumerated the caller's `aac-reset-codex-*`
+/// folder and reclaimed the dead homes in it. The tagged home must survive untouched.
+#[test]
+fn a_caller_runtime_folder_is_never_read() -> Result<()> {
+    let root = support::private_root("aac-http-caller-")?;
+    fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700))?;
+    let ccs = fs::canonicalize(root.path())?;
+    let caller = root.path().join("caller-runtime");
+    let sweeps = caller.join(format!(
+        "aac-reset-codex-{}",
+        aac_agent::codex_reset::root_tag(&ccs)
+    ));
+    fs::create_dir_all(&sweeps)?;
+    for p in [&caller, &sweeps] {
+        fs::set_permissions(p, fs::Permissions::from_mode(0o700))?;
+    }
+    // A reset home whose owning PID is gone: startup would delete it if it read this folder.
+    let tagged = sweeps.join("aac-codex-reset-4000000-fixture");
+    fs::create_dir_all(&tagged)?;
+    let _service = Service::start_in(root, Some(&caller))?;
+    assert!(tagged.is_dir(), "startup reclaimed the caller's reset home");
     Ok(())
 }
