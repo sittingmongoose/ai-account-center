@@ -10,6 +10,7 @@
 //! a card never jumps to another column while you type in it.
 
 mod actions;
+pub mod checks;
 mod flow;
 pub(crate) mod layout;
 mod login_delivery;

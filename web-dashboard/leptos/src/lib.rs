@@ -8,6 +8,9 @@
 //! the retired Slint shell's iframe, which sent the theme as `{type: "aac-theme", mode}`).
 
 mod accounts;
+/// The local checks the Accounts page runs before it sends anything (`accounts/checks.rs`): the server's rules in
+/// the page's words, used by the controller steps that replace `account-actions.mjs`'s checks.
+pub use accounts::checks as account_checks;
 mod analytics;
 pub mod api;
 mod blocks;
