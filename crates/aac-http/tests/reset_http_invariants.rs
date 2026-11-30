@@ -483,6 +483,73 @@ async fn reset_routes_enforce_session_origin_json_query_and_body_before_io() {
         assert_eq!(read_json(r).await["code"], "invalid-body");
     }
 
+    // X2 (TEST-AUDIT): a request with no `Origin` header at all is the CSRF case the fixtures
+    // could not build; the route still refuses it before any provider work.
+    let no_origin = srv
+        .client
+        .post(format!(
+            "{}/api/accounts/codex:guardacct/reset-claims/prepare",
+            srv.base
+        ))
+        .header(header::COOKIE, &srv.cookie_a)
+        .json(&json!({"grantKey": grant_key}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(no_origin.status(), StatusCode::FORBIDDEN);
+    assert_eq!(read_json(no_origin).await["code"], "origin-required");
+
+    // A grant and a claim spend a real provider reset, so a plain hop is refused even with a
+    // valid session, origin and body (AUTH-AUDIT F2). A forwarded header is how a plain LAN
+    // hop reaches the guard; the session it mints is recorded as plain, so auth still admits it.
+    let plain_login = srv
+        .client
+        .post(format!("{}/api/auth/login", srv.base))
+        .header(header::ORIGIN, &srv.origin)
+        .header("x-forwarded-for", "203.0.113.9")
+        .json(&json!({"username": USERNAME, "password": PASSWORD}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(plain_login.status(), StatusCode::OK);
+    let plain_cookie = plain_login.headers()[header::SET_COOKIE]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned();
+    assert_eq!(
+        srv.client
+            .get(format!("{}/api/auth/session", srv.base))
+            .header(header::COOKIE, &plain_cookie)
+            .header("x-forwarded-for", "203.0.113.9")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK,
+        "a session minted on the plain LAN works on that plain hop"
+    );
+    let plain_prepare = srv
+        .client
+        .post(format!(
+            "{}/api/accounts/codex:guardacct/reset-claims/prepare",
+            srv.base
+        ))
+        .header(header::COOKIE, &plain_cookie)
+        .header(header::ORIGIN, &srv.origin)
+        .header("x-forwarded-for", "203.0.113.9")
+        .json(&json!({"grantKey": grant_key}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(plain_prepare.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        read_json(plain_prepare).await["code"],
+        "secure_transport_required"
+    );
+
     assert!(
         !instance_dir.join("read-count").exists(),
         "rejected requests must never invoke provider source reads"

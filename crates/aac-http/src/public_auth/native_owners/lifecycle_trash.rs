@@ -210,7 +210,7 @@ impl Trash {
             .and_then(|access| access.session_id.as_deref())
             .unwrap_or_default()
             .to_owned();
-        let body = match lifecycle::mutation_body(request).await {
+        let body = match lifecycle::destructive_body(request).await {
             Ok(body) => body,
             Err(reply) => return reply,
         };
@@ -1320,6 +1320,81 @@ mod tests {
             profile_document(&owner.root, "claude-desktop-profiles")
                 .unwrap_or_else(|_| panic!("inventory"))["profiles"],
             json!([entry["entry"]])
+        );
+    }
+
+    /// X2 (TEST-AUDIT): `origin_present` and `same_origin` are separate facts, so a case can
+    /// describe a browser that sends no `Origin` header at all.
+    fn access(secure: bool, origin_present: bool) -> DashboardAccess {
+        DashboardAccess {
+            auth_enabled: true,
+            principal: crate::public_auth::DashboardPrincipal::Browser {
+                username: "fixture".into(),
+            },
+            secure_transport: secure,
+            same_origin: true,
+            origin_present,
+            local_access: true,
+            session_id: Some("fixture-session".into()),
+            credential_transport: if secure { "loopback" } else { "plain" },
+            direct_loopback: secure,
+            lan_proxy: false,
+            client_address: Some("192.168.1.50".into()),
+        }
+    }
+
+    fn purge(access: DashboardAccess) -> Request {
+        Request::builder()
+            .method(Method::POST)
+            .uri("/api/accounts/trash/tr_0123456789abcdef/purge")
+            .header(axum::http::header::CONTENT_TYPE, "application/json")
+            .header(axum::http::header::CONTENT_LENGTH, "2")
+            .extension(access)
+            .body(axum::body::Body::from("{}"))
+            .unwrap()
+    }
+
+    /// F2 (AUTH-AUDIT): a purge deletes Claude data on every computer it was copied to, so it
+    /// needs a secure hop and a present dashboard origin before the trash is even read.
+    #[tokio::test]
+    async fn a_purge_needs_a_secure_hop_and_a_present_origin() {
+        let (_dir, owner, entry) = fixture();
+        let writer = owner
+            .claim("claude-trash")
+            .unwrap_or_else(|_| panic!("trash lease"));
+        save(&writer, &json!({"version":1,"entries":[entry]}))
+            .unwrap_or_else(|_| panic!("trash write"));
+        drop(writer);
+        let owner = Arc::new(owner);
+        let events = DashboardEvents(tokio::sync::broadcast::channel(4).0);
+        for (secure, origin_present, code) in [
+            (false, true, "secure_transport_required"),
+            (true, false, "origin_required"),
+        ] {
+            let reply = owner
+                .clone()
+                .handle(
+                    Action::Purge,
+                    ID,
+                    purge(access(secure, origin_present)),
+                    events.clone(),
+                )
+                .await;
+            assert_eq!(
+                reply.status(),
+                403,
+                "secure={secure} origin_present={origin_present}"
+            );
+            let body: Value = serde_json::from_slice(
+                &axum::body::to_bytes(reply.into_body(), 4096).await.unwrap(),
+            )
+            .unwrap();
+            assert_eq!(body["code"], code);
+        }
+        assert_eq!(
+            read_trash(&owner.root).unwrap().len(),
+            1,
+            "a refused purge leaves the trash entry in place"
         );
     }
 

@@ -671,6 +671,15 @@ mod tests {
         }
     }
 
+    /// X2 (TEST-AUDIT): `origin_present` and `same_origin` are separate facts. This fixture
+    /// derived one from the other, so no case could describe a request with no `Origin` header.
+    fn originless_access(secure: bool) -> DashboardAccess {
+        DashboardAccess {
+            origin_present: false,
+            ..browser_access(secure, true)
+        }
+    }
+
     fn device_access() -> DashboardAccess {
         DashboardAccess {
             principal: DashboardPrincipal::Device {
@@ -791,6 +800,16 @@ mod tests {
             "/api/accounts/web-session/opencode-wallet",
             json!({ "cookie": secret }),
             browser_access(true, false),
+        );
+        let reply = handle_put(&native, Surface::OpencodeWallet, req, None).await;
+        assert_eq!(reply.status(), 403);
+
+        // 2b. No Origin header at all, while the assumed origin would match: still refused (X2).
+        let req = json_request(
+            Method::PUT,
+            "/api/accounts/web-session/opencode-wallet",
+            json!({ "cookie": secret }),
+            originless_access(true),
         );
         let reply = handle_put(&native, Surface::OpencodeWallet, req, None).await;
         assert_eq!(reply.status(), 403);

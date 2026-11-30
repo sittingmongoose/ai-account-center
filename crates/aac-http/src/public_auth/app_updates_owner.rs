@@ -98,6 +98,11 @@ impl Owner {
             if !access.origin_present || !access.same_origin {
                 return super::plain(403, "App updates require the dashboard origin.");
             }
+            // Installing or replacing the app is destructive: the origin header only defends a
+            // browser, so the hop itself must be secure (AUTH-AUDIT F2).
+            if let Err(reply) = super::lifecycle::secure_hop(access) {
+                return reply;
+            }
             if !json_content(&request) {
                 return super::plain(415, "App updates require application/json.");
             }
@@ -200,6 +205,72 @@ fn no_store(mut reply: Reply) -> Reply {
 mod tests {
     use super::*;
     use axum::http::Method;
+
+    /// X2 (TEST-AUDIT): `origin_present` and `same_origin` are separate facts.
+    fn access(secure: bool, origin_present: bool) -> DashboardAccess {
+        DashboardAccess {
+            auth_enabled: true,
+            principal: DashboardPrincipal::Browser {
+                username: "fixture".into(),
+            },
+            secure_transport: secure,
+            same_origin: true,
+            origin_present,
+            local_access: true,
+            session_id: Some("fixture-session".into()),
+            credential_transport: if secure { "loopback" } else { "plain" },
+            direct_loopback: secure,
+            lan_proxy: false,
+            client_address: Some("192.168.1.50".into()),
+        }
+    }
+
+    fn start(access: DashboardAccess) -> axum::extract::Request {
+        axum::extract::Request::builder()
+            .method(Method::POST)
+            .uri("/api/app-updates/start")
+            .header(axum::http::header::CONTENT_TYPE, "application/json")
+            .header(axum::http::header::CONTENT_LENGTH, "2")
+            .extension(access)
+            .body(axum::body::Body::from("{}"))
+            .unwrap()
+    }
+
+    /// F2 (AUTH-AUDIT): starting an app update installs and replaces the app, so it needs a
+    /// secure hop and a present dashboard origin before the job owner is consulted.
+    #[tokio::test]
+    async fn an_app_update_needs_a_secure_hop_and_a_present_origin() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let owner = Owner::start(
+            root.clone(),
+            DashboardEvents(tokio::sync::broadcast::channel(4).0),
+            Arc::new(crate::agent_transport::Agents::with_default(root, true)),
+        );
+        for (secure, origin_present, code) in [
+            (false, true, Some("secure_transport_required")),
+            // The origin refusal on this route is a plain-text answer, not a JSON code.
+            (true, false, None),
+        ] {
+            let reply = owner
+                .answer(
+                    &access(secure, origin_present),
+                    Operation::Start,
+                    start(access(secure, origin_present)),
+                )
+                .await;
+            assert_eq!(
+                reply.status(),
+                403,
+                "secure={secure} origin_present={origin_present}"
+            );
+            let bytes = axum::body::to_bytes(reply.into_body(), 4096).await.unwrap();
+            if let Some(code) = code {
+                let body: Value = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(body["code"], code);
+            }
+        }
+    }
 
     #[test]
     fn the_four_routes_match_head_and_trailing_slashes() {

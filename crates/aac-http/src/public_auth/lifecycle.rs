@@ -41,14 +41,30 @@ pub(super) fn admit(request: &Request) -> Result<&DashboardAccess, Reply> {
 pub(super) async fn mutation_body(
     request: Request,
 ) -> Result<serde_json::Map<String, serde_json::Value>, Reply> {
-    mutation_body_capped(request, BODY_CAP).await
+    mutation_body_class(request, BODY_CAP, Class::Ordinary).await
+}
+
+/// The admission for a change that deletes accounts, purges data, spends a provider reset or
+/// installs software. Identical to [`mutation_body`] plus the secure-hop gate (AUTH-AUDIT F2).
+pub(super) async fn destructive_body(
+    request: Request,
+) -> Result<serde_json::Map<String, serde_json::Value>, Reply> {
+    mutation_body_class(request, BODY_CAP, Class::Destructive).await
 }
 
 pub(super) async fn mutation_body_capped(
     request: Request,
     cap: usize,
 ) -> Result<serde_json::Map<String, serde_json::Value>, Reply> {
-    mutation_admission_capped(&request, cap)?;
+    mutation_body_class(request, cap, Class::Ordinary).await
+}
+
+async fn mutation_body_class(
+    request: Request,
+    cap: usize,
+    class: Class,
+) -> Result<serde_json::Map<String, serde_json::Value>, Reply> {
+    admission(&request, cap, class)?;
     // The front door already imposed Express's parser cap. Lifecycle also checks
     // the serialized object, including when the request was sent in chunks.
     let bytes = axum::body::to_bytes(request.into_body(), 100 * 1024)
@@ -68,11 +84,22 @@ pub(super) async fn mutation_body_capped(
 const BODY_CAP: usize = 8 * 1024;
 pub(super) const WEB_SESSION_BODY_CAP: usize = 48 * 1024;
 
+/// What a lifecycle change may leave behind, and so how strong its hop must be.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Class {
+    Ordinary,
+    Destructive,
+}
+
 pub(super) fn mutation_admission(request: &Request) -> Result<(), Reply> {
-    mutation_admission_capped(request, BODY_CAP)
+    admission(request, BODY_CAP, Class::Ordinary)
 }
 
 pub(super) fn mutation_admission_capped(request: &Request, cap: usize) -> Result<(), Reply> {
+    admission(request, cap, Class::Ordinary)
+}
+
+fn admission(request: &Request, cap: usize, class: Class) -> Result<(), Reply> {
     use axum::http::header::{CONTENT_LENGTH, TRANSFER_ENCODING};
 
     let access = admit(request)?;
@@ -102,7 +129,24 @@ pub(super) fn mutation_admission_capped(request: &Request, cap: usize) -> Result
     {
         return Err(super::invalid_body());
     }
+    if class == Class::Destructive {
+        secure_hop(access)?;
+    }
     Ok(())
+}
+
+/// The origin header defends a browser; any other client chooses both `Origin` and `Host`, so
+/// the hop itself must be secure before a change deletes, purges, spends or installs. Direct
+/// loopback is secure by construction (`policy.rs`), so the dashboard computer keeps working.
+pub(super) fn secure_hop(access: &DashboardAccess) -> Result<(), Reply> {
+    if access.secure_transport {
+        return Ok(());
+    }
+    Err(error(
+        403,
+        "secure_transport_required",
+        "This change needs the secure dashboard address (HTTPS or a tunnel).",
+    ))
 }
 
 fn signin_command(query: &str) -> Reply {

@@ -102,7 +102,7 @@ pub(super) async fn handle(native: &NativeOwners, raw_id: &str, request: Request
         .and_then(|access| access.session_id.as_deref())
         .unwrap_or_default()
         .to_owned();
-    let body = match lifecycle::mutation_body(request).await {
+    let body = match lifecycle::destructive_body(request).await {
         Ok(body) => body,
         Err(reply) => return reply,
     };
@@ -534,6 +534,7 @@ fn forget_wallet_session(native: &NativeOwners, account: &str) {
 mod tests {
     use super::{NativeOwners, Refusal, remove, remove_effects};
     use crate::account_usage::sources::{self, Credential, Source};
+    use crate::public_auth::{DashboardAccess, DashboardPrincipal, Method, Request};
     use aac_files::web_session::{self, PasteOptions, Surface};
     use std::path::Path;
 
@@ -594,6 +595,77 @@ mod tests {
         web_session::load_for_account(root, Surface::OpencodeWallet, account)
             .unwrap()
             .is_some()
+    }
+
+    /// X2 (TEST-AUDIT): `origin_present` and `same_origin` are separate facts, so a case can
+    /// describe a browser that sends no `Origin` header at all.
+    fn access(secure: bool, origin_present: bool) -> DashboardAccess {
+        DashboardAccess {
+            auth_enabled: true,
+            principal: DashboardPrincipal::Browser {
+                username: "fixture".into(),
+            },
+            secure_transport: secure,
+            same_origin: true,
+            origin_present,
+            local_access: true,
+            session_id: Some("fixture-session".into()),
+            credential_transport: if secure { "loopback" } else { "plain" },
+            direct_loopback: secure,
+            lan_proxy: false,
+            client_address: Some("192.168.1.50".into()),
+        }
+    }
+
+    fn removal(access: DashboardAccess) -> Request {
+        Request::builder()
+            .method(Method::POST)
+            .uri("/api/accounts/opencode-go:acct:52f3251b/remove")
+            .header(axum::http::header::CONTENT_TYPE, "application/json")
+            .header(axum::http::header::CONTENT_LENGTH, "2")
+            .extension(access)
+            .body(axum::body::Body::from("{}"))
+            .unwrap()
+    }
+
+    /// F2 (AUTH-AUDIT): a removal deletes a saved login or stored key, so it needs a secure
+    /// hop and a present dashboard origin before the account is even read.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_removal_needs_a_secure_hop_and_a_present_origin() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let (native, jobs) = start_native(&root).await;
+        for (secure, origin_present, code) in [
+            (false, true, "secure_transport_required"),
+            (true, false, "origin_required"),
+        ] {
+            let reply = super::handle(
+                &native,
+                "opencode-go:acct:52f3251b",
+                removal(access(secure, origin_present)),
+            )
+            .await;
+            assert_eq!(
+                reply.status(),
+                403,
+                "secure={secure} origin_present={origin_present}"
+            );
+            let body: serde_json::Value = serde_json::from_slice(
+                &axum::body::to_bytes(reply.into_body(), 4096).await.unwrap(),
+            )
+            .unwrap();
+            assert_eq!(body["code"], code);
+        }
+        assert!(
+            !listed(&root, "opencode-go:acct:52f3251b"),
+            "a refused removal leaves the registry untouched"
+        );
+        jobs.stop().await;
     }
 
     fn listed(root: &Path, id: &str) -> bool {

@@ -170,6 +170,7 @@ async fn admitted(
         |id| format!("session:{}", storage::hex(&Sha256::digest(id))),
     );
     let origin = access.origin_present && access.same_origin;
+    let secure = access.secure_transport;
     let (parts, body) = request.into_parts();
     let account = decode_component(&account);
     let fields: &[&str] = match route {
@@ -202,6 +203,11 @@ async fn admitted(
                 .is_some_and(|media| media.trim().eq_ignore_ascii_case("application/json"))
         }) {
             return code(415, "json-required");
+        }
+        // A grant or a claim spends a real provider reset and cannot be taken back; the origin
+        // header only defends a browser, so the hop itself must be secure (AUTH-AUDIT F2).
+        if matches!(route, Route::Prepare | Route::Claim) && !secure {
+            return code(403, "secure_transport_required");
         }
         // The front door already applied the shared Express JSON limit before authentication.
         match super::parse_body(body, false).await {
