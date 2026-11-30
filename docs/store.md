@@ -11,11 +11,15 @@ record of what happened, and **redb** tables are projections of that log that an
 Puppet Master's storage plan (`Plans/storage-plan.md`: seglog, projectors, redb), so AAC is that plan's
 first working trial. Section 2.7 lists what is mirrored and what is left out.
 
-**Boundary.** The store is a storage library: the Rust crate `crates/aac-store/`, linked by `aac-http`
-and `aac-status`. It appends, projects, queries and maintains, and nothing else: routes, authentication,
-collectors, provider parsing and every product rule live in their own crates. The crate makes no
-network or provider calls. (The napi-rs Node binding that once let the TypeScript server call it was
-retired with that server on 2026-11-27.)
+**Boundary.** The store is a storage library: the Rust crate `crates/aac-store/`, linked by
+`aac-http` and by the `aac-xtask` and `aac-snapshot` tools that build, seed and snapshot it, but
+not by `aac-status`. It appends, projects, queries and maintains, and nothing else: routes,
+authentication, collectors, provider parsing and every product rule live in their own crates.
+The crate makes no network or provider calls. The report-secret policy the store and Status share
+exists once as `native/shared/secret_policy.rs`, and each crate compiles it on its own
+(`crates/aac-store/src/lib.rs`, `crates/aac-status/src/lib.rs`) instead of through a dependency.
+(The napi-rs Node binding that once let the TypeScript server call it was retired with that
+server on 2026-11-27.)
 
 ## Current storage policy (2026-11-13)
 

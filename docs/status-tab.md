@@ -16,7 +16,8 @@ Agents report through the files described in
 | Collectors | `crates/aac-status/src/produce/`, `crates/aac-http/src/status_tools.rs` | pm-mail registry, machines (ssh), `browser-check slots --json`, `simlock status`, usage |
 | Status view | `crates/aac-status/src/read_status*.rs` | every number, word, state and warning the page shows (pure, tested) |
 | Answers | `crates/aac-status/src/answers_engine.rs`, `crates/aac-http/src/answers_owned.rs` | the owner's answers: validation, signing, private store, share copy, pm-mail doorbell |
-| Routes | `crates/aac-http/src/status_answers_route.rs` | `/api/status`, `/api/status/answers*` |
+| Routes | `crates/aac-http/src/public_auth/native_group.rs` (the native group's dispatch, lines 401-407: `/api/status`, `/api/status/answers`, `/api/scoreboard`, `/api/status/deliverable`), `crates/aac-http/src/status_answers_route.rs` (the answers routes' entry contract) | the session and origin admission, the route's own JSON and its headers |
+| Status composition | `crates/aac-http/src/status_fed.rs` calls `status_compose::compose_compact` over the typed share and falls back to the compatibility composer `aac_status::read_status::compose_with_reports` | the `/api/status` document, its ETag and its cache key |
 | Page | `web-dashboard/leptos/` (Leptos 0.9.0-rc1, client-side rendered) | drawing only: never computes a reading |
 | Frame tab | `web-dashboard/leptos/src/frame.rs`, `web-dashboard/leptos/src/ui/chrome.rs` | the Status and Scoreboard tabs of the app frame |
 

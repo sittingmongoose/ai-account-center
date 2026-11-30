@@ -50,10 +50,18 @@ length and closes the descriptor on completion, disconnect or failure.
 
 ## Tests
 
-The API guard is covered by the `aac-http` test suite: `cargo test -p aac-http --test
-account_reads` (browser-only access, revoked sessions, Origin, methods, traversal, roots,
-symlink escapes, a deterministic parent-swap race). The TypeScript test that used to prove
-it was deleted with `src/` on 2026-11-27.
+The route's own contract is covered by `aac-http`'s library tests: `cargo test -p aac-http
+--lib public_auth::native_group` runs `the_deliverable_path_is_the_share_routes_contract`
+(the query and path refusals) and `media_and_deliverables_stream_beyond_the_private_envelope_cap`
+(range and HEAD requests past the private envelope cap). Confinement to the allowed roots is
+`cargo test -p aac-http --test socket bounded_file_reads`: traversal, dotfiles, control bytes,
+absolute paths, a symlinked root and the reader's start/length window. The signed-out, session,
+device, hub and bar refusals for `/api/status/deliverable` are the `065-*` role fixtures in
+`tests/spec/contract/`, composed into `m0-composed-unix.json`, which
+`tests/spec/m6-public-contract.ts` compares against the native binary (`AAC_RUST_PUBLIC_BINARY=...
+node tests/spec/run.mjs`). The longer list of guard cases that older revisions of this document
+attributed to `account_reads` came from the TypeScript suite deleted with `src/` on 2026-11-27;
+only the cases above have a current witness.
 
 `browser-check run web-dashboard/tests/browser/share-route` starts an isolated fixture server
 using the real API guard and reader. No dashboard build or provider collectors are needed.
