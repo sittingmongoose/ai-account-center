@@ -45,7 +45,7 @@ elif mode == "shipping":
     if windows:
         # The outer layer is always the same: PowerShell source, UTF-16LE/Base64 encoded.
         outer = base64.b64decode(command[-1]).decode("utf-16-le")
-        if "-File" in outer:
+        if "'-File' '" in outer:
             # commit runs the swap script the host wrote, by path, with its mode and pin.
             match = re.search(r"'-Mode' '(commit)'", outer)
             script = ""

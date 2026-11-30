@@ -63,16 +63,34 @@ fn the_swap_never_travels_on_the_command_line() {
         "the swap script is small enough to be sent inline; the split is no longer needed"
     );
     for mode in ["prepare", "probe", "commit", "run"] {
-        let command = command(mode);
-        for line in swap.lines().filter(|line| line.trim().len() > 40) {
-            assert!(
-                !command.contains(line.trim()),
-                "{mode} carries swap script line {line:?}"
-            );
+        // The command is the argv's text, once the transport has encoded it; the argv is where a
+        // swap line would have to appear.
+        let argv = argv(mode);
+        let sent = argv
+            .iter()
+            .map(|part| part.to_str().unwrap())
+            .collect::<Vec<_>>()
+            .join(" ");
+        // The swap body's own vocabulary: none of it may be in a launcher. (The paths and the
+        // directory the launcher and the swap both name are shared on purpose.)
+        for marker in [
+            "KeepLive",
+            "KeepName",
+            "Recover",
+            "aac-agent-recover-",
+            "Kept",
+        ] {
+            assert!(!sent.contains(marker), "{mode} carries the swap's {marker}");
         }
+        // A launcher may define the one small digest read it needs; a swap body has several.
         assert!(
-            !command.contains("function "),
+            sent.matches("function ").count() <= 1,
             "{mode} carries a script body instead of a short launcher"
+        );
+        assert!(
+            sent.len() < 4096,
+            "{mode} sends {} characters of text",
+            sent.len()
         );
     }
 }
@@ -97,10 +115,14 @@ fn commit_runs_the_prepared_script_by_path() {
             PIN,
         ]
     );
-    // The swap script's own text is what `prepare` writes from stdin, and the commit command is
-    // only the path to it.
-    assert!(!command("commit").contains("St $p"));
-    assert!(command("commit").contains(SWAP));
+    // The swap script's own text is what `prepare` writes from stdin; the commit command is only
+    // the path to it and its pin.
+    let sent = command("commit");
+    assert!(
+        sent.chars().count() < 1024,
+        "commit is {} characters",
+        sent.chars().count()
+    );
 }
 
 #[test]
@@ -133,6 +155,21 @@ fn probe_and_run_travel_as_one_command_argument() {
         );
         // The swap script's stages are not in the launcher.
         assert!(!text.contains("KeepLive") && !text.contains("Recover"));
+    }
+}
+
+#[test]
+fn the_launcher_carries_no_double_quote() {
+    // Windows PowerShell 5.1 quotes a native command's arguments with double quotes and does not
+    // escape the ones inside them, so a launcher sent as one -Command argument must contain none.
+    // (The swap text is a file and may; the dry run sends this exact shape to real PowerShell.)
+    for mode in ["prepare", "probe", "run"] {
+        let argv = argv(mode);
+        let text = argv[4].to_str().unwrap();
+        assert!(
+            !text.contains('"'),
+            "{mode} carries a double quote, which -Command cannot pass through 5.1 intact"
+        );
     }
 }
 

@@ -355,7 +355,10 @@ impl AgentClient {
                 || script.chars().any(char::is_control)
                 || !script.ends_with("/aac-agent-swap.ps1")
                 || !(script.starts_with('/')
-                    || (script.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+                    || (script
+                        .as_bytes()
+                        .first()
+                        .is_some_and(u8::is_ascii_alphabetic)
                         && script.as_bytes().get(1) == Some(&b':')))
             {
                 return Err(Failure::new(
@@ -394,10 +397,7 @@ impl AgentClient {
             Some(0) => self.handshake(installed),
             Some(EXIT_AGENT_MISSING) => Err(Failure::new(
                 Cause::AgentMismatch,
-                &readback_detail(
-                    &installed.stdout,
-                    "agent commit changed nothing",
-                ),
+                &readback_detail(&installed.stdout, "agent commit changed nothing"),
             )),
             Some(EXIT_AGENT_REPLACED) => Err(Failure::new(
                 Cause::AgentMismatch,
