@@ -7,6 +7,7 @@
 //! generation. The specs: the M3 parity corpora, and `tests/spec/views/home` for Home.
 pub mod analytics;
 pub mod analytics_activity;
+pub mod analytics_charts;
 pub mod analytics_owned;
 pub mod analytics_view;
 pub mod antigravity;
