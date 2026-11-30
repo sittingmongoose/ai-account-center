@@ -10,6 +10,7 @@
 
 use super::Page;
 use super::model::{UpdHost, UpdItem};
+use crate::host_labels::host_rows;
 use crate::ui::*;
 use leptos::prelude::*;
 
@@ -57,6 +58,221 @@ pub fn host_state(host: &UpdHost) -> Option<UpdItem> {
         .iter()
         .find(|i| !app_row(&i.key) && !i.key.ends_with("|current"))
         .cloned()
+}
+
+// ---------------------------------------------------------------- the header's Update words
+
+/// The rows a run expects when the job does not say: twelve apps on every registered computer. The Accounts page
+/// still counts with `view-model.mjs` `updateTotal`; this is the header's copy of the same rule.
+const UPDATE_APPS_PER_HOST: u32 = 12;
+
+/// The Update apps button's words and tip, from the job the frame already holds (`view-model.mjs`
+/// `updateViewModel`, which the frame called on every `/api/app-updates/status` read). The counting words need no
+/// clock, so they are built here instead of crossing the seam as JSON the page wrote.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct UpdateWords {
+    pub running: bool,
+    pub done: bool,
+    pub count: u32,
+    pub total: u32,
+    pub tip: String,
+    pub summary: String,
+}
+
+/// The job's state, or "" when there is no job (or it carries no state).
+fn state_of(job: Option<&serde_json::Value>) -> &str {
+    job.and_then(|j| j.get("state"))
+        .and_then(|s| s.as_str())
+        .unwrap_or("")
+}
+
+/// The job's result rows; anything else is no results.
+fn results_of(job: Option<&serde_json::Value>) -> &[serde_json::Value] {
+    job.and_then(|j| j.get("results"))
+        .and_then(|r| r.as_array())
+        .map(|r| r.as_slice())
+        .unwrap_or(&[])
+}
+
+/// How many result rows carry one status.
+fn count_status(results: &[serde_json::Value], status: &str) -> u32 {
+    results
+        .iter()
+        .filter(|row| row.get("status").and_then(|s| s.as_str()) == Some(status))
+        .count() as u32
+}
+
+/// A Muse row whose model catalog did not refresh: the helper reports restart_failed (binary moved, sessions
+/// restarted) or failed (already current, warm failed), never a clean updated/current. The DTO carries words, never a
+/// message code, so the words are the signal (`view-model.mjs` `isCatalogPending`).
+pub fn is_catalog_pending(row: &serde_json::Value) -> bool {
+    let status = row.get("status").and_then(|s| s.as_str()).unwrap_or("");
+    if status != "restart_failed" && status != "failed" {
+        return false;
+    }
+    row.get("message")
+        .and_then(|m| m.as_str())
+        .is_some_and(|m| m.contains("not registered yet"))
+}
+
+/// The result rows a run expects: the job's own `expectedResults`, else twelve apps on every computer, never a
+/// stale fixed count.
+pub fn update_total(job: Option<&serde_json::Value>) -> u32 {
+    let expected = job
+        .and_then(|j| j.get("expectedResults"))
+        .and_then(|v| v.as_f64())
+        .filter(|v| v.is_finite() && *v > 0.0);
+    match expected {
+        Some(v) => v as u32,
+        None => host_rows().len() as u32 * UPDATE_APPS_PER_HOST,
+    }
+}
+
+/// The computers a job is working on now, in the registry's order: every computer runs at once (`job.hosts`); a job
+/// saved before that names a single `activePlatform`.
+pub fn update_running_hosts(job: Option<&serde_json::Value>) -> Vec<String> {
+    if state_of(job) != "running" {
+        return Vec::new();
+    }
+    match job.and_then(|j| j.get("hosts")).filter(|v| v.is_object()) {
+        Some(hosts) => host_rows()
+            .into_iter()
+            .map(|(id, _)| id)
+            .filter(|id| {
+                hosts
+                    .get(id)
+                    .and_then(|h| h.get("state"))
+                    .and_then(|s| s.as_str())
+                    == Some("running")
+            })
+            .collect(),
+        None => job
+            .and_then(|j| j.get("activePlatform"))
+            .and_then(|p| p.as_str())
+            .map(|p| vec![p.to_string()])
+            .unwrap_or_default(),
+    }
+}
+
+/// "Ubuntu", "Ubuntu and Mac", "Ubuntu, Mac, Windows and Nas1".
+fn list_words(words: &[String]) -> String {
+    match words.split_last() {
+        None => String::new(),
+        Some((last, [])) => last.clone(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// The name the page gives a computer: the registry's label, `Linux` for the platform word, else the id with its
+/// first letter capitalized (`view-model.mjs` `platformLabel`).
+fn platform_label(id: &str) -> String {
+    if id == "linux" {
+        return "Linux".into();
+    }
+    if let Some((_, label)) = host_rows().into_iter().find(|(row, _)| row == id) {
+        return label;
+    }
+    match id.chars().next() {
+        Some(first) => first.to_uppercase().collect::<String>() + &id[first.len_utf8()..],
+        None => "Unknown".into(),
+    }
+}
+
+/// ", 2 failed" and friends, only when there is something to count.
+fn comma(count: u32, word: &str) -> String {
+    if count > 0 {
+        format!(", {count} {word}")
+    } else {
+        String::new()
+    }
+}
+
+/// " · 2 failed" and friends, only when there is something to count.
+fn dot(count: u32, word: &str) -> String {
+    if count > 0 {
+        format!(" · {count} {word}")
+    } else {
+        String::new()
+    }
+}
+
+/// The Update apps words for one job (`None` before the first read) and whether the press saw it finish.
+pub fn update_words(job: Option<&serde_json::Value>, done: bool) -> UpdateWords {
+    let results = results_of(job);
+    let failed = count_status(results, "failed") + count_status(results, "restart_failed");
+    let action = count_status(results, "action_required");
+    let held = count_status(results, "held");
+    let catalog = results.iter().filter(|row| is_catalog_pending(row)).count() as u32;
+    let catalog_words = if catalog > 0 {
+        format!(
+            "{catalog} model{} not yet registered",
+            if catalog == 1 { "" } else { "s" }
+        )
+    } else {
+        String::new()
+    };
+    let running = state_of(job) == "running";
+    let count = results.len() as u32;
+    let tip = if running {
+        let where_ = list_words(
+            &update_running_hosts(job)
+                .iter()
+                .map(|id| platform_label(id))
+                .collect::<Vec<_>>(),
+        );
+        let where_ = if where_.is_empty() {
+            "your computers".to_string()
+        } else {
+            where_
+        };
+        format!("Updating apps on {where_} · running apps may restart")
+    } else if job.is_some() {
+        let catalog_part = if catalog_words.is_empty() {
+            String::new()
+        } else {
+            format!(", {catalog_words}")
+        };
+        format!(
+            "Last run {}: {count} results{}{}{}{catalog_part}. Details under Accounts & Settings.",
+            state_of(job),
+            comma(failed, "failed"),
+            comma(action, "need action"),
+            comma(held, "held")
+        )
+    } else {
+        format!(
+            "Update the Claude and Codex apps and CLIs on {}",
+            list_words(
+                &host_rows()
+                    .into_iter()
+                    .map(|(_, label)| label)
+                    .collect::<Vec<_>>()
+            )
+        )
+    };
+    let summary = if job.is_none() {
+        String::new()
+    } else {
+        format!(
+            "{count} results{}{}{}{}",
+            dot(failed, "failed"),
+            dot(action, "need action"),
+            dot(held, "held"),
+            if catalog_words.is_empty() {
+                String::new()
+            } else {
+                format!(" · {catalog_words}")
+            }
+        )
+    };
+    UpdateWords {
+        running,
+        done: !running && done,
+        count,
+        total: update_total(job),
+        tip,
+        summary,
+    }
 }
 
 /// The cell's short state for a result line (`updateResultsView` words): one line in a table cell, the full sentence
@@ -483,6 +699,125 @@ mod tests {
             result: result.into(),
             ..Default::default()
         }
+    }
+
+    fn job(json: &str) -> serde_json::Value {
+        serde_json::from_str(json).expect("the job is JSON")
+    }
+
+    /// view-model.test.mjs: "Update apps reflects the job truthfully" — every sentence below is that test's.
+    #[test]
+    fn a_running_job_counts_its_results_and_names_its_computer() {
+        let job = job(
+            r#"{"state":"running","activePlatform":"mac","results":[{"status":"updated"},{"status":"current"}]}"#,
+        );
+        assert_eq!(
+            update_words(Some(&job), false),
+            UpdateWords {
+                running: true,
+                done: false,
+                count: 2,
+                // no expectedResults: twelve apps on each of the seven computers
+                total: 84,
+                tip: "Updating apps on Mac · running apps may restart".into(),
+                summary: "2 results".into(),
+            }
+        );
+    }
+
+    #[test]
+    fn the_jobs_own_expected_results_wins_over_the_row_count() {
+        let running = job(r#"{"state":"running","expectedResults":32,"results":[]}"#);
+        assert_eq!(update_words(Some(&running), false).total, 32);
+        let done = job(r#"{"state":"completed","expectedResults":24,"results":[]}"#);
+        assert_eq!(update_words(Some(&done), false).total, 24);
+        assert_eq!(update_words(None, false).total, 84);
+    }
+
+    #[test]
+    fn every_running_computer_is_named_in_the_registry_order() {
+        let all = job(r#"{"state":"running","activePlatform":"ubuntu","hosts":{
+                "ubuntu":{"state":"running"},"mac":{"state":"running"},
+                "windows":{"state":"running"},"nas1":{"state":"running"}},"results":[]}"#);
+        assert_eq!(
+            update_words(Some(&all), false).tip,
+            "Updating apps on Ubuntu, Mac, Windows and Nas1 · running apps may restart"
+        );
+        let one = job(r#"{"state":"running","hosts":{
+                "ubuntu":{"state":"done"},"mac":{"state":"done"},
+                "windows":{"state":"done"},"nas1":{"state":"running"}},"results":[]}"#);
+        assert_eq!(
+            update_words(Some(&one), false).tip,
+            "Updating apps on Nas1 · running apps may restart"
+        );
+    }
+
+    #[test]
+    fn a_job_saved_before_hosts_reads_its_single_computer() {
+        let job = job(r#"{"state":"running","activePlatform":"windows","hosts":{
+                "ubuntu":{"state":"done"},"mac":{"state":"done"},"windows":{"state":"running"}},"results":[]}"#);
+        assert_eq!(
+            update_words(Some(&job), false).tip,
+            "Updating apps on Windows · running apps may restart"
+        );
+    }
+
+    #[test]
+    fn no_job_says_where_the_update_runs() {
+        assert_eq!(
+            update_words(None, false).tip,
+            "Update the Claude and Codex apps and CLIs on Ubuntu, Mac, Windows, Nas1, Alexis PC, Odroid and 1070ti"
+        );
+        assert_eq!(update_words(None, false).count, 0);
+    }
+
+    #[test]
+    fn done_is_the_job_finishing_not_the_press() {
+        let failed = job(r#"{"state":"completed","results":[{"status":"failed"}]}"#);
+        assert!(update_words(Some(&failed), true).done);
+        // a job still running is never "done", however the button was pressed
+        let running = job(r#"{"state":"running","results":[]}"#);
+        assert!(!update_words(Some(&running), true).done);
+    }
+
+    #[test]
+    fn each_kind_of_trouble_has_its_own_count() {
+        let action = job(
+            r#"{"state":"completed","results":[{"status":"updated"},{"status":"action_required"},{"status":"action_required"}]}"#,
+        );
+        let action = update_words(Some(&action), false);
+        assert_eq!(action.summary, "3 results · 2 need action");
+        let one = job(r#"{"state":"completed","results":[{"status":"action_required"}]}"#);
+        let one = update_words(Some(&one), false);
+        assert!(one.tip.contains("1 need action"), "{}", one.tip);
+        let held =
+            job(r#"{"state":"completed","results":[{"status":"current"},{"status":"held"}]}"#);
+        let held = update_words(Some(&held), false);
+        assert_eq!(held.summary, "2 results · 1 held");
+        assert!(held.tip.contains("2 results, 1 held."), "{}", held.tip);
+        let clean = job(r#"{"state":"completed","results":[{"status":"updated"}]}"#);
+        assert_eq!(update_words(Some(&clean), false).summary, "1 results");
+    }
+
+    /// A Muse row whose model catalog lagged the binary is named, never folded into clean success.
+    #[test]
+    fn a_catalog_that_lagged_the_binary_is_named() {
+        let job = job(
+            r#"{"state":"failed","results":[{"status":"updated"},{"status":"restart_failed",
+                "message":"The new models are not registered yet. Open Muse once on this computer, then run Update apps again."}]}"#,
+        );
+        let words = update_words(Some(&job), false);
+        assert_eq!(
+            words.summary,
+            "2 results · 1 failed · 1 model not yet registered"
+        );
+        assert!(
+            words
+                .tip
+                .contains("Last run failed: 2 results, 1 failed, 1 model not yet registered."),
+            "{}",
+            words.tip
+        );
     }
 
     #[test]

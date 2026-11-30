@@ -20,6 +20,46 @@ pub fn host_labels() -> Vec<(String, String)> {
         .collect()
 }
 
+/// Every registry row whose `label` is a string, in the file's own order: the order `computers.mjs` gives
+/// `HOST_IDS`, which is the order the header's Update tip and the Update app rows name the computers in.
+pub fn host_rows() -> Vec<(String, String)> {
+    struct InOrder(Vec<(String, String)>);
+
+    impl<'de> serde::Deserialize<'de> for InOrder {
+        fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            struct Rows;
+            impl<'de> serde::de::Visitor<'de> for Rows {
+                type Value = Vec<(String, String)>;
+
+                fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                    f.write_str("a table of computers")
+                }
+
+                fn visit_map<A: serde::de::MapAccess<'de>>(
+                    self,
+                    mut map: A,
+                ) -> Result<Self::Value, A::Error> {
+                    let mut rows = Vec::new();
+                    while let Some((id, row)) = map.next_entry::<String, serde_json::Value>()? {
+                        if let Some(label) = row.get("label").and_then(|v| v.as_str()) {
+                            rows.push((id, label.to_string()));
+                        }
+                    }
+                    Ok(rows)
+                }
+            }
+            d.deserialize_map(Rows).map(InOrder)
+        }
+    }
+
+    static ROWS: std::sync::LazyLock<Vec<(String, String)>> = std::sync::LazyLock::new(|| {
+        serde_json::from_str::<InOrder>(REGISTRY)
+            .map(|rows| rows.0)
+            .unwrap_or_default()
+    });
+    ROWS.clone()
+}
+
 /// The same table as a plain object, for a page module that reads it through `globalThis.aacWasm`.
 ///
 /// Call it inside a function, never at a module body: page modules are evaluated before the instance is bound
@@ -57,5 +97,24 @@ mod tests {
         let mut sorted = labels.clone();
         sorted.sort();
         assert_eq!(labels, sorted);
+    }
+
+    #[test]
+    fn the_file_order_is_the_order_the_header_names_computers_in() {
+        let rows = host_rows();
+        let ids: Vec<&str> = rows.iter().map(|(id, _)| id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "ubuntu", "mac", "windows", "nas1", "alexis", "odroid", "1070ti"
+            ]
+        );
+        assert_eq!(rows[4].1, "Alexis PC");
+        // the same rows as the sorted lookup, only in the file's own order
+        let mut sorted = host_labels();
+        sorted.sort();
+        let mut rows_sorted = rows.clone();
+        rows_sorted.sort();
+        assert_eq!(rows_sorted, sorted);
     }
 }

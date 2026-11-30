@@ -1235,10 +1235,6 @@ export function readingGroup(account, profile = '', now = Date.now()) {
   };
 }
 
-/** "Ubuntu", "Ubuntu and Mac", "Ubuntu, Mac, Windows and Nas1". */
-const listWords = (words) =>
-  words.length < 2 ? words.join('') : `${words.slice(0, -1).join(', ')} and ${words[words.length - 1]}`;
-
 /** The computers Update all runs on, in the order the header names them. */
 export const UPDATE_HOST_IDS = HOST_IDS;
 /** The apps the update helper checks on every computer (one result row each). */
@@ -1253,17 +1249,6 @@ export const updateTotal = (job) =>
     : UPDATE_HOST_IDS.length * UPDATE_APPS_PER_HOST;
 
 /**
- * The computers an update job is working on now. Every computer runs at once
- * (job.hosts); a job saved before that names a single activePlatform.
- */
-export function updateRunningHosts(job) {
-  if (job?.state !== 'running') return [];
-  const hosts = job.hosts && typeof job.hosts === 'object' ? job.hosts : null;
-  if (hosts) return UPDATE_HOST_IDS.filter((id) => hosts[id]?.state === 'running');
-  return job.activePlatform ? [job.activePlatform] : [];
-}
-
-/**
  * A Muse row whose model catalog did not refresh: the helper reports
  * restart_failed (binary moved, sessions restarted) or failed (already
  * current, warm failed), never a clean updated/current. The DTO carries words,
@@ -1276,33 +1261,4 @@ export function isCatalogPending(row) {
     typeof row?.message === 'string' &&
     row.message.includes('not registered yet')
   );
-}
-
-/** Update apps button state from /api/app-updates/status. */
-export function updateViewModel(job, { done = false } = {}) {
-  const results = Array.isArray(job?.results) ? job.results : [];
-  const failed = results.filter(
-    (row) => row.status === 'failed' || row.status === 'restart_failed'
-  ).length;
-  const action = results.filter((row) => row.status === 'action_required').length;
-  const held = results.filter((row) => row.status === 'held').length;
-  const catalog = results.filter(isCatalogPending).length;
-  const catalogWords = catalog ? `${catalog} model${catalog === 1 ? '' : 's'} not yet registered` : '';
-  const running = job?.state === 'running';
-  const where = listWords(updateRunningHosts(job).map((id) => platformLabel(id)));
-  const tip = running
-    ? `Updating apps on ${where || 'your computers'} · running apps may restart`
-    : job
-      ? `Last run ${job.state}: ${results.length} results${failed ? `, ${failed} failed` : ''}${action ? `, ${action} need action` : ''}${held ? `, ${held} held` : ''}${catalogWords ? `, ${catalogWords}` : ''}. Details under Accounts & Settings.`
-      : `Update the Claude and Codex apps and CLIs on ${listWords(HOST_IDS.map(id => HOST_LABELS[id]))}`;
-  return {
-    running,
-    done: !running && done,
-    count: results.length,
-    total: updateTotal(job),
-    tip,
-    summary: job
-      ? `${results.length} results${failed ? ` · ${failed} failed` : ''}${action ? ` · ${action} need action` : ''}${held ? ` · ${held} held` : ''}${catalogWords ? ` · ${catalogWords}` : ''}`
-      : '',
-  };
 }

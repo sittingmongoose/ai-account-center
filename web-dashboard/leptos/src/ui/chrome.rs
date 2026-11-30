@@ -54,9 +54,10 @@ pub(crate) fn theme_from(current: Option<&str>, legacy: Option<&str>) -> String 
     }
 }
 
-/// The header's Update apps, from the dashboard's `update` view (view-model.mjs `updateViewModel`): while a job runs
-/// it counts the results ("Updating 3 of 21") beside a spinner, it shows a check for 2 s when the job ends, and its tip
-/// says what the last run did. Empty (the plain button) until the dashboard controller has loaded.
+/// The header's Update apps, from the dashboard's `update` view: the job the frame read and whether this press saw it
+/// finish. The words come from `update::update_words`, so the page no longer builds them; while a job runs it counts
+/// the results ("Updating 3 of 21") beside a spinner, it shows a check for 2 s when the job ends, and its tip says what
+/// the last run did. Empty (the plain button) until the dashboard controller has loaded.
 #[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub(crate) struct UpdatePill {
@@ -67,9 +68,29 @@ pub(crate) struct UpdatePill {
     pub tip: String,
 }
 
+/// The `update` slot the frame pushes: the job as the server sent it, and whether the press saw it finish.
+#[derive(Default, serde::Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct UpdateSlot {
+    job: Option<serde_json::Value>,
+    done: bool,
+}
+
 impl UpdatePill {
+    /// The button's words for the slot the frame pushes; an empty or unreadable slot is the plain button (nothing
+    /// has been read yet), so the tip stays the label until the controller has answered once.
     fn read(json: &str) -> Self {
-        serde_json::from_str(json).unwrap_or_default()
+        let Ok(slot) = serde_json::from_str::<UpdateSlot>(json) else {
+            return UpdatePill::default();
+        };
+        let words = crate::accounts::update::update_words(slot.job.as_ref(), slot.done);
+        UpdatePill {
+            running: words.running,
+            done: words.done,
+            count: words.count,
+            total: words.total,
+            tip: words.tip,
+        }
     }
 
     pub(crate) fn label(&self) -> String {
@@ -378,22 +399,26 @@ mod tests {
     }
 
     #[test]
-    fn update_apps_says_how_far_a_job_is_and_when_it_ended() {
+    fn update_apps_counts_the_job_the_page_pushes() {
         let idle = UpdatePill::read("");
         assert_eq!(
             (idle.label().as_str(), idle.icon(), idle.tip().as_str()),
             ("Update apps", "download", "Update apps")
         );
         let running = UpdatePill::read(
-            r#"{"running":true,"done":false,"count":3,"total":21,"tip":"Updating apps on Mac"}"#,
+            r#"{"job":{"state":"running","expectedResults":21,"hosts":{"mac":{"state":"running"}},
+                "results":[{"status":"updated"},{"status":"current"},{"status":"failed"}]},"done":false}"#,
         );
         assert_eq!(running.label(), "Updating 3 of 21");
-        assert_eq!(running.tip(), "Updating apps on Mac");
-        let no_total = UpdatePill::read(r#"{"running":true,"count":4,"total":0}"#);
-        assert_eq!(no_total.label(), "Updating 4");
-        let done = UpdatePill::read(
-            r#"{"running":false,"done":true,"count":21,"total":21,"tip":"Last run done"}"#,
+        assert_eq!(
+            running.tip(),
+            "Updating apps on Mac · running apps may restart"
         );
+        // no expectedResults: twelve apps on each of the seven computers
+        let no_total =
+            UpdatePill::read(r#"{"job":{"state":"running","results":[{},{},{},{}]},"done":false}"#);
+        assert_eq!(no_total.label(), "Updating 4 of 84");
+        let done = UpdatePill::read(r#"{"job":{"state":"completed","results":[]},"done":true}"#);
         assert_eq!(
             (done.label().as_str(), done.icon()),
             ("Apps updated", "check")

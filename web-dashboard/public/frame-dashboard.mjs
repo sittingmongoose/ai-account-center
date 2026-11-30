@@ -12,7 +12,7 @@
 // ms}), `chrome` ({statusLead, statusStrong, statusMore}) and `signed-out` ({state: 'expired'|'default', reason}).
 // Until the first answer nothing is sent for Home but the chrome's "Refreshing": the page shows its loading state,
 // never zeros.
-import { dashboardViewModel, detailsViewModel, chromeView, updateViewModel, intervalLabel, parseIntervalLabel, isCatalogPending, homeFormatProbe, homeZoneFacts } from './view-model.mjs';
+import { dashboardViewModel, detailsViewModel, chromeView, intervalLabel, parseIntervalLabel, isCatalogPending, homeFormatProbe, homeZoneFacts } from './view-model.mjs';
 import { needToasts } from './claude-signins.mjs';
 import { accountsViewModel } from './accounts-view.mjs';
 import { transportOf } from './transport.mjs';
@@ -439,7 +439,9 @@ export function createFrameDashboard({
     try { if (prefs && typeof prefs.timeZone === 'string') setDisplayTimeZone(prefs.timeZone); } catch {}
   }
   function renderUpdate(done = false) {
-    view('update', JSON.stringify(updateViewModel(updateJob, { done })));
+    // The job and whether this press saw it finish; the wasm page words the Update apps button from them
+    // (`accounts/update.rs`, `update_words`), so the words are not built twice.
+    view('update', JSON.stringify({ job: updateJob, done }));
     renderAccounts();
   }
   async function updateStatus() {

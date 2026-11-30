@@ -196,7 +196,11 @@ test('Retry failed posts once, publishes busy, and adopts its 202 job', async ()
     release();
     await flush(16);
     assert.equal(ctl.last('busy'), 'false');
-    assert.equal(JSON.parse(ctl.last('update')).running, true);
+    // the page words the button from the job itself (accounts/update.rs); the frame pushes the job and whether
+    // this press saw it finish
+    const pushed = JSON.parse(ctl.last('update'));
+    assert.equal(pushed.job.state, 'running');
+    assert.equal(pushed.done, false);
     assert.deepEqual(JSON.parse(ctl.last('accounts')).update.hosts.map((h) => h.id), ['ubuntu']);
   } finally { ctl.c.stop(); }
 });
@@ -204,7 +208,7 @@ test('Retry failed posts once, publishes busy, and adopts its 202 job', async ()
 test('Retry failed adopts only a valid 409 job and refuses job:null or a malformed state', async () => {
   const id = '22222222-2222-4222-8222-222222222222';
   const startedAt = new Date().toISOString();
-  for (const [state, running] of [['running', true], ['failed', false]]) {
+  for (const state of ['running', 'failed']) {
     const { server } = fixtureServer({ routes: {
       'POST /api/app-updates/retry': () => ({
         status: 409,
@@ -216,8 +220,8 @@ test('Retry failed adopts only a valid 409 job and refuses job:null or a malform
       assert.equal(ctl.c.act('update-retry', ''), true);
       await flush(16);
       const update = JSON.parse(ctl.last('update'));
-      assert.equal(update.running, running, state);
-      if (state === 'failed') assert.match(update.tip, /Last run failed/, 'the 409 job is adopted');
+      assert.equal(update.job?.id, id, state);
+      assert.equal(update.job?.state, state, state);
       assert.equal(ctl.toasts().some((t) => t.kind === 'err'), false, state);
     } finally { ctl.c.stop(); }
   }

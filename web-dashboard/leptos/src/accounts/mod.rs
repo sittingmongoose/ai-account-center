@@ -17,7 +17,7 @@ mod logins;
 pub mod model;
 mod provider;
 mod settings;
-mod update;
+pub(crate) mod update;
 
 use crate::frame::FrameCtx;
 use crate::ui::PageSplash;
