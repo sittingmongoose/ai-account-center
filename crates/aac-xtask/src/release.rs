@@ -60,6 +60,17 @@ pub fn verify_artifacts(root: &Path, installed: &Path) -> Result<Vec<String>> {
     if read_json(&installed.join("config/agent-artifacts.json"))? != pins {
         return Err("Installed agent catalog differs".into());
     }
+    // The release ships the targets its catalog pins, which is not every supported target
+    // (the Intel Mac keeps the Cursor reader only): require exactly the pinned ones.
+    let release: Vec<&str> = pins["artifacts"]
+        .as_array()
+        .ok_or("Missing agent pins")?
+        .iter()
+        .filter_map(|pin| pin["target"].as_str())
+        .collect();
+    if release.is_empty() {
+        return Err("The agent catalog pins no targets".into());
+    }
     for (kind, dir) in [
         (Kind::Agent, "dist/agent"),
         (Kind::Cursor, "dist/native/aac-cursor-account"),
@@ -80,10 +91,10 @@ pub fn verify_artifacts(root: &Path, installed: &Path) -> Result<Vec<String>> {
             }
             .into());
         }
-        for t in build::TARGETS {
+        for t in &release {
             if !v["targets"]
                 .as_array()
-                .is_some_and(|a| a.contains(&json!(t)))
+                .is_some_and(|a| a.contains(&json!(*t)))
             {
                 return Err(format!(
                     "Missing installed {} for {t}",
@@ -95,16 +106,9 @@ pub fn verify_artifacts(root: &Path, installed: &Path) -> Result<Vec<String>> {
                 )
                 .into());
             }
-            if kind == Kind::Agent
-                && !pins["artifacts"]
-                    .as_array()
-                    .is_some_and(|a| a.iter().any(|e| e["target"] == *t))
-            {
-                return Err(format!("Missing agent pin for {t}").into());
-            }
         }
     }
-    Ok(build::TARGETS.iter().map(|t| t.to_string()).collect())
+    Ok(release.iter().map(|t| (*t).to_string()).collect())
 }
 fn copy(root: &Path, relative: &Path, dest: &Path) -> Result<()> {
     let rel = relative.to_string_lossy().replace('\\', "/");
