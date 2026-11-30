@@ -2974,6 +2974,13 @@
       ]
     },
     {
+      "file": "tests/unit/spec/inventory-needs-git.test.ts",
+      "kind": "helper",
+      "evidence": [
+        "helper"
+      ]
+    },
+    {
       "file": "tests/unit/spec/python3-resolver.test.ts",
       "kind": "helper",
       "evidence": [

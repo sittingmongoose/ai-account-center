@@ -23,6 +23,8 @@ const slowTests = [
   'tests/unit/docker/docker-hygiene.test.ts',
   // Reads package.json at the repo root.
   'tests/unit/foundation/npm-rust-files.test.ts',
+  // Spawns a node copy of tests/spec/inventory.mjs outside a checkout.
+  'tests/unit/spec/inventory-needs-git.test.ts',
 ];
 // CommonJS-heavy JS suites stay slow by default because many of them mutate
 // module cache or process state. Opt them into `test:fast` only after they are

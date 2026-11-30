@@ -5,13 +5,24 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 const root = path.resolve(fileURLToPath(new URL('../..', import.meta.url)));
-const tracked = execFileSync(
-  'git',
-  ['-c', `safe.directory=${root}`, 'ls-files', '--cached', '--others', '--exclude-standard', '-z'],
-  { cwd: root, encoding: 'utf8' }
-)
-  .split('\0')
-  .filter(Boolean);
+let tracked;
+try {
+  tracked = execFileSync(
+    'git',
+    ['-c', `safe.directory=${root}`, 'ls-files', '--cached', '--others', '--exclude-standard', '-z'],
+    { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }
+  )
+    .split('\0')
+    .filter(Boolean);
+} catch (error) {
+  // The map is Git's own file list: an owned build copy or a tarball has no answer here, so name
+  // the requirement instead of failing inside execFileSync with the bare "Command failed" (row T8).
+  const why =
+    String(error?.stderr ?? '').trim().split('\n')[0] ||
+    String(error?.message ?? error).split('\n')[0];
+  console.error(`inventory: needs a Git checkout at ${root}: ${why}`);
+  process.exit(1);
+}
 const rows = [];
 for (const file of [...new Set(tracked)].sort()) {
   if (file.startsWith('node_modules') || !fs.statSync(path.join(root, file)).isFile()) continue;
