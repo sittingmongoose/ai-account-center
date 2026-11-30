@@ -15,9 +15,9 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::fmt;
 use std::fs;
+use std::io::Read;
 #[cfg(target_os = "linux")]
 use std::io::Write;
-use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -2436,7 +2436,3 @@ pub mod runtime_health {
         })))
     }
 }
-
-/// Remove a private file inside `antigravity-signin` or a staging directory helper if needed.
-#[allow(dead_code)]
-pub(crate) fn _ensure_io_import(_: io::ErrorKind) {}

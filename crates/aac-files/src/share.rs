@@ -115,40 +115,6 @@ pub fn sync_files(directory: &Path, source: &Path, files: &[ClientFile]) -> io::
     Ok(())
 }
 
-/// The runner subfolder: made 0755 when missing; an existing non-folder or link is left alone
-/// (the caller skips the sync), exactly as the TypeScript `lstat` guard.
-pub fn runner_folder(directory: &Path, name: &str) -> io::Result<Option<std::path::PathBuf>> {
-    let runner = directory.join(name);
-    match fs::symlink_metadata(&runner) {
-        Ok(meta) => {
-            if !meta.is_dir() || meta.file_type().is_symlink() {
-                Ok(None)
-            } else {
-                Ok(Some(runner))
-            }
-        }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            fs::create_dir(&runner)?;
-            set_mode_dir(&runner, 0o755)?;
-            Ok(Some(runner))
-        }
-        Err(error) => Err(error),
-    }
-}
-
-fn set_mode_dir(path: &Path, mode: u32) -> io::Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = (path, mode);
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
