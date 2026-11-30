@@ -115,6 +115,12 @@ mod unix {
     const INPUT_CAP: usize = 100 * 1024;
     pub(crate) const PACKET_CAP: usize = (INPUT_CAP / 3 + 1) * 4 + 16 * 1024;
 
+    /// An older peer omits the hop's own transport. Assuming the plain hop refuses a destructive
+    /// change it may have carried, which is the only safe direction to guess in.
+    fn unstated_hop_is_plain() -> bool {
+        true
+    }
+
     #[derive(Deserialize, Serialize)]
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
     struct Packet {
@@ -125,6 +131,11 @@ mod unix {
         transfer_encoding: bool,
         body: String,
         secure: bool,
+        /// The hop itself is plain (no TLS, no loopback socket) even when the front door trusts
+        /// the network, so a destructive change replayed here meets the same AU-1 refusal. An
+        /// older front door does not send it: the absence means plain, the only safe guess.
+        #[serde(default = "unstated_hop_is_plain")]
+        plain: bool,
         local: bool,
         origin_present: bool,
         same_origin: bool,
@@ -225,6 +236,7 @@ mod unix {
             transfer_encoding: parts.headers.contains_key(header::TRANSFER_ENCODING),
             body: STANDARD.encode(bytes),
             secure: access.secure_transport,
+            plain: access.plain_transport,
             local: access.local_access,
             origin_present: access.origin_present,
             same_origin: access.same_origin,
@@ -379,7 +391,7 @@ mod unix {
                 auth_enabled: true,
                 principal: identity,
                 secure_transport: packet.secure,
-                plain_transport: false,
+                plain_transport: packet.plain,
                 origin_present: packet.origin_present,
                 same_origin: packet.same_origin,
                 local_access: packet.local,
@@ -408,5 +420,209 @@ mod unix {
             builder = builder.header(header::CACHE_CONTROL, value);
         }
         builder.body(Body::from(bytes)).ok()
+    }
+
+    #[cfg(test)]
+    mod tests {
+        #![allow(clippy::unwrap_used)]
+        use super::*;
+        use crate::public_auth::{DashboardEvents, HubCache, native_owners::Groups};
+
+        fn principal() -> VerifiedPrincipal {
+            VerifiedPrincipal {
+                kind: PrincipalKind::Session,
+                id: "fixture-session".into(),
+                role: PrincipalRole::Admin,
+            }
+        }
+
+        /// The bytes the front door sends for one request. `plain` is the hop's own transport,
+        /// which an older front door does not send at all.
+        fn packet(
+            method: &str,
+            target: &str,
+            body: &str,
+            secure: bool,
+            plain: Option<bool>,
+        ) -> Vec<u8> {
+            let mut value = json!({
+                "method": method,
+                "target": target,
+                "contentType": "application/json",
+                "contentLength": body.len().to_string(),
+                "transferEncoding": false,
+                "body": STANDARD.encode(body.as_bytes()),
+                "secure": secure,
+                "local": false,
+                "originPresent": true,
+                "sameOrigin": true,
+            });
+            if let Some(plain) = plain {
+                value["plain"] = json!(plain);
+            }
+            serde_json::to_vec(&value).unwrap()
+        }
+
+        async fn owner(
+            root: &std::path::Path,
+        ) -> (NativeOwners, crate::public_auth::native_owners::Jobs) {
+            let root = root.canonicalize().unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+            }
+            let mut groups = Groups::from_config(&json!({}));
+            groups.lifecycle = true;
+            NativeOwners::start(
+                root.clone(),
+                groups,
+                HubCache::default(),
+                DashboardEvents(tokio::sync::broadcast::channel(4).0),
+                Default::default(),
+                std::sync::Arc::new(crate::agent_transport::Agents::with_default(root, true)),
+            )
+            .unwrap()
+        }
+
+        /// B2: the front door now sends the hop's own transport, and the private side reads it
+        /// back instead of assuming a secure hop. Both the in-process link and the adopted socket
+        /// deliver these bytes to `receive`, so one packet pins the fact on both.
+        #[test]
+        fn a_plain_hop_survives_the_private_hop_and_a_secure_one_stays_secure() {
+            let plain = Packet {
+                method: "DELETE".into(),
+                target: "/api/accounts/web-session/opencode-wallet".into(),
+                content_type: Some("application/json".into()),
+                content_length: Some("2".into()),
+                transfer_encoding: false,
+                body: STANDARD.encode("{}"),
+                secure: true,
+                plain: true,
+                local: false,
+                origin_present: true,
+                same_origin: true,
+                if_none_match: Vec::new(),
+                cache_control: Vec::new(),
+                device_platform: None,
+            };
+            let value = serde_json::to_value(&plain).unwrap();
+            assert_eq!(value["plain"], json!(true), "the front door sends the hop");
+            let decoded = decode(serde_json::from_value(value).unwrap(), &principal(), false)
+                .expect("the packet decodes");
+            let access = decoded
+                .extensions()
+                .get::<DashboardAccess>()
+                .expect("the hop is described");
+            assert!(access.plain_transport, "the plain hop survives the hop");
+            assert!(
+                !lifecycle::destructive_hop(access),
+                "so a destructive change is still refused on the private side"
+            );
+
+            let secure = Packet {
+                plain: false,
+                ..plain
+            };
+            let decoded = decode(secure, &principal(), false).expect("the packet decodes");
+            let access = decoded
+                .extensions()
+                .get::<DashboardAccess>()
+                .expect("the hop is described");
+            assert!(!access.plain_transport, "a secure hop stays secure");
+            assert!(lifecycle::destructive_hop(access));
+        }
+
+        /// B2, in-process owner: a trusted plain packet is refused for deleting the stored
+        /// session, and the refusal carries the destructive routes' code.
+        #[tokio::test]
+        async fn an_in_process_owner_refuses_a_trusted_plain_deletion() {
+            let dir = tempfile::tempdir().unwrap();
+            let (native, jobs) = owner(dir.path()).await;
+            let bytes = packet(
+                "DELETE",
+                "/api/accounts/web-session/opencode-wallet",
+                r#"{"accountId":"opencode-go:usage"}"#,
+                true,
+                Some(true),
+            );
+            let reply = receive(&native, &principal(), &bytes, false).await;
+            assert_eq!(reply.status(), 403);
+            let text = String::from_utf8(to_bytes(reply.into_body(), 8192).await.unwrap().to_vec())
+                .unwrap();
+            assert!(text.contains("secure_transport_required"), "{text}");
+            jobs.stop().await;
+        }
+
+        /// B2, an older front door: no `plain` field at all. The hop reads as plain, so the
+        /// deletion is refused, while a read still answers on the same shape.
+        #[tokio::test]
+        async fn an_older_front_doors_packet_is_read_as_a_plain_hop() {
+            let dir = tempfile::tempdir().unwrap();
+            let (native, jobs) = owner(dir.path()).await;
+            let bytes = packet(
+                "DELETE",
+                "/api/accounts/web-session/opencode-wallet",
+                r#"{"accountId":"opencode-go:usage"}"#,
+                true,
+                None,
+            );
+            let reply = receive(&native, &principal(), &bytes, false).await;
+            assert_eq!(reply.status(), 403, "an unstated hop is a plain hop");
+            let bytes = packet("GET", "/api/accounts/web-session", "", true, None);
+            let reply = receive(&native, &principal(), &bytes, false).await;
+            assert_eq!(reply.status(), 200, "a read still answers");
+            jobs.stop().await;
+        }
+
+        /// B2, adopted owner: the same bytes over the socket the front door uses to reach a
+        /// service that is already running in another process.
+        #[tokio::test]
+        async fn an_adopted_owner_refuses_a_trusted_plain_deletion() {
+            let dir = tempfile::tempdir().unwrap();
+            let (native, jobs) = owner(dir.path()).await;
+            let handler = native.clone();
+            let app = axum::Router::new().route(
+                ENDPOINT,
+                axum::routing::post(move |body: axum::body::Bytes| {
+                    let native = handler.clone();
+                    async move {
+                        receive(&native, &principal(), body.as_ref(), false)
+                            .await
+                            .into_response()
+                    }
+                }),
+            );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                let _ = axum::serve(listener, app).await;
+            });
+            let bytes = packet(
+                "DELETE",
+                "/api/accounts/web-session/opencode-wallet",
+                r#"{"accountId":"opencode-go:usage"}"#,
+                true,
+                Some(true),
+            );
+            let reply = reqwest::Client::new()
+                .post(format!("http://{address}{ENDPOINT}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(bytes)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(reply.status(), 403);
+            assert!(
+                reply
+                    .text()
+                    .await
+                    .unwrap()
+                    .contains("secure_transport_required"),
+                "the adopted owner refuses the plain hop"
+            );
+            server.abort();
+            jobs.stop().await;
+        }
     }
 }
