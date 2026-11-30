@@ -1170,6 +1170,30 @@ fn a_release_marker_above_u32_is_newer_not_unreleased() {
     fs::remove_dir_all(&base).unwrap();
 }
 
+/// A staging folder the build cannot list refuses admission, names the folder, and leaves the store untouched:
+/// a pre-created `tmp` without read permission made the first admission fail closed with a bare I/O error that
+/// named neither the store nor the folder (AAC-FOLLOWUPS cl-store-guards-L5).
+#[cfg(unix)]
+#[test]
+fn an_unreadable_staging_folder_is_named_and_refused_untouched() {
+    use std::os::unix::fs::PermissionsExt;
+    let base = temp_dir("review-unreadable-tmp");
+    let store = base.join("store");
+    let tmp = store.join("tmp");
+    fs::create_dir_all(&tmp).unwrap();
+    let before = walk(&store);
+    let original = fs::metadata(&tmp).unwrap().permissions();
+    fs::set_permissions(&tmp, fs::Permissions::from_mode(0o000)).unwrap();
+    let refused = ops::open_engine(store.to_str().unwrap(), None, None);
+    let error = refused.err().expect("a store whose staging folder cannot be read is refused");
+    fs::set_permissions(&tmp, original).unwrap();
+    assert_eq!(error.code, "unsafe_path", "{}", error.message);
+    assert!(error.message.contains("tmp"), "the folder is named: {}", error.message);
+    assert!(!store.join("release").exists(), "no release marker is written");
+    assert_eq!(walk(&store), before, "the store is left as it was");
+    fs::remove_dir_all(&base).unwrap();
+}
+
 /// A backup that does not say it holds a version-1 store is refused before anything changes.
 #[test]
 fn a_backup_from_an_unreleased_test_build_is_refused() {
