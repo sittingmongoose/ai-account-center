@@ -852,15 +852,17 @@ fn fixed_seven_computer_registry_invariants() {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web-dashboard/public/computers.json");
     let table: Value = serde_json::from_str(&fs::read_to_string(&table_path).unwrap()).unwrap();
     // Every computer has an SSH route, the VM included (`ubuntu-vm`): a dashboard that runs on
-    // no registered computer reaches all seven through the agent (`AAC_DASHBOARD_COMPUTER`).
+    // no registered computer reaches all seven through the agent (`AAC_DASHBOARD_COMPUTER`). The
+    // route is the registry's own `sshAlias`, read below — a flag in this table would only repeat
+    // what the table itself says.
     let expected = [
-        ("ubuntu", "linux", true),
-        ("mac", "mac", true),
-        ("windows", "windows", true),
-        ("nas1", "linux", true),
-        ("alexis", "windows", true),
-        ("odroid", "linux", true),
-        ("1070ti", "linux", true),
+        ("ubuntu", "linux"),
+        ("mac", "mac"),
+        ("windows", "windows"),
+        ("nas1", "linux"),
+        ("alexis", "windows"),
+        ("odroid", "linux"),
+        ("1070ti", "linux"),
     ];
     assert_eq!(
         reg.len(),
@@ -872,7 +874,8 @@ fn fixed_seven_computer_registry_invariants() {
         expected.len(),
         "computers.json must match the seven fixed computers"
     );
-    for (id, os, has_ssh) in expected {
+    let mut routes: Vec<&str> = Vec::new();
+    for (id, os) in expected {
         let entry = reg
             .get(id)
             .unwrap_or_else(|| panic!("missing computer {id}"));
@@ -892,7 +895,6 @@ fn fixed_seven_computer_registry_invariants() {
             "label for {id}"
         );
         {
-            assert!(has_ssh, "every computer has an ssh route");
             let alias = entry["sshAlias"]
                 .as_str()
                 .unwrap_or_else(|| panic!("expected sshAlias for {id}"));
@@ -903,6 +905,13 @@ fn fixed_seven_computer_registry_invariants() {
                         .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.')),
                 "safe ssh alias for {id}: {alias}"
             );
+            routes.push(alias);
         }
     }
+    // Two computers on one route reach one host, so every computer needs its own.
+    routes.sort_unstable();
+    assert!(
+        routes.windows(2).all(|pair| pair[0] != pair[1]),
+        "two computers share an ssh route: {routes:?}"
+    );
 }
