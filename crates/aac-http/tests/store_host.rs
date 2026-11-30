@@ -444,7 +444,9 @@ fn a_boot_without_the_store_config_never_opens_it() -> Result<()> {
 /// still read that reply; the contract assertions apply to it unchanged.
 #[test]
 fn an_early_reply_is_read_even_when_the_body_write_hits_broken_pipe() -> Result<()> {
-    let dir = tempfile::tempdir()?;
+    // The fixture's own socket: a root from a long TMPDIR would push it past SUN_LEN
+    // (TOOL-ISSUES pair2-astra-T2), so it comes from the short private root like the others.
+    let dir = support::private_root("aac-store-early-")?;
     let socket = dir.path().join("early.sock");
     let listener = UnixListener::bind(&socket)?;
     let server = std::thread::spawn(move || {
@@ -482,7 +484,7 @@ fn an_early_reply_is_read_even_when_the_body_write_hits_broken_pipe() -> Result<
 /// exchange retries within its deadline instead of failing the contract test.
 #[test]
 fn the_first_connect_retries_until_the_listener_answers() -> Result<()> {
-    let dir = tempfile::tempdir()?;
+    let dir = support::private_root("aac-store-late-")?;
     let socket = dir.path().join("late.sock");
     // Bind and drop: the file stays, but connect reads ECONNREFUSED until the real bind.
     drop(UnixListener::bind(&socket)?);
@@ -569,5 +571,35 @@ fn a_silent_listener_is_not_ready_past_the_deadline_and_costs_one_deadline_not_t
         spent < Duration::from_secs(2),
         "the exchange spent {spent:?} on a 400 ms deadline: it started a fresh read budget"
     );
+    Ok(())
+}
+
+/// These fixtures bind their own Unix socket, and `sun_path` is 108 bytes on Linux: a fixture root
+/// from a long private `TMPDIR` pushes that path over the limit and the case fails with "path must be
+/// shorter than SUN_LEN" before it asserts anything (TOOL-ISSUES pair2-astra-T2). `support::
+/// private_root` picks a base where the path fits; a plain temp root follows `TMPDIR`.
+#[test]
+fn a_fixture_that_binds_a_socket_takes_its_root_from_the_short_private_root() -> Result<()> {
+    let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    // Spelled in pieces so this test's own source does not carry the needle it looks for.
+    let plain_root = ["tempfile", "::", "tempdir()"].concat();
+    let mut checked = 0;
+    for entry in fs::read_dir(&tests)? {
+        let file = entry?.path();
+        if file.extension().and_then(|ext| ext.to_str()) != Some("rs") {
+            continue;
+        }
+        let source = fs::read_to_string(&file)?;
+        if !source.contains("UnixListener::bind(") {
+            continue;
+        }
+        checked += 1;
+        assert!(
+            !source.contains(&plain_root),
+            "{} binds a Unix socket from a plain temp root, which a long TMPDIR breaks",
+            file.display()
+        );
+    }
+    assert!(checked >= 1, "the socket fixtures moved: nothing checked");
     Ok(())
 }
