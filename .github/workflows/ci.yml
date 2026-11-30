@@ -250,6 +250,17 @@ jobs:
       - name: Analytics memory twin ceiling
         run: cargo test -p aac-http --locked --no-default-features --features memory-twin --lib memory_twin_whole_pass -- --ignored --test-threads=1
 
+      # readonly/TEST-AUDIT.md SMALL-2: nothing builds the `synthetic-table` feature, so the
+      # `if aac_providers::SYNTHETIC` assertions never run. The whole suites cannot run under it
+      # (the pinned JS parity cases have no synthetic row: 164 of 190 Home cases differ), so this
+      # leg compiles the feature and runs exactly the three feature-aware tests.
+      - name: Test the synthetic-table feature leg
+        run: |
+          cargo test -p aac-providers --features aac-providers/synthetic-table --locked synthetic_rows_join_the_end_of_each_table
+          cargo test -p aac-views --features aac-providers/synthetic-table --locked --test home_spec synthetic_provider_reaches_the_registry_and_cards
+          cargo test -p aac-http --features aac-providers/synthetic-table --locked synthetic_provider_reaches_the_visibility_filter
+          cargo test -p aac-http --features aac-providers/synthetic-table --locked synthetic_usage_log_tool_reaches_the_source_rule
+
   # Single always-reporting status that branch protection requires.
   #
   # The validate/build/test jobs are gated to trusted author associations so

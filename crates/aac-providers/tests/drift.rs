@@ -1022,8 +1022,10 @@ fn scan_crate_sources(
 fn workspace_crates_hold_no_table_list_literals() {
     let words = table_words();
     // aac-store and aac-status joined the workspace in R3 as the NAPI crates they were in
-    // native/; their hand lists stay checked for equality instead (secret.rs below, the
-    // Status corpora), as Leptos's are. Deriving them from this crate is later L4 work.
+    // native/; their hand lists stay checked for equality instead (aac-store's
+    // `tests/provider_table.rs` pins `secret::ACCOUNT_PROVIDERS`, the Status corpora),
+    // as Leptos's are. aac-store's provider *alias* tables (`collect.rs`, `run_identity.rs`)
+    // are still hand copies, so the crate cannot leave this list until they are derived: L4.
     const CHECKED_NOT_SCANNED: [&str; 3] = ["aac-providers", "aac-store", "aac-status"];
     let mut scanned_files = 0usize;
     let mut offenders = Vec::new();

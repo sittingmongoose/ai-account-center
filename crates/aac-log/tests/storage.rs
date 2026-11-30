@@ -273,22 +273,26 @@ fn rotation_and_append_wait_for_another_log_writer() {
     let archives = logs.join("archive");
     fs::create_dir_all(&archives).unwrap();
     let current = logs.join("current.jsonl");
+    let lock = logs.join("current.jsonl.writer.lock");
     fs::write(&current, vec![b'x'; 1024 * 1024]).unwrap();
-    let lease = aac_files::WriterLease::try_take(&logs.join("current.jsonl.writer.lock")).unwrap();
+    let lease = aac_files::WriterLease::try_take(&lock).unwrap();
+    // The wait the writer does is real: a second lease is refused while this one is held.
+    assert!(aac_files::WriterLease::try_take(&lock).is_err());
     let log = Log::new(dir.path().to_path_buf());
-    std::thread::scope(|scope| {
-        let (begun, waiting) = std::sync::mpsc::channel();
-        let job = scope.spawn(move || {
-            begun.send(()).unwrap();
-            write(&log, Level::Info, "after other writer");
-        });
-        waiting.recv().unwrap();
-        std::thread::sleep(Duration::from_millis(50));
-        assert!(fs::read_dir(&archives).unwrap().next().is_none());
-        assert_eq!(fs::metadata(&current).unwrap().len(), 1024 * 1024);
-        drop(lease);
-        job.join().unwrap();
-    });
+    // A writer that arrives while the lease is held waits its bounded 500 ms and then drops the
+    // line. Calling it here, with the lease held throughout, decides that without a timer: the
+    // call has returned before the assertion, so nothing can be mid-attempt.
+    write(&log, Level::Info, "while another writer holds the lease");
+    assert!(
+        fs::read_dir(&archives).unwrap().next().is_none(),
+        "rotated while another writer held the lease"
+    );
+    assert_eq!(fs::metadata(&current).unwrap().len(), 1024 * 1024);
+    drop(lease);
+    // The lease released, the same call rotates the full file and appends.
+    write(&log, Level::Info, "after other writer");
     assert_eq!(fs::read_dir(&archives).unwrap().count(), 1);
+    let archived = fs::read_dir(&archives).unwrap().next().unwrap().unwrap();
+    assert_eq!(fs::metadata(archived.path()).unwrap().len(), 1024 * 1024);
     assert_eq!(lines(&current)[0]["message"], "after other writer");
 }
