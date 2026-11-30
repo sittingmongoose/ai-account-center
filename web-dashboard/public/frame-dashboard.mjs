@@ -32,7 +32,12 @@ function readHomeOffer(storage) {
 /** Below this window width Details takes one Back entry (bridge.js belowD). */
 export const OVERLAY_HISTORY_BELOW = 1280;
 /** The frame's own commands (frame.rs): Refresh, Update apps and Sign out from the header. */
-export const FRAME_COMMANDS = Object.freeze(new Set(['refresh', 'update-apps']));
+/** The frame's own commands (Refresh, Update apps), from the runtime (`leptos/src/page_actions.rs`). */
+let frameCommands;
+export function frameCommandKinds() {
+  frameCommands ??= new Set(pageTable('frameCommandsJson'));
+  return frameCommands;
+}
 /** The page actions this controller runs: the seam's allowlist without Analytics' (frame-analytics.mjs owns those). */
 /**
  * The kinds a page may run, from the runtime (`leptos/src/page_actions.rs`): one list for the frame and the page, read
@@ -650,7 +655,7 @@ export function createFrameDashboard({
      * spinning when the work does.
      */
     command(action, done) {
-      if (gone() || !FRAME_COMMANDS.has(action)) return false;
+      if (gone() || !frameCommandKinds().has(action)) return false;
       const ran = run(action, '');
       if (typeof done === 'function') ran.then(() => finished(done), () => finished(done));
       return true;

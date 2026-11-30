@@ -4,6 +4,10 @@
 // Synthetic data only; controller proof, not visual QA (the browser kit's Home checks run with the switch on and off).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { installWasmSeam } from './wasm-seam-stub.mjs';
+
+// The controller reads the frame's commands and page actions through the seam (`leptos/src/page_actions.rs`).
+installWasmSeam();
 import { fixtureServer, loadController, flush, sameView } from './fixtures/frame-dashboard-fixture.mjs';
 import { dashboardViewModel } from '../public/view-model.mjs';
 import { setDisplayTimeZone, getDisplayTimeZone } from '../public/time-format.mjs';

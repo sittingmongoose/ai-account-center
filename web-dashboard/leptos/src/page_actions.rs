@@ -81,14 +81,26 @@ pub const PAGE_ACTIONS: &[&str] = &[
     "analytics-layout",
 ];
 
+/// The frame's own commands (`frame.rs`: Refresh and Update apps). A page never runs these through `act`, so they
+/// are not in `PAGE_ACTIONS`; the header's two buttons are the only callers.
+pub const FRAME_COMMANDS: &[&str] = &["refresh", "update-apps"];
+
+/// The frame's commands as a JSON array.
+#[wasm_bindgen(js_name = frameCommandsJson)]
+pub fn frame_commands_json() -> String {
+    quoted(FRAME_COMMANDS)
+}
+
 /// The list as a JSON array, for `frame-dashboard.mjs` to read inside a memoised function.
 #[wasm_bindgen(js_name = pageActionsJson)]
 pub fn page_actions_json() -> String {
-    let quoted: Vec<String> = PAGE_ACTIONS
-        .iter()
-        .map(|kind| format!("\"{kind}\""))
-        .collect();
-    format!("[{}]", quoted.join(","))
+    quoted(PAGE_ACTIONS)
+}
+
+/// A JSON array of the given words; the test below is what keeps it parseable.
+fn quoted(words: &[&str]) -> String {
+    let rows: Vec<String> = words.iter().map(|word| format!("\"{word}\"")).collect();
+    format!("[{}]", rows.join(","))
 }
 
 #[cfg(test)]
@@ -136,5 +148,14 @@ mod tests {
                 == 13,
             "the Analytics controls"
         );
+        // The frame's own commands are not page actions, and a page cannot reach them through `act`.
+        assert_eq!(FRAME_COMMANDS, ["refresh", "update-apps"]);
+        for command in FRAME_COMMANDS {
+            assert!(
+                !PAGE_ACTIONS.contains(command),
+                "{command} is the frame's own"
+            );
+        }
+        assert_eq!(frame_commands_json(), r#"["refresh","update-apps"]"#);
     }
 }

@@ -18,7 +18,16 @@ export function installWasmSeam(extra = {}) {
     // The Rust const is the list; the wasm export serialises it (`page_actions_json`).
     pageActionsJson: () =>
       JSON.stringify(
-        [...read(OWNERS.pageActionsJson).matchAll(/^\s{4}"([a-z0-9-]+)",?$/gm)].map((m) => m[1])
+        [...read(OWNERS.pageActionsJson)
+          .split('FRAME_COMMANDS')[0]
+          .matchAll(/^\s{4}"([a-z0-9-]+)",?$/gm)].map((m) => m[1])
+      ),
+    frameCommandsJson: () =>
+      JSON.stringify(
+        [
+          ...(read(OWNERS.pageActionsJson).match(/FRAME_COMMANDS: &\[&str\] = &\[([^\]]+)\]/) ?? [])[1]
+            .matchAll(/"([a-z0-9-]+)"/g),
+        ].map((m) => m[1])
       ),
     hostLabels: () => {
       const registry = JSON.parse(read('web-dashboard/public/computers.json'));
