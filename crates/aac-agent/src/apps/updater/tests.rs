@@ -866,7 +866,50 @@ fn tool_ids_are_fixed_words() {
             .split(' ')
             .all(|tool| common::REASON.is_match(tool))
     );
-    assert_eq!(common::TOOLS.split(' ').count(), 37);
+    // The vocabulary itself, in its one order: a count of 37 passed with a wrong or a missing word
+    // as long as the total matched (TEST-AUDIT UPD-13).
+    assert_eq!(
+        common::TOOLS.split(' ').collect::<Vec<_>>(),
+        [
+            "agy",
+            "antigravity",
+            "apt",
+            "apt-cache",
+            "apt-get",
+            "bun",
+            "claude",
+            "codesign",
+            "codex",
+            "cursor",
+            "cursor-agent",
+            "ditto",
+            "dpkg",
+            "dpkg-query",
+            "hdiutil",
+            "launchctl",
+            "lsof",
+            "msiexec",
+            "muse",
+            "node",
+            "npm",
+            "npx",
+            "omp",
+            "open",
+            "pnpm",
+            "powershell",
+            "ps",
+            "pwsh",
+            "python",
+            "spctl",
+            "sudo",
+            "systemctl",
+            "systemd-run",
+            "t3",
+            "winget",
+            "wt",
+            "zcode"
+        ]
+    );
 }
 
 #[test]

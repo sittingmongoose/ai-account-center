@@ -4232,7 +4232,7 @@ mod tests {
     }
 
     /// test_zcode_does_not_start_another_attempt_after_the_total_lookup_deadline
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn zcode_does_not_start_another_attempt_after_the_total_lookup_deadline() {
         let rig = Rig::start();
         rig.system
@@ -4724,7 +4724,10 @@ mod tests {
             rig.system.run_strings(),
             vec![UNIT_START.map(str::to_owned).to_vec()]
         );
+        // Both ends: an upper bound alone passed a zero-second unit wait, and a shortened budget
+        // (premature timeouts on slow hosts) with it (TEST-AUDIT UPD-7).
         assert!(rig.system.timeouts()[0] <= Duration::from_secs(UNIT_SECONDS));
+        assert!(rig.system.timeouts()[0] > Duration::from_secs(UNIT_SECONDS - 5));
         assert_eq!(
             (
                 zrow["status"].as_str(),

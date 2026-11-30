@@ -71,6 +71,16 @@ impl Fake {
             .any(|argv| argv.iter().any(|arg| arg.contains(word)))
     }
 
+    /// Whether a PowerShell run's *decoded* script contains `word`: every run is
+    /// `-EncodedCommand <base64>`, so `ran` can never match a cmdlet name (TEST-AUDIT UPD-3).
+    fn ran_script(&self, word: &str) -> bool {
+        self.runs
+            .lock()
+            .expect("fixture")
+            .iter()
+            .any(|argv| decode_powershell(argv).contains(word))
+    }
+
     fn fetched(&self) -> Vec<String> {
         self.downloads
             .lock()
@@ -579,7 +589,12 @@ async fn msix_identity_mismatch_stops_before_process_shutdown() {
     let cx = context(root.path(), Platform::Windows, fake.clone());
     let value = update_desktop(&cx, &install).await;
     assert_eq!(value.message_code(), "signature_failed");
-    assert!(!fake.ran("Add-AppxPackage") && !fake.ran("Get-AppxPackage"));
+    assert!(
+        !fake.ran_script("Add-AppxPackage"),
+        "the mismatched identity must not reach Add-AppxPackage: {:?}",
+        fake.runs.lock().expect("fixture")
+    );
+    assert!(!fake.ran_script("Get-AppxPackage"));
 }
 
 #[test]
@@ -2280,12 +2295,19 @@ async fn bridge_lock_is_exclusive_and_a_stale_one_is_taken_over() {
         .await
         .expect("fixture");
     assert!(codex.join(".ccs-activation.lock").is_dir());
-    let started = std::time::Instant::now();
+    // Paused clock, virtual instants: the second acquire must wait out its whole 5 s window
+    // before it gives up. The old assertion measured `std::time::Instant` inside the paused
+    // runtime, where the wait is virtual and the elapsed time cannot reach 5 s (TEST-AUDIT UPD-6).
+    let started = tokio::time::Instant::now();
     tokio::time::pause();
     let second = bridge::ActivationLock::acquire(&codex, 5).await;
+    let waited = tokio::time::Instant::now() - started;
     tokio::time::resume();
     assert!(second.is_none());
-    assert!(started.elapsed() < Duration::from_secs(5));
+    assert!(
+        waited >= Duration::from_secs(5),
+        "the second acquire gave up after {waited:?}, before its 5 s window"
+    );
     drop(held);
     assert!(!codex.join(".ccs-activation.lock").exists());
     // A lock left by a bridge that died long ago is stale.
