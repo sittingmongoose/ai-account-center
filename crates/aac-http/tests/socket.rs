@@ -62,7 +62,7 @@ impl Service {
         };
         assert!(
             service
-                .await_answer("/api/health", &principal("session", "public"))?
+                .await_answer("/api/health", &principal("session", "public"), deadline)?
                 .starts_with("HTTP/1.1 200")
         );
         Ok(service)
@@ -78,8 +78,8 @@ impl Service {
     }
     /// The socket path exists from `bind()` on, but the listener answers only after `listen()`:
     /// a parallel run can meet a refused connect between the two, so probe until it answers.
-    fn await_answer(&self, path: &str, principal: &str) -> Result<String> {
-        let deadline = Instant::now() + Duration::from_secs(5);
+    /// `deadline` is the caller's startup deadline: retrying costs the start no extra budget.
+    fn await_answer(&self, path: &str, principal: &str, deadline: Instant) -> Result<String> {
         loop {
             match self.request(path, Some(&"b".repeat(64)), Some(principal), "GET") {
                 Ok(answer) => return Ok(answer),
@@ -733,7 +733,7 @@ fn owned_status_answers_reads_and_writes_through_the_service() -> Result<()> {
         socket,
     };
     let admin = principal("session", "admin");
-    let read = service.await_answer("/api/status/answers", &admin)?;
+    let read = service.await_answer("/api/status/answers", &admin, deadline)?;
     assert!(read.starts_with("HTTP/1.1 200"), "{read}");
     assert_eq!(
         serde_json::from_str::<Value>(read.split("\r\n\r\n").nth(1).ok_or("body")?.trim())?,
@@ -755,5 +755,41 @@ fn owned_status_answers_reads_and_writes_through_the_service() -> Result<()> {
         Some("refused" | "card_changed")
     ));
     assert!(results[0]["code"].is_string());
+    Ok(())
+}
+
+/// Review round 3, row 5: the connect retries must spend the start's own deadline, not a second five
+/// seconds on top of it.
+#[test]
+fn the_connect_retries_stop_at_the_startup_deadline() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let socket = root.path().join("http.sock");
+    let child = Command::new("sleep")
+        .arg("60")
+        .stdin(Stdio::null())
+        .spawn()?;
+    let service = Service {
+        child,
+        root,
+        socket,
+    };
+    let limit = Duration::from_millis(200);
+    let started = Instant::now();
+    service
+        .await_answer(
+            "/api/health",
+            &principal("session", "public"),
+            Instant::now() + limit,
+        )
+        .expect_err("no listener answers on this path");
+    let spent = started.elapsed();
+    assert!(
+        spent >= limit,
+        "the retry loop gave up after {spent:?}, before its {limit:?} deadline"
+    );
+    assert!(
+        spent < Duration::from_secs(2),
+        "the retry loop spent {spent:?} on a {limit:?} deadline"
+    );
     Ok(())
 }
