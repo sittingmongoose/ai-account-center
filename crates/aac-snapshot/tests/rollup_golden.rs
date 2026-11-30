@@ -1,8 +1,8 @@
-//! R2 golden: the streamed rollup export (`exports::write_rollup_exports`) writes bytes
-//! identical to the base `build_rollup_exports` + `to_file` value tree, serialized with
-//! `JSON.stringify`. The reference below reconstructs that base file value independently
-//! from the store's own series reads, so this pins the streaming writer's bytes against the
-//! proven format rather than against itself.
+//! R2 golden: the streamed rollup export (`exports::write_rollup_exports`) writes the bytes committed in
+//! `tests/fixtures/rollup-hour.json` and `rollup-day.json`, recorded from the proven format. The fixture
+//! is the authority; `reference_file` below reconstructs the same value from the store's own series reads
+//! and is kept as a debugging aid only — it shares `series_points`, the paging and `iso_of` with the
+//! export, so a regression the two sides share cancels out of it.
 
 use aac_snapshot::exports::write_rollup_exports;
 use aac_snapshot::js::{account_identity, member, stringify};
@@ -11,10 +11,21 @@ use aac_store::engine::Engine;
 use aac_store::usage::{SeriesListQuery, SeriesQuery};
 use serde_json::{Value, json};
 use std::collections::HashMap;
+use std::path::PathBuf;
 
 const HOUR_MS: i64 = 3_600_000;
 const DAY_MS: i64 = 86_400_000;
 const NOW: i64 = 1_792_065_600_000; // 2026-10-15T12:00:00Z, an exact hour.
+
+/// A committed golden, verbatim: the export must write these bytes.
+fn golden(file: &str) -> String {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join(file);
+    std::fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("the golden is missing ({}): {error}", path.display()))
+}
 
 /// One account row the projection and the export both read.
 fn row(id: &str, provider: &str, email: Option<&str>, label: &str) -> Value {
@@ -228,12 +239,6 @@ fn the_streamed_rollup_export_is_byte_identical_to_the_base_file() {
     let projected = project_agent_usage(&rows, NOW, None, true);
 
     for (resolution, days) in [("hour", 90i64), ("day", 3650i64)] {
-        let expected = format!(
-            "{}\n",
-            stringify(&reference_file(
-                &engine, resolution, days, &rows, &projected, NOW
-            ))
-        );
         let mut written: Vec<(String, String)> = Vec::new();
         write_rollup_exports(&engine, &rows, &projected, NOW, |res, body| {
             written.push((res.to_owned(), format!("{body}\n")));
@@ -245,9 +250,23 @@ fn the_streamed_rollup_export_is_byte_identical_to_the_base_file() {
             .find(|(res, _)| res == resolution)
             .map(|(_, body)| body.clone())
             .expect("resolution written");
+        // The committed fixture is the authority: it cannot move with the writer.
         assert_eq!(
-            got, expected,
-            "{resolution} rollup bytes differ from the base file"
+            got,
+            golden(&format!("rollup-{resolution}.json")),
+            "{resolution} rollup bytes differ from the committed fixture"
+        );
+        // Debugging aid: the same bytes against the independent reconstruction, which the fixture
+        // assertion above is deliberately not.
+        let reference = format!(
+            "{}\n",
+            stringify(&reference_file(
+                &engine, resolution, days, &rows, &projected, NOW
+            ))
+        );
+        assert_eq!(
+            got, reference,
+            "{resolution} rollup bytes differ from the reference reconstruction"
         );
     }
 }
