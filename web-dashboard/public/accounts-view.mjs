@@ -247,6 +247,16 @@ const REFUSAL_TIP = {
   signin_running: 'A sign-in for this account is running.',
 };
 
+/**
+ * Central Logins step 3 on: the account signs in through T3 on this computer, so AAC's own Codex device-code sign-in
+ * is not offered — it would only save a copy nothing reads or renews. Remove stays where it was. The Leptos Accounts
+ * page applies the same rule (web-dashboard/leptos/src/accounts/provider.rs, `shown_actions`).
+ */
+function t3SignInNote(provider, ctx) {
+  if (provider !== 'codex' || ctx.data?.loginsStep3 !== true) return null;
+  return action({ kind: 'quiet', label: 'Signs in through T3 on this computer' });
+}
+
 function rowActions(provider, account, homeRow, ctx) {
   const def = ACCOUNT_KINDS[provider];
   const entry = providerEntry(ctx.data, provider);
@@ -278,7 +288,7 @@ function rowActions(provider, account, homeRow, ctx) {
           : action({ ...fields, enabled: true, tip: account.isActive === true
             ? 'Run the device-code login for this profile again; the live login on Ubuntu is renewed too, and its history stays.'
             : 'Run the device-code login for this profile again; its history stays.' });
-      return [again, removeControl(provider, account, reg, entry)];
+      return [t3SignInNote(provider, ctx) || again, removeControl(provider, account, reg, entry)];
     }
     case 'cli': {
       const signinFields = { act: 'signin-again', value: account.id, label: 'Sign in again', icon: 'login', probe: `signin-again:${account.id}` };
