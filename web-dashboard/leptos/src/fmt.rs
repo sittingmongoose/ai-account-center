@@ -111,6 +111,59 @@ pub fn pct(value: f64) -> String {
     format!("{value:.0}%")
 }
 
+/// The `Intl.DateTimeFormat` options `timeLabel` asks for: the day and the clock, plus the zone's short name for a
+/// reset caption (`Resets Nov 14, 3:05 PM EST`) and nothing extra for the other captions (`Sampled Nov 14, 3:05 PM`).
+pub fn label_options(prefix: &str) -> Vec<(&'static str, &'static str)> {
+    let mut options = vec![
+        ("month", "short"),
+        ("day", "numeric"),
+        ("hour", "numeric"),
+        ("minute", "2-digit"),
+    ];
+    if prefix == "Resets" {
+        options.push(("timeZoneName", "short"));
+    }
+    options
+}
+
+/// The page's `Intl` call: one instant and the option pairs, giving the words they format to.
+pub type Formatter<'a> = &'a mut dyn FnMut(f64, &[(&'static str, &'static str)]) -> String;
+
+/// One caption in the display zone: `{prefix} {day}, {clock}`, or `""` when the time cannot be read. The day, the
+/// clock and the zone word are the formatter's; nothing here derives them, so a zone whose offset changes (daylight
+/// saving) moves the clock and the zone word together and the caption keeps the local day. `format` is the page's
+/// `Intl` call, which host tests stand in for: the words are not this function's to invent.
+pub fn label(epoch: Option<f64>, prefix: &str, format: Formatter<'_>) -> String {
+    match epoch.filter(|ms| ms.is_finite()) {
+        Some(ms) => format!("{prefix} {}", format(ms, &label_options(prefix))),
+        None => String::new(),
+    }
+}
+
+/// The dashboard's `timeLabel(value, prefix)` (it lived in the retired `accounts-data.mjs`) in the display time zone
+/// `zone`: `Date.parse` for the epoch, the page's `Intl` for the words. The server writes these values, so an empty or
+/// unreadable one stays empty rather than inventing a date.
+pub fn label_at(value: &str, prefix: &str, zone: &str) -> String {
+    let ms = if value.is_empty() {
+        f64::NAN
+    } else {
+        js_sys::Date::new(&wasm_bindgen::JsValue::from_str(value)).get_time()
+    };
+    label(
+        Some(ms).filter(|ms| !ms.is_nan()),
+        prefix,
+        &mut |ms, options| {
+            let object = js_sys::Object::new();
+            for (key, value) in options.iter().copied().chain([("timeZone", zone)]) {
+                let _ = js_sys::Reflect::set(&object, &key.into(), &value.into());
+            }
+            js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(ms))
+                .to_locale_string("en-US", &object)
+                .into()
+        },
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -147,5 +200,66 @@ mod tests {
         assert_eq!(gb(6.44), "6.4 GB");
         assert_eq!(gb(104.4), "104 GB");
         assert_eq!(pct(58.6), "59%");
+    }
+
+    #[test]
+    fn reset_captions_carry_the_display_zones_own_day_clock_and_zone_word() {
+        // `2026-10-02T05:30:00Z` and `2026-11-02T06:30:00Z`, the instants `data.test.mjs` holds: the display zone
+        // (America/New_York) reads both as 1:30 AM either side of its daylight-saving change, and the caption carries
+        // that answer unchanged — the zone word moves with the clock because the formatter decides both.
+        for (epoch, words) in [
+            (1_790_919_000_000.0, "Oct 2, 1:30 AM EDT"),
+            (1_793_601_000_000.0, "Nov 2, 1:30 AM EST"),
+        ] {
+            let mut asked: Option<Vec<(&'static str, &'static str)>> = None;
+            let mut stand_in = |ms: f64, options: &[(&'static str, &'static str)]| {
+                assert_eq!(ms, epoch, "a caption is about the instant it was given");
+                asked = Some(options.to_vec());
+                words.to_string()
+            };
+            let caption = label(Some(epoch), "Resets", &mut stand_in);
+            drop(stand_in);
+            assert_eq!(caption, format!("Resets {words}"));
+            assert_eq!(
+                asked.expect("the formatter is asked for the words"),
+                label_options("Resets")
+            );
+        }
+    }
+
+    #[test]
+    fn unreadable_times_get_no_caption_and_never_reach_the_formatter() {
+        let mut calls = 0;
+        let mut stand_in = |_: f64, _: &[(&'static str, &'static str)]| {
+            calls += 1;
+            "Nov 14, 3:05 PM".to_string()
+        };
+        for epoch in [
+            None,
+            Some(f64::NAN),
+            Some(f64::INFINITY),
+            Some(f64::NEG_INFINITY),
+        ] {
+            assert_eq!(label(epoch, "Sampled", &mut stand_in), "");
+        }
+        drop(stand_in);
+        assert_eq!(calls, 0);
+    }
+
+    #[test]
+    fn only_a_reset_caption_carries_a_zone_word() {
+        for prefix in ["Sampled", "Expires", "Updated"] {
+            assert!(
+                !label_options(prefix)
+                    .iter()
+                    .any(|(key, _)| *key == "timeZoneName"),
+                "{prefix} says no zone"
+            );
+        }
+        assert_eq!(
+            label_options("Resets").last(),
+            Some(&("timeZoneName", "short"))
+        );
+        assert_eq!(label_options("Sampled"), label_options("Expires"));
     }
 }
