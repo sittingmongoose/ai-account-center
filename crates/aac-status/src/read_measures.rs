@@ -15,18 +15,18 @@ pub fn model(run: &V) -> V {
     if id.is_empty() { V::Null } else { json!(id) }
 }
 
-/// The canonical model id without allocating a JSON value. The id alone when it already names its provider, has
-/// none, or is the catalog's own (a doc whose model was resolved, `model.resolved`); else the recorded provider
-/// qualifies the written id. A resolved id is canonical: the run's surface belongs to the row's words, not to it.
+/// The canonical model id without allocating a JSON value. The written id when it already names its provider, has
+/// none, or is the doc's display-normalized id (`model.resolved` or `model.normalized`: the run's lookup read the
+/// written id and left the surface beside it); else the recorded provider qualifies the written id, as a raw
+/// document's reader has always read it. A surface (provider, harness, label) is a fact beside the model, never part
+/// of it, so every model word this returns is a word the composer can rank.
 pub(super) fn model_id(run: &V) -> std::borrow::Cow<'_, str> {
     let id = s(&run["model"]["id"]);
     let p = s(&run["model"]["provider"]);
+    let normalized = run["model"]["resolved"] == true || run["model"]["normalized"] == true;
     if id.is_empty() {
         std::borrow::Cow::Borrowed("")
-    } else if run["model"]["resolved"] == true
-        || p.is_empty()
-        || id.strip_prefix(p).is_some_and(|suffix| suffix.starts_with('/'))
-    {
+    } else if normalized || p.is_empty() || id.strip_prefix(p).is_some_and(|suffix| suffix.starts_with('/')) {
         std::borrow::Cow::Borrowed(id)
     } else {
         std::borrow::Cow::Owned(format!("{p}/{id}"))

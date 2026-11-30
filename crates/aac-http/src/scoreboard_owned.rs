@@ -461,8 +461,9 @@ fn normalized_doc(raw: Json, patch: &Option<aac_status::model_identity::Resolved
         doc["model"]["effort"] = json!(patch.effort);
         // The provider stays as the run wrote it: the resolved id folds a vendor into the id, but `acp` runs name
         // their surface there (`mistral-vibe`), and the row's words are read from that pair (`scoreboard-acp-word`).
-        // A resolved id is the catalog's own, so the recorded surface must not qualify it a second time
-        // (`read_measures::model_id`).
+        // The lookup has already read the written id, so this doc's id is the model word as written, resolved or not,
+        // and the surface beside it must not qualify it a second time (`read_measures::model_id`).
+        doc["model"]["normalized"] = json!(true);
         if patch.resolved {
             doc["model"]["resolved"] = json!(true);
         }
@@ -5825,6 +5826,71 @@ mod tests {
             detail.contains("analytics in rust, 15/15 both")
                 && detail.contains("status routes in rust, 30/30 both"),
             "detail: {detail}"
+        );
+    }
+
+    /// Sol review, Medium 1: a run's surface is not part of its model id. Two uncatalogued models —
+    /// one written `mistral/fixture-a` by a `mistral-vibe` ACP surface — must still compose a view,
+    /// and the catalog's missing-model warning must name both ids as the runs wrote them. The
+    /// provider used to qualify an unresolved id (`mistral-vibe/mistral/fixture-a`), a word the
+    /// owner never ranks, so the warning's sort marked a fact missing and the share answer declined.
+    #[tokio::test]
+    async fn two_uncatalogued_models_compose_and_read_their_own_ids() {
+        let now = large_now();
+        let root = tempfile::tempdir().expect("reports");
+        let dir = root.path().join("v1/writers/vm.lead/runs/2026-11-04");
+        std::fs::create_dir_all(&dir).expect("run folder");
+        std::fs::create_dir_all(root.path().join("v1/catalog")).expect("catalog folder");
+        let base: serde_json::Value = serde_json::from_str(BENCH).expect("bench doc");
+        for (suffix, provider, id, harness, ended) in [
+            (
+                "unc-a",
+                "mistral-vibe",
+                "mistral/fixture-a",
+                "acp",
+                "16:30:00",
+            ),
+            ("unc-b", "acme", "acme/fixture-b", "codex", "16:31:00"),
+        ] {
+            let mut doc = base.clone();
+            doc["id"] = json!(format!("vm.lead--{suffix}"));
+            doc["task"]["id"] = json!(suffix);
+            doc["source"] = json!("observed");
+            doc["benchmark"] = serde_json::Value::Null;
+            doc["model"] =
+                json!({"provider": provider, "id": id, "harness": harness, "effort": "high"});
+            doc["endedAt"] = json!(format!("2026-11-04T{ended}Z"));
+            doc["writtenAt"] = doc["endedAt"].clone();
+            std::fs::write(dir.join(format!("vm.lead--{suffix}.json")), doc.to_string())
+                .expect("run file");
+        }
+        // No store: the share fallback answers, so the owner's own facts meet the reader.
+        let owner = owner(root.path().to_path_buf(), None);
+        owner.seed().await;
+        owner.catalog_pass(now);
+        let (bytes, _) = owner
+            .answer(&feed_text_bare(now, "America/New_York"))
+            .await
+            .expect("two uncatalogued models must not decline the share answer");
+        let view: serde_json::Value = serde_json::from_slice(&bytes).expect("view json");
+        let detail = view["sources"]
+            .as_array()
+            .and_then(|sources| {
+                sources
+                    .iter()
+                    .find(|s| s["id"].as_str() == Some("scoreboard-catalog"))
+            })
+            .and_then(|s| s["detail"].as_str())
+            .unwrap_or("");
+        assert!(
+            detail.contains("not in the catalog")
+                && detail.contains("mistral/fixture-a")
+                && detail.contains("acme/fixture-b"),
+            "both uncatalogued ids read as the runs wrote them: {detail}"
+        );
+        assert!(
+            !detail.contains("mistral-vibe/mistral/fixture-a"),
+            "the surface never enters a model id: {detail}"
         );
     }
 
