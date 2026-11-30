@@ -1109,19 +1109,6 @@ impl Collector {
         self.messages.retain(|m| !keys.contains(&m.filekey));
     }
 
-    /// Keep only rows of confirmed files (after a cut scan).
-    pub fn keep_confirmed(&mut self) {
-        let confirmed: HashSet<String> = self.fresh.values().flat_map(|prints| prints.keys().cloned()).collect();
-        let unconfirmed: HashSet<String> = self
-            .row_list
-            .iter()
-            .map(|r| r.filekey.clone())
-            .chain(self.srow_list.iter().map(|r| r.filekey.clone()))
-            .filter(|key| !confirmed.contains(key))
-            .collect();
-        self.drop_file_rows(&unconfirmed);
-    }
-
     /// Keep only rows of confirmed files for `kind` (called before dropping `kind`'s state).
     pub fn keep_confirmed_kind(&mut self, kind: &str) {
         let confirmed = self.fresh.get(kind);
@@ -1210,12 +1197,6 @@ impl Collector {
     pub fn reachable_dirs(&mut self, kind: &str, dirs: &[PathBuf]) -> Vec<PathBuf> {
         let wait = self.probe_wait();
         self.reachable(kind, crate::fsx::probe_dirs(dirs, wait))
-    }
-
-    /// `reachable_dirs` for database files.
-    pub fn reachable_files(&mut self, kind: &str, files: &[PathBuf]) -> Vec<PathBuf> {
-        let wait = self.probe_wait();
-        self.reachable(kind, crate::fsx::probe_files(files, wait))
     }
 
     /// The given paths (not their real paths) whose probe answered: folders.

@@ -492,18 +492,7 @@ impl serde::Serialize for Print {
     }
 }
 
-/// Python's `_same_fingerprint` against a prior print sent in the request.
-pub fn same_print(prior: Option<&Value>, current: &Print) -> bool {
-    let Some(Value::Object(prior)) = prior else {
-        return false;
-    };
-    prior.get("size").and_then(Value::as_u64) == Some(current.size)
-        && prior.get("mtimeMs").and_then(Value::as_i64) == Some(current.mtime_ms)
-        && prior.get("head").and_then(Value::as_str) == Some(current.head.as_str())
-        && prior.get("tail").and_then(Value::as_str) == Some(current.tail.as_str())
-}
-
-/// Typed equivalent of [`same_print`] against a compact [`crate::prior::PriorPrint`].
+/// The typed equivalent against a compact [`crate::prior::PriorPrint`].
 pub fn same_prior_print(prior: Option<&crate::prior::PriorPrint>, current: &Print) -> bool {
     let Some(prior) = prior else {
         return false;

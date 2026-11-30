@@ -267,11 +267,6 @@ pub fn reset_listings() {
     LISTINGS.with(|count| count.set(0));
 }
 
-/// Sorted entry names of a folder (Python's `sorted(os.listdir(...))`), None when unreadable.
-pub fn sorted_names(directory: &Path) -> Option<Vec<String>> {
-    list_dir(directory).ok()
-}
-
 /// A folder inside a walk that exists but cannot be listed (FIX-ROUND-BIG 4): named, never silent.
 fn listing(collector: &mut Collector, kind: &str, directory: &Path) -> Option<Vec<String>> {
     match list_dir(directory) {
