@@ -2981,6 +2981,13 @@
       ]
     },
     {
+      "file": "tests/unit/spec/m6-rust-fixture-home.test.ts",
+      "kind": "helper",
+      "evidence": [
+        "helper"
+      ]
+    },
+    {
       "file": "tests/unit/spec/python3-resolver.test.ts",
       "kind": "helper",
       "evidence": [

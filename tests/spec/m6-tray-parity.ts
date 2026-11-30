@@ -12,7 +12,7 @@ const root = await fs.mkdtemp(path.join(os.tmpdir(), 'aac-m6-trays-'));
 const username = 'fixture-admin';
 const password = 'fixture-password';
 const nonce = '37a15c2ee109e3ad';
-const env = fixtureEnvironment();
+const env = fixtureEnvironment(root);
 type Platform = 'mac' | 'windows';
 type Tray = { deviceId: string; token: string; name: string; platform: Platform };
 

@@ -167,7 +167,7 @@ const password = 'fixture-password-only';
 const credentials = { username, password };
 const nonce = 'f'.repeat(32);
 const hub = 'aacu_' + 'f'.repeat(43);
-const environment = fixtureEnvironment();
+const environment = fixtureEnvironment(root);
 if (mode !== 'fixture') {
   // The recorded registry fixture has no Codex CLI. Mask command discovery as well as homes.
   environment.CCS_CODEX_PATH = path.join(root, 'fixture-missing-codex');
