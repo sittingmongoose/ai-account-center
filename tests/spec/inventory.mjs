@@ -5,8 +5,40 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 const root = path.resolve(fileURLToPath(new URL('../..', import.meta.url)));
+// The map is Git's own file list: an owned build copy or a tarball has no answer here, so name
+// the requirement instead of failing inside execFileSync with the bare "Command failed" (row T8).
+function needsCheckout(why) {
+  console.error(`inventory: needs a Git checkout at ${root}: ${why}`);
+  process.exit(1);
+}
+/** Whether two folders are the same one, by their real paths (a temporary folder is a symlink on macOS). */
+function sameFolder(one, other) {
+  const real = (dir) => {
+    try {
+      return fs.realpathSync.native(dir);
+    } catch {
+      return path.resolve(dir);
+    }
+  };
+  return real(one) === real(other);
+}
+function firstLine(error) {
+  return (
+    String(error?.stderr ?? '').trim().split('\n')[0] ||
+    String(error?.message ?? error).split('\n')[0]
+  );
+}
 let tracked;
 try {
+  const top = execFileSync(
+    'git',
+    ['-c', `safe.directory=${root}`, 'rev-parse', '--show-toplevel'],
+    { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }
+  ).trim();
+  // Git answers for the whole repository it finds, not for this folder. An ignored build copy inside
+  // another checkout finds that checkout's top, whose file list holds nothing under the copy: the map
+  // would come out empty and validate. Only the top of a checkout can answer for its own files.
+  if (!sameFolder(top, root)) needsCheckout(`Git's top level is ${top}`);
   tracked = execFileSync(
     'git',
     ['-c', `safe.directory=${root}`, 'ls-files', '--cached', '--others', '--exclude-standard', '-z'],
@@ -15,13 +47,7 @@ try {
     .split('\0')
     .filter(Boolean);
 } catch (error) {
-  // The map is Git's own file list: an owned build copy or a tarball has no answer here, so name
-  // the requirement instead of failing inside execFileSync with the bare "Command failed" (row T8).
-  const why =
-    String(error?.stderr ?? '').trim().split('\n')[0] ||
-    String(error?.message ?? error).split('\n')[0];
-  console.error(`inventory: needs a Git checkout at ${root}: ${why}`);
-  process.exit(1);
+  needsCheckout(firstLine(error));
 }
 const rows = [];
 for (const file of [...new Set(tracked)].sort()) {
