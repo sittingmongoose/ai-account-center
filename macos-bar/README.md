@@ -4,7 +4,7 @@ The macOS menu bar app in [AI Account Center](https://github.com/sittingmongoose
 [CCS Bar](https://github.com/kaitranntt/ccs/tree/main/macos-bar); upstream credit, license and compatibility identifiers are preserved. The panel is 760 points wide
 and follows the AI Account Center tray design shared with the Windows tray: the same order, data rules and Active mark.
 
-The menu-bar panel is one macOS 27 Liquid Glass surface: a regular `NSGlassEffectView` (20 pt corners) under
+The menu-bar panel is one macOS 26 Liquid Glass surface: a regular `NSGlassEffectView` (20 pt corners) under
 the status item, with content on translucent platters and glass controls (SwiftUI `glassEffect`,
 `GlassEffectContainer`, `glassEffectUnion`, a materializing Settings close button). Every provider has its own
 platter (Claude, Codex and Antigravity hold their header and rows; each other provider holds its row), with a

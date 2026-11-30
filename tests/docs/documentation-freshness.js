@@ -114,6 +114,30 @@ requireText('web-dashboard/README.md', 'dist/ui/');
 requireText('macos-bar/README.md', './Scripts/package_app.sh');
 requireText('macos-bar/README.md', './Scripts/install_user.sh');
 requireText('macos-bar/README.md', '~/.ccs/bar');
+
+// The Mac bar's stated minimum is its package's deployment target. The panel is the
+// .macOS(.v26) SwiftUI glass surface, so a bare "macOS 27" in the README would promise a
+// release the build neither requires nor verifies.
+const barManifest = read('macos-bar/Package.swift');
+const barTarget = /platforms:\s*\[\.macOS\(\.v(\d+)\)\]/.exec(barManifest);
+if (!barTarget) {
+  failures.push('macos-bar/Package.swift no longer declares a single .macOS(.vN) deployment target');
+} else {
+  // A point version ("macOS 27.2") records where a behaviour was checked; only a bare major
+  // is the requirement the README states.
+  const stated = [...read('macos-bar/README.md').matchAll(/macOS (\d+)(?![\d.])/g)].map((match) => match[1]);
+  if (stated.length === 0) {
+    failures.push(`macos-bar/README.md does not state its macOS ${barTarget[1]} deployment target`);
+  }
+  for (const major of stated) {
+    if (major !== barTarget[1]) {
+      failures.push(
+        `macos-bar/README.md says macOS ${major}; macos-bar/Package.swift deploys to macOS ${barTarget[1]}`
+      );
+    }
+  }
+}
+
 requireText('windows-bar/README.md', './scripts/Build.ps1');
 requireText('windows-bar/README.md', 'connection.dpapi');
 requireText('docker/README.md', 'ai-account-center:local');
