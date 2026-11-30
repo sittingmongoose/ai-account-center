@@ -3754,13 +3754,6 @@
       "behaviourTest": "uncovered"
     },
     {
-      "file": "web-dashboard/tests/data.test.mjs",
-      "kind": "helper",
-      "evidence": [
-        "helper"
-      ]
-    },
-    {
       "file": "web-dashboard/tests/device-fixture-run.test.mjs",
       "kind": "internal",
       "evidence": [],

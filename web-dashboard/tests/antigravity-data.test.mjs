@@ -1,7 +1,11 @@
+// The captions come from the runtime (`fmt::label_at`), so install the seam before any call.
+import { installWasmSeam } from './wasm-seam-stub.mjs';
+
+installWasmSeam();
+
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { antigravityView } from '../public/antigravity-data.mjs';
-import { allDetailWindows } from '../public/accounts-data.mjs';
 const NOW = Date.parse('2026-10-01T17:00:00Z');
 function fixture() {
   const inventory = { schemaVersion: 1, hostId: 'ubuntu', profiles: ['gmail', 'party'].map((id, index) => ({ id, email: `${id}@example.com`, plan: 'Google AI Pro', hostId: 'ubuntu', available: true, selected: index === 0, verifiedAt: new Date(NOW - 1000).toISOString() })) };
@@ -28,9 +32,6 @@ test('two bound Ubuntu rows keep the live login, omit retired runtime fields and
   assert.doesNotMatch(v.antigravityAccounts[0].status, /unverified|running verified/i);
   assert.equal(v.antigravityAccounts[1].selected, false);
   for (const row of v.antigravityAccounts) assert.equal('canActivate' in row, false);
-  assert.equal(allDetailWindows(f.data, 'antigravity').length, 8);
-  assert.equal(allDetailWindows(f.data, f.data.accounts[0].id).length, 4);
-  assert.ok(allDetailWindows(f.data, 'antigravity').every(w => w.reset));
 });
 test('leftover retired runtime markers are ignored', () => {
   const f = fixture();

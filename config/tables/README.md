@@ -27,7 +27,7 @@ met. Words and their order belong to the table, never to the copy.
 | `view-model.mjs` `shortWindowLabel` map, `CARD_PROVIDERS`, `PROVIDER_REGISTRY`, zone constants | Dashboard page (view model) | Same page-build emission; the zone constants stay pinned against `crates/aac-http/src/zone_facts.rs` while both engines exist |
 | `TrayModel.swift` `antigravityKeys`, `antigravityLabel` | Mac bar | The bar package script generates Swift from the table; until then `CCSBarCheck` and the drift test pin the CLI subset |
 | `MainWindow.xaml.cs` `AntigravityKeys` | Windows bar | The bar build generates C# from the table; until then `Checks.cs` and the drift test pin the CLI subset |
-| Page provider lists (`account-actions.mjs`, `accounts-controller.mjs`, `analytics-usage.mjs`, `accounts-data.mjs`, `analytics-data.mjs`) | Dashboard page | Same page-build emission as the view model |
+| Page provider lists (`account-actions.mjs`, `accounts-controller.mjs`, `analytics-usage.mjs`, `analytics-data.mjs`) | Dashboard page | Same page-build emission as the view model |
 
 ## Zone facts
 

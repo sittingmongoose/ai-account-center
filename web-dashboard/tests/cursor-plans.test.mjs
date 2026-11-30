@@ -7,7 +7,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { dashboardViewModel, detailsViewModel, planLabel } from '../public/view-model.mjs';
 import { accountsViewModel } from '../public/accounts-view.mjs';
-import { dashboardView } from '../public/accounts-data.mjs';
 import { analyticsView } from '../public/analytics-data.mjs';
 import { quotaView, quotaAccounts, focusChart, project } from '../public/analytics-quota.mjs';
 
@@ -71,7 +70,6 @@ test('Cursor plan codes identify X subscriptions and legacy tiers across all acc
       [...management.colA, ...management.colB].find((p) => p.id === 'cursor').rows[0].meta,
       label
     );
-    assert.equal(dashboardView(dashboard).providers.find((p) => p.id === 'cursor').plan, label);
     assert.equal(quotaView({ accounts: [] }, { dashboard, now }).groups[0].rows[0].plan, label);
     const analytics = analyticsView({ accounts: [a] }, {}, now);
     assert.equal(analytics.accounts[0].plan, label);

@@ -38,7 +38,7 @@ fn profile_id(v: Option<&Value>) -> Option<&str> {
     .then_some(s)
 }
 
-/// accounts-data.mjs `timeLabel(value, 'Sampled')`.
+/// The dashboard's `timeLabel(value, 'Sampled')` (`accounts-data.mjs`, retired; now `fmt::label_at` in the page).
 fn sampled_label(cx: &super::Ctx, v: Option<&Value>) -> R<String> {
     let Some(Value::String(s)) = v else {
         return Ok(String::new());

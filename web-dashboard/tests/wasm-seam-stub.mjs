@@ -41,6 +41,15 @@ export function installWasmSeam(extra = {}) {
           .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
       );
     },
+    // `fmt::label_at` (`labelAt`): the same words `Intl` gives in the display zone, as the runtime formats them.
+    labelAt: (value, prefix, zone) => {
+      if (typeof value !== 'string' || !value) return '';
+      const at = new Date(value);
+      if (!Number.isFinite(at.getTime())) return '';
+      const options = { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZone: zone };
+      if (prefix === 'Resets') options.timeZoneName = 'short';
+      return `${prefix} ${new Intl.DateTimeFormat('en-US', options).format(at)}`;
+    },
     ...Object.fromEntries(Object.entries(OWNERS).filter(([name]) => name !== 'pageActionsJson').map(([name, path]) => [name, () => read(path)])),
     ...extra,
   };

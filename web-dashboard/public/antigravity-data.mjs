@@ -1,6 +1,6 @@
-import { timeLabel } from './accounts-data.mjs';
 import { visibleUsageWindows } from './visible-usage.mjs';
 import { pageTable } from './page-tables.mjs';
+import { getDisplayTimeZone } from './time-format.mjs';
 
 // Google keeps separate Antigravity limits for the CLI that T3 runs (keys "cli-...") and for the
 // Antigravity app. They are never added together. Home shows only T3's (what T3 spends); the app's
@@ -128,6 +128,19 @@ function boundProfiles(data, inventory) {
     return [{ profile, account: matches[0] }];
   });
 }
+/**
+ * A caption from the runtime (`fmt::label_at`): the display zone's own day, clock and zone word, or nothing when the
+ * server gave no time. Read inside the call, never at module body (seam rule A1).
+ */
+const caption = (value, prefix) => {
+  if (typeof value !== 'string' || !value) return '';
+  const labelAt = globalThis.aacWasm?.exports?.labelAt;
+  if (typeof labelAt !== 'function') {
+    throw new Error('The dashboard runtime does not export labelAt(); reload the page.');
+  }
+  return labelAt(value, prefix, getDisplayTimeZone());
+};
+
 /** The saved Ubuntu profiles bound to their dashboard rows: which login is live. */
 export function antigravityView(data, inventory) {
   const rows = boundProfiles(data, inventory);
@@ -137,7 +150,7 @@ export function antigravityView(data, inventory) {
       ...(row.account.antigravityPlan ? { antigravityPlan: row.account.antigravityPlan } : {}),
       selected: row.profile.selected,
       status: (row.profile.selected ? 'Selected' : row.account.status === 'needs_sign_in' ? 'Sign-in needed' : row.profile.available ? 'Saved login' : 'Login unavailable') + ({ cached: ' · Cached', needs_sign_in: ' · Sign-in needed', unavailable: ' · Usage unavailable', error: ' · Refresh failed' }[row.account.status] || ''),
-      note: [row.account.source, row.account.status, timeLabel(row.account.sampledAt, 'Sampled'), row.account.message].filter(Boolean).join(' · '),
+      note: [row.account.source, row.account.status, caption(row.account.sampledAt, 'Sampled'), row.account.message].filter(Boolean).join(' · '),
     })),
   };
 }

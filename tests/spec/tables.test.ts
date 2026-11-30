@@ -121,10 +121,8 @@ describe("the page's JS lists equal the table", () => {
         (row as { label: string }).label,
       ])
     );
-    const data = await load('web-dashboard/public/accounts-data.mjs');
     const analytics = await load('web-dashboard/public/analytics-data.mjs');
     for (const [list, expected] of [
-      [data.PROVIDERS, dashboard.filter((id) => id !== 'claude' && id !== 'codex')],
       [analytics.ANALYTICS_PROVIDERS, dashboard],
     ] as Array<[Array<[string, string]>, string[]]>) {
       expect(list.map(([id]) => id).sort()).toEqual([...expected].sort());

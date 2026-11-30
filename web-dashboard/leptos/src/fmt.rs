@@ -164,6 +164,13 @@ pub fn label_at(value: &str, prefix: &str, zone: &str) -> String {
     )
 }
 
+/// [`label_at`] across the page -> wasm seam: the page modules read their captions from the runtime, so there is one
+/// implementation of the words (`accounts-captions` in the wave-3 port).
+#[wasm_bindgen::prelude::wasm_bindgen(js_name = labelAt)]
+pub fn label_at_seam(value: &str, prefix: &str, zone: &str) -> String {
+    label_at(value, prefix, zone)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
