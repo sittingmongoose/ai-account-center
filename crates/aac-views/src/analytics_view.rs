@@ -9,6 +9,11 @@
 //! locale; the view is served only when that locale is the proven one (`Fmt::proven_style`), the same rule
 //! Home's view already follows.
 
+use aac_num::civil;
+use aac_num::intl;
+
+use crate::analytics_time;
+
 /// A reading the view has none of: never a zero.
 pub const UNAVAILABLE: &str = "Unavailable";
 
@@ -109,6 +114,143 @@ pub fn rel_txt(at: f64, now: f64) -> String {
     }
 }
 
+// ---------------------------------------------------------------- clock and day words in the display zone
+//
+// `analytics-usage.mjs:52-69`: every one of these is an `Intl.DateTimeFormat` in the *display* zone, so each takes
+// the zone facts the page proves (`aac_num::intl::Zone`) and the style its formatter proves (`Style`: the space
+// before AM/PM, and whether a date and a clock join with ", " or " at "). `zoneName` is deliberately absent: the
+// short name ("EDT") is a formatting fact only the engine holds — two zones with the same offsets name themselves
+// differently — so the page's own probe must carry it, and nothing here invents one.
+
+/// `hourTxt`: the hour of a reading ("4 AM", "12 AM").
+pub fn hour_txt(zone: &intl::Zone, style: intl::Style, at: i64) -> Option<String> {
+    let part = analytics_time::parts(zone, at)?;
+    Some(format!(
+        "{}{}{}",
+        clock_hour(part.hour),
+        style.sep,
+        am_pm(part.hour)
+    ))
+}
+
+/// `clockTxt`: the hour and minute of a reading ("4:30 AM", "12:05 PM").
+pub fn clock_txt(zone: &intl::Zone, style: intl::Style, at: i64) -> Option<String> {
+    let part = analytics_time::parts(zone, at)?;
+    Some(format!(
+        "{}:{:02}{}{}",
+        clock_hour(part.hour),
+        part.minute,
+        style.sep,
+        am_pm(part.hour)
+    ))
+}
+
+/// `mdTxt`: a date in the display zone ("Nov 5").
+pub fn md_txt(zone: &intl::Zone, at: i64) -> Option<String> {
+    let part = analytics_time::parts(zone, at)?;
+    Some(month_day(part.month, part.day))
+}
+
+/// `mdyTxt`: the same with its year ("Nov 5, 2025").
+pub fn mdy_txt(zone: &intl::Zone, at: i64) -> Option<String> {
+    let part = analytics_time::parts(zone, at)?;
+    Some(format!(
+        "{}, {}",
+        month_day(part.month, part.day),
+        part.year
+    ))
+}
+
+/// `wmdTxt`: a weekday and a date ("Wed, Nov 5").
+pub fn wmd_txt(zone: &intl::Zone, at: i64) -> Option<String> {
+    let part = analytics_time::parts(zone, at)?;
+    Some(format!(
+        "{}, {}",
+        weekday_name(zone, at)?,
+        month_day(part.month, part.day)
+    ))
+}
+
+/// `wmdyTxt`: a weekday, a date and its year ("Wed, Nov 5, 2025").
+pub fn wmdy_txt(zone: &intl::Zone, at: i64) -> Option<String> {
+    let part = analytics_time::parts(zone, at)?;
+    Some(format!(
+        "{}, {}, {}",
+        weekday_name(zone, at)?,
+        month_day(part.month, part.day),
+        part.year
+    ))
+}
+
+/// `wdTxt`: a weekday ("Wed").
+pub fn wd_txt(zone: &intl::Zone, at: i64) -> Option<String> {
+    weekday_name(zone, at)
+}
+
+/// `timeTxt`: a date and a clock, joined as the page's locale joins them ("Nov 5, 4:30 AM", "Jan 5 at 12:07 AM").
+pub fn time_txt(zone: &intl::Zone, style: intl::Style, at: i64) -> Option<String> {
+    Some(format!(
+        "{}{}{}",
+        md_txt(zone, at)?,
+        style.joiner,
+        clock_txt(zone, style, at)?
+    ))
+}
+
+/// `monthTxt` (`F_MON`): the short month of an instant ("Sep"), which is what the trend's axis writes.
+pub fn month_txt(zone: &intl::Zone, at: i64) -> Option<String> {
+    let part = analytics_time::parts(zone, at)?;
+    Some(civil::MONTHS[(part.month - 1) as usize].to_owned())
+}
+
+/// `yearTxt` (`F_YEAR`): the display-zone year of an instant ("2026").
+pub fn year_txt(zone: &intl::Zone, at: i64) -> Option<String> {
+    Some(analytics_time::parts(zone, at)?.year.to_string())
+}
+
+/// `needsYear`: true when dates from `a` to `b` need their year — they fall in two years, or not in the year of
+/// `now`.
+pub fn needs_year(zone: &intl::Zone, a: i64, b: i64, now: i64) -> Option<bool> {
+    let year = analytics_time::parts(zone, a)?.year;
+    Some(
+        year != analytics_time::parts(zone, b)?.year
+            || year != analytics_time::parts(zone, now)?.year,
+    )
+}
+
+/// `dayPair`: "Nov 6 to Nov 13", or "Nov 12, 2024 to Nov 13, 2026" when the year is needed.
+pub fn day_pair(zone: &intl::Zone, a: i64, b: i64, now: i64) -> Option<String> {
+    let with_year = needs_year(zone, a, b, now)?;
+    let word = |at: i64| -> Option<String> {
+        if with_year {
+            mdy_txt(zone, at)
+        } else {
+            md_txt(zone, at)
+        }
+    };
+    Some(format!("{} to {}", word(a)?, word(b)?))
+}
+
+/// The hour a 12-hour clock writes: midnight and noon are 12, not 0.
+fn clock_hour(hour: i64) -> i64 {
+    if hour % 12 == 0 { 12 } else { hour % 12 }
+}
+
+/// `AM` before noon, `PM` from noon on.
+fn am_pm(hour: i64) -> &'static str {
+    if hour < 12 { "AM" } else { "PM" }
+}
+
+/// "Nov 5": the engine's short month and the day of the month, unpunctuated.
+fn month_day(month: i64, day: i64) -> String {
+    format!("{} {day}", civil::MONTHS[(month - 1) as usize])
+}
+
+/// "Wed": the engine's short weekday name.
+fn weekday_name(zone: &intl::Zone, at: i64) -> Option<String> {
+    Some(civil::WEEKDAYS[analytics_time::weekday_sun0(zone, at)?].to_owned())
+}
+
 /// `untilTxt`: how long a window has left — "reset due" at or past its instant, "in 2h 4m" before it, and nothing
 /// at all when there is no instant.
 pub fn until_txt(at: f64, now: f64) -> String {
@@ -178,6 +320,120 @@ mod tests {
         assert_eq!(until_txt(10.0, 10.0), "reset due");
         assert_eq!(until_txt(7_210_000.0, 10_000.0), "in 2h 0m");
         assert_eq!(until_txt(f64::NAN, 5.0), "");
+    }
+
+    /// The page's own zone facts for New York from 2025-10-01 through 2027 (`Intl.DateTimeFormat` with
+    /// `timeZoneName: 'longOffset'`, printed by Node 26 on Nas1), and the style its probe proves there.
+    fn new_york() -> intl::Zone {
+        intl::Zone::proven(
+            1_759_276_800_000,
+            1_798_761_600_000,
+            &[
+                [1_759_276_800_000, -240],
+                [1_762_063_200_000, -300],
+                [1_772_953_200_000, -240],
+                [1_793_512_800_000, -300],
+            ],
+        )
+        .expect("New York from October 2025 through 2027")
+    }
+
+    fn style() -> intl::Style {
+        intl::Style {
+            sep: " ",
+            joiner: ", ",
+        }
+    }
+
+    /// Every word below is the script's own: `analytics-usage.mjs`'s `hourTxt`, `clockTxt`, `mdTxt`, `wmdTxt`,
+    /// `wmdyTxt`, `wdTxt` and `timeTxt` run by node in the display zone `America/New_York`, at six instants that
+    /// cover the fall back, the skipped spring hour and a plain November afternoon.
+    #[test]
+    fn the_clock_and_day_words_are_the_scripts_own() {
+        let zone = new_york();
+        let style = style();
+        // 2025-11-05T10:50Z: 4:30 AM EST, a Wednesday
+        let at = 1_762_335_000_000;
+        assert_eq!(hour_txt(&zone, style, at).as_deref(), Some("4 AM"));
+        assert_eq!(clock_txt(&zone, style, at).as_deref(), Some("4:30 AM"));
+        assert_eq!(md_txt(&zone, at).as_deref(), Some("Nov 5"));
+        assert_eq!(mdy_txt(&zone, at).as_deref(), Some("Nov 5, 2025"));
+        assert_eq!(wmd_txt(&zone, at).as_deref(), Some("Wed, Nov 5"));
+        assert_eq!(wmdy_txt(&zone, at).as_deref(), Some("Wed, Nov 5, 2025"));
+        assert_eq!(wd_txt(&zone, at).as_deref(), Some("Wed"));
+        assert_eq!(
+            time_txt(&zone, style, at).as_deref(),
+            Some("Nov 5, 4:30 AM")
+        );
+        assert_eq!(month_txt(&zone, at).as_deref(), Some("Nov"));
+        assert_eq!(year_txt(&zone, at).as_deref(), Some("2025"));
+        // 2025-11-02T03:10Z: just after the fall back, the 12 o'clock hour
+        let at = 1_762_057_800_000;
+        assert_eq!(hour_txt(&zone, style, at).as_deref(), Some("12 AM"));
+        assert_eq!(clock_txt(&zone, style, at).as_deref(), Some("12:30 AM"));
+        assert_eq!(wmd_txt(&zone, at).as_deref(), Some("Sun, Nov 2"));
+        assert_eq!(
+            time_txt(&zone, style, at).as_deref(),
+            Some("Nov 2, 12:30 AM")
+        );
+        // 2025-11-01T23:40Z: 9:00 PM EDT, a Saturday
+        let at = 1_762_045_200_000;
+        assert_eq!(hour_txt(&zone, style, at).as_deref(), Some("9 PM"));
+        assert_eq!(clock_txt(&zone, style, at).as_deref(), Some("9:00 PM"));
+        assert_eq!(
+            time_txt(&zone, style, at).as_deref(),
+            Some("Nov 1, 9:00 PM")
+        );
+        // 2026-03-08T08:30Z and 07:30Z: the hour after the spring forward, and the 3 o'clock it skipped
+        assert_eq!(
+            clock_txt(&zone, style, 1_772_958_600_000).as_deref(),
+            Some("4:30 AM")
+        );
+        assert_eq!(
+            clock_txt(&zone, style, 1_772_955_000_000).as_deref(),
+            Some("3:30 AM")
+        );
+        assert_eq!(
+            wmdy_txt(&zone, 1_772_955_000_000).as_deref(),
+            Some("Sun, Mar 8, 2026")
+        );
+        // 2026-11-02T00:00Z: 5:40 PM EST, the day the year changes under the range
+        let at = 1_793_572_800_000;
+        assert_eq!(clock_txt(&zone, style, at).as_deref(), Some("5:40 PM"));
+        assert_eq!(wmdy_txt(&zone, at).as_deref(), Some("Sun, Nov 1, 2026"));
+    }
+
+    /// `needsYear` and `dayPair`, the same way: node's answers for three date pairs, one of them across a year.
+    #[test]
+    fn a_range_says_its_year_only_when_it_needs_one() {
+        let zone = new_york();
+        let (nov1, nov5, nov26) = (1_762_045_200_000, 1_762_335_000_000, 1_793_572_800_000);
+        assert_eq!(needs_year(&zone, nov1, nov5, nov5), Some(false));
+        assert_eq!(
+            day_pair(&zone, nov1, nov5, nov5).as_deref(),
+            Some("Nov 1 to Nov 5")
+        );
+        assert_eq!(needs_year(&zone, nov1, nov26, nov26), Some(true));
+        assert_eq!(
+            day_pair(&zone, nov1, nov26, nov26).as_deref(),
+            Some("Nov 1, 2025 to Nov 1, 2026")
+        );
+        assert_eq!(
+            day_pair(&zone, nov1, nov1, nov26).as_deref(),
+            Some("Nov 1, 2025 to Nov 1, 2025")
+        );
+    }
+
+    /// An instant the zone facts do not cover says nothing: the page's own formatter answers, not a guessed hour.
+    #[test]
+    fn a_word_outside_the_zone_says_nothing() {
+        let zone = new_york();
+        assert_eq!(clock_txt(&zone, style(), 0), None);
+        assert_eq!(md_txt(&zone, 0), None);
+        assert_eq!(
+            needs_year(&zone, 0, 1_762_335_000_000, 1_762_335_000_000),
+            None
+        );
     }
 
     /// A value outside the proven layer says nothing rather than a guessed word; the caller writes
