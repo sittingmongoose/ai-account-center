@@ -741,6 +741,14 @@ impl Sessions {
         Ok((id, session))
     }
 
+    /// Rolls a session's expiry for one more reply, and answers whether the record was still there.
+    ///
+    /// A reply reads its session at the start and rolls it at the end, so the two can straddle
+    /// another request: a password change, Sign out other browsers or Sign out all devices deletes
+    /// this record in between (row 2027669-Sol-L2). Touching an upsert would write the deleted id
+    /// back, and the `Set-Cookie` that follows would land the dead id in the browser over the live
+    /// one the rotation had just given it — the browser then signs itself out on its next write. A
+    /// record that went away stays away; the reply keeps the cookie out of the response instead.
     pub(super) fn touch(
         &mut self,
         files: &Files,
@@ -748,12 +756,16 @@ impl Sessions {
         session: &mut Session,
         at: i64,
         idle: i64,
-    ) {
+    ) -> bool {
+        if !self.records.contains_key(&sha(id)) {
+            return false;
+        }
         let expiry = session.roll(at, idle);
         let _ = insert(&mut self.records, id, session, expiry);
         if at.saturating_sub(self.last_save) >= 60_000 {
             let _ = self.save(files, self.records.clone(), at);
         }
+        true
     }
 
     pub(super) fn flush(&mut self, files: &Files) {

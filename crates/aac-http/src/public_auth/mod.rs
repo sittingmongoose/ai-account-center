@@ -397,8 +397,12 @@ impl DashboardAuth {
                     let AuthRuntime {
                         files, sessions, ..
                     } = &mut *state;
-                    sessions.touch(files, &id, &mut session, at, config.days * DAY);
-                    sessions.cookie(&id, &session, &connection)
+                    // The session may have been deleted while this asset-less reply was made; it
+                    // then stays deleted and carries no cookie (row 2027669-Sol-L2).
+                    sessions
+                        .touch(files, &id, &mut session, at, config.days * DAY)
+                        .then(|| sessions.cookie(&id, &session, &connection))
+                        .flatten()
                 })
                 .await
                 .ok()
@@ -1391,9 +1395,14 @@ fn authorize(state: &mut AuthRuntime, facts: Facts, ws: bool) -> Decision {
         {
             return None;
         }
-        state
+        // A session deleted while this reply was made (a rotation, a sign-out elsewhere) stays
+        // deleted, and the dead id does not go back into the browser over the live one.
+        if !state
             .sessions
-            .touch(&state.files, id, value, req.at, config.days * DAY);
+            .touch(&state.files, id, value, req.at, config.days * DAY)
+        {
+            return None;
+        }
         state.sessions.cookie(id, value, &req.connection)
     });
     if let Some(mut reply) = reply.take() {
@@ -2106,7 +2115,7 @@ mod tests {
                 } = &mut *runtime;
                 // Move the record's last HTTP use into the past without deleting it or
                 // changing the epoch. The socket itself never rolls the idle deadline.
-                sessions.touch(files, &id, &mut session, at - 366 * DAY, DAY);
+                assert!(sessions.touch(files, &id, &mut session, at - 366 * DAY, DAY));
                 assert!(sessions.read(&cookie, &connection, at).is_none());
             }
             if periodic {
@@ -3102,5 +3111,34 @@ mod tests {
 
         handle.abort();
         let _ = handle.await;
+    }
+
+    #[tokio::test]
+    async fn a_session_deleted_while_a_reply_is_being_made_stays_deleted() {
+        let (_home, auth, addr, _handle) = server().await;
+        let cookie = login(addr).await;
+        let mut runtime = auth.0.runtime.lock().unwrap();
+        let connection =
+            runtime
+                .load_config()
+                .unwrap()
+                .network
+                .connection(&HeaderMap::new(), addr.ip(), false);
+        let at = now();
+        // A reply reads its session here; the browser then rotates (a password change, or a
+        // sign-out of the other windows), which deletes that record.
+        let (id, mut session) = runtime.sessions.read(&cookie, &connection, at).unwrap();
+        let AuthRuntime {
+            sessions, files, ..
+        } = &mut *runtime;
+        sessions.destroy(files, &id, at).unwrap();
+        // The delayed reply finishes and rolls the session it read before the rotation. Row
+        // 2027669-Sol-L2: the old id must not become valid again, or the Set-Cookie that follows
+        // would put the dead id back in the browser over the live one.
+        assert!(!sessions.touch(files, &id, &mut session, at, 7 * DAY));
+        assert!(
+            sessions.read(&cookie, &connection, at).is_none(),
+            "a deleted session must stay deleted"
+        );
     }
 }
