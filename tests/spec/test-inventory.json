@@ -3202,6 +3202,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "web-dashboard/leptos/src/accounts/rows.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "web-dashboard/leptos/src/accounts/settings.rs",
       "kind": "internal",
       "evidence": [],

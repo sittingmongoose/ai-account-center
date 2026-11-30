@@ -21,6 +21,8 @@ pub use accounts::refusals as account_refusals;
 /// The requests the page sends (`accounts/routes.rs`): one builder per action in `account-actions.mjs`'s `requests`,
 /// held against the route tables the services answer from.
 pub use accounts::routes as account_routes;
+/// A row's source column (`accounts/rows.rs`): the credential's own words and where it lives.
+pub use accounts::rows as account_rows;
 mod analytics;
 pub mod api;
 mod blocks;

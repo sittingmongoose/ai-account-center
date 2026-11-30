@@ -21,6 +21,7 @@ pub mod model;
 mod provider;
 pub mod refusals;
 pub mod routes;
+pub mod rows;
 mod settings;
 pub(crate) mod update;
 
