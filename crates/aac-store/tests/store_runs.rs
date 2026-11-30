@@ -3371,13 +3371,17 @@ fn deep_m1_history_interner_evicts_strings_from_retired_revisions() {
         let snap = runs::resolved_history_snapshot(&engine).unwrap();
         assert_eq!(snap.facts().len(), 1);
         drop(snap);
-        if seq == 2 {
+        if seq == 1 {
+            // The live set is fixed — title, model, harness, effort, process id and the one current
+            // `process.version` — so the first pass already holds every string 120 revisions may keep.
             base_pool_len = runs::history_intern_pool_len(&engine);
         }
     }
     let final_pool_len = runs::history_intern_pool_len(&engine);
-    assert!(
-        final_pool_len <= base_pool_len + 2,
+    // Equality, not "baseline + 2": one or two retired versions kept alive per generation is exactly the
+    // leak the slack used to hide (measured: the pool is 9 from the first pass through the 120th).
+    assert_eq!(
+        final_pool_len, base_pool_len,
         "retired process.version strings leaked in HistoryCache::intern: final={final_pool_len}, base={base_pool_len}"
     );
 
