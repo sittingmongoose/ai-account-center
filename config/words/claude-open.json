@@ -1,0 +1,20 @@
+{
+  "platforms": {
+    "mac": "Mac",
+    "windows": "Windows"
+  },
+  "onPlatform": " on {platform}",
+  "progress": {
+    "checking": "Checking history",
+    "copying": "Copying history {done} of {total}",
+    "copyingUnknown": "Copying history",
+    "opening": "Opening",
+    "opened": "Opened"
+  },
+  "sentences": {
+    "failed": "Claude account could not be opened safely.",
+    "blocked_uncertain": "Claude history copy is unconfirmed. Verify it has stopped before opening this profile.",
+    "lost": "The dashboard no longer reports this Open. Check Claude before opening it again.",
+    "timeout": "Claude is still opening. Its progress shows again on the next refresh."
+  }
+}

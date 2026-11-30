@@ -7,7 +7,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   createClaudeOpen, openProgress, openProgressText, operationOf, pollDelay, validOperation,
-  FAST_POLL_MS, SLOW_POLL_MS, FAST_FOR_MS, POLL_LIMIT_MS, HOLD_OPENED_MS, OPEN_SENTENCES,
+  FAST_POLL_MS, SLOW_POLL_MS, FAST_FOR_MS, POLL_LIMIT_MS, HOLD_OPENED_MS, claudeOpenWords,
 } from '../public/claude-open.mjs';
 import { dashboardViewModel, detailsViewModel } from '../public/view-model.mjs';
 import { accountsViewModel } from '../public/accounts-view.mjs';
@@ -63,8 +63,8 @@ test('the progress line follows the operation and never shows ids or paths', () 
   assert.equal(openProgressText(op('opening', { platform: 'windows' })), 'Opening on Windows');
   assert.equal(openProgressText(op('opened')), 'Opened on Mac');
   assert.equal(openProgressText(op('failed', { message: 'Claude desktop request timed out.' })), 'Claude desktop request timed out.');
-  assert.equal(openProgressText(op('failed')), OPEN_SENTENCES.failed);
-  assert.equal(openProgressText(op('blocked_uncertain')), OPEN_SENTENCES.blocked_uncertain);
+  assert.equal(openProgressText(op('failed')), claudeOpenWords().sentences.failed);
+  assert.equal(openProgressText(op('blocked_uncertain')), claudeOpenWords().sentences.blocked_uncertain);
 });
 
 test('malformed operations are ignored', () => {
@@ -114,7 +114,7 @@ test('202: one POST, then read-only polling through copying and opening to opene
 });
 
 test('202: a failure or an unconfirmed history copy ends with the server sentence, without another POST', async () => {
-  for (const [state, message] of [['failed', 'Claude desktop request failed.'], ['blocked_uncertain', OPEN_SENTENCES.blocked_uncertain]]) {
+  for (const [state, message] of [['failed', 'Claude desktop request failed.'], ['blocked_uncertain', claudeOpenWords().sentences.blocked_uncertain]]) {
     const { controller, timers, calls } = harness([listing(op('copying', { confirmedCount: 1, totalCount: 4 })), listing(op(state, { message }))]);
     await controller.start('party', 'mac');
     await timers.run(); await timers.run();
@@ -142,7 +142,7 @@ test('an operation the server no longer reports ends the progress (no resume aft
   await controller.start('party', 'mac');
   await timers.run(); await timers.run();
   assert.equal(calls.finished[0].state, 'lost');
-  assert.equal(calls.finished[0].text, OPEN_SENTENCES.lost);
+  assert.equal(calls.finished[0].text, claudeOpenWords().sentences.lost);
   assert.equal(calls.post, 1);
 });
 
@@ -161,7 +161,7 @@ test('the poller stops after its limit and says the progress shows on the next r
   let ticks = 0;
   while (controller.running('party') && ticks < 1000) { await timers.run(); ticks++; }
   assert.equal(calls.finished[0].state, 'timeout');
-  assert.equal(calls.finished[0].text, OPEN_SENTENCES.timeout);
+  assert.equal(calls.finished[0].text, claudeOpenWords().sentences.timeout);
   // 120 polls at 1 s, then 5 s polls until the 10-minute limit
   assert.equal(calls.list, 120 + (POLL_LIMIT_MS - FAST_FOR_MS) / SLOW_POLL_MS);
   assert.equal(calls.post, 1);
@@ -176,7 +176,7 @@ test('200 (no managed history copy, or a server without progress) is a finished 
 });
 
 test('a refusal from the POST propagates and leaves nothing running', async () => {
-  const refused = Object.assign(new Error(OPEN_SENTENCES.blocked_uncertain), { status: 409 });
+  const refused = Object.assign(new Error(claudeOpenWords().sentences.blocked_uncertain), { status: 409 });
   const { controller, timers } = harness([], async () => { throw refused; });
   await assert.rejects(controller.start('party', 'mac'), refused);
   assert.equal(controller.running('party'), false);

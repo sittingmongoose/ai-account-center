@@ -3231,6 +3231,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "web-dashboard/leptos/src/claude_open.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "web-dashboard/leptos/src/dash.rs",
       "kind": "internal",
       "evidence": [],
@@ -3713,6 +3719,12 @@
     },
     {
       "file": "web-dashboard/tests/classic-upgrade.test.mjs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "web-dashboard/tests/claude-open-words.test.mjs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"

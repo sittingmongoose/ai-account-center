@@ -12,6 +12,7 @@ mod analytics;
 pub mod api;
 mod blocks;
 mod cards;
+pub mod claude_open;
 pub mod dash;
 mod details;
 mod drafts;

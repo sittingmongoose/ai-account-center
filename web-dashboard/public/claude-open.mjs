@@ -7,6 +7,10 @@
 //   every 1 s for 120 s, then every 5 s, until that operation's `state` is opened, failed or blocked_uncertain.
 // The POST is never sent again by the poller, and nothing resumes after a reload or a server restart: an
 // operation the server no longer reports ends the progress with a sentence that says so.
+//
+// The words are the runtime's (`config/words/claude-open.json`, compiled in by
+// `web-dashboard/leptos/src/claude_open.rs`): the platform names, the progress templates and those sentences. This
+// module decides which one shows, and reads them inside a memoised function (rule A1: never at a module body).
 
 export const OPEN_TERMINAL = Object.freeze(['opened', 'failed', 'blocked_uncertain']);
 const STATES = new Set(['checking', 'copying', 'opening', ...OPEN_TERMINAL]);
@@ -19,20 +23,25 @@ export const POLL_LIMIT_MS = 10 * 60_000;
 export const HOLD_OPENED_MS = 6_000;
 export const HOLD_FAILED_MS = 12_000;
 
-export const OPEN_SENTENCES = Object.freeze({
-  failed: 'Claude account could not be opened safely.',
-  blocked_uncertain: 'Claude history copy is unconfirmed. Verify it has stopped before opening this profile.',
-  lost: 'The dashboard no longer reports this Open. Check Claude before opening it again.',
-  timeout: 'Claude is still opening. Its progress shows again on the next refresh.',
-});
+let words = null;
+
+/** The runtime's words, parsed once. */
+export function claudeOpenWords() {
+  const exports = globalThis.aacWasm?.exports;
+  if (typeof exports?.claudeOpenWordsJson !== 'function') {
+    throw new Error('The dashboard runtime does not export claudeOpenWordsJson(); reload the page.');
+  }
+  words ??= JSON.parse(exports.claudeOpenWordsJson());
+  return words;
+}
 
 const count = value => Number.isInteger(value) && value >= 0 ? value : null;
-const PLATFORM = { mac: 'Mac', windows: 'Windows' };
 
 /** A reported operation, checked field by field; anything malformed is treated as not reported. */
 export function validOperation(op) {
   if (!op || typeof op !== 'object' || typeof op.id !== 'string' || !op.id) return null;
-  if (!STATES.has(op.state) || !(op.platform in PLATFORM)) return null;
+  // The platform ids are the words' own keys, so a new platform is one file, not two.
+  if (!STATES.has(op.state) || !(op.platform in claudeOpenWords().platforms)) return null;
   return {
     id: op.id, platform: op.platform, state: op.state,
     confirmedCount: count(op.confirmedCount), totalCount: count(op.totalCount),
@@ -49,19 +58,24 @@ export function operationOf(payload, profileId) {
   return profile ? validOperation(profile.openOperation) : null;
 }
 
+/** Fill `{name}` in a template; a replacer function, so a value that carries `$&` cannot rewrite the sentence. */
+const fill = (template, values) => String(template).replace(/\{(\w+)\}/g, (whole, name) => name in values ? String(values[name]) : whole);
+
 /** The row's line for an operation: "Copying history 3 of 18", "Opening on Mac", "Opened on Mac", or the sentence. */
 export function openProgressText(op) {
-  const where = PLATFORM[op?.platform] ? ` on ${PLATFORM[op.platform]}` : '';
+  const { platforms, onPlatform, progress, sentences } = claudeOpenWords();
+  const label = platforms[op?.platform];
+  const where = label ? fill(onPlatform, { platform: label }) : '';
   switch (op?.state) {
-    case 'checking': return `Checking history${where}`;
+    case 'checking': return progress.checking + where;
     case 'copying':
       return op.totalCount !== null && op.confirmedCount !== null
-        ? `Copying history ${Math.min(op.confirmedCount, op.totalCount)} of ${op.totalCount}`
-        : 'Copying history';
-    case 'opening': return `Opening${where}`;
-    case 'opened': return `Opened${where}`;
-    case 'failed': case 'blocked_uncertain': return op.message || OPEN_SENTENCES[op.state];
-    case 'lost': case 'timeout': return OPEN_SENTENCES[op.state];
+        ? fill(progress.copying, { done: Math.min(op.confirmedCount, op.totalCount), total: op.totalCount })
+        : progress.copyingUnknown;
+    case 'opening': return progress.opening + where;
+    case 'opened': return progress.opened + where;
+    case 'failed': case 'blocked_uncertain': return op.message || sentences[op.state];
+    case 'lost': case 'timeout': return sentences[op.state];
     default: return '';
   }
 }

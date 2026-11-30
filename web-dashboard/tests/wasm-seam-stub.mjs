@@ -9,6 +9,8 @@ const OWNERS = {
   pageActionsJson: 'web-dashboard/leptos/src/page_actions.rs',
   // The transport words, compiled into the runtime by `web-dashboard/leptos/src/transport.rs`.
   transportWordsJson: 'config/words/transport.json',
+  // The "Open in Claude desktop" row's words, compiled in by `web-dashboard/leptos/src/claude_open.rs`.
+  claudeOpenWordsJson: 'config/words/claude-open.json',
   antigravityColumnsJson: 'config/tables/antigravity-columns.json',
   cursorPlansJson: 'config/tables/cursor-plans.json',
   modelRatesJson: 'crates/aac-views/src/pricing/data.json',
