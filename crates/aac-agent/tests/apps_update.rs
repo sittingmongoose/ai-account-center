@@ -1,4 +1,9 @@
 //! App-update wire, cancel and on-disk recovery gates with fixture installers.
+//!
+//! The fixture installers are a default-off feature, so this target needs
+//! `cargo test -p aac-agent --features parity-fixtures`; without the flag it
+//! compiles to zero tests. CI runs that command ("Test the agent's parity
+//! fixtures") beside the plain workspace run.
 #![cfg(feature = "parity-fixtures")]
 
 use std::path::Path;

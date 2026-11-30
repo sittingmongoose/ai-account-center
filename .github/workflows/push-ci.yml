@@ -303,3 +303,9 @@ jobs:
           cargo test -p aac-views --features aac-providers/synthetic-table --locked --test home_spec synthetic_provider_reaches_the_registry_and_cards
           cargo test -p aac-http --features aac-providers/synthetic-table --locked synthetic_provider_reaches_the_visibility_filter
           cargo test -p aac-http --features aac-providers/synthetic-table --locked synthetic_usage_log_tool_reaches_the_source_rule
+
+      # The agent's fixture installers are a default-off feature, so the
+      # app-update wire, cancel and recovery targets compile to zero tests
+      # under the plain workspace run. One extra target build enables it.
+      - name: Test the agent's parity fixtures
+        run: cargo test -p aac-agent --locked --features parity-fixtures
