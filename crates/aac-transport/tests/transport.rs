@@ -307,18 +307,33 @@ async fn fake_path_records_argv_and_preserves_input_bytes() {
 async fn timeout_cancel_and_output_cap_terminate_processes() {
     for mode in ["timeout", "cancel", "flood"] {
         let fixture = Fixture::new();
-        fixture.scenario(json!({"mode":if mode == "flood" {"flood"} else {"sleep"}}));
+        fixture.scenario(json!({"mode":if mode == "flood" {"flood"} else {"sleep"},"seconds":5}));
         let mut options = fixture.options();
         options.output_cap = 1024;
         if mode == "timeout" {
-            options.deadline = tokio::time::Instant::now() + Duration::from_millis(100);
+            // The reaping check below reads the pid from the fake ssh's start trace, so the
+            // deadline has to outlast an interpreter start; 0.1 s ended the call before the
+            // fixture recorded anything and the old test then checked no reaping at all.
+            options.deadline = tokio::time::Instant::now() + Duration::from_secs(1);
         }
         let cancel = options.cancel.clone();
         let argv = ["fixture-agent".into()];
         let call = fixture.computer.execute(&argv, &[], &options);
         let cancellation = async {
             if mode == "cancel" {
-                tokio::time::sleep(Duration::from_millis(100)).await;
+                // Cancel once the child has said it started, not after a guessed wait.
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+                while !fixture
+                    .traces()
+                    .iter()
+                    .any(|trace| trace["event"] == "start")
+                {
+                    assert!(
+                        tokio::time::Instant::now() < deadline,
+                        "the fake ssh never started"
+                    );
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
                 cancel.cancel();
             }
         };
@@ -326,7 +341,16 @@ async fn timeout_cancel_and_output_cap_terminate_processes() {
         assert!(
             matches!(result, Err(error) if error.cause == match mode { "timeout"=>Cause::Timeout,"cancel"=>Cause::Cancelled,_=>Cause::OutputTooLarge })
         );
-        for trace in fixture.traces().iter().filter(|t| t["event"] == "start") {
+        let starts: Vec<Value> = fixture
+            .traces()
+            .into_iter()
+            .filter(|traced| traced["event"] == "start")
+            .collect();
+        assert!(
+            !starts.is_empty(),
+            "{mode}: the fake ssh wrote no start trace, so reaping was never checked"
+        );
+        for trace in &starts {
             let pid = trace["pid"].as_u64().unwrap();
             assert!(
                 !Path::new(&format!("/proc/{pid}")).exists(),
@@ -615,24 +639,52 @@ async fn every_handshake_dimension_is_checked() {
 async fn windows_shipping_uses_the_reported_localappdata_path() {
     let fixture = Fixture::for_os(OperatingSystem::Windows);
     let (artifact, mut scenario) = fixture.artifact();
-    let hash = scenario["hash"].as_str().unwrap();
-    let path = format!("R:\\redirected-cache\\ai-account-center\\bin\\aac-agent-{hash}.part");
-    scenario["partPath"] = json!(path);
+    let hash = scenario["hash"].as_str().unwrap().to_owned();
+    // The fake prepare step derives the part path from LOCALAPPDATA the way the launcher does;
+    // the test only says where LOCALAPPDATA points, so the expectation is the transport's own.
+    scenario["localAppData"] = json!("R:\\redirected-cache");
     fixture.scenario(scenario);
     let client = AgentClient::new(fixture.computer.clone(), artifact);
     client.ensure(&fixture.options()).await.unwrap();
     let traces = fixture.traces();
     let upload = traces.iter().find(|trace| trace["tool"] == "scp").unwrap();
-    assert!(
-        upload["argv"]
-            .as_array()
-            .unwrap()
-            .last()
-            .unwrap()
-            .as_str()
-            .unwrap()
-            .ends_with(&path.replace('\\', "/"))
+    let target = upload["argv"].as_array().unwrap().last().unwrap();
+    assert_eq!(
+        target.as_str().unwrap(),
+        format!(
+            "fixture@fixture.invalid:R:/redirected-cache/ai-account-center/bin/aac-agent-{hash}.part"
+        )
     );
+}
+
+#[tokio::test]
+async fn windows_shipping_refuses_a_part_path_it_did_not_derive() {
+    let cases = [
+        // Not absolute on either Windows form.
+        "http://attacker.invalid/aac-agent-HASH.part",
+        // Right drive, wrong file name.
+        "R:\\ai-account-center\\bin\\other.part",
+        // Control character smuggled through the reply.
+        "R:\\ai-account-center\u{1}\\bin\\aac-agent-HASH.part",
+    ];
+    for case in cases {
+        let fixture = Fixture::for_os(OperatingSystem::Windows);
+        let (artifact, mut scenario) = fixture.artifact();
+        let hash = scenario["hash"].as_str().unwrap().to_owned();
+        scenario["partPath"] = json!(case.replace("HASH", &hash));
+        fixture.scenario(scenario);
+        let client = AgentClient::new(fixture.computer.clone(), artifact);
+        let result = client.ensure(&fixture.options()).await;
+        assert!(
+            matches!(result, Err(ref error) if error.cause == Cause::AgentMismatch
+                && error.detail.as_str() == "invalid agent cache upload path"),
+            "{case}: {result:?}"
+        );
+        assert!(
+            fixture.traces().iter().all(|trace| trace["tool"] != "scp"),
+            "{case}: the upload ran with a path the transport did not derive"
+        );
+    }
 }
 
 #[tokio::test]
@@ -1092,10 +1144,30 @@ async fn close_foreign_masters_exits_live_and_purges_dead() {
     );
 }
 
-/// The sweep never fails the boot: no directory, no ssh binary, no masters — still returns.
+/// The sweep never fails the boot: no directory, no ssh binary, no masters — still returns,
+/// and never removes an entry it does not own.
 #[test]
 fn close_foreign_masters_is_best_effort() {
     let dir = tempfile::tempdir().unwrap();
-    SshPolicy::close_foreign_masters(dir.path(), dir.path().join("missing-ssh").as_path(), None);
+    // A cm-* socket younger than the 2 s mid-creation guard: possibly being created right now.
+    let fresh = dir
+        .path()
+        .join("cm-3333333333333333-dddddddddddddddddddddddddddddddddddddddd");
+    drop(std::os::unix::net::UnixListener::bind(&fresh).unwrap());
+    // A cm-* entry that is not a socket at all.
+    let regular = dir.path().join("cm-not-a-socket");
+    std::fs::write(&regular, b"x").unwrap();
+    // A live socket that is not a master.
+    let other = dir.path().join("not-a-mux");
+    let _listener = std::os::unix::net::UnixListener::bind(&other).unwrap();
+    let ssh = dir.path().join("missing-ssh");
+
+    SshPolicy::close_foreign_masters(dir.path(), &ssh, None);
     SshPolicy::close_foreign_masters(dir.path(), Path::new("/nonexistent-ssh"), None);
+    // Not a directory: no entries to read, and still no panic.
+    SshPolicy::close_foreign_masters(&regular, &ssh, None);
+
+    assert!(fresh.exists(), "a master inside the 2 s window was removed");
+    assert!(regular.exists(), "a non-socket cm-* entry was removed");
+    assert!(other.exists(), "a non-master socket was removed");
 }

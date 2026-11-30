@@ -55,7 +55,20 @@ elif mode == "shipping":
     stage = match[1]
     if stage == "prepare":
         if windows:
-            print(json.dumps({"partPath": scenario["partPath"]}))
+            if "partPath" in scenario:
+                # Raw reply, for the cases that assert the transport refuses a path it did
+                # not derive.
+                reply = scenario["partPath"]
+            else:
+                # Mirrors the launcher: Join-Path $env:LOCALAPPDATA 'ai-account-center\bin'
+                # then Join-Path $d 'aac-agent-<hash>.part', with backslashes.
+                reply = (
+                    scenario["localAppData"]
+                    + "\\ai-account-center\\bin\\aac-agent-"
+                    + scenario["hash"]
+                    + ".part"
+                )
+            print(json.dumps({"partPath": reply}))
         sys.exit(0)
     if stage == "commit":
         part = root / "upload.part"
