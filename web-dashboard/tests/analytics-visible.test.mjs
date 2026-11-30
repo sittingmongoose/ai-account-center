@@ -214,7 +214,11 @@ test('the trend readout names each provider\'s tokens in a bucket while other pr
   const b = view.trend.buckets.find(x => x.byProvider !== '');
   assert.equal(b.byProvider, `Muse Code ${tokC(exact.muse)} · Qwen Token Plan ${tokC(exact.qwen)} · OpenCode Go ${tokC(exact['opencode-go'])}`);
   assert.equal(b.tall, `${fmt(exact.muse + exact.qwen + exact['opencode-go'])} tokens`);
-  assert.ok(usageView(payload(), state({ range: '24h', prov: 'qwen' }), { now }).trend.buckets.every(x => x.byProvider === ''));
+  // A qwen-filtered range that draws no buckets satisfies "no provider name" trivially: read the
+  // buckets once and require some.
+  const qwenOnly = usageView(payload(), state({ range: '24h', prov: 'qwen' }), { now }).trend.buckets;
+  assert.ok(qwenOnly.length > 0, `${qwenOnly.length} buckets under the qwen filter`);
+  assert.ok(qwenOnly.every(x => x.byProvider === ''));
   const only = usageView(payload({ models: [M.opus, M.gpt], hours: HOURS.slice(0, 2), providers: PROVIDERS.slice(0, 2) }), state(), { now });
   assert.ok(only.trend.buckets.every(x => x.byProvider === ''));
   assert.ok(only.trend.buckets.some(x => /^Claude \$/.test(x.foot)));

@@ -109,7 +109,11 @@ test('usage counts under the provider that served it; OMP and zcode are never pr
   for (const prov of ['all', 'claude', 'qwen', 'zai', 'muse', 'other']) {
     for (const range of ['24h', '7d']) {
       const view = usageView(payload(), state({ prov, range, donut: 'cost' }), { now });
-      assert.ok(providerValues(view).every(p => ['', 'claude', 'codex', 'muse', 'qwen', 'zai', 'opencode-go', 'other'].includes(p)), `${prov} ${range}: ${providerValues(view)}`);
+      // A view that stops emitting `provider`/`p` yields no values, and `every` on nothing is true: the
+      // floor makes each of the twelve cases prove the walk found something.
+      const values = providerValues(view);
+      assert.ok(values.length > 0, `${prov} ${range}: ${values.length} provider values`);
+      assert.ok(values.every(p => ['', 'claude', 'codex', 'muse', 'qwen', 'zai', 'opencode-go', 'other'].includes(p)), `${prov} ${range}: ${values}`);
       assert.ok(view.picker.items.every(it => !['omp', 'zcode'].includes(it.value) && !/^(OMP|zcode)$/.test(it.label)));
       // tool names only say where usage comes from: Included usage, the scope note, a model's detail and the
       // summary's tips
