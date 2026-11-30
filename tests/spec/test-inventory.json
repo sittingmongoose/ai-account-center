@@ -2642,6 +2642,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "crates/aac-xtask/src/ui.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "crates/aac-xtask/tests/build_parity.rs",
       "kind": "helper",
       "evidence": [
@@ -2944,9 +2950,10 @@
     },
     {
       "file": "tests/unit/scripts/github/push-ci-workflow.test.ts",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
+      "kind": "helper",
+      "evidence": [
+        "helper"
+      ]
     },
     {
       "file": "tests/unit/scripts/github/release-workflow.test.ts",
