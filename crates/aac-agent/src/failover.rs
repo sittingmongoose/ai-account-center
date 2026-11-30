@@ -1149,7 +1149,7 @@ mod console_port_tests {
             return false;
         }
         let home = tempfile::tempdir().expect("isolated child home");
-        let status = std::process::Command::new(std::env::current_exe().expect("test binary"))
+        let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
             .args(["--exact", test, "--nocapture"])
             .env("AAC_U4_ISOLATED_TEST", test)
             .env("HOME", home.path())
@@ -1157,9 +1157,20 @@ mod console_port_tests {
             .env("XDG_CONFIG_HOME", home.path().join(".config"))
             .env("XDG_DATA_HOME", home.path().join(".local/share"))
             .env_remove("BAILIAN_TOKEN_PLAN_API_KEY")
-            .status()
+            .output()
             .expect("isolated entrypoint test");
-        assert!(status.success(), "{test}");
+        assert!(
+            output.status.success(),
+            "{test}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        // libtest exits 0 when the filter matches nothing, so a renamed or moved case would
+        // leave the parent green while the child measured nothing (TEST-AUDIT SP-4).
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains("test result: ok. 1 passed"),
+            "{test} did not run exactly one test: {}",
+            String::from_utf8_lossy(&output.stdout)
+        );
         true
     }
     /// Audit item 4: Qwen session JSON with float/non-ASCII metadata stays native and damaged
