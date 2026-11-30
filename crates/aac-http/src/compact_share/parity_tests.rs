@@ -224,6 +224,13 @@ fn compact_readers_match_typescript_corpus_step_for_step() {
     let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/spec/share/cases.json");
     let text = std::fs::read_to_string(&file).expect("share parity corpus");
     let corpus: Corpus = serde_json::from_str(&text).expect("corpus parses");
+    // Everything below is a loop over the corpus, so an emptied or truncated file would run zero
+    // assertions and pass. 33 steps today; the floor is the corpus's size (TEST-AUDIT HD-8).
+    assert!(
+        corpus.steps.len() >= 33,
+        "share parity corpus has {} steps, expected at least 33",
+        corpus.steps.len()
+    );
     let root = PathBuf::from(&corpus.root);
     let regdir = PathBuf::from(&corpus.registry_dir);
 
