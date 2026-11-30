@@ -50,9 +50,10 @@ length and closes the descriptor on completion, disconnect or failure.
 
 ## Tests
 
-`bun test tests/unit/web-server/status/share-route.test.ts` covers the actual API guard,
-browser-only access, revoked sessions, Origin, methods, traversal, roots, symlink escapes,
-a deterministic parent-swap race, every content type, HEAD, ranges, empty files and size cap.
+The API guard is covered by the `aac-http` test suite: `cargo test -p aac-http --test
+account_reads` (browser-only access, revoked sessions, Origin, methods, traversal, roots,
+symlink escapes, a deterministic parent-swap race). The TypeScript test that used to prove
+it was deleted with `src/` on 2026-11-27.
 
 `browser-check run web-dashboard/tests/browser/share-route` starts an isolated fixture server
 using the real API guard and reader. No dashboard build or provider collectors are needed.

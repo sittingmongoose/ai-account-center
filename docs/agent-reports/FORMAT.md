@@ -59,7 +59,7 @@ unmounted share can't grow a local folder.
 - **Size caps:** thread 16 KB, status 64 KB, card 64 KB, run 32 KB, tasks 512 KB.
 - **No secrets:** no tokens, keys, cookies, passwords, email addresses or raw prompts. Paths, SHAs and thread ids are
   fine. AAC refuses a file that matches its secret patterns, and says which file.
-- **Characters AAC refuses** in every text field (`CONTROL` in its `schema-helpers.ts`): control characters other than tab
+- **Characters AAC refuses** in every text field (`CONTROL` in `crates/aac-status/src/validate.rs`): control characters other than tab
   and line feed (a carriage return, ESC, DEL, U+0080-U+009F), the bidirectional marks U+061C, U+200E, U+200F, U+202A-U+202E
   and U+2066-U+2069 (common in text copied from right-to-left sources), and half of a UTF-16 pair. Tab and line feed are
   allowed. `agent-report` refuses the same set before it writes, and `validate` says the same. Text lengths count UTF-16

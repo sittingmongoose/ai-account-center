@@ -33,7 +33,7 @@ Scoreboard does not draw those severity counts.
 
 The schema files are publication templates. AAC fills machine enums and writer ID
 patterns from `web-dashboard/public/computers.json` before publishing them; the
-live TypeScript and Rust readers enforce that same fixed computer allowlist.
+Rust readers enforce that same fixed computer allowlist (`config/tables/hosts.json`).
 
 Run bounds (2026-11-13). A run's `task.id` is an opaque handle of at most 512
 characters (T3 delegated-task handles run to about 272), an evidence label is at

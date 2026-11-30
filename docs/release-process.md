@@ -8,8 +8,9 @@ are retired.
 
 ## Local outputs
 
-- `bun run build:all` compiles TypeScript, builds the locked Leptos 0.9 WASM
-  dashboard and verifies `dist/ui/`.
+- `bun run build:all` builds the locked Leptos 0.9 WASM dashboard (`ui:build`) and the
+  server side of `dist/`: the native dashboard binary, the Store and Status addons, the
+  usage scan, the agent and the Cursor account helper, then records the build lineage.
 - Release packages need current-platform native Store and Status addons.
   Run `bun run store:build` and `bun run status:build` on the target platform,
   then `bun run build:all`. Stage into a new directory with
@@ -74,9 +75,10 @@ Keep the admission guard in place for every installer request.
 
 ## Dashboard rollback
 
-Stop the Rust dashboard and wait for its process to exit before starting the
-previous TypeScript dashboard against the same CCS home. Disable automatic
-restart of the outgoing service during the handoff. A graceful stop drains
-requests and flushes the final session state before releasing its claim. Start
-the restored service only after the stop completes, then verify health and
-dashboard sign-in.
+Stop the dashboard and wait for its process to exit, then install the previous package
+tarball (its `postinstall` check keeps the commit lineage) and start it against the same
+CCS home. Disable automatic restart of the outgoing service during the handoff. A
+graceful stop drains requests and flushes the final session state before releasing its
+claim. Start the restored service only after the stop completes, then verify `/api/health`
+and dashboard sign-in. Cross-version rollback to a TypeScript server is no longer
+possible: that server was deleted on 2026-11-27.

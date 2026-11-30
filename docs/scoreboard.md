@@ -188,8 +188,8 @@ re-reads every `refresh.pollSeconds` while visible. There is no `/ws` hint: scan
 nothing to push between them.
 
 A generated example is `docs/agent-reports/examples/scoreboard-view.example.json` (from `aac-xtask fixture scoreboard`;
-a test keeps it equal to what the server builds; refresh with `UPDATE_SCOREBOARD_EXAMPLE=1 bun test
-tests/unit/web-server/scoreboard/scoreboard-view.test.ts`).
+a test keeps it equal to what the server builds: `crates/aac-status/tests/scoreboard.rs` and its fixture
+`crates/aac-status/tests/fixtures/scoreboard-view.json`).
 
 ```jsonc
 {
