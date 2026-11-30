@@ -43,4 +43,18 @@ describe('personal detail guard', () => {
     );
     expect(guard.scanText(source)).toEqual([]);
   });
+
+  it('keeps the shipped list non-empty and matching the product code it allows', () => {
+    const fs = require('fs');
+    // The list is hashes, so its size is the only guard against an emptied one; the ALLOWED table then
+    // proves the shas still match the tree it excuses (an emptied or re-hashed list fails here).
+    const sizes = guard.blockedSizes();
+    expect(sizes.words).toBeGreaterThanOrEqual(5);
+    expect(sizes.ipv4).toBeGreaterThanOrEqual(1);
+    const history = fs.readFileSync(
+      path.resolve(import.meta.dir, '../../../crates/aac-agent/src/history.rs'),
+      'utf8'
+    );
+    expect(guard.scanText(history).length).toBeGreaterThanOrEqual(3);
+  });
 });

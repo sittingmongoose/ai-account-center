@@ -97,6 +97,11 @@ function ipv4Prefixes(line) {
   return prefixes;
 }
 
+/** The shipped list's sizes: the values are hashes, so a test can only refuse an emptied list by size. */
+function blockedSizes() {
+  return { words: BLOCKED_WORDS.size, ipv4: BLOCKED_IPV4_PREFIXES.size };
+}
+
 /**
  * Returns [{ line, hash, kind }] for every blocked value in `text`.
  * `blocked` lets tests pass their own hash sets.
@@ -192,4 +197,4 @@ function main() {
 
 if (require.main === module) main();
 
-module.exports = { scanText, splitWords, ipv4Prefixes, scanRepository, sha256 };
+module.exports = { scanText, splitWords, ipv4Prefixes, scanRepository, sha256, blockedSizes };
