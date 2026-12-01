@@ -46,6 +46,46 @@ impl Decline {
         Decline::Internal,
     ];
 
+    /// The one plain line the page draws when this reason leaves it no view: what could not be proven, and
+    /// that a Refresh asks again. The service writes it into the answer's `decline`; the page never composes.
+    pub fn refusal(self) -> &'static str {
+        match self {
+            Decline::Shape => {
+                "Home cannot be shown: this reading is not in the shape this app proves. Refresh to try again."
+            }
+            Decline::Number => {
+                "Home cannot be shown: one of this reading's numbers is outside the range this app proves. Refresh to try again."
+            }
+            Decline::Date => {
+                "Home cannot be shown: one of this reading's dates is not one this app can read. Refresh to try again."
+            }
+            Decline::Zone => {
+                "Home cannot be shown: this browser's display zone could not be proven. Refresh to try again."
+            }
+            Decline::Locale => {
+                "Home cannot be shown: this browser's number or date formats could not be proven. Refresh to try again."
+            }
+            Decline::Collation => {
+                "Home cannot be shown: the account order could not be proven. Refresh to try again."
+            }
+            Decline::Stale => {
+                "Home cannot be shown: the reading this page asked for is no longer held. Refresh to try again."
+            }
+            Decline::Busy => {
+                "Home cannot be shown: the server was too busy to build it. Refresh to try again."
+            }
+            Decline::Deadline => {
+                "Home cannot be shown: the server ran out of time to build it. Refresh to try again."
+            }
+            Decline::Unsupported => {
+                "Home cannot be shown: this reading needs something this app does not draw yet. Refresh to try again."
+            }
+            Decline::Internal => {
+                "Home cannot be shown: the server could not build it. Refresh to try again."
+            }
+        }
+    }
+
     /// The `x-aac-decline` header word.
     pub fn as_str(self) -> &'static str {
         match self {
@@ -106,6 +146,27 @@ mod tests {
                 "internal"
             ]
         );
+    }
+
+    #[test]
+    fn every_reason_says_what_could_not_be_proven_and_that_refresh_retries() {
+        let mut seen = std::collections::HashSet::new();
+        for reason in Decline::ALL {
+            let line = reason.refusal();
+            assert!(
+                line.starts_with("Home cannot be shown: "),
+                "{reason:?}: {line}"
+            );
+            assert!(
+                line.ends_with(" Refresh to try again."),
+                "{reason:?}: {line}"
+            );
+            assert!(!line.contains("  "), "{reason:?}: {line}");
+            assert!(
+                seen.insert(line),
+                "{reason:?} repeats another reason's line"
+            );
+        }
     }
 
     #[test]

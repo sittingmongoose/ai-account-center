@@ -11,8 +11,9 @@
 //! `device_scope`), the platform/refresh query contract, `x-aac-home-context` decoded and validated (an unreadable
 //! context only means the answer has no view), `cache-control: no-store` from the query check onward, and
 //! `{"error":"Account usage could not be read safely."}` when the dashboard has no generation. When the producer or
-//! the fed view declines, the legacy shape answers with `view: null` — the page builds its own, as the TS fallback
-//! did — from the same reads.
+//! the fed view declines, the legacy shape answers with `view: null` and the reason's own line in `decline`: the
+//! page draws that refusal (it has no composer of its own). A request with nothing to compose from says no reason,
+//! and the page keeps its preparing state.
 
 use super::lifecycle_host;
 use super::owner_host::OwnerHost;
@@ -21,6 +22,7 @@ use crate::account_usage::AccountUsageCache;
 use crate::claude_open::open::ClaudeOpen;
 use crate::feed::Feeds;
 use crate::home_producer::{HomeProducer, Inputs};
+use aac_views::decline::Decline;
 use aac_views::home::fed;
 use axum::{
     Router,
@@ -270,6 +272,7 @@ impl Home {
             "details@1",
         )
         .await
+        .ok()
     }
 
     async fn get(&self, access: &DashboardAccess, request: Request) -> Reply {
@@ -356,20 +359,27 @@ impl Home {
             opens: self.open.open_pairs(),
             antigravity,
         };
-        let produced = self.producer.produce(&self.feeds, &inputs).ok();
-        if let Some(produced) = produced
-            && let Some(feed) = feed_header(platform, secure, now, &updated, &produced)
-            && let Some(answer) = self
-                .fed(&feed, page, validators, accept_gzip, head, None, "home@3")
-                .await
-        {
-            return Some(answer);
-        }
-        // The legacy shape: serialize `dashboard_bytes` lazily only when fed path declined.
+        // The fed view is the answer, or the reason it declined. A producer decline is that reason too: the input
+        // it refused is exactly what the page would otherwise have to compose, and it never composes now.
+        let reason = match self.producer.produce(&self.feeds, &inputs) {
+            Err(decline) => Some(decline),
+            Ok(produced) => match feed_header(platform, secure, now, &updated, &produced) {
+                None => Some(aac_views::decline::Decline::Internal),
+                Some(feed) => match self
+                    .fed(&feed, page, validators, accept_gzip, head, None, "home@3")
+                    .await
+                {
+                    Ok(answer) => return Some(answer),
+                    Err(decline) => Some(decline),
+                },
+            },
+        };
+        // The legacy shape (no view): the rendered dashboard, the profile rows, the composed inventory, and the
+        // decline's line when this request was declined. Lazily serialized only when the fed path has no answer.
         let dashboard_bytes = aac_views::js_json::write(&inputs.dashboard);
         Some(super::json_bytes(
             200,
-            legacy(&dashboard_bytes, &inputs, &self.root)?,
+            legacy(&dashboard_bytes, &inputs, &self.root, reason)?,
         ))
     }
 
@@ -408,19 +418,20 @@ impl Home {
         head: bool,
         details: Option<&str>,
         version: &str,
-    ) -> Option<Reply> {
+    ) -> Result<Reply, Decline> {
         let feeds = self.feeds.clone();
         let root = self.root.clone();
         let feed = feed.to_owned();
         let has_context = page.is_some();
         let page = page.map(str::to_owned);
         let details = details.map(str::to_owned);
+        // A task that ended without an answer is the service's own failure; the fed view's own reason
+        // travels with the page's answer, never as a header.
         let answer = tokio::task::spawn_blocking(move || {
             crate::home_fed::answer(&feeds, &root, &feed, page.as_deref(), details.as_deref())
         })
         .await
-        .ok()?
-        .ok()?;
+        .map_err(|_| Decline::Internal)??;
         if !has_context {
             let raw_len = answer.bytes.len();
             let etag = crate::compress::weak_etag_sha1(&answer.bytes);
@@ -430,7 +441,7 @@ impl Home {
                 if raw_len >= crate::compress::MIN_COMPRESS_BYTES {
                     set_header(&mut out, "vary", "Accept-Encoding");
                 }
-                return Some(out);
+                return Ok(out);
             }
             if !head
                 && accept_gzip
@@ -438,7 +449,7 @@ impl Home {
             {
                 let mut out = super::json_bytes_tagged(200, gz, raw_len, true, &etag);
                 crate::compress::append_vary(out.headers_mut(), "Accept-Encoding");
-                return Some(out);
+                return Ok(out);
             }
             let mut out = super::json_bytes_tagged(
                 200,
@@ -450,9 +461,9 @@ impl Home {
             if raw_len >= crate::compress::MIN_COMPRESS_BYTES {
                 crate::compress::append_vary(out.headers_mut(), "Accept-Encoding");
             }
-            return Some(out);
+            return Ok(out);
         }
-        Some(super::native_group::fed_bytes(
+        Ok(super::native_group::fed_bytes(
             answer.bytes,
             &answer.etag,
             version,
@@ -548,8 +559,14 @@ fn feed_header(
 }
 
 /// The TS legacy answer's shape from the same reads: the rendered dashboard, the profile rows, the
-/// composed inventory and `view: null` (the page builds its own view).
-fn legacy(dashboard: &[u8], inputs: &Inputs, root: &std::path::Path) -> Option<Vec<u8>> {
+/// composed inventory, `view: null`, and — when this request was declined — the reason's own line in
+/// `decline`, which the page draws in place of a view. No reason means nothing was produced to decline.
+fn legacy(
+    dashboard: &[u8],
+    inputs: &Inputs,
+    root: &std::path::Path,
+    decline: Option<Decline>,
+) -> Option<Vec<u8>> {
     let manifest = crate::profile_reads::desktop_manifest(root)?;
     let composed = crate::profile_reads::compose_manifest(manifest.as_deref())?;
     let opens = match fed::prepare_opens(&aac_views::js_json::write(&inputs.opens)) {
@@ -574,7 +591,14 @@ fn legacy(dashboard: &[u8], inputs: &Inputs, root: &std::path::Path) -> Option<V
     out.extend_from_slice(&profiles_text);
     out.extend_from_slice(br#","antigravity":"#);
     out.extend_from_slice(&antigravity_text);
-    out.extend_from_slice(br#","view":null}"#);
+    out.extend_from_slice(br#","view":null"#);
+    if let Some(decline) = decline {
+        out.extend_from_slice(br#","decline":"#);
+        out.extend_from_slice(&aac_views::js_json::write(&Value::String(
+            decline.refusal().to_owned(),
+        )));
+    }
+    out.push(b'}');
     Some(out)
 }
 
@@ -705,10 +729,49 @@ mod tests {
             opens: json!([]),
             antigravity: Value::Null,
         };
-        let body = legacy(b"{}", &inputs, root.path()).expect("the other data is still readable");
+        let body =
+            legacy(b"{}", &inputs, root.path(), None).expect("the other data is still readable");
         assert_eq!(
             serde_json::from_slice::<Value>(&body).expect("JSON response"),
             json!({"schemaVersion": 1, "dashboard": {}, "profiles": [], "antigravity": null, "view": null})
+        );
+        // Nothing was produced to decline: no reason key, and the bytes are the ones the route always wrote.
+        assert_eq!(
+            body.as_slice(),
+            br#"{"schemaVersion":1,"dashboard":{},"profiles":[],"antigravity":null,"view":null}"#
+                .as_slice()
+        );
+    }
+
+    #[test]
+    fn a_declined_request_names_its_reason_in_the_legacy_answer() {
+        let root = tempfile::tempdir().expect("temporary profile root");
+        let inputs = Inputs {
+            platform: "mac".into(),
+            secure: true,
+            dashboard: json!({}),
+            opens: json!([]),
+            antigravity: Value::Null,
+        };
+        for reason in Decline::ALL {
+            let body = legacy(b"{}", &inputs, root.path(), Some(reason))
+                .expect("the other data is still readable");
+            let answer: Value = serde_json::from_slice(&body).expect("JSON response");
+            assert_eq!(answer["view"], Value::Null, "{reason:?}");
+            assert_eq!(
+                answer["decline"],
+                Value::String(reason.refusal().to_owned()),
+                "{reason:?}"
+            );
+        }
+        // The keys before it keep the route's order, and the page reads one answer, never a header of its own.
+        let declined = legacy(b"{}", &inputs, root.path(), Some(Decline::Locale)).expect("answer");
+        let text = String::from_utf8(declined).expect("UTF-8");
+        assert!(
+            text.ends_with(
+                r#""view":null,"decline":"Home cannot be shown: this browser's number or date formats could not be proven. Refresh to try again."}"#
+            ),
+            "{text}"
         );
     }
 }
