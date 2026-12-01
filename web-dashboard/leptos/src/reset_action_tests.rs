@@ -982,10 +982,7 @@ fn a_second_reopen_click_in_one_task_starts_no_second_read() {
             });
         });
         assert_eq!(calls.get(), 1);
-        assert!(matches!(
-            dialog.get_untracked(),
-            Dialog::Opening { .. }
-        ));
+        assert!(matches!(dialog.get_untracked(), Dialog::Opening { .. }));
         let c = calls.clone();
         let d = dialog;
         reopen_expired(d, move || {

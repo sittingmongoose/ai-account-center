@@ -1090,6 +1090,19 @@ pub enum Dialog {
     },
 }
 
+/// One "Open it again" click starts exactly one read (cl-token-fence L4). The click closes the
+/// expired dialog and calls `open`; a second click in the same JS task (`b.click(); b.click()`,
+/// which a person cannot make because the button is gone on the next render) would otherwise run
+/// a second `open`. While the first is `Opening` the second is ignored; no state is cleared here,
+/// so the read already in flight keeps its guard.
+pub fn reopen_expired(dialog: RwSignal<Dialog>, open: impl FnOnce()) {
+    if matches!(dialog.get_untracked(), Dialog::Opening { .. }) {
+        return;
+    }
+    dialog.set(Dialog::Closed);
+    open();
+}
+
 #[derive(Clone, Copy)]
 pub struct ResetCtx {
     pub account: RwSignal<String>,
@@ -2091,7 +2104,7 @@ fn ResetConfirm(rc: ResetCtx) -> impl IntoView {
                             } else {
                                 view! {
                                     <button class="btn primary" data-probe="reset-dialog-reopen"
-                                        on:click=move |_| { rc.dialog.set(Dialog::Closed); rc.open(k.clone(), ready); }>"Open it again"</button>
+                                        on:click=move |_| { reopen_expired(rc.dialog, { let k = k.clone(); let rc = rc; move || rc.open(k.clone(), ready) }); }>"Open it again"</button>
                                 }.into_any()
                             }
                         } else {
