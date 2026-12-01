@@ -63,14 +63,26 @@ const runningBuild = (page) =>
       null
   );
 
-/** Asks the registration for this build's worker; resolves with what the install came to ('installed' or 'redundant'). */
+/**
+ * Asks the registration for this build's worker; resolves with what the install came to ('installed' or 'redundant').
+ * The update check is given as long as a worker gets to settle: a busy host can take tens of seconds to fetch
+ * /sw.js and /sw-route.js. When no updatefound arrives, the outcome says whether update() refused and why, so a
+ * timeout is never reported as a plain "no update".
+ */
 const installOutcome = (t) =>
   t.page.evaluate(async () => {
     const reg = await navigator.serviceWorker.getRegistration('/');
+    if (!reg) return 'not registered';
     const found = new Promise((resolve) => reg.addEventListener('updatefound', () => resolve(reg.installing), { once: true }));
-    await reg.update().catch(() => {});
-    const worker = await Promise.race([found, new Promise((resolve) => setTimeout(() => resolve(null), 20000))]);
-    if (!worker) return 'no update';
+    let refusal = '';
+    try {
+      await reg.update();
+    } catch (error) {
+      refusal = `update() refused: ${error?.message ?? error}`;
+    }
+    const waitMs = 45000;
+    const worker = await Promise.race([found, new Promise((resolve) => setTimeout(() => resolve(null), waitMs))]);
+    if (!worker) return refusal ? `no update (${refusal})` : `no updatefound in ${waitMs / 1000} s`;
     const settled = (s) => s === 'installed' || s === 'redundant' || s === 'activated';
     if (settled(worker.state)) return worker.state;
     return new Promise((resolve) => {
