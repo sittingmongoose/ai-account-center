@@ -565,10 +565,13 @@ Store schema. On startup the Scoreboard rescans the share and refreshes these ro
 reuses the existing run ledger, so an unchanged run is recorded only once. The previous
 release can reopen the same Store and reconstruct its own Scoreboard inputs from the
 share. Refused filenames stay out of durable rows and backups. A private, anonymous
-scratch database holds the current process's approved display labels and the catalog scan
-checkpoint. A separate scratch database supports the share-only path when history is off
+scratch database on the dashboard's data volume holds its approved display labels and
+catalog scan checkpoint. A separate scratch database on that volume supports the share-only path when history is off
 or unavailable. It publishes each completed scan and its file outcomes together. Overlapping
 readers can use the same snapshot and release their decoded documents when they finish.
+Compatibility reads of Store-backed history release their decoded rows the same way.
+Computed and explicitly fed presentation facts use scratch storage. The response cache
+continues to keep bounded encoded answers.
 
 ### 7.5 What quota-watch would need to publish
 

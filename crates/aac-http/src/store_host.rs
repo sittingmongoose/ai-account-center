@@ -510,8 +510,7 @@ impl StoreHost {
             .map_err(|_| "service_down: the store host is stopping".to_string())?
     }
 
-    /// The store's resident resolved run history paired with its engine incarnation, shared by
-    /// `Arc` with the Scoreboard owner.
+    /// A request's resolved Scoreboard history and the incarnation that read it.
     pub(crate) async fn runs_history(
         &self,
     ) -> Result<(u64, Arc<aac_store::runs::ResolvedHistory>), String> {
@@ -534,7 +533,7 @@ impl StoreHost {
                 .ok_or_else(|| "stale_engine: the store host is closed".to_string())?;
             let incarnation = engine.incarnation();
             let snapshot =
-                aac_store::runs::resolved_history_snapshot(&engine).map_err(|e| e.to_string())?;
+                aac_store::runs::scoreboard_history_snapshot(&engine).map_err(|e| e.to_string())?;
             Ok((incarnation, snapshot))
         }));
         outcome.unwrap_or_else(|_| Err("panic: the store stopped this call".to_string()))

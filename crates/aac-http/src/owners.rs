@@ -138,6 +138,7 @@ impl Owners {
         let scoreboard_owned = match &config.owned {
             Some(owned) if owned.scoreboard => Some(ScoreboardOwned::new(
                 owned.reports_root.clone(),
+                config.ccs_dir.clone(),
                 store.clone(),
                 scoreboard_feeds,
                 Arc::clone(&check),

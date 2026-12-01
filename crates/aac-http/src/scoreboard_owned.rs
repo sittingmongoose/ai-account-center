@@ -552,8 +552,6 @@ struct HeldRuns {
     docs: Mutex<Option<(String, Arc<PreparedDocs>)>>,
     /// Present when this snapshot came from the share, not the store.
     share: Option<ShareRead>,
-    /// Engine incarnation that produced `store_history`, when store-backed.
-    store_incarnation: Option<u64>,
     /// The store snapshot these rows reference, when they came from it: held so its
     /// accepted receipts stay readable without a copy.
     store_history: Option<Arc<aac_store::runs::ResolvedHistory>>,
@@ -588,7 +586,6 @@ impl HeldRuns {
             accepted,
             docs: Mutex::new(None),
             share: None,
-            store_incarnation: None,
             store_history: None,
         }
     }
@@ -599,12 +596,7 @@ impl HeldRuns {
         self
     }
 
-    fn with_store_history(
-        mut self,
-        incarnation: u64,
-        history: Arc<aac_store::runs::ResolvedHistory>,
-    ) -> Self {
-        self.store_incarnation = Some(incarnation);
+    fn with_store_history(mut self, history: Arc<aac_store::runs::ResolvedHistory>) -> Self {
         self.store_history = Some(history);
         self
     }
@@ -1173,8 +1165,24 @@ impl ShareSnapshot {
     }
 }
 
-fn open_scratch() -> StoreResult<Scratch> {
-    Scratch::open(tempfile::tempfile()?)
+/// Stamp for the compatibility read. A weak pointer shares an in-flight decode
+/// between overlapping readers without keeping any history resident.
+struct StoreSnapshot {
+    key: (u64, String),
+    incarnation: u64,
+    file_rev: u64,
+    seq: u64,
+    decoded: std::sync::Weak<HeldRuns>,
+}
+
+impl StoreSnapshot {
+    fn matches(&self, key: &(u64, String), incarnation: u64, file_rev: u64) -> bool {
+        self.incarnation == incarnation && self.file_rev == file_rev && self.key == *key
+    }
+}
+
+fn open_scratch(dir: &Path) -> StoreResult<Scratch> {
+    Scratch::open(tempfile::tempfile_in(dir)?)
 }
 
 /// The session's published row lives in the open Store or the scratch database.
@@ -1221,16 +1229,19 @@ struct SeedHead {
 
 pub(crate) struct ScoreboardOwned {
     root: PathBuf,
+    scratch_dir: PathBuf,
     store: Option<Arc<StoreHost>>,
     feeds: Feeds,
     input_scope: [u8; 32],
-    scratch: std::sync::OnceLock<Option<Scratch>>,
+    scratch: std::sync::OnceLock<Scratch>,
     catalog_scan: Mutex<()>,
     catalog: Mutex<Option<CatalogHead>>,
     pass: Mutex<Option<PassHead>>,
     last_full_scan: tokio::sync::Mutex<FullScan>,
     seed: Mutex<Option<SeedHead>>,
-    /// The current snapshot's unfiltered runs (see [`HeldRuns`]).
+    store_snapshot: Mutex<Option<StoreSnapshot>>,
+    store_snapshot_load: tokio::sync::Mutex<()>,
+    #[cfg(test)]
     held_runs: Mutex<Option<Arc<HeldRuns>>>,
     /// The newest `(generation, file_rev)` whose readers-check rows were recorded.
     recorded: Arc<Mutex<(u64, u64)>>,
@@ -1287,6 +1298,7 @@ pub(crate) struct ScoreboardOwned {
 impl ScoreboardOwned {
     pub(crate) fn new(
         root: PathBuf,
+        scratch_dir: PathBuf,
         store: Option<Arc<StoreHost>>,
         feeds: Feeds,
         check: Arc<Mutex<CompactReadersCheckWriter>>,
@@ -1299,11 +1311,15 @@ impl ScoreboardOwned {
             catalog_scan: Mutex::new(()),
             catalog: Mutex::new(None),
             root,
+            scratch_dir,
             store,
             feeds,
             pass: Mutex::new(None),
             last_full_scan: tokio::sync::Mutex::new(FullScan::default()),
             seed: Mutex::new(None),
+            store_snapshot: Mutex::new(None),
+            store_snapshot_load: tokio::sync::Mutex::new(()),
+            #[cfg(test)]
             held_runs: Mutex::new(None),
             recorded: Arc::new(Mutex::new((0, 0))),
             check_gate: Arc::new(tokio::sync::Semaphore::new(1)),
@@ -1336,18 +1352,16 @@ impl ScoreboardOwned {
     }
 
     fn scratch(&self) -> Option<&Scratch> {
-        self.scratch
-            .get_or_init(|| {
-                let result = open_scratch();
-                match result {
-                    Ok(db) => Some(db),
-                    Err(_) => {
-                        tracing::warn!(target: "aac_http", "Scoreboard scratch Store could not open");
-                        None
-                    }
-                }
-            })
-            .as_ref()
+        if let Some(scratch) = self.scratch.get() {
+            return Some(scratch);
+        }
+        match open_scratch(&self.scratch_dir) {
+            Ok(scratch) => Some(self.scratch.get_or_init(|| scratch)),
+            Err(_) => {
+                tracing::warn!(target: "aac_http", "Scoreboard scratch Store could not open");
+                None
+            }
+        }
     }
 
     fn put_input(
@@ -1842,99 +1856,110 @@ impl ScoreboardOwned {
         }
     }
 
-    /// The held unfiltered snapshot for the owner's current (generation, catalog hash), read
-    /// once from the store when the generation moved (see [`HeldRuns`]). A disabled or declined
-    /// store falls back to a bounded share scan instead of empty runs or an Internal decline.
     fn evict_held_if(&self, stale: &Arc<HeldRuns>) {
-        let mut guard = self.held_runs.lock().unwrap_or_else(|p| p.into_inner());
-        if guard.as_ref().is_some_and(|cur| Arc::ptr_eq(cur, stale)) {
-            *guard = None;
-        }
-    }
-
-    fn evict_stale_store_held(&self, current_inc: Option<u64>) {
-        let mut guard = self.held_runs.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(held) = guard.as_ref()
-            && let Some(inc) = held.store_incarnation
-            && current_inc != Some(inc)
+        let mut head = self
+            .store_snapshot
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if head
+            .as_ref()
+            .is_some_and(|head| head.decoded.ptr_eq(&Arc::downgrade(stale)))
         {
-            *guard = None;
+            *head = None;
         }
     }
 
+    /// Read a compatibility snapshot. The aggregate answer path never calls this.
     async fn held(&self, clock: Option<u64>) -> Result<Arc<HeldRuns>, Decline> {
         let now = clock.unwrap_or_else(now_ms);
         self.ensure_catalog(now);
         let key = self.generation();
-        let current_inc = self.store.as_ref().and_then(|s| s.engine_incarnation());
-        self.evict_stale_store_held(current_inc);
-        let held = self
-            .held_runs
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone()
-            .filter(|held| {
-                held.key == key
-                    && held
-                        .store_incarnation
-                        .is_none_or(|inc| current_inc == Some(inc))
-            });
-        if let Some(held) = held {
-            let share_fresh = held.share.is_none()
-                || now.saturating_sub(self.share_held_at.load(Ordering::SeqCst)) < CACHE_MS;
-            if share_fresh {
+        #[cfg(test)]
+        {
+            let injected = self.held_runs.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(held) = injected.as_ref().filter(|held| held.key == key) {
+                return Ok(Arc::clone(held));
+            }
+        }
+
+        if let Some(store) = &self.store {
+            let _load = self.store_snapshot_load.lock().await;
+            if let Some(held) = self.load_store_snapshot(store, &key).await {
                 return Ok(held);
             }
         }
-        if current_inc.is_none()
-            && let Some(snapshot) = self.current_share()
+        if let Some(snapshot) = self.current_share()
             && snapshot.key == key
             && now.saturating_sub(self.share_held_at.load(Ordering::SeqCst)) < CACHE_MS
         {
-            return Self::load_share(snapshot).await;
+            return self.load_share(snapshot).await;
         }
-        let Some(store) = &self.store else {
-            return self.share_held(clock).await;
-        };
-        match store.runs_history().await {
-            Ok((incarnation, snapshot)) => {
-                self.share_fallback.store(false, Ordering::SeqCst);
-                let mut rows: Vec<Arc<RunEntry>> = snapshot
-                    .facts()
-                    .iter()
-                    .map(|fact| Arc::new(RunEntry::from_store_fact(store, incarnation, fact)))
-                    .collect();
-                // File-derived `(endedAt, run id)` order so legacy composer tie-breaks match
-                // the aggregate composer regardless of internal dictionary ids.
-                rows.sort_by(|a, b| a.at().cmp(&b.at()).then_with(|| a.id().cmp(b.id())));
-                // The snapshot's own catalog hash: a catalog-only store transition moves it
-                // without moving the generation, and the facts and view caches key on it.
-                let store_catalog_hash = snapshot
-                    .catalog_hash()
-                    .filter(|hash| !hash.is_empty())
-                    .unwrap_or_else(|| key.1.clone());
-                let seq = self.held_seq.fetch_add(1, Ordering::SeqCst) + 1;
-                let held = Arc::new(
-                    HeldRuns::from_entries(
-                        (snapshot.generation(), store_catalog_hash),
-                        rows,
-                        snapshot.problems().to_vec(),
-                        None,
-                    )
-                    .with_store_history(incarnation, snapshot)
-                    .with_seq(seq),
-                );
-                // Held only when the snapshot is the one the owner names (an ingest may have landed).
-                if held.key == key {
-                    *self.held_runs.lock().unwrap_or_else(|p| p.into_inner()) = Some(held.clone());
+        self.share_held(clock).await
+    }
+
+    async fn load_store_snapshot(
+        &self,
+        store: &Arc<StoreHost>,
+        key: &(u64, String),
+    ) -> Option<Arc<HeldRuns>> {
+        let incarnation = store.engine_incarnation()?;
+        let file_rev = store.runs_file_rev()?;
+        let prior = {
+            let head = self
+                .store_snapshot
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if let Some(head) = head
+                .as_ref()
+                .filter(|head| head.matches(key, incarnation, file_rev))
+            {
+                if let Some(held) = head.decoded.upgrade() {
+                    return Some(held);
                 }
-                Ok(held)
+                Some(head.seq)
+            } else {
+                None
             }
-            Err(_) => {
-                self.evict_stale_store_held(None);
-                self.share_held(clock).await
-            }
+        };
+        let (read_incarnation, snapshot) = store.runs_history().await.ok()?;
+        // File-derived order preserves tie breaks across the two composers.
+        let mut rows: Vec<Arc<RunEntry>> = snapshot
+            .facts()
+            .iter()
+            .map(|fact| Arc::new(RunEntry::from_store_fact(store, read_incarnation, fact)))
+            .collect();
+        rows.sort_by(|a, b| a.at().cmp(&b.at()).then_with(|| a.id().cmp(b.id())));
+        let catalog = snapshot
+            .catalog_hash()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| key.1.clone());
+        let read_key = (snapshot.generation(), catalog);
+        let current = read_incarnation == incarnation
+            && read_key == *key
+            && store.engine_incarnation() == Some(incarnation)
+            && store.runs_file_rev() == Some(file_rev);
+        let seq = prior
+            .filter(|_| current)
+            .unwrap_or_else(|| self.held_seq.fetch_add(1, Ordering::SeqCst) + 1);
+        let held = Arc::new(
+            HeldRuns::from_entries(read_key.clone(), rows, snapshot.problems().to_vec(), None)
+                .with_store_history(snapshot)
+                .with_seq(seq),
+        );
+        if current {
+            *self
+                .store_snapshot
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()) = Some(StoreSnapshot {
+                key: read_key,
+                incarnation,
+                file_rev,
+                seq,
+                decoded: Arc::downgrade(&held),
+            });
         }
+        self.share_fallback.store(false, Ordering::SeqCst);
+        Some(held)
     }
 
     /// Bounded, validated share runs when history is off or the store will not answer.
@@ -1951,11 +1976,13 @@ impl ScoreboardOwned {
             .clone()
     }
 
-    async fn load_share(snapshot: Arc<ShareSnapshot>) -> Result<Arc<HeldRuns>, Decline> {
-        tokio::task::spawn_blocking(move || snapshot.load())
+    async fn load_share(&self, snapshot: Arc<ShareSnapshot>) -> Result<Arc<HeldRuns>, Decline> {
+        let held = tokio::task::spawn_blocking(move || snapshot.load())
             .await
             .map_err(|_| Decline::Internal)?
-            .map_err(|_| Decline::Internal)
+            .map_err(|_| Decline::Internal)?;
+        self.share_fallback.store(true, Ordering::SeqCst);
+        Ok(held)
     }
 
     async fn share_held(&self, clock: Option<u64>) -> Result<Arc<HeldRuns>, Decline> {
@@ -1969,7 +1996,7 @@ impl ScoreboardOwned {
             tokio::pin!(notified);
             notified.as_mut().enable();
             if let Some(snapshot) = self.current_share() {
-                return Self::load_share(snapshot).await;
+                return self.load_share(snapshot).await;
             }
             if !self.share_scan_running.load(Ordering::SeqCst) {
                 if self.share_scan_failed.load(Ordering::SeqCst) {
@@ -1985,7 +2012,7 @@ impl ScoreboardOwned {
                     .is_err()
             {
                 if let Some(snapshot) = self.current_share() {
-                    return Self::load_share(snapshot).await;
+                    return self.load_share(snapshot).await;
                 }
                 eprintln!(
                     "aac-http: scoreboard share scan did not land within {SHARE_COLD_WAIT_MS} ms"
@@ -2044,7 +2071,7 @@ impl ScoreboardOwned {
         if let Some(disk) = self.share_disk.get() {
             return Ok(Arc::clone(disk));
         }
-        let disk = Arc::new(open_scratch()?);
+        let disk = Arc::new(open_scratch(&self.scratch_dir)?);
         Ok(Arc::clone(self.share_disk.get_or_init(|| disk)))
     }
 
@@ -2416,12 +2443,16 @@ impl ScoreboardOwned {
         catalog: &Json,
         runs: &Json,
     ) -> Result<(Arc<Presentation>, String), Decline> {
-        if let Some(id) = &feed.facts
-            && let Ok(generation) = self.feeds.current("scoreboard-facts", id)
-        {
-            let presentation = serde_json::from_str(generation.facts_text().ok_or(Decline::Shape)?)
-                .map_err(|_| Decline::Shape)?;
-            return Ok((Arc::new(presentation), id.clone()));
+        if let Some(id) = &feed.facts {
+            match self.feeds.scoreboard_facts(id) {
+                Ok(bytes) => {
+                    let presentation =
+                        serde_json::from_slice(&bytes).map_err(|_| Decline::Shape)?;
+                    return Ok((Arc::new(presentation), id.clone()));
+                }
+                Err(Decline::Stale) => {}
+                Err(reason) => return Err(reason),
+            }
         }
         let seed_failures = self.seed_failures();
         let key = FactsKey {
@@ -3653,6 +3684,9 @@ impl ScoreboardOwned {
             let (generation, catalog_hash) = self.generation();
             let held = self.held(None).await?;
             let catalog = self.catalog_snapshot();
+            if catalog.is_null() {
+                return Err(Decline::Stale);
+            }
             let picked: Vec<usize> = (0..held.rows.len()).collect();
             let runs = match self
                 .state_rows_checked(&held, &picked, now_ms(), true, true)
@@ -3729,7 +3763,7 @@ fn newest_date(dates: &[String]) -> String {
 }
 
 fn share_problem(file: impl Into<String>, reason: impl Into<String>, since: u64) -> Json {
-    json!({ "file": file.into(), "reason": reason.into(), "since": since })
+    json!({ "file": shown(&file.into()), "reason": reason.into(), "since": since })
 }
 
 fn ended_at_ms(value: &Json) -> u64 {
@@ -3822,7 +3856,7 @@ fn read_share_run(
 /// projection, the secret filter, and the newest copy of each run id.
 #[cfg(test)]
 fn scan_share_runs(root: &Path, now: u64) -> ShareScan {
-    open_scratch()
+    open_scratch(root)
         .expect("scan cache")
         .rewrite(|cache| scan_share_runs_cached(root, now, cache))
         .expect("scan")
@@ -4007,7 +4041,7 @@ fn scan_share_runs_cached(
     let mut parsed: Vec<Arc<RunEntry>> = Vec::new();
     for (rel, abs, print, size) in files {
         if aac_status::secret_policy::find_secret(&rel).is_some() {
-            problems.push(share_problem(shown(&rel), SECRET_NAME_REASON, now));
+            problems.push(share_problem(rel, SECRET_NAME_REASON, now));
             continue;
         }
         // Unchanged since its last read: the held outcome stands (its row keeps the
@@ -4597,6 +4631,7 @@ mod tests {
     fn owner(root: PathBuf, store: Option<Arc<StoreHost>>) -> Arc<ScoreboardOwned> {
         let rows = aac_files::registry::rows().expect("registry");
         ScoreboardOwned::new(
+            root.clone(),
             root.clone(),
             store,
             crate::feed::Feeds::new(),
@@ -5563,7 +5598,7 @@ mod tests {
             "{\"schema\":\"agent-reports/run@1\",",
         )
         .expect("half file");
-        let cache = super::open_scratch().expect("cache");
+        let cache = super::open_scratch(root.path()).expect("cache");
         let scan = |now| {
             cache
                 .rewrite(|write| scan_share_runs_cached(root.path(), now, write))
@@ -5665,8 +5700,8 @@ mod tests {
         );
     }
 
-    /// Memory plan item 3: a store read shares the store's resident resolved history
-    /// by `Arc` (no `runsQuery` text round-trip, no second parsed copy here).
+    /// One compatibility request shares the Store projection's typed facts by `Arc`.
+    /// A new request can resolve the same rows without leaving a resident Store copy.
     #[tokio::test]
     async fn a_store_snapshot_is_shared_not_reparsed() {
         let now = large_now();
@@ -5694,9 +5729,12 @@ mod tests {
             .expect("held from the store snapshot");
         let (_, again) = store.runs_history().await.expect("snapshot again");
         assert!(
-            Arc::ptr_eq(history, &again),
-            "the same resident snapshot Arc is shared"
+            !Arc::ptr_eq(history, &again),
+            "the store must release idle Scoreboard history"
         );
+        assert_eq!(history.generation(), again.generation());
+        let engine = store.engine_for_test().expect("engine");
+        assert_eq!(aac_store::runs::correction_resolution_count(&engine), 0);
         owner
             .answer(&feed_text_bare(now, "UTC"))
             .await
@@ -5721,6 +5759,32 @@ mod tests {
         let loaded = bench_entry.try_doc().expect("loaded doc");
         assert_eq!(loaded["id"], json!("vm.lead--bench"));
         assert_eq!(loaded["task"]["title"], json!("Task bench"));
+    }
+
+    #[tokio::test]
+    async fn store_history_is_released_after_the_last_scoreboard_reader_drops_it() {
+        let now = large_now();
+        let root = tempfile::tempdir().expect("share");
+        write_bench(root.path());
+        let ccs = tempfile::tempdir().expect("store");
+        let store = StoreHost::new(boot(ccs.path().join("store")));
+        store.open_at_boot();
+        let owner = owner(root.path().to_path_buf(), Some(store));
+        owner.catalog_pass(now);
+        owner.ingest_pass_at(true, now).await;
+
+        let first = owner.held(Some(now)).await.expect("first read");
+        let seq = first.seq;
+        let weak = Arc::downgrade(&first);
+        drop(first);
+        assert!(
+            weak.upgrade().is_none(),
+            "idle store snapshot retains decoded inputs"
+        );
+
+        let again = owner.held(Some(now)).await.expect("read same generation");
+        assert_eq!(again.seq, seq);
+        assert!(has_bench(&again));
     }
 
     /// M1 (round 3): a cold share waiter whose scan never lands (failed or panicked
@@ -8165,6 +8229,7 @@ mod tests {
             .collect();
         let owners = Owners::from_boot(rows, &files).expect("owners with readers-check");
         ScoreboardOwned::new(
+            root.clone(),
             root.clone(),
             store,
             crate::feed::Feeds::new(),

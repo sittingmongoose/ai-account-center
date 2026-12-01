@@ -24,6 +24,7 @@
 //!
 //! R2: Status's six sources (`status-*`, crate::status_fed) are parsed once when they arrive, like Home's, and
 //! need numeric generations too.
+use aac_store::scoreboard_inputs::Scratch;
 use aac_views::decline::Decline;
 use aac_views::home::fed;
 use axum::body::{Body, Bytes};
@@ -31,12 +32,13 @@ use serde::Deserialize;
 use serde_json::{json, value::RawValue};
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
 };
 use tokio::sync::broadcast;
 
 /// At most this many sources are held.
 const SOURCES: usize = 16;
+const SCOREBOARD_FACTS: &str = "scoreboard-facts";
 /// The dashboard sources' prefix; the rest of the name is `<platform>-<0|1>`.
 pub(crate) const HOME_DASHBOARD: &str = "home-dashboard-";
 pub(crate) const HOME_OPENS: &str = "home-opens";
@@ -139,6 +141,7 @@ struct Put {
 #[derive(Clone)]
 pub(crate) struct Feeds {
     held: Arc<Mutex<HashMap<String, Arc<Generation>>>>,
+    scoreboard: Arc<OnceLock<Scratch>>,
     events: broadcast::Sender<Bytes>,
 }
 
@@ -191,8 +194,34 @@ impl Feeds {
     pub(crate) fn new() -> Self {
         Self {
             held: Arc::new(Mutex::new(HashMap::new())),
+            scoreboard: Arc::new(OnceLock::new()),
             events: broadcast::channel(64).0,
         }
+    }
+
+    fn scoreboard_scratch(&self) -> Result<&Scratch, Decline> {
+        if let Some(scratch) = self.scoreboard.get() {
+            return Ok(scratch);
+        }
+        let file = tempfile::tempfile().map_err(|_| Decline::Internal)?;
+        let scratch = Scratch::open(file).map_err(|_| Decline::Internal)?;
+        Ok(self.scoreboard.get_or_init(|| scratch))
+    }
+
+    /// Resolve the pushed generation and read its facts under the same lock used
+    /// by publication, so an older generation cannot read a newer one's bytes.
+    pub(crate) fn scoreboard_facts(&self, generation: &str) -> Result<Vec<u8>, Decline> {
+        let held = self.held.lock().map_err(|_| Decline::Internal)?;
+        if held
+            .get(SCOREBOARD_FACTS)
+            .is_none_or(|value| value.id != generation)
+        {
+            return Err(Decline::Stale);
+        }
+        self.scoreboard_scratch()?
+            .get(SCOREBOARD_FACTS)
+            .map_err(|_| Decline::Internal)?
+            .ok_or(Decline::Internal)
     }
 
     fn publish(&self, event: serde_json::Value) {
@@ -304,7 +333,7 @@ impl Feeds {
         } else {
             (None, None)
         };
-        let generation = Arc::new(Generation {
+        let mut generation = Generation {
             prepared,
             digest: generation_digest,
             id: put.generation.clone(),
@@ -314,8 +343,9 @@ impl Feeds {
             facts_present,
             data_hash,
             facts_hash,
-        });
+        };
         let facts = generation.has_facts();
+        let id = generation.id.clone();
         let reply = {
             let mut held = self.held.lock().map_err(|_| Decline::Internal)?;
             if Self::newer(
@@ -327,8 +357,16 @@ impl Feeds {
                 if held.len() >= SOURCES && !held.contains_key(source) {
                     return Err(Decline::Busy);
                 }
-                held.insert(source.to_owned(), generation.clone());
-                json!({"source": source, "generation": generation.id, "facts": facts})
+                if source == SCOREBOARD_FACTS {
+                    let bytes = generation.facts_text().ok_or(Decline::Internal)?.as_bytes();
+                    self.scoreboard_scratch()?
+                        .put(SCOREBOARD_FACTS, bytes)
+                        .map_err(|_| Decline::Internal)?;
+                    generation.data = None;
+                    generation.facts = None;
+                }
+                held.insert(source.to_owned(), Arc::new(generation));
+                json!({"source": source, "generation": id, "facts": facts})
             } else {
                 let current = held.get(source).ok_or(Decline::Internal)?;
                 return Ok(
@@ -340,7 +378,7 @@ impl Feeds {
             self.publish(json!({
                 "event": "facts-needed",
                 "source": source,
-                "generation": generation.id,
+                "generation": id,
             }));
         }
         Ok(reply)
@@ -680,6 +718,38 @@ mod tests {
                 .put("one-too-many", br#"{"generation":"g","data":1,"facts":{}}"#)
                 .err(),
             Some(Decline::Busy)
+        );
+    }
+
+    #[test]
+    fn pushed_scoreboard_facts_keep_only_generation_metadata_in_the_feed() {
+        let feeds = Feeds::new();
+        let put = |id: &str, value: u64| {
+            feeds.put(
+                "scoreboard-facts",
+                json!({
+                    "generation": id, "data": {}, "facts": {"sample": value}
+                })
+                .to_string()
+                .as_bytes(),
+            )
+        };
+        put("first", 1).expect("publish first");
+        let head = feeds.latest("scoreboard-facts").expect("head");
+        assert!(head.data_text().is_none() && head.facts_text().is_none());
+        assert_eq!(
+            feeds.scoreboard_facts("first").expect("first facts"),
+            b"{\"sample\":1}"
+        );
+        assert!(matches!(put("first", 2), Err(Decline::Shape)));
+        put("second", 2).expect("publish replacement");
+        assert!(matches!(
+            feeds.scoreboard_facts("first"),
+            Err(Decline::Stale)
+        ));
+        assert_eq!(
+            feeds.scoreboard_facts("second").expect("second facts"),
+            b"{\"sample\":2}"
         );
     }
 

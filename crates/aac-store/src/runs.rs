@@ -42,7 +42,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, Mutex};
 
 type Bytes = TableDefinition<'static, &'static [u8], &'static [u8]>;
 
@@ -2425,6 +2425,12 @@ pub fn resolved_history_snapshot(engine: &Engine) -> Result<Arc<ResolvedHistory>
     resolved_history(engine)
 }
 
+/// On-demand projection for the Scoreboard's compatibility input endpoint.
+/// The typed rows live only as long as the returned snapshot.
+pub fn scoreboard_history_snapshot(engine: &Engine) -> Result<Arc<ResolvedHistory>> {
+    resolved_history_with(engine, &Mutex::new(HistoryCache::default()))
+}
+
 /// Load and project one run's full `run@1` JSON document from redb `RUN_PAYLOAD` inside an
 /// existing read transaction, reusing a bounded 16-block decompression cache.
 pub(crate) fn load_run_doc_in_read<T: ReadableTable<&'static [u8], &'static [u8]>>(
@@ -2895,10 +2901,14 @@ fn refresh_fact_metadata<T: ReadableTable<&'static [u8], &'static [u8]>>(
 }
 
 fn resolved_history(engine: &Engine) -> Result<Arc<ResolvedHistory>> {
+    resolved_history_with(engine, &engine.runs_history)
+}
+
+fn resolved_history_with(engine: &Engine, cache: &Mutex<HistoryCache>) -> Result<Arc<ResolvedHistory>> {
     // Lock order is database then cache, also used by close. All reads share one MVCC
     // transaction so concurrent ingestion cannot mix generations in the snapshot.
     engine.with_db(|db| {
-        let mut cache_guard = engine.runs_history.lock().unwrap_or_else(|p| p.into_inner());
+        let mut cache_guard = cache.lock().unwrap_or_else(|p| p.into_inner());
         let cache = &mut *cache_guard;
         let read = db.begin_read()?;
         let checkpoint = read.open_table(crate::db::CHECKPOINT)?;
