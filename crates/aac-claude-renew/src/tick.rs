@@ -531,6 +531,7 @@ mod tests {
         renewed: bool,
         /// The browser shows no Authorize button, so every renewal fails there.
         fail_browser: bool,
+        browser_placeholder: bool,
         /// A second profile of the same account on the Windows computer.
         twin: bool,
         code_seen: Option<String>,
@@ -589,7 +590,23 @@ mod tests {
             }
             drop(w);
             if text.contains("open -g -na") {
+                if text.contains("if [ yes = yes ]") {
+                    self.0.lock().expect("lock").browser_placeholder = true;
+                    return ok("AACOPENED open.Fix001\n".into());
+                }
                 return ok("AACOPENED\n".into());
+            }
+            if text.contains("AACNAVIGATE") {
+                self.0.lock().expect("lock").browser_placeholder = false;
+                return ok("AACNAVIGATE\n".into());
+            }
+            if text.contains("AAC_AX_EOF") {
+                let placeholder = self.0.lock().expect("lock").browser_placeholder;
+                return ok(if placeholder {
+                    "file:///fixture/.ccs/claude-renew/run/open.Fix001.html".into()
+                } else {
+                    "https://claude.com/cai/oauth/authorize?code=true&state=s".into()
+                });
             }
             if text.contains("ps -axo") {
                 return ok("77\n".into());

@@ -400,9 +400,10 @@
     },
     {
       "file": "crates/aac-claude-renew/src/browser.rs",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
+      "kind": "helper",
+      "evidence": [
+        "helper"
+      ]
     },
     {
       "file": "crates/aac-claude-renew/src/config.rs",

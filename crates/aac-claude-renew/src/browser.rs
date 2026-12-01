@@ -30,6 +30,42 @@ static WINDOW_ID: LazyLock<regex::Regex> =
 static REF: LazyLock<regex::Regex> =
     LazyLock::new(|| regex::Regex::new(r"^@[A-Za-z0-9]{1,40}:e\d{1,6}$").expect("static regex"));
 
+const CHROME_DOCUMENT: &str = include_str!("chrome_document.py");
+static REDIRECT_SLOT: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r"^open\.[A-Za-z0-9]{6}$").expect("static regex"));
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FlowWindow {
+    pid: u32,
+    id: String,
+}
+
+struct FlowElement {
+    window: FlowWindow,
+    element: Element,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Page {
+    Login,
+    Authorize,
+    MagicLink,
+    Other,
+}
+
+fn flow_page(url: &str) -> Option<Page> {
+    if !openable(url) {
+        return None;
+    }
+    let (_, path) = url.strip_prefix("https://")?.split_once('/')?;
+    Some(match path.split(['?', '#']).next()? {
+        "login" | "login/" => Page::Login,
+        "oauth/authorize" | "cai/oauth/authorize" => Page::Authorize,
+        "magic-link" | "magic-link/" => Page::MagicLink,
+        _ => Page::Other,
+    })
+}
+
 /// What the authorize step produced.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Authorize {
@@ -264,8 +300,13 @@ impl<'a> Browser<'a> {
 
     /// Opens a claude.ai page in the account's profile (starting its Chrome when needed).
     pub fn open(&self, email: &str, url: &str) -> bool {
+        self.launch(email, url, false)
+            .is_some_and(|answer| answer == "AACOPENED")
+    }
+
+    fn launch(&self, email: &str, url: &str, bind: bool) -> Option<String> {
         if !safe_email(email) || !openable(url) {
-            return false;
+            return None;
         }
         let script = format!(
             r#"umask 077
@@ -275,19 +316,85 @@ find "$R" -maxdepth 1 -name 'open.*' -mmin +10 -exec rm -f {{}} + 2>/dev/null
 f=$(mktemp "$R/open.XXXXXX") || exit 90
 IFS= read -r u
 case "$u" in https://claude.ai/*|https://claude.com/*) ;; *) rm -f "$f"; exit 93 ;; esac
-mv "$f" "$f.html" && f="$f.html"
-printf '<!doctype html><meta http-equiv="refresh" content="0;url=%s">' "$u" > "$f"
-open -g -na 'Google Chrome' --args --user-data-dir="$D" --no-first-run --no-default-browser-check "file://$f" || exit 94
-( sleep 60; rm -f "$f" ) </dev/null >/dev/null 2>&1 &
-echo AACOPENED
+slot=${{f##*/}}
+mv "$f" "$f.html" || exit 90
+f="$f.html"
+if [ {bind} = yes ]; then
+  printf '<!doctype html><title>Preparing renewal</title><meta http-equiv="refresh" content="1">' > "$f" || exit 90
+  next="$f.next"
+else
+  next=$f
+fi
+printf '<!doctype html><meta http-equiv="refresh" content="0;url=%s">' "$u" > "$next" || exit 90
+open -g -na 'Google Chrome' --args --user-data-dir="$D" --no-first-run --no-default-browser-check --new-window "file://$f" || exit 94
+( sleep 90; rm -f "$f" "$f.next" ) </dev/null >/dev/null 2>&1 &
+if [ {bind} = yes ]; then printf 'AACOPENED %s\n' "$slot"; else echo AACOPENED; fi
 "#,
             profiles = self.profiles,
-            profile = self.profile(email)
+            profile = self.profile(email),
+            bind = if bind { "yes" } else { "no" },
         );
         let mut input = url.as_bytes().to_vec();
         input.push(b'\n');
         self.sh(script, &input, 30)
-            .is_some_and(|out| out.contains("AACOPENED"))
+            .map(|answer| answer.trim().to_owned())
+    }
+
+    /// Identify the window displaying this launch's private placeholder before releasing
+    /// the redirect. A restored, pre-existing or concurrently opened tab cannot claim it.
+    fn open_flow(&self, email: &str, url: &str) -> Result<FlowWindow, &'static str> {
+        let answer = self.launch(email, url, true).ok_or("browser_open_failed")?;
+        let slot = answer
+            .strip_prefix("AACOPENED ")
+            .filter(|slot| REDIRECT_SLOT.is_match(slot))
+            .ok_or("browser_open_failed")?;
+        let filename = format!("{slot}.html");
+        let start = Instant::now();
+        while start.elapsed() < self.waits.page {
+            self.sleep();
+            let (Some(pid), ids) = self.windows(email) else {
+                continue;
+            };
+            let mut matches = ids.into_iter().filter_map(|id| {
+                let window = FlowWindow { pid, id };
+                let location = self.location(&window)?;
+                let (_, leaf) = location
+                    .strip_prefix("file:///")?
+                    .rsplit_once("/.ccs/claude-renew/run/")?;
+                (leaf == filename).then_some(window)
+            });
+            if let Some(window) = matches.next() {
+                if matches.next().is_some() {
+                    return Err("browser_window_unproved");
+                }
+                let script = format!(
+                    r#"R="$HOME/.ccs/claude-renew/run"
+mv "$R/{filename}.next" "$R/{filename}" && echo AACNAVIGATE
+"#
+                );
+                return self
+                    .sh(script, b"", 20)
+                    .filter(|out| out.trim() == "AACNAVIGATE")
+                    .map(|_| window)
+                    .ok_or("browser_open_failed");
+            }
+        }
+        Err("browser_window_unproved")
+    }
+
+    fn location(&self, window: &FlowWindow) -> Option<String> {
+        let pid = window.pid;
+        let id = window.id.strip_prefix("w-")?.parse::<u32>().ok()?;
+        let script = format!(
+            "exec /usr/bin/python3 - {pid} {id} <<'AAC_AX_EOF'\n{CHROME_DOCUMENT}\nAAC_AX_EOF\n"
+        );
+        self.sh(script, b"", 15)
+            .map(|out| out.trim().to_owned())
+            .filter(|out| !out.is_empty())
+    }
+
+    fn page(&self, window: &FlowWindow) -> Option<Page> {
+        flow_page(&self.location(window)?)
     }
 
     fn pid_script(&self, email: &str) -> String {
@@ -318,14 +425,12 @@ ps -axo pid=,command= | awk -v d="--user-data-dir=$D " 'index($0" ", d) && $0 !~
     }
 
     /// Elements with this role and exact name in a window.
-    pub fn find(&self, window: &str, role: &str, name: Option<&str>) -> Vec<Element> {
-        if !WINDOW_ID.is_match(window) || !role.bytes().all(|b| b.is_ascii_lowercase()) {
+    fn find(&self, window: &FlowWindow, role: &str, name: Option<&str>) -> Vec<FlowElement> {
+        let id = &window.id;
+        if !WINDOW_ID.is_match(id) || !role.bytes().all(|b| b.is_ascii_lowercase()) {
             return vec![];
         }
-        let mut cmd = format!(
-            "{} find --window-id {window} --role {role}",
-            self.agent_desktop
-        );
+        let mut cmd = format!("{} find --window-id {id} --role {role}", self.agent_desktop);
         if let Some(name) = name {
             if !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b' ') {
                 return vec![];
@@ -333,12 +438,20 @@ ps -axo pid=,command= | awk -v d="--user-data-dir=$D " 'index($0" ", d) && $0 !~
             cmd.push_str(&format!(" --name {} --exact", sh_quote(name)));
         }
         self.sh(cmd, b"", 40)
-            .map(|out| parse_find(&out))
+            .map(|out| {
+                parse_find(&out)
+                    .into_iter()
+                    .map(|element| FlowElement {
+                        window: window.clone(),
+                        element,
+                    })
+                    .collect()
+            })
             .unwrap_or_default()
     }
 
     /// The window's visible text.
-    pub fn texts(&self, window: &str) -> Vec<String> {
+    fn texts(&self, window: &str) -> Vec<String> {
         if !WINDOW_ID.is_match(window) {
             return vec![];
         }
@@ -355,15 +468,13 @@ ps -axo pid=,command= | awk -v d="--user-data-dir=$D " 'index($0" ", d) && $0 !~
     }
 
     /// Presses an element (AXPress).
-    pub fn press(&self, element: &Element) -> bool {
-        REF.is_match(&element.reference)
+    fn press(&self, page: Page, target: &FlowElement) -> bool {
+        let reference = &target.element.reference;
+        self.page(&target.window) == Some(page)
+            && REF.is_match(reference)
             && self
                 .sh(
-                    format!(
-                        "{} click {}",
-                        self.agent_desktop,
-                        sh_quote(&element.reference)
-                    ),
+                    format!("{} click {}", self.agent_desktop, sh_quote(reference)),
                     b"",
                     40,
                 )
@@ -371,15 +482,17 @@ ps -axo pid=,command= | awk -v d="--user-data-dir=$D " 'index($0" ", d) && $0 !~
     }
 
     /// Sets a text field's value (the account email only).
-    pub fn set_email(&self, element: &Element, email: &str) -> bool {
-        REF.is_match(&element.reference)
+    fn set_email(&self, target: &FlowElement, email: &str) -> bool {
+        let reference = &target.element.reference;
+        self.page(&target.window) == Some(Page::Login)
+            && REF.is_match(reference)
             && safe_email(email)
             && self
                 .sh(
                     format!(
                         "{} set-value {} {}",
                         self.agent_desktop,
-                        sh_quote(&element.reference),
+                        sh_quote(reference),
                         sh_quote(email)
                     ),
                     b"",
@@ -388,27 +501,26 @@ ps -axo pid=,command= | awk -v d="--user-data-dir=$D " 'index($0" ", d) && $0 !~
                 .is_some_and(|out| out.contains("\"ok\":true"))
     }
 
-    /// The sign-in page's email box: the text field named for email, or the only text field on the
-    /// page. Accessibility carries no input type (the retired helper matched `input[type=email]`)
-    /// and the label may read "Email address", so the name is a hint; a page with one field can
-    /// only be offering that one.
-    fn email_field(&self, window: &str) -> Option<Element> {
-        let fields = self.find(window, "textfield", None);
-        if let Some(field) = fields
-            .iter()
-            .find(|f| f.name.to_lowercase().contains("email"))
-        {
-            return Some(field.clone());
-        }
-        (fields.len() == 1).then(|| fields[0].clone())
+    /// A unique email-labelled field on the login page. A Chrome toolbar or an
+    /// unknown field is insufficient evidence for sending the address.
+    fn email_field(&self, window: &FlowWindow) -> Option<FlowElement> {
+        let mut fields = self
+            .find(window, "textfield", None)
+            .into_iter()
+            .filter(|f| f.element.name.to_lowercase().contains("email"));
+        let field = fields.next()?;
+        fields.next().is_none().then_some(field)
     }
 
     /// The button that offers the email sign-in ("Continue with email" and its variants), pressed
     /// when the page shows no box yet.
-    fn email_button(&self, window: &str) -> Option<Element> {
-        self.find(window, "button", None)
+    fn email_button(&self, window: &FlowWindow) -> Option<FlowElement> {
+        let mut buttons = self
+            .find(window, "button", None)
             .into_iter()
-            .find(|b| b.name.to_lowercase().contains("email"))
+            .filter(|b| b.element.name.to_lowercase().contains("email"));
+        let button = buttons.next()?;
+        buttons.next().is_none().then_some(button)
     }
 
     fn snapshot_code(&self, window: &str) -> Option<String> {
@@ -464,78 +576,79 @@ sqlite3 "file:$D/Default/Cookies?immutable=1" "select max(expires_utc) from cook
         // R20-4: the mail search's cut-off is epoch SECONDS (Mail.app); this path's clock is the
         // dashboard's milliseconds. The unit is converted once, here, at the mail boundary.
         let mail_secs = || now_ms() / 1000;
-        if !self.open(email, url) {
-            return Authorize::Failed("browser_open_failed");
-        }
+        let mut window = match self.open_flow(email, url) {
+            Ok(window) => window,
+            Err(reason) => return Authorize::Failed(reason),
+        };
         let mut start = Instant::now();
         let mut check_since: Option<Instant> = None;
-        let mut found: Option<(String, Element)> = None;
         let mut asked_by_mail = false;
         let mut login_page = false;
-        while found.is_none() && start.elapsed() < self.waits.page {
+        let mut button = None;
+        while start.elapsed() < self.waits.page {
             self.sleep();
-            let (_, windows) = self.windows(email);
-            let mut check_now = false;
-            login_page = false;
-            for w in &windows {
-                if let Some(button) = self.find(w, "button", Some("Authorize")).into_iter().next() {
-                    found = Some((w.clone(), button));
-                    break;
-                }
-                login_page |= self.email_field(w).is_some() || self.email_button(w).is_some();
-                if shows_check(&self.texts(w)) {
-                    check_now = true;
-                }
-            }
-            if found.is_some() {
-                break;
-            }
-            if login_page && !asked_by_mail {
-                asked_by_mail = true;
-                match self.sign_in_by_mail_here(email, &mail_secs) {
-                    SignInByMail::SignedIn => {
-                        // The profile is signed in now: ask for the flow page again so the
-                        // authorize step can answer on it.
-                        if !self.open(email, url) {
-                            return Authorize::Failed("browser_open_failed");
-                        }
-                        start = Instant::now();
-                        check_since = None;
-                        continue;
-                    }
-                    SignInByMail::Check => return Authorize::Check,
-                    SignInByMail::Failed(word) => return Authorize::Failed(word),
-                }
-            }
+            let Some(page) = self.page(&window) else {
+                continue;
+            };
+            login_page = page == Page::Login;
+            let check_now = shows_check(&self.texts(&window.id));
             if check_now {
                 let since = *check_since.get_or_insert_with(Instant::now);
                 if since.elapsed() >= self.waits.check_grace {
                     return Authorize::Check;
                 }
-            } else {
-                check_since = None;
+                continue;
+            }
+            check_since = None;
+            if page == Page::Authorize {
+                button = self
+                    .find(&window, "button", Some("Authorize"))
+                    .into_iter()
+                    .next();
+                if button.is_some() {
+                    break;
+                }
+            }
+            if login_page
+                && !asked_by_mail
+                && (self.email_field(&window).is_some() || self.email_button(&window).is_some())
+            {
+                asked_by_mail = true;
+                match self.sign_in_by_mail_here(email, &window, &mail_secs) {
+                    SignInByMail::SignedIn => {
+                        window = match self.open_flow(email, url) {
+                            Ok(window) => window,
+                            Err(reason) => return Authorize::Failed(reason),
+                        };
+                        start = Instant::now();
+                    }
+                    SignInByMail::Check => return Authorize::Check,
+                    SignInByMail::Failed(word) => return Authorize::Failed(word),
+                }
             }
         }
-        let Some((window, button)) = found else {
+        let Some(button) = button else {
             self.quit(email);
-            return if asked_by_mail && login_page {
+            return if check_since.is_some() {
+                Authorize::Check
+            } else if asked_by_mail && login_page {
                 Authorize::SignedOut
             } else {
                 Authorize::Failed("no_authorize_button")
             };
         };
         // The account line renders a moment after the button.
-        let mut who = signed_in_as(&self.texts(&window));
+        let mut who = signed_in_as(&self.texts(&window.id));
         let start = Instant::now();
         while who.is_none() && start.elapsed() < self.waits.page.min(Duration::from_secs(15)) {
             self.sleep();
-            who = signed_in_as(&self.texts(&window));
+            who = signed_in_as(&self.texts(&window.id));
         }
         if who.as_deref() != Some(email) {
             self.quit(email);
             return Authorize::WrongAccount(who);
         }
-        if !self.press(&button) {
+        if !self.press(Page::Authorize, &button) {
             self.quit(email);
             return Authorize::Failed("press_failed");
         }
@@ -543,25 +656,26 @@ sqlite3 "file:$D/Default/Cookies?immutable=1" "select max(expires_utc) from cook
         let mut check_since: Option<Instant> = None;
         while start.elapsed() < self.waits.code {
             self.sleep();
-            let (_, windows) = self.windows(email);
-            let mut check_now = false;
-            for w in &windows {
-                if let Some(code) = self.snapshot_code(w) {
-                    self.quit(email);
-                    return Authorize::Code(code);
-                }
-                if shows_check(&self.texts(w)) {
-                    check_now = true;
-                }
-            }
-            if check_now {
+            let Some(page) = self.page(&window) else {
+                continue;
+            };
+            if shows_check(&self.texts(&window.id)) {
                 let since = *check_since.get_or_insert_with(Instant::now);
                 if since.elapsed() >= self.waits.check_grace {
                     return Authorize::Check;
                 }
-            } else {
-                check_since = None;
+                continue;
             }
+            check_since = None;
+            if matches!(page, Page::Authorize | Page::Other)
+                && let Some(code) = self.snapshot_code(&window.id)
+            {
+                self.quit(email);
+                return Authorize::Code(code);
+            }
+        }
+        if check_since.is_some() {
+            return Authorize::Check;
         }
         self.quit(email);
         Authorize::Failed("no_code")
@@ -590,57 +704,75 @@ sqlite3 "file:$D/Default/Cookies?immutable=1" "select max(expires_utc) from cook
     /// reads its link from Mail.app and opens it. A check that does not pass by itself is left on
     /// screen for a person.
     pub fn sign_in_by_mail(&self, email: &str, now_secs: impl Fn() -> i64) -> SignInByMail {
-        if !self.open(email, "https://claude.ai/login") {
-            return SignInByMail::Failed("browser_open_failed");
+        match self.open_flow(email, "https://claude.ai/login") {
+            Ok(window) => self.sign_in_by_mail_here(email, &window, &now_secs),
+            Err(reason) => SignInByMail::Failed(reason),
         }
-        self.sign_in_by_mail_here(email, &now_secs)
     }
 
-    /// The same sign-in on whatever page the profile already shows: the authorize link's own
-    /// login page is where the email box appears (the bare `claude.ai/login` of a signed-in
-    /// profile redirects to the app, which has no box to fill).
-    fn sign_in_by_mail_here(&self, email: &str, now_secs: &dyn Fn() -> i64) -> SignInByMail {
+    /// Sign in on the authorize link's own login page, where the email box appears.
+    fn sign_in_by_mail_here(
+        &self,
+        email: &str,
+        window: &FlowWindow,
+        now_secs: &dyn Fn() -> i64,
+    ) -> SignInByMail {
         let start = Instant::now();
         let mut asked = false;
         let mut saw_field = false;
         let mut refused = false;
-        let mut pressed: Vec<String> = vec![];
+        let mut pressed = false;
+        let mut check_since: Option<Instant> = None;
         while start.elapsed() < self.waits.page && !asked {
             self.sleep();
-            let (_, windows) = self.windows(email);
-            for w in &windows {
-                if !self.find(w, "button", Some("Authorize")).is_empty() {
-                    return SignInByMail::SignedIn;
-                }
-                let field = self.email_field(w);
-                let button = self.email_button(w);
-                if let (Some(field), Some(button)) = (field.clone(), button.clone()) {
-                    saw_field = true;
-                    if self.set_email(&field, email) && self.press(&button) {
-                        asked = true;
-                        break;
-                    }
-                    refused = true;
-                    continue;
-                }
-                // No box yet: the page may be offering the email sign-in as a choice, and pressing
-                // it is the only way to the box. Once per window, so a submitting button cannot be
-                // pressed over and over.
-                if field.is_none()
-                    && let Some(choice) = button
-                {
-                    if !pressed.contains(w) && self.press(&choice) {
-                        pressed.push(w.clone());
-                    }
-                    continue;
-                }
-                saw_field |= field.is_some();
-                if shows_check(&self.texts(w)) && start.elapsed() >= self.waits.check_grace {
+            let Some(page) = self.page(window) else {
+                continue;
+            };
+            if shows_check(&self.texts(&window.id)) {
+                let since = *check_since.get_or_insert_with(Instant::now);
+                if since.elapsed() >= self.waits.check_grace {
                     return SignInByMail::Check;
                 }
+                continue;
+            }
+            check_since = None;
+            if page == Page::Authorize && !self.find(window, "button", Some("Authorize")).is_empty()
+            {
+                return SignInByMail::SignedIn;
+            }
+            if page != Page::Login {
+                continue;
+            }
+            let field = self.email_field(window);
+            let button = self.email_button(window);
+            saw_field |= field.is_some();
+            match (field, button) {
+                (Some(field), Some(button)) => {
+                    if self.set_email(&field, email) {
+                        if !self.press(Page::Login, &button) {
+                            let reason = if self.page(window) == Some(Page::Login) {
+                                "email_submit_failed"
+                            } else {
+                                "browser_window_unproved"
+                            };
+                            return SignInByMail::Failed(reason);
+                        }
+                        asked = true;
+                    } else {
+                        refused = true;
+                    }
+                }
+                (None, Some(choice)) if !pressed => {
+                    // A choice can reveal the box. Make that choice once in this window.
+                    pressed = self.press(Page::Login, &choice);
+                }
+                _ => {}
             }
         }
         if !asked {
+            if check_since.is_some() {
+                return SignInByMail::Check;
+            }
             self.quit(email);
             return SignInByMail::Failed(if saw_field {
                 if refused {
@@ -663,26 +795,36 @@ sqlite3 "file:$D/Default/Cookies?immutable=1" "select max(expires_utc) from cook
             self.quit(email);
             return SignInByMail::Failed("mail_link_missing");
         };
-        let opened = self.open(email, &link);
+        let window = match self.open_flow(email, &link) {
+            Ok(window) => window,
+            Err(reason) => return SignInByMail::Failed(reason),
+        };
         drop(link);
-        if !opened {
-            return SignInByMail::Failed("browser_open_failed");
-        }
         let start = Instant::now();
+        let mut check_since: Option<Instant> = None;
         while start.elapsed() < self.waits.page {
             self.sleep();
-            let (_, windows) = self.windows(email);
-            let checks = windows.iter().any(|w| shows_check(&self.texts(w)));
-            if checks && start.elapsed() >= self.waits.check_grace {
-                return SignInByMail::Check;
+            let Some(page) = self.page(&window) else {
+                continue;
+            };
+            if shows_check(&self.texts(&window.id)) {
+                let since = *check_since.get_or_insert_with(Instant::now);
+                if since.elapsed() >= self.waits.check_grace {
+                    return SignInByMail::Check;
+                }
+                continue;
             }
-            let login_box = windows.iter().any(|w| self.email_field(w).is_some());
-            if !checks && !login_box && !windows.is_empty() && start.elapsed() > self.waits.poll * 4
+            check_since = None;
+            if matches!(page, Page::Authorize | Page::Other)
+                && start.elapsed() > self.waits.poll * 4
             {
                 // Signed in: quit so the session cookie is written to disk.
                 self.quit(email);
                 return SignInByMail::SignedIn;
             }
+        }
+        if check_since.is_some() {
+            return SignInByMail::Check;
         }
         self.quit(email);
         SignInByMail::Failed("not_signed_in_after_link")
@@ -807,7 +949,21 @@ mod tests {
                     .lock()
                     .expect("lock")
                     .push(format!("open {}", String::from_utf8_lossy(stdin).trim()));
-                return ok("AACOPENED\n");
+                *stage = 2;
+                return ok("AACOPENED open.Fix001\n");
+            }
+            if s.contains("AACNAVIGATE") {
+                *stage = 0;
+                return ok("AACNAVIGATE\n");
+            }
+            if s.contains("AAC_AX_EOF") {
+                return ok(if *stage == 2 {
+                    PLACEHOLDER
+                } else if self.signed_out {
+                    "https://claude.ai/login?reauth=1"
+                } else {
+                    URL
+                });
             }
             if s.contains("ps -axo") {
                 return ok("4242\n");
@@ -889,6 +1045,7 @@ mod tests {
     }
 
     const URL: &str = "https://claude.com/cai/oauth/authorize?code=true&state=s";
+    const PLACEHOLDER: &str = "file:///fixture/.ccs/claude-renew/run/open.Fix001.html";
 
     #[test]
     fn authorize_presses_and_reads_the_code_for_the_right_account() {
@@ -961,6 +1118,10 @@ mod tests {
         signed_in: Mutex<bool>,
         /// A flow page that still asks to sign in after the mail link signed the profile in.
         flow_still_login: bool,
+        other_login_window: bool,
+        pending_url: Mutex<Option<String>>,
+        page: Mutex<String>,
+        foreign_after_fill: bool,
     }
 
     impl Login {
@@ -977,6 +1138,10 @@ mod tests {
                 refuse_set: false,
                 signed_in: Mutex::new(false),
                 flow_still_login: false,
+                other_login_window: false,
+                pending_url: Mutex::new(None),
+                page: Mutex::new(String::new()),
+                foreign_after_fill: false,
             }
         }
 
@@ -1026,24 +1191,63 @@ mod tests {
             if s.contains("open -g -na 'Google Chrome'") {
                 let url = String::from_utf8_lossy(stdin).trim().to_owned();
                 self.log.lock().expect("lock").push(format!("open {url}"));
+                *self.pending_url.lock().expect("lock") = Some(url);
+                return ok("AACOPENED open.Fix001\n");
+            }
+            if s.contains("AACNAVIGATE") {
+                let url = self
+                    .pending_url
+                    .lock()
+                    .expect("lock")
+                    .take()
+                    .expect("launched");
+                let mut page = self.page.lock().expect("lock");
                 if url.contains("magic-link") {
-                    // Following the mailed link lands on a signed-in page.
                     *self.signed_in.lock().expect("lock") = true;
                     self.fields.lock().expect("lock").clear();
                     self.buttons.lock().expect("lock").clear();
-                }
-                if url.contains("oauth/authorize") && *self.signed_in.lock().expect("lock") {
+                    *page = "https://claude.ai/new".into();
+                } else if url.contains("oauth/authorize") && *self.signed_in.lock().expect("lock") {
                     *self.fields.lock().expect("lock") = vec![];
-                    *self.buttons.lock().expect("lock") = if self.flow_still_login {
-                        vec!["Continue with email"]
+                    if self.flow_still_login {
+                        *self.buttons.lock().expect("lock") = vec!["Continue with email"];
+                        *page = "https://claude.ai/login?reauth=1".into();
                     } else {
-                        vec!["Authorize"]
-                    };
+                        *self.buttons.lock().expect("lock") = vec!["Authorize"];
+                        *page = url;
+                    }
+                } else {
+                    *page = "https://claude.ai/login?reauth=1".into();
                 }
-                return ok("AACOPENED\n");
+                return ok("AACNAVIGATE\n");
+            }
+            if s.contains("AAC_AX_EOF") {
+                return if self.other_login_window && s.contains(" - 4242 10 ") {
+                    ok("https://claude.ai/login")
+                } else if self.pending_url.lock().expect("lock").is_some() {
+                    ok(PLACEHOLDER)
+                } else {
+                    ok(&self.page.lock().expect("lock"))
+                };
             }
             if s.contains("ps -axo") {
                 return ok("4242\n");
+            }
+            if self.other_login_window && s.contains("list-windows") {
+                return ok(r#"{"ok":true,"data":[
+                    {"id":"w-9","pid":4242,"accessible":true,"bounds":{"width":1100}},
+                    {"id":"w-10","pid":4242,"accessible":true,"bounds":{"width":1100}}
+                ]}"#);
+            }
+            if self.other_login_window && s.contains("--window-id w-9") {
+                return if s.contains("--role statictext") {
+                    ok(&matches(&["Verify you are human"]))
+                } else {
+                    ok(&matches(&[]))
+                };
+            }
+            if self.other_login_window && s.contains("AAC_MAIL_EOF") {
+                return ok("");
             }
             if s.contains("list-windows") {
                 return ok(
@@ -1115,6 +1319,10 @@ mod tests {
                     return ok(r#"{"ok":false}"#);
                 }
                 self.log.lock().expect("lock").push("set-value".into());
+                if self.foreign_after_fill {
+                    *self.page.lock().expect("lock") =
+                        "https://claude.ai.example.invalid/login".into();
+                }
                 return ok(r#"{"ok":true}"#);
             }
             if s.contains("snapshot") {
@@ -1261,6 +1469,39 @@ mod tests {
             asked < filled && filled < linked && linked < again && again < pressed,
             "{log:?}"
         );
+    }
+
+    #[test]
+    fn authorize_never_fills_another_windows_email_field_during_a_check() {
+        let mut fake = Login::new(vec!["Email"], vec!["Continue with email"], None);
+        fake.other_login_window = true;
+        let browser = login_browser(&fake);
+
+        assert_eq!(
+            browser.authorize("a@example.invalid", URL, || 0),
+            Authorize::Check
+        );
+        let actions = fake.logged();
+        assert!(
+            !actions
+                .iter()
+                .any(|action| action == "set-value" || action.starts_with("press "))
+        );
+    }
+
+    #[test]
+    fn mail_submit_rechecks_the_bound_documents_origin_after_filling() {
+        let mut fake = Login::new(vec!["Email"], vec!["Continue with email"], None);
+        fake.foreign_after_fill = true;
+        let browser = login_browser(&fake);
+
+        assert_eq!(
+            browser.sign_in_by_mail("a@example.invalid", || 0),
+            SignInByMail::Failed("browser_window_unproved")
+        );
+        let actions = fake.logged();
+        assert!(actions.iter().any(|action| action == "set-value"));
+        assert!(!actions.iter().any(|action| action.starts_with("press ")));
     }
 
     #[test]
