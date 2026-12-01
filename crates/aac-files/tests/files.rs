@@ -61,7 +61,10 @@ fn failed_partial_write_never_replaces_original_and_staging_is_removed() {
             out.write_all(b"partial crash")?;
             out.flush()?;
             std::fs::write(root.join("stage-ready"), b"ready")?;
-            std::thread::sleep(std::time::Duration::from_secs(30));
+            // FILES-7: block on the pipe the parent holds instead of parking 30 s. The parent
+            // kills this child; if the parent dies first the pipe closes and this exits at once.
+            let mut sink = Vec::new();
+            let _ = std::io::Read::read_to_end(&mut std::io::stdin(), &mut sink);
             Ok(())
         });
         return;
@@ -102,6 +105,7 @@ fn killed_writer_keeps_the_committed_file_and_releases_its_lock() {
             "failed_partial_write_never_replaces_original_and_staging_is_removed",
         ])
         .env("AAC_M1_CRASH_ROOT", root.path())
+        .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
         .spawn()
         .unwrap();

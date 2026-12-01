@@ -451,15 +451,10 @@ mod tests {
                 false,
             )
             .expect("start");
-        let mut seen = false;
-        for _ in 0..50 {
-            s.read(Duration::from_millis(100));
-            if s.text().contains("prompt >") {
-                seen = true;
-                break;
-            }
-        }
-        assert!(seen);
+        // CLAUDE-3: one bounded wait on the child's reader; the loop of 50 x 100 ms re-reads a
+        // channel that has already delivered, and costs up to five seconds when it has not.
+        s.read(Duration::from_secs(5));
+        assert!(s.text().contains("prompt > "), "{:?}", s.text());
         s.write_line("abc").expect("write");
         assert_eq!(s.wait(Duration::from_secs(5)), Some(0));
         assert!(s.text().contains("got:abc"));

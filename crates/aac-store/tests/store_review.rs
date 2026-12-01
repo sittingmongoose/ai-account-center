@@ -847,14 +847,21 @@ fn a_store_with_twenty_thousand_unledgered_findings_opens() {
 }
 
 /// A kill while the open ledgers its findings leaves nothing half written: the next open
-/// discloses every finding, each ledgered exactly once.
+/// discloses every finding, each ledgered exactly once. The kill points are the ledger's own
+/// growth (SP-8): each round waits until the active segment is one projector group larger than it
+/// was, instead of five wall-clock naps whose hit-or-miss depends on the machine.
 #[test]
 fn a_kill_while_ledgering_many_findings_recovers() {
     let dir = temp_dir("review-many-kill");
     many_unledgered(&dir);
+    let ledger = dir.join("log").join("ledger");
     let exe = std::env::current_exe().unwrap();
     let mut stopped = 0;
-    for wait_ms in [300u64, 800, 1_500, 2_500, 4_000] {
+    for round in 0..5 {
+        let start = ledger_segment_bytes(&ledger);
+        // One group is PROJECTOR_BATCH - 1 findings, about 108 KiB of ledger events; 50 KiB is
+        // crossed by the group's commit, so the kill lands after that commit and before the next.
+        let target = start + 50_000;
         let mut child = std::process::Command::new(&exe)
             .args([
                 "--ignored",
@@ -868,11 +875,22 @@ fn a_kill_while_ledgering_many_findings_recovers() {
             .stderr(std::process::Stdio::null())
             .spawn()
             .unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(wait_ms));
-        if child.try_wait().unwrap().is_none() {
-            child.kill().unwrap();
-            stopped += 1;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(180);
+        loop {
+            if ledger_segment_bytes(&ledger) >= target {
+                break;
+            }
+            if let Some(status) = child.try_wait().unwrap() {
+                panic!("the fixture exited ({status:?}) before its round-{round} kill point");
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "round {round}: the active ledger segment never reached {target} bytes"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(2));
         }
+        child.kill().unwrap();
+        stopped += 1;
         child.wait().unwrap();
         let mut seen = ledgered_findings(&dir);
         let all = seen.len();
@@ -881,10 +899,10 @@ fn a_kill_while_ledgering_many_findings_recovers() {
         assert_eq!(
             seen.len(),
             all,
-            "after a kill at {wait_ms} ms: no finding is ledgered twice"
+            "after the round-{round} kill at {target} ledger bytes: no finding is ledgered twice"
         );
     }
-    assert!(stopped > 0, "at least one open was killed part way");
+    assert_eq!(stopped, 5, "every kill landed while the open was ledgering");
     let engine = open(&dir);
     assert_eq!(missing(&engine), MANY, "every finding is disclosed");
     engine.close().unwrap();
@@ -895,6 +913,30 @@ fn a_kill_while_ledgering_many_findings_recovers() {
     seen.dedup();
     assert_eq!(seen.len(), MANY, "each exactly once");
     fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The active ledger segment's size: the largest file under the ledger's folder. The manifest and
+/// lock files grow by a byte or two per open and would otherwise trip a byte mark before any
+/// finding is ledgered (the 64 KiB measurement in the row hit +2 bytes, not a group).
+fn ledger_segment_bytes(path: &Path) -> u64 {
+    fn largest(path: &Path) -> u64 {
+        let Ok(entries) = std::fs::read_dir(path) else {
+            return 0;
+        };
+        entries
+            .flatten()
+            .map(|entry| {
+                let path = entry.path();
+                if path.is_dir() {
+                    largest(&path)
+                } else {
+                    entry.metadata().map(|meta| meta.len()).unwrap_or(0)
+                }
+            })
+            .max()
+            .unwrap_or(0)
+    }
+    largest(path)
 }
 
 /// A store written by one of the branch's unreleased test builds (logs or a redb file, but no

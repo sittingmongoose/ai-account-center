@@ -7,6 +7,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 const KEY: &str = "key_TEST_0123456789abcdef_NOT_REAL";
 const SUB: &str = "auth0|user_TEST_subject";
@@ -95,8 +96,12 @@ where
             });
             let (status, headers, text) = answer(&path, &request);
             if status == 0 {
-                // Hang past the client's 10 s timeout.
-                std::thread::sleep(std::time::Duration::from_secs(12));
+                // Hold the request until the client gives up on its own timeout and closes the
+                // socket (CURSOR-2): no 12 s sleep decides this, and the thread ends with the
+                // connection instead of outliving the test.
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                let mut sink = [0_u8; 1];
+                let _ = stream.read(&mut sink);
                 continue;
             }
             let mut response = format!(
@@ -296,8 +301,15 @@ fn every_failure_is_a_fixed_cause_and_a_redirect_is_never_followed() {
 #[test]
 fn a_call_that_hangs_times_out() {
     let (base, _) = fake(|_, _| (0, vec![], String::new()));
-    let client = api::Client::new(Some(&base));
+    // The injected timeout is what the client obeys; the fixed 10 s stays the shipping default.
+    let client = api::Client::with_timeout(Some(&base), std::time::Duration::from_millis(100));
+    let started = std::time::Instant::now();
     assert_eq!(client.exchange(KEY).err(), Some(api::Failure::Timeout));
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(2),
+        "the 100 ms timeout decided, not a wall-clock hang: {:?}",
+        started.elapsed()
+    );
 }
 
 #[test]

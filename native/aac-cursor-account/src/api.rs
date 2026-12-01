@@ -47,15 +47,18 @@ impl Client {
     /// The fixed Cursor host. `base` replaces it only when it is a loopback `http://127.0.0.1:`
     /// address (tests); anything else is ignored, so the key can only ever go to Cursor.
     pub fn new(base: Option<&str>) -> Client {
+        Client::with_timeout(base, Duration::from_secs(10))
+    }
+
+    /// The same client with a per-call timeout other than the shipping 10 s: tests that must
+    /// observe the timeout path itself (CURSOR-2) shorten it instead of sleeping 12 s.
+    pub fn with_timeout(base: Option<&str>, timeout: Duration) -> Client {
         let base = base
             .filter(|b| b.starts_with("http://127.0.0.1:") && !b.contains('@'))
             .unwrap_or(CURSOR_API)
             .trim_end_matches('/')
             .to_string();
-        let agent = ureq::AgentBuilder::new()
-            .redirects(0)
-            .timeout(Duration::from_secs(10))
-            .build();
+        let agent = ureq::AgentBuilder::new().redirects(0).timeout(timeout).build();
         Client { agent, base }
     }
 
