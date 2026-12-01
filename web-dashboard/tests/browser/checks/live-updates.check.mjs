@@ -127,11 +127,28 @@ function changingDashboard(call) {
 }
 
 async function stubChanging(t) {
+	// Home draws only the served view (`GET /api/views/home`, aac-views::home): each read of that route builds the
+	// kit's Rust service's view from the same changing answer, and is what the run counts as a read.
 	const reads = { dashboard: 0 };
-	await t.page.route((u) => new URL(u).pathname === '/api/accounts/dashboard', (r) => r.fulfill({ json: changingDashboard(++reads.dashboard) }));
+	// The profiles stub first: with the fixture builder on, that call installs the kit's own views route, and the
+	// answered route below must be the one registered last (Playwright runs the newest match first).
+	await t.app.stub('/api/claude/desktop-profiles', homeProfiles());
+	const answer = () => ({ ...changingDashboard(++reads.dashboard), server: { version: '', commit: null, views: ['home'] } });
+	await t.page.route((u) => new URL(u).pathname === '/api/accounts/dashboard', (r) => r.fulfill({ json: answer() }));
+	await t.page.route((u) => new URL(u).pathname === '/api/views/home', async (r) => {
+		const request = r.request();
+		const json = await t.app.homeView({
+			dashboard: answer(),
+			profiles: homeProfiles().profiles,
+			antigravity: null,
+			contextHeader: request.headers()['x-aac-home-context'],
+			platform: new URL(request.url()).searchParams.get('platform') ?? 'mac',
+		});
+		if (json) await r.fulfill({ json });
+		else await r.continue();
+	});
 	await t.page.route((u) => new URL(u).pathname === '/api/accounts/settings', (r) =>
 		r.request().method() === 'GET' ? r.fulfill({ json: { refreshIntervalSeconds: 30 } }) : r.continue());
-	await t.app.stub('/api/claude/desktop-profiles', homeProfiles());
 	return reads;
 }
 
