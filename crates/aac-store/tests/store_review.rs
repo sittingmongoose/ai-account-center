@@ -488,9 +488,9 @@ fn loss_bounds_are_ordered_and_hold_the_lost_event() {
     fs::remove_dir_all(&dir).unwrap();
 }
 
-/// Burn over lost history is unknown, not zero; a measured zero stays zero (docs/store.md 7.2).
+/// Burn over lost history is unknown, not zero; a healthy flat span says watched, no change (D3 = C).
 #[test]
-fn burn_over_lost_history_is_null_and_a_measured_zero_is_zero() {
+fn burn_over_lost_history_is_null_and_a_flat_span_says_watched() {
     let dir = temp_dir("review-burn");
     let series = |n: u32| json!({ "identity": format!("{n:064x}"), "window": "[\"five_hour\",\"rate_limit\",null]" });
     let burn = |engine: &Engine| {
@@ -502,13 +502,15 @@ fn burn_over_lost_history_is_null_and_a_measured_zero_is_zero() {
     };
     {
         let engine = open(&dir);
-        // Flat at 30%: a measured zero.
+        // Flat at 30% inside one hour: watched, no change (never a zero, never unknown).
         record(
             &engine,
             vec![obs(T0, 30.0), obs(T0 + 5 * MIN, 30.0), obs(T0 + 10 * MIN, 30.0)],
         );
         let measured = burn(&engine);
-        assert_eq!(measured[0]["spans"][0]["consumed"], 0.0, "{measured}");
+        let hour = &measured[0]["spans"][0];
+        assert_eq!(hour["state"], "watched", "{measured}");
+        assert!(hour["consumed"].is_null(), "never a zero: {measured}");
         // Known, but no reading in the span: ten days on, the last hour and day are unknown.
         let later = call(
             &engine,
@@ -521,11 +523,13 @@ fn burn_over_lost_history_is_null_and_a_measured_zero_is_zero() {
                 "known series, no reading in the span: {later}"
             );
             assert!(span["rate"].is_null());
+            assert_eq!(span["state"], "unknown", "{later}");
         }
         assert!(
             measured[1]["spans"][0]["consumed"].is_null(),
             "unknown series: {measured}"
         );
+        assert_eq!(measured[1]["spans"][0]["state"], "unknown", "{measured}");
         engine.close().unwrap();
     }
     // Lose the only readings segment.
@@ -1511,7 +1515,7 @@ fn final_review_burn_stays_unknown_after_retention_prunes_the_baseline() {
         readings.push(at(2, t, 20.0));
         t += 5 * MIN;
     }
-    // 3: an old series, unchanged across the start: a measured zero survives pruning.
+    // 3: an old series, unchanged across the start: watched, no change, survives pruning (never unknown).
     let mut t = base + 30 * MIN;
     while t <= end {
         readings.push(at(3, t, 55.0));
@@ -1529,8 +1533,16 @@ fn final_review_burn_stays_unknown_after_retention_prunes_the_baseline() {
     let check = |b: &Json, when: &str| {
         assert!(b[0]["spans"][0]["consumed"].is_null(), "witness {when}: {b}");
         assert!(b[0]["spans"][0]["rate"].is_null(), "witness {when}: {b}");
+        assert_eq!(b[0]["spans"][0]["state"], "unknown", "witness {when}: {b}");
         assert_eq!(b[1]["spans"][0]["consumed"], 10.0, "began inside the span, {when}: {b}");
-        assert_eq!(b[2]["spans"][0]["consumed"], 0.0, "unchanged old series, {when}: {b}");
+        assert!(
+            b[2]["spans"][0]["consumed"].is_null(),
+            "unchanged old series, {when}: {b}"
+        );
+        assert_eq!(
+            b[2]["spans"][0]["state"], "watched",
+            "unchanged old series, {when}: {b}"
+        );
     };
     check(&burn(&engine), "before maintenance");
     for _ in 0..3 {
@@ -1572,8 +1584,10 @@ fn final_review_burn_excludes_consumption_before_partial_hour() {
             "spansMs": [HOUR], "nowMs": T0 + 119 * MIN
         }),
     );
-    assert_eq!(burn[0]["spans"][0]["consumed"], 0.0, "{burn}");
-    assert_eq!(burn[0]["spans"][0]["coverage"], 0.93, "{burn}");
+    let span = &burn[0]["spans"][0];
+    assert_eq!(span["state"], "watched", "{burn}");
+    assert!(span["consumed"].is_null(), "never a zero: {burn}");
+    assert_eq!(span["coverage"], 0.93, "{burn}");
     record(
         &engine,
         [55, 60, 65]
@@ -2034,4 +2048,60 @@ fn a_reopen_right_after_drop_succeeds_while_a_forked_child_holds_descriptor_copi
     drop(engine);
     assert!(spawner.join().unwrap().success());
     fs::remove_dir_all(dir).unwrap();
+}
+
+/// D3 = C: a healthy flat (unchanged) span is *watched, no change*, never a zero and never unknown; a span with
+/// no reading stays unknown, and a span with movement keeps its number. The hourly points carry the same word.
+#[test]
+fn a_flat_watched_span_says_watched_and_never_invents_a_zero() {
+    let dir = temp_dir("watched-no-change");
+    let engine = open(&dir);
+    let at = |n: u32, t: i64, used: f64| {
+        obs_with(t, used, |o| {
+            o["account"]["identity"] = json!(format!("{:064x}", n));
+            o["account"]["account_id"] = json!(format!("claude:a{n}"));
+            // A reset after the span, so the 40 -> 55 move is consumption, not a reset.
+            o["windows"][0]["reset_at_ms"] = json!(T0 + 12 * HOUR);
+        })
+    };
+    let mut readings = Vec::new();
+    let mut t = T0 + 2 * HOUR;
+    while t <= T0 + 8 * HOUR {
+        readings.push(at(1, t, 40.0));
+        t += 5 * MIN;
+    }
+    readings.push(at(3, T0 + 2 * HOUR, 40.0));
+    readings.push(at(3, T0 + 6 * HOUR, 55.0));
+    record(&engine, readings);
+    let now = T0 + 8 * HOUR;
+    let burn = call(
+        &engine,
+        "burnLong",
+        json!({
+            "series": (1..=3).map(|n| json!({"identity": format!("{:064x}", n), "window": "[\"five_hour\",\"rate_limit\",null]"})).collect::<Vec<_>>(),
+            "spansMs": [6 * HOUR], "nowMs": now
+        }),
+    );
+    let span = |n: usize| &burn[n]["spans"][0];
+    assert_eq!(span(0)["state"], "watched", "flat and covered: {burn}");
+    assert!(span(0)["consumed"].is_null(), "never a zero: {burn}");
+    assert!(span(0)["rate"].is_null(), "never a rate: {burn}");
+    assert_eq!(span(1)["state"], "unknown", "no reading at all: {burn}");
+    assert_eq!(span(2)["state"], "measured", "a real move keeps its number: {burn}");
+    assert_eq!(span(2)["consumed"], 15.0, "{burn}");
+    let points = call(
+        &engine,
+        "seriesPoints",
+        json!({
+            "identities": [format!("{:064x}", 1)],
+            "fromMs": T0 + 2 * HOUR, "toMs": now, "resolution": "hour"
+        }),
+    );
+    assert_eq!(points["columns"].as_array().unwrap().last().unwrap(), &json!("state"));
+    let rows = points["series"][0]["points"].as_array().unwrap();
+    assert!(rows.len() >= 5, "{points}");
+    for point in rows {
+        assert_eq!(point[9], "watched", "{point}");
+        assert!(point[1].is_null(), "a watched hour has no zero: {point}");
+    }
 }

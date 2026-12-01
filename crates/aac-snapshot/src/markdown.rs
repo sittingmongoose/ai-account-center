@@ -147,6 +147,10 @@ fn window_text(window: &Value, now: i64) -> String {
     {
         parts.push(burn);
     }
+    // D3 = C: a span that was watched with no movement says so; it is neither a zero nor unknown.
+    if member(member(window, "burn"), "last7DaysState").as_str() == Some("watched") {
+        parts.push("watched over the last 7 days, no change".into());
+    }
     if parts.is_empty() {
         parts.push("no number reported".into());
     }
@@ -614,5 +618,23 @@ fn projected_account(account: &Value) -> ProjectedAccount {
         age_seconds: None,
         hidden: false,
         windows: Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod watched_tests {
+    use super::*;
+
+    #[test]
+    fn a_watched_long_span_reads_watched_no_change() {
+        let window = json!({
+            "label": "5-hour", "usedPercent": 40,
+            "burn": {"last7Days": null, "last7DaysState": "watched"}
+        });
+        let text = window_text(&window, 1_792_065_600_000);
+        assert!(
+            text.contains("watched over the last 7 days, no change"),
+            "{text}"
+        );
     }
 }

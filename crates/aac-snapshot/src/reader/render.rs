@@ -153,6 +153,10 @@ fn window(w: &Value, a: &Value, now: i64, limit: f64) -> String {
     {
         parts.push(b);
     }
+    // D3 = C: a long span the readings watched with no movement says so, in words read by agents.
+    if w["burn"]["last7DaysState"] == "watched" {
+        parts.push("watched over the last 7 days, no change".into());
+    }
     if js::truthy(&w["cached"]) {
         parts.push(
             time(w, "sampledAt")

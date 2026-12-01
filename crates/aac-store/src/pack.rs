@@ -604,6 +604,7 @@ mod tests {
                     credits_added: if g.below(9) == 0 { 12.5 } else { 0.0 },
                     covered_ms: g.below(3_600_001),
                     rows: g.below(70) as u32,
+                    fresh_rows: g.below(70) as u32,
                     resets: g.below(2) as u32,
                     late_rows: g.below(2) as u32,
                     last_reset_ms: if g.below(5) == 0 { Some(g.next() as i64) } else { None },
