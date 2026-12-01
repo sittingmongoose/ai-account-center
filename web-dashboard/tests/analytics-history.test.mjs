@@ -123,8 +123,17 @@ test('a time no computer was read for is a gap, never a zero; a partly read one 
   // Mac was still not read on Nov 5 and 6: the bars stand, and say so
   assert.equal(bar('THU, NOV 5').gap, false);
   assert.match(bar('THU, NOV 5').foot, /Not fully read: Mac/);
-  // the trend passes over the gap (no zero point) and marks it
+  // the trend breaks at the gap (no zero point, no line across it) and marks it with a band
   assert.equal(view.trend.gaps.length, 1);
+  const g = view.trend.gaps[0];
+  const paths = U.trendPaths(view.trend.geo);
+  for (const key of ['totalLine', 'cost', 'line0', 'total']) {
+    const subs = paths[key].split('M').slice(1);
+    assert.equal(subs.length, 2, `${key}: a line on each side of the gap`);
+    const ends = subs.map(s => [...s.matchAll(/(-?[\d.]+) (-?[\d.]+)/g)].map(m => [Number(m[1]), Number(m[2])]));
+    assert.ok(Math.max(...ends[0].map(p => p[0])) <= g.x0 + 0.01, `${key}: the left line stops before the band`);
+    assert.ok(Math.min(...ends[1].map(p => p[0])) >= g.x1 - 0.01, `${key}: the right line starts after the band`);
+  }
   // a 7-day range has 4-hour buckets: three unread days are eighteen of them
   const gapBuckets = view.trend.buckets.filter(b => b.all === 'Not read');
   assert.equal(gapBuckets.length, 18);
@@ -468,4 +477,99 @@ test('range labels carry the year when the range crosses a year or is not in thi
   assert.ok(view.daily.bars.some(b => /^WEEK OF MON, JUN 2, 2025/.test(b.time)));
   // a range inside this year keeps its short labels
   assert.equal(usageView(payload({ preset: '90d' }), state({ range: '90d' }), { now }).head.date, 'Aug 15 to Nov 13');
+});
+
+test('a narrow gap never erases the newest recorded week from the trend lines', () => {
+  // All over 800 UTC weeks, the only host unread for the week before the last, 5 tokens and $0.50 in the
+  // first week and 5,000 tokens and $50.00 in the last. The 1.5 px band (x=1185-1186.5 on a 1320 px chart)
+  // falls between the last two samples: the line must break there without losing the last week
+  const at = Date.parse('2026-05-04T00:00:00Z');
+  const from = Date.parse('2011-01-03T00:00:00Z');
+  const rows = [row('2011-01-03T00:00:00Z', 'codex', 5, 0.5), row('2026-04-27T00:00:00Z', 'codex', 5000, 50)];
+  const p = payload({
+    preset: 'all', from, rows, resolution: 'day', availableFrom: from, now: at, fetchedAt: at,
+    history: history([{ host: 'ubuntu', oldestAt: '2011-01-01T00:00:00Z', lastReadAt: new Date(at).toISOString(), gaps: [['2026-04-20T00:00:00Z', '2026-04-27T00:00:00Z']] }]),
+  });
+  const view = usageView(p, state({ range: 'all' }), { now: at });
+  assert.equal(view.range.step, 7 * D);
+  assert.equal(view.trend.gaps.length, 1);
+  // the readout and the last daily bar still show the spike
+  assert.equal(view.trend.buckets.at(-1).cost, '$50.00');
+  assert.ok(view.daily.bars.some(b => b.total === '$50.00'));
+  const g = view.trend.gaps[0];
+  assert.ok(g.x1 - g.x0 < 3, `the band is ${g.x1 - g.x0} px wide, under the sample spacing`);
+  // the curve breaks at the band and the last week keeps visible geometry: two subpaths, not one flat line
+  const paths = U.trendPaths(view.trend.geo);
+  for (const key of ['totalLine', 'line0', 'total', 'cost']) assert.equal((paths[key].match(/M/g) || []).length, 2, key);
+  // the last week is a readable run narrower than the sample spacing (one sample): it draws flat across
+  // its bucket, from the band's right edge to the range end — a real segment on both lines, never a lone
+  // point, which the butt-cap token line would not render at all
+  const flat = view.trend.geo.flat;
+  assert.equal(flat.length, 1);
+  assert.equal(flat[0].x0, g.x1);
+  assert.equal(flat[0].x1, view.trend.pw);
+  for (const key of ['totalLine', 'cost']) {
+    const tail = paths[key].match(/M([\d.]+) ([\d.]+)L([\d.]+) ([\d.]+)$/);
+    assert.ok(tail, `${key} ends with the last week's segment`);
+    assert.equal(Number(tail[1]), g.x1);
+    assert.equal(Number(tail[3]), view.trend.pw);
+    assert.equal(tail[2], tail[4], `${key} draws the week flat at its own value`);
+    assert.ok(Number(tail[2]) < view.trend.ph / 2, `${key} sits at the spike, not the zero baseline`);
+  }
+  // the first subpath stops before the band; nothing is drawn across it
+  const first = paths.totalLine.split('M')[1];
+  const lastX = Number(first.match(/([\d.]+) [\d.]+$/)[1]);
+  assert.ok(lastX <= g.x0, `the curve stops at ${lastX}, before the band at ${g.x0}`);
+});
+
+test('a narrow gap keeps the measured spike at the start of the next readable run', () => {
+  // recheck 3: the unread week is six months in, and the only row in the range is the 5,000-token week
+  // right after it. The band holds no sample; the first sample past it is the only one that captures the
+  // spike. Breaking there must keep that sample, never null it
+  const at = Date.parse('2026-05-04T00:00:00Z');
+  const from = Date.parse('2011-01-03T00:00:00Z');
+  const rows = [row('2011-05-23T00:00:00Z', 'codex', 5000, 50)];
+  const p = payload({
+    preset: 'all', from, rows, resolution: 'day', availableFrom: from, now: at, fetchedAt: at,
+    history: history([{ host: 'ubuntu', oldestAt: '2011-01-01T00:00:00Z', lastReadAt: new Date(at).toISOString(), gaps: [['2011-05-16T00:00:00Z', '2011-05-23T00:00:00Z']] }]),
+  });
+  const view = usageView(p, state({ range: 'all' }), { now: at });
+  assert.equal(view.trend.gaps.length, 1);
+  const g = view.trend.gaps[0];
+  const paths = U.trendPaths(view.trend.geo);
+  for (const key of ['totalLine', 'cost']) {
+    const subs = paths[key].split('M').slice(1);
+    assert.ok(subs.length >= 2, `${key}: the curve breaks at the band`);
+    const pts = s => [...s.matchAll(/(-?[\d.]+) (-?[\d.]+)/g)].map(m => [Number(m[1]), Number(m[2])]);
+    const left = pts(subs[0]), right = pts(subs[1]);
+    assert.ok(Math.max(...left.map(p => p[0])) <= g.x0 + 0.01, `${key}: nothing drawn across the band`);
+    assert.ok(Math.min(...right.map(p => p[0])) >= g.x1 - 0.01, `${key}: the right line starts after the band`);
+    // the sample that holds the spike survived the break: the run's first point is at the spike's height
+    assert.ok(right[0][1] < view.trend.ph / 2, `${key}: the measured spike is drawn, not flattened to zero`);
+  }
+});
+
+test('a narrow readable week between two gaps keeps its own geometry, not one merged band', () => {
+  // recheck 3, phone width: two unread weeks either side of one readable week. Bands coalesce only when the
+  // unread buckets meet in time; a rounded-x merge would shade the readable week and hide its segment
+  const at = Date.parse('2026-05-04T00:00:00Z');
+  const from = Date.parse('2011-01-03T00:00:00Z');
+  const rows = [row('2018-09-03T00:00:00Z', 'codex', 5000, 50)];
+  const p = payload({
+    preset: 'all', from, rows, resolution: 'day', availableFrom: from, now: at, fetchedAt: at,
+    history: history([{ host: 'ubuntu', oldestAt: '2011-01-01T00:00:00Z', lastReadAt: new Date(at).toISOString(), gaps: [['2018-08-27T00:00:00Z', '2018-09-03T00:00:00Z'], ['2018-09-10T00:00:00Z', '2018-09-17T00:00:00Z']] }]),
+  });
+  const view = usageView(p, state({ range: 'all' }), { now: at, sizes: { trend: { w: 382, h: 380 } } });
+  assert.equal(view.trend.gaps.length, 2);
+  const [g1, g2] = view.trend.gaps;
+  assert.ok(g1.x1 <= g2.x0 + 0.01, `bands stay apart: ${g1.x1} to ${g2.x0}`);
+  const week = view.trend.buckets.find(b => /SEP 3, 2018/.test(b.time));
+  assert.ok(week && week.x >= g1.x1 - 0.5 && week.x <= g2.x0 + 0.5, 'the readable week sits between the bands');
+  const paths = U.trendPaths(view.trend.geo);
+  for (const key of ['totalLine', 'cost']) {
+    const subs = paths[key].split('M').slice(1);
+    const mid = subs.filter(s => [...s.matchAll(/(-?[\d.]+) (-?[\d.]+)/g)].map(m => Number(m[1])).every(x => x >= g1.x1 - 0.01 && x <= g2.x0 + 0.01));
+    assert.ok(mid.length >= 1, `${key}: the readable week draws its own segment`);
+    assert.ok(mid.every(s => s.includes('L')), `${key}: the week is a segment, not a lone point`);
+  }
 });

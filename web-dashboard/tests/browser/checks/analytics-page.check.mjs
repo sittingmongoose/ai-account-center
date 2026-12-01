@@ -481,6 +481,65 @@ export const tests = {
 		await t.check('no made-up $0.00', !/\$0\.00/.test(bar), bar);
 	},
 
+	// D4 / analytics-gap-line: the usage line never runs through an unread stretch. On a 402 px phone and at
+	// 1920x1080 the drawn Tokens and Cost paths are the view's own, they break at the band, and no subpath is
+	// drawn inside it. The readout next to the gap still says "Not read" (the check above, at the folded Duo).
+	async 'analytics: the trend line breaks at a gap on a phone and at 1920x1080'(t) {
+		for (const f of [
+			{ name: 'iphone-874', width: 402, height: 874, safe: '0,0,34,0' },
+			{ name: 'desktop-1920', width: 1920, height: 1080, safe: '' },
+		]) {
+			await t.step(f.name, async () => {
+				await t.newContext({ viewport: { width: f.width, height: f.height }, isMobile: f.width < 500, hasTouch: f.width < 500, serviceWorkers: 'block' });
+				await t.app.signIn();
+				await stubData(t, { gapAll: true });
+				await openAnalytics(t, f.safe);
+				await t.until('the gap is marked', () => !!document.querySelector('.trend-card rect.ax-gap'), null, { timeout: 15000 });
+				// the paths are laid out for the box: the first view is built at the 1320 default until it reports
+				await t.until('the trend is laid out for its box', () => {
+					const svg = document.querySelector('.trend-card svg.axes');
+					const box = document.querySelector('.trend-box');
+					const plot = document.querySelector('.trend-data > svg > g');
+					return (
+						!!svg && !!box && !!plot &&
+						Math.abs(svg.getBoundingClientRect().width - box.getBoundingClientRect().width) < 2 &&
+						/scale\(1\.0000 1\.0000\)/.test(plot.getAttribute('transform') || '')
+					);
+				}, null, { timeout: 15000 });
+				const m = await t.page.evaluate(() => {
+					const v = window.__aacLastAnalytics?.usage?.trend;
+					const data = document.querySelector('.trend-data');
+					if (!v?.paths || !data) return null;
+					const token = data.querySelector('.tr-total path:nth-child(2)')?.getAttribute('d') || '';
+					const cost = [...data.querySelectorAll('svg > g > path')].at(-1)?.getAttribute('d') || '';
+					const subs = (d) => {
+						const out = [];
+						for (const [, cmd, x, y] of d.matchAll(/([ML])(-?[\d.]+) (-?[\d.]+)/g)) {
+							if (cmd === 'M') out.push([]);
+							out.at(-1)?.push([Number(x), Number(y)]);
+						}
+						return out;
+					};
+					return { token, cost, wire: v.paths, gaps: v.gaps, ph: v.ph, subs: { token: subs(token), cost: subs(cost) } };
+				});
+				await t.check(`${f.name}: the Tokens line is the view's own`, m?.token === m?.wire?.totalLine, (m?.token || '(none)').slice(0, 90));
+				await t.check(`${f.name}: the Cost line is the view's own`, m?.cost === m?.wire?.cost, (m?.cost || '(none)').slice(0, 90));
+				const band = m?.gaps?.[0];
+				await t.check(`${f.name}: the gap band is drawn`, !!band && band.x1 > band.x0, JSON.stringify(m?.gaps ?? null));
+				for (const key of ['token', 'cost']) {
+					const subs = m?.subs?.[key] || [];
+					await t.check(`${f.name} ${key}: the line breaks at the gap`, subs.length >= 2, `${subs.length} subpaths`);
+					const crossing = band ? subs.filter((s) => s.some(([x]) => x > band.x0 + 0.5 && x < band.x1 - 0.5)).length : -1;
+					await t.check(`${f.name} ${key}: no subpath is drawn through the band`, crossing === 0, `${crossing} crossing`);
+					// nothing flat at zero in the band's place: a gap is not a $0 reading
+					const inside = band ? subs.filter((s) => s.every(([x]) => x >= band.x0 + 0.5 && x <= band.x1 - 0.5)) : [];
+					await t.check(`${f.name} ${key}: no series drawn inside the band`, inside.length === 0, `${inside.length} inside`);
+				}
+				await t.audit(`analytics gap ${f.name}`);
+			});
+		}
+	},
+
 	// AAC-FOLLOWUPS compare-chart-label-overlap (hotfix 28 device check): Compare weekly across four Claude accounts,
 	// three at the same 20% and one long address at 93%. On the iPhone the stacked end labels sat under 1 px apart and
 	// the long address's label was dropped. Every line is named at its end, clear of every other chart label.

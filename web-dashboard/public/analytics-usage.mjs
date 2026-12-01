@@ -206,12 +206,33 @@ export function monoFn(xs, ys) {
     return clamp(y, Math.min(ys[j], ys[j + 1]), Math.max(ys[j], ys[j + 1]));
   };
 }
-export function lineD(x0, x1, ys) { const n = ys.length; let d = ''; for (let i = 0; i < n; i++) d += `${i ? 'L' : 'M'}${pt(x0 + (x1 - x0) * i / Math.max(1, n - 1))} ${pt(ys[i])}`; return d; }
-export function bandD(x0, x1, top, bot) {
+/** A sampled line over [x0, x1]; a null sample (a gap, cost that is not logged) or a break between samples
+ *  (a gap too narrow to hold one) splits the path into subpaths. */
+export function lineD(x0, x1, ys, brk) {
+  const n = ys.length; let d = '', pen = false;
+  for (let i = 0; i < n; i++) {
+    if (ys[i] === null) { pen = false; continue; }
+    if (brk && brk[i]) pen = false;
+    d += `${pen ? 'L' : 'M'}${pt(x0 + (x1 - x0) * i / Math.max(1, n - 1))} ${pt(ys[i])}`;
+    pen = true;
+  }
+  return d;
+}
+/** The band between two sampled curves; a null in either or a break between samples splits it into closed
+ *  subpaths, like the line. */
+export function bandD(x0, x1, top, bot, brk) {
   const n = top.length; let d = '';
-  for (let i = 0; i < n; i++) d += `${i ? 'L' : 'M'}${pt(x0 + (x1 - x0) * i / Math.max(1, n - 1))} ${pt(top[i])}`;
-  for (let i = n - 1; i >= 0; i--) d += `L${pt(x0 + (x1 - x0) * i / Math.max(1, n - 1))} ${pt(bot[i])}`;
-  return `${d}Z`;
+  const x = i => pt(x0 + (x1 - x0) * i / Math.max(1, n - 1));
+  for (let i = 0; i < n; i++) {
+    if (top[i] === null || bot[i] === null) continue;
+    let j = i;
+    while (j + 1 < n && top[j + 1] !== null && bot[j + 1] !== null && !(brk && brk[j + 1])) j++;
+    for (let k = i; k <= j; k++) d += `${k === i ? 'M' : 'L'}${x(k)} ${pt(top[k])}`;
+    for (let k = j; k >= i; k--) d += `L${x(k)} ${pt(bot[k])}`;
+    d += 'Z';
+    i = j;
+  }
+  return d;
 }
 /** A dashed line as separate subpaths (Slint paths have no dash array). */
 export function dashLine(x0, y0, x1, y1, dash, gap) {
@@ -797,23 +818,72 @@ export function trendView(A, R, state, size) {
     if (waste < best - 1e-9) { best = waste; ts = a; cs = c; }
   }
   const Y = v => ph - v / ts.top * ph, YC = v => ph - v / cs.top * ph;
-  // a bucket no computer was read for is a gap: the curve passes over it and a band marks it, never a zero
+  // a bucket no computer was read for is a gap: the curve breaks at it and a band marks it, never a zero.
+  // Bands coalesce only across unread buckets that meet in time: a band never swallows a readable bucket
+  const gapSpans = [];
+  for (const b of B) {
+    if (!b.gap) continue;
+    const last = gapSpans[gapSpans.length - 1];
+    if (last && last.end === b.lo) last.end = b.hi;
+    else gapSpans.push({ start: b.lo, end: b.hi });
+  }
+  const gaps = gapSpans.map(s => ({ x0: pt(X(s.start)), x1: pt(X(s.end)), label: 'NOT READ' }));
   const drawn = B.filter(b => !b.gap);
   let xs = drawn.map(b => X(b.mid)), Bn = drawn;
   if (drawn.length === 1) { Bn = [drawn[0], drawn[0]]; xs = [X(drawn[0].lo), X(drawn[0].hi)]; }
-  const gaps = [];
-  for (const b of B) {
-    if (!b.gap) continue;
-    const last = gaps[gaps.length - 1];
-    if (last && Math.abs(last.x1 - pt(X(b.lo))) < 0.5) last.x1 = pt(X(b.hi));
-    else gaps.push({ x0: pt(X(b.lo)), x1: pt(X(b.hi)), label: 'NOT READ' });
-  }
   const x0 = xs.length ? xs[0] : 0, x1 = xs.length ? xs[xs.length - 1] : pw;
   const fns = Object.fromEntries(TYPES.map(t => [t.k, xs.length ? monoFn(xs, Bn.map(b => b[t.k])) : () => 0]));
   const fc = xs.length ? monoFn(xs, Bn.map(b => b.cost)) : () => 0;
+  const sxs = Array.from({ length: TREND_SAMPLES }, (_, i) => x0 + (x1 - x0) * i / (TREND_SAMPLES - 1));
+  // a sample over a band is null in every series, the way unknown cost is, so the line and the band stop
+  // at its edges and never cross it
+  const gapHit = new Array(TREND_SAMPLES).fill(false);
+  const bandHit = gaps.map(g => {
+    let inside = false;
+    for (let i = 0; i < TREND_SAMPLES; i++) if (sxs[i] >= g.x0 - 0.01 && sxs[i] <= g.x1 + 0.01) { gapHit[i] = true; inside = true; }
+    return inside;
+  });
+  // readable runs: maximal spans of consecutive read buckets. A run narrower than the sample spacing keeps
+  // one sample or none; it draws flat across its own buckets (the single-bucket convention) so a gap never
+  // erases it — a lone sample is invisible under the butt-cap token line, a flat segment shows on both lines
+  const runs = [];
+  for (const b of B) {
+    if (b.gap) continue;
+    const r = runs[runs.length - 1];
+    if (r && r.end === b.lo) { r.end = b.hi; r.bs.push(b); }
+    else runs.push({ start: b.lo, end: b.hi, bs: [b] });
+  }
+  const runOf = new Array(TREND_SAMPLES).fill(-1);
+  const runN = runs.map(() => 0);
+  runs.forEach((r, j) => {
+    r.x0 = pt(X(r.start)); r.x1 = pt(X(r.end));
+    for (let i = 0; i < TREND_SAMPLES; i++) if (!gapHit[i] && sxs[i] >= r.x0 - 0.01 && sxs[i] <= r.x1 + 0.01) { runOf[i] = j; runN[j]++; }
+  });
+  const flat = [];
+  runs.forEach((r, j) => {
+    if (runN[j] > 1) return;
+    for (let i = 0; i < TREND_SAMPLES; i++) if (runOf[i] === j) gapHit[i] = true;
+    for (const b of r.bs) {
+      let acc = 0; const ys = [Y(0)];
+      TYPES.forEach(t => { if (t.k !== 'cr' || state.cache) acc += b[t.k]; ys.push(Y(acc)); });
+      flat.push({ x0: pt(X(b.lo)), x1: pt(X(b.hi)), lv: ys, cost: b.unk && !(b.cost > TINY) ? null : YC(b.cost) });
+    }
+  });
+  // a band that holds no sample opens the curve between the two samples that straddle it. Nulling either
+  // would erase a measured knot (the only sample near a narrow band can be a spike), so the break keeps
+  // every sample: a real subpath on each side, nothing drawn across the band
+  const brk = new Array(TREND_SAMPLES).fill(false);
+  gaps.forEach((g, j) => {
+    if (bandHit[j]) return;
+    const i = sxs.findIndex(x => x > g.x1 + 0.01);
+    if (i > 0 && !gapHit[i] && !gapHit[i - 1]) brk[i] = true;
+  });
+  // nothing drawable (an all-gap range): every sample is null, so no zero line is drawn into an unread tail
+  const noCurve = !drawn.length;
   const lv = [[], [], [], [], []], cost = [];
   for (let i = 0; i < TREND_SAMPLES; i++) {
-    const x = x0 + (x1 - x0) * i / (TREND_SAMPLES - 1);
+    const x = sxs[i];
+    if (noCurve || gapHit[i]) { for (const row of lv) row.push(null); cost.push(null); continue; }
     let acc = 0;
     lv[0].push(Y(0));
     TYPES.forEach((t, j) => { if (t.k !== 'cr' || state.cache) acc += fns[t.k](x); lv[j + 1].push(Y(acc)); });
@@ -869,7 +939,7 @@ export function trendView(A, R, state, size) {
   legend.push({ key: 'cost', label: 'Estimated cost', note: !costOk ? 'unavailable for this range' : partial ? 'right axis, USD, partial' : 'right axis, USD' });
   return {
     w: W, h: Hc, pw: pt(pw), ph: pt(ph),
-    geo: { x0, x1, lv, cost },
+    geo: { x0, x1, lv, cost, brk, flat },
     sub: `${stepWord(R.step)} buckets · ${provName(state, A)}${R.clipped ? ` · logs start ${needsYear(R.a2, R.a2, R.now) ? F_MDY.format(new Date(R.a2)) : mdTxt(R.a2)}` : ''}`,
     split: !!state.split, cache: !!state.cache, costShown: costOk,
     empty, emptyText: !A.available ? (A.message || 'CLI usage logs are unavailable.') : empty ? `No ${provWords(state, A)}activity was logged in this range.` : '',
@@ -881,14 +951,29 @@ export function trendView(A, R, state, size) {
 }
 /** The trend's eleven path strings for a geometry (also every frame of the range-change morph). */
 export function trendPaths(geo) {
-  const { x0, x1, lv, cost } = geo;
-  const out = { total: bandD(x0, x1, lv[4], lv[0]), totalLine: lineD(x0, x1, lv[4]), cost: cost.map((v, i) => v === null ? '' : `${i && cost[i - 1] !== null ? 'L' : 'M'}${pt(x0 + (x1 - x0) * i / Math.max(1, cost.length - 1))} ${pt(v)}`).join('') };
-  for (let j = 0; j < 4; j++) { out[`band${j}`] = bandD(x0, x1, lv[j + 1], lv[j]); out[`line${j}`] = lineD(x0, x1, lv[j + 1]); }
+  const { x0, x1, lv, cost, brk, flat } = geo;
+  const out = { total: bandD(x0, x1, lv[4], lv[0], brk), totalLine: lineD(x0, x1, lv[4], brk), cost: cost.map((v, i) => v === null ? '' : `${i && cost[i - 1] !== null && !(brk && brk[i]) ? 'L' : 'M'}${pt(x0 + (x1 - x0) * i / Math.max(1, cost.length - 1))} ${pt(v)}`).join('') };
+  for (let j = 0; j < 4; j++) { out[`band${j}`] = bandD(x0, x1, lv[j + 1], lv[j], brk); out[`line${j}`] = lineD(x0, x1, lv[j + 1], brk); }
+  // a readable run too narrow for two samples draws flat across its buckets: a real segment on every line
+  // and a closed band, never a lone point (the butt-cap token line would not render one)
+  for (const f of flat || []) {
+    out.total += `M${f.x0} ${pt(f.lv[4])}L${f.x1} ${pt(f.lv[4])}L${f.x1} ${pt(f.lv[0])}L${f.x0} ${pt(f.lv[0])}Z`;
+    out.totalLine += `M${f.x0} ${pt(f.lv[4])}L${f.x1} ${pt(f.lv[4])}`;
+    if (f.cost !== null) out.cost += `M${f.x0} ${pt(f.cost)}L${f.x1} ${pt(f.cost)}`;
+    for (let j = 0; j < 4; j++) {
+      out[`band${j}`] += `M${f.x0} ${pt(f.lv[j + 1])}L${f.x1} ${pt(f.lv[j + 1])}L${f.x1} ${pt(f.lv[j])}L${f.x0} ${pt(f.lv[j])}Z`;
+      out[`line${j}`] += `M${f.x0} ${pt(f.lv[j + 1])}L${f.x1} ${pt(f.lv[j + 1])}`;
+    }
+  }
   return out;
 }
 export function mixGeo(from, to, k) {
   const mix = (a, b) => a + (b - a) * k;
-  return { x0: mix(from.x0, to.x0), x1: mix(from.x1, to.x1), lv: to.lv.map((row, j) => row.map((v, i) => mix(from.lv[j][i], v))), cost: to.cost.map((v, i) => v === null || from.cost[i] === null ? null : mix(from.cost[i], v)) };
+  // a null sample (a gap, unknown cost) stays null and a break stays open: neither glides shut over the morph
+  const ff = from.flat || [], tf = to.flat || [];
+  return { x0: mix(from.x0, to.x0), x1: mix(from.x1, to.x1), lv: to.lv.map((row, j) => row.map((v, i) => v === null || from.lv[j][i] === null ? null : mix(from.lv[j][i], v))), cost: to.cost.map((v, i) => v === null || from.cost[i] === null ? null : mix(from.cost[i], v)),
+    brk: to.lv[0].map((_, i) => !!((to.brk && to.brk[i]) || (from.brk && from.brk[i]))),
+    flat: tf.map((f, j) => ff.length === tf.length && ff[j] ? { x0: mix(ff[j].x0, f.x0), x1: mix(ff[j].x1, f.x1), lv: f.lv.map((v, q) => v === null || ff[j].lv[q] === null ? null : mix(ff[j].lv[q], v)), cost: f.cost === null || ff[j].cost === null ? null : mix(ff[j].cost, f.cost) } : f) };
 }
 
 // ---------------------------------------------------------------- models: cost by model + donut
