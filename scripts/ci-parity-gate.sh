@@ -106,6 +106,7 @@ fi
 if [[ "${AAC_LEPTOS_RUST:-on}" == "off" ]]; then
   echo "[!] AAC_LEPTOS_RUST=off: skipping the Leptos clippy check."
 elif command -v cargo >/dev/null 2>&1; then
+  (cd web-dashboard/leptos && cargo fmt --manifest-path Cargo.toml -- --check)
   (cd web-dashboard/leptos && cargo clippy --all-targets --locked -- -D warnings)
 else
   echo "[!] cargo is not installed: skipping the Leptos clippy check."
