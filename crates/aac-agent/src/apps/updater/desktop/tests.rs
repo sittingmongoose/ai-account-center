@@ -9,7 +9,7 @@ use crate::apps::updater::{
     AppRow, CommandOutput, CommandSpec, Diagnostics, Downloaded, Fingerprint, Platform, Probe,
     Process, ProcessTable, Shared, System, attempt, shared, tests as contract, updater,
 };
-use crate::codex_update::{Identity, RestartPlan};
+use crate::codex_update::{Identity, RestartPlan, RestartState};
 use serde_json::{Map, Value, json};
 use std::{
     collections::{HashMap, VecDeque},
@@ -1837,8 +1837,7 @@ struct Bridge {
     busy: u32,
     stop_fails: bool,
     start_fails: bool,
-    manual_restart: bool,
-    helper_pending: bool,
+    old_proxies: bool,
     /// What stop() closes and how many of the desktops come back after start().
     planned: RestartPlan,
     back: usize,
@@ -1858,8 +1857,7 @@ impl Bridge {
             busy: 2,
             stop_fails: false,
             start_fails: false,
-            manual_restart: false,
-            helper_pending: false,
+            old_proxies: false,
             planned: RestartPlan::default(),
             back: 0,
             daemon_up: false,
@@ -1919,8 +1917,12 @@ impl Deps for Bridge {
         }
         true
     }
-    fn restart_pending(&self) -> bool {
-        self.helper_pending
+    async fn restart_proxies(&mut self) -> Result<u32, ()> {
+        self.events.push("proxy-reconnect");
+        Ok(0)
+    }
+    async fn has_old_proxies(&mut self) -> (bool, u32) {
+        (self.old_proxies, 0)
     }
     async fn stop(
         &mut self,
@@ -1947,28 +1949,28 @@ impl Deps for Bridge {
             desktops: self.planned.desktops.saturating_sub(self.back),
         })
     }
-    fn identity(&self) -> Option<Identity> {
-        self.daemon_up.then_some(DAEMON)
+    async fn restart_state(&mut self) -> Result<RestartState, ()> {
+        Ok(RestartState {
+            daemon: self.daemon_up.then_some(DAEMON),
+            proxy: false,
+        })
     }
     async fn verify_running_daemon(&mut self) -> Result<Option<Identity>, ()> {
         Ok(Some(DAEMON))
     }
-    async fn start(&mut self) -> Result<bool, ()> {
+    async fn start(&mut self) -> Result<(), ()> {
         self.events.push("start");
         if self.start_fails {
             return Err(());
         }
         self.launched = u32::from(self.planned.daemon) + u32::try_from(self.back).expect("fixture");
-        Ok(self.manual_restart)
+        Ok(())
     }
     async fn dispose(&mut self) {
         self.events.push("dispose");
     }
     fn launches(&self) -> u32 {
         self.launched
-    }
-    fn forced(&self) -> u32 {
-        0
     }
 }
 
@@ -1979,6 +1981,7 @@ fn request(mode: BridgeMode, expected: Option<&str>, restart_only: bool) -> Requ
         restart_only,
         seconds: 900,
         idle_seconds: 60,
+        settle_ms: 10_000,
     }
 }
 
@@ -1987,14 +1990,22 @@ fn cli() -> Request {
 }
 
 #[tokio::test]
-async fn bridge_queues_busy_work_before_starting_the_helper() {
+async fn bridge_queues_busy_work_then_reconnects_proxies_under_stop_start_protection() {
     let mut deps = Bridge::new();
     let output = bridge::execute(&mut deps, &cli()).await;
     assert_eq!(output.status, Status::Updated);
     assert_eq!(
         deps.events,
         [
-            "update", "stop", "wait", "stop", "wait", "stop", "start", "dispose"
+            "update",
+            "stop",
+            "wait",
+            "stop",
+            "wait",
+            "stop",
+            "proxy-reconnect",
+            "start",
+            "dispose"
         ]
     );
     assert_eq!(deps.marker, None);
@@ -2026,23 +2037,6 @@ async fn bridge_does_not_stop_a_current_package() {
 }
 
 #[tokio::test]
-async fn bridge_retries_an_owed_helper_when_the_package_is_current() {
-    let planned = RestartPlan {
-        daemon: true,
-        desktops: 0,
-    };
-    let mut deps = Bridge::new().idle(planned, 0, true);
-    deps.updates_to = None;
-    deps.helper_pending = true;
-    let output = bridge::execute(&mut deps, &cli()).await;
-    assert_eq!(
-        (output.status, output.code, output.restarted),
-        (Status::Current, "current", 1)
-    );
-    assert!(deps.events.contains(&"start"));
-}
-
-#[tokio::test]
 async fn bridge_gives_up_on_a_codex_that_stays_busy_after_about_a_minute() {
     let mut deps = Bridge::new();
     deps.busy = u32::MAX;
@@ -2065,14 +2059,11 @@ async fn bridge_gives_up_on_a_codex_that_stays_busy_after_about_a_minute() {
 }
 
 #[tokio::test]
-async fn bridge_reports_an_unowned_helper_as_a_manual_restart() {
+async fn bridge_reports_an_unreplaced_proxy_as_a_restart_failure() {
     let mut deps = Bridge::new();
-    deps.manual_restart = true;
+    deps.old_proxies = true;
     let output = bridge::execute(&mut deps, &cli()).await;
-    assert_eq!(
-        (output.status, output.code),
-        (Status::RestartFailed, "restart_not_running")
-    );
+    assert_eq!(output.status, Status::RestartFailed);
 }
 
 #[tokio::test]

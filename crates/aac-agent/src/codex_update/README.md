@@ -1,18 +1,36 @@
-# Codex app-server restart on Ubuntu
+# Codex update runtime
 
-An explicit update of the managed standalone Codex CLI can start an app server
-at the local control socket when the socket is free. The updater records its
-direct child's identity in a private file in the app update state directory.
-When running as a user service, the updater launches a dedicated transient
-service and records the service's main process.
+The Rust `codex_update` runtime replaced the process-only closure that
+`codex-update-runtime-entry.ts` held; the desktop updater wires it in
+`crates/aac-agent/src/apps/updater/desktop/bridge.rs`. No account activation or
+authentication-file replacement is included.
 
-Later updates use the recorded PID, start ticks, executable device and inode,
-Codex home, boot, PID namespace and launch ID to prove ownership. Idle and
-readiness checks use the recorded process's Unix socket peer PID. Stop requires
-a pidfd and rechecks the record before each signal. A kernel without pidfd
-support leaves the helper running.
+```rust,ignore
+use aac_agent::codex_update::{Native, Runtime};
+let backend = Native::new(codex_home.clone(), updated_cli);
+let mut runtime = Runtime::new(codex_home, user_home, backend);
+runtime.stop(|plan| record_desktop_obligations(plan)).await?;
+// Run the authorized installer here, preserving the runtime in memory.
+let restarted = runtime.start().await;
+runtime.dispose().await;
+restarted?;
+```
 
-The updater leaves SSH proxies, hand-started servers, terminal sessions and the
-desktop running. If the control socket is occupied by an unowned helper, the
-updated row reports that a manual restart is needed. Legacy desktop restart
-markers still surface a request to reopen the desktop.
+Record the stop plan in the callback before any signal; callback failures close
+nothing. Always call `dispose` when abandoning a transaction. Dropping the native
+backend also releases its file locks. A failed installer must still attempt
+`start` before disposal. Keep the desktop update marker in the updater: this
+runtime returns obligations, but never persists a launch context.
+
+After start, callers can compare `verify_running_daemon` with `restart_state`
+by both PID and start ticks. A replaced daemon needs its own readiness check.
+`retired_plan` counts desktops that this runtime did not relaunch and see ready.
+Fresh terminal CLIs are left to the terminal updater; unowned stdio app servers
+refuse the shared daemon update. Private environment snapshots have no Debug or
+Serialize implementation and all runtime errors use fixed, sanitized messages.
+
+The Chromium, desktop-detection and SHA-256 fingerprint oracle in `oracle.json`
+contains 512 cases generated with the original TypeScript functions at
+`fd55e8301`. Tests also exercise the stop/restart transaction, private local
+WebSocket RPC fixtures, rollout lifecycle files and native startup flock files.
+No live provider, installed app, or real account storage is required.

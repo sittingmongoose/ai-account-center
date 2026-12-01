@@ -6,7 +6,7 @@ use super::{
     AppRow, AppUpdater, BoxFuture, CommandSpec, Context, Detection, Installed, Platform, Probe,
     Status, UpdateFailure,
     common::{version_text, version_tuple, write_private_json},
-    processes::{self, CliInstances, Process},
+    processes::{self, CliInstances, Process, ProcessTable},
     shared::{self, Probed},
     terminal,
 };
@@ -1061,49 +1061,19 @@ async fn update_steps(
         return Err(UpdateFailure::new("version_unknown"));
     };
     let platform = install.platform;
-    if install.app_id == "codex-cli" && platform == Platform::Ubuntu {
-        if install.manager == "native" && install.package_root.is_some() {
-            let seconds = cx.remaining().as_secs().clamp(30, CODEX_BRIDGE_SECONDS);
-            let mut row = super::desktop::codex_bridge(
-                cx,
-                super::desktop::BridgeMode::Cli,
-                Some(&install.path),
-                None,
-                false,
-                seconds,
-            )
-            .await;
-            if row.status == Status::Current
-                && let Some(blocked) = blocked_current(
-                    install,
-                    Some(before),
-                    row.update_attempted,
-                    row.restarted_processes,
-                )
-            {
-                row = blocked;
-            }
-            return Ok(row);
-        }
-        // npm and unmanaged native copies use their existing installer without
-        // closing terminal sessions or handing them to the shared helper updater.
-        run.attempted = true;
-        perform_cli_update(cx, install).await?;
-        let refreshed = redetect(cx, install, name).await?;
-        let after = refreshed.version.as_deref();
-        if after == Some(before)
-            && let Some(blocked) = blocked_current(&refreshed, Some(before), true, 0)
-        {
-            return Ok(blocked);
-        }
-        let status = if after == Some(before) {
-            Status::Current
-        } else {
-            Status::Updated
-        };
-        return Ok(row(install, status, Some(before), after, None, true, 0));
-    }
     let table = processes::scan(cx).await?;
+    // Linux Codex's shared daemon needs the startup-lock and idle protocol, not an
+    // idle TUI restart: the fixed bridge handles it. An npm-global Codex has no
+    // AAC shared daemon and takes the ordinary CLI path below.
+    if install.app_id == "codex-cli"
+        && platform == Platform::Ubuntu
+        && install.manager != "npm"
+        && processes::family(&cx.host, install, &table, true)
+            .iter()
+            .any(|item| item.args.iter().any(|arg| arg == "app-server"))
+    {
+        return codex_daemon_update(cx, install, name, pending, &table).await;
+    }
     let CliInstances {
         mut contexts,
         mut targets,
@@ -1405,6 +1375,79 @@ fn count(contexts: &[Process]) -> u32 {
 /// Muse's own printed reset time, verbatim (Python `quotaReset`).
 fn set_quota_reset(row: &mut AppRow, reset: Option<String>) {
     row.quota_reset = reset;
+}
+
+/// Linux Codex with its shared app-server daemon (Python `update_cli`'s bridge branch).
+async fn codex_daemon_update(
+    cx: &Context,
+    install: &Installed,
+    name: &str,
+    pending: &Path,
+    table: &ProcessTable,
+) -> Result<AppRow, UpdateFailure> {
+    let clients = ProcessTable::new(
+        table
+            .items
+            .iter()
+            .filter(|item| !item.args.iter().any(|arg| arg == "app-server"))
+            .cloned()
+            .collect(),
+    );
+    let found = processes::cli_instances(cx, install, &clients).await?;
+    terminal::check_terminal(cx, &found.contexts).await?;
+    let seconds = cx.remaining().as_secs().clamp(30, CODEX_BRIDGE_SECONDS);
+    let mut payload = codex_bridge(cx, install, seconds).await?;
+    if payload.status == Status::Updated && !found.contexts.is_empty() {
+        let refreshed = redetect(cx, install, name).await?;
+        mark_pending(pending, refreshed.version.as_deref().unwrap_or_default());
+        let restarted = async {
+            let forced =
+                processes::terminate_cli(cx, install, &found.targets, Duration::from_secs(5), true)
+                    .await?;
+            let sessions = terminal::restart_cli(cx, &refreshed, &found.contexts).await?;
+            Ok::<_, UpdateFailure>((forced, sessions))
+        };
+        match restarted.await {
+            Ok((forced, sessions)) => {
+                payload.restarted_processes += count(&found.contexts);
+                payload.restart_targets = Some(sessions);
+                payload.forced_stops = Some(forced);
+                unmark(pending);
+            }
+            Err(_) => {
+                payload.status = Status::RestartFailed;
+                payload.message_code = Some("restart_failed".into());
+            }
+        }
+    }
+    if payload.status == Status::Current {
+        // The bridge judged only the managed copy; a shadowing copy is the one that runs.
+        match current_block(install) {
+            Some("older") => {
+                payload.status = Status::ActionRequired;
+                payload.message_code = Some("older_copy_first".into());
+            }
+            Some(_) => {
+                payload.status = Status::Unknown;
+                payload.message_code = Some("readiness_unknown".into());
+            }
+            None => {}
+        }
+    }
+    Ok(payload)
+}
+
+/// Ubuntu Codex with its shared daemon: W2's port of `app_update_codex.cjs`
+/// (`desktop::codex_bridge`). It takes `~/.codex/.ccs-activation.lock` itself.
+async fn codex_bridge(
+    cx: &Context,
+    _install: &Installed,
+    seconds: u64,
+) -> Result<AppRow, UpdateFailure> {
+    Ok(
+        super::desktop::codex_bridge(cx, super::desktop::BridgeMode::Cli, None, false, seconds)
+            .await,
+    )
 }
 
 #[cfg(test)]
