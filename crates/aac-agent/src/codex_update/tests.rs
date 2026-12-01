@@ -402,9 +402,71 @@ async fn surviving_unrelated_desktop_child_never_receives_a_signal() {
     unrelated.ppid = 20;
     let mut r = runtime(vec![desktop(20), server, unrelated]);
     r.backend.surviving_child = Some(22);
-    assert_eq!(r.stop(|_| Ok(())).await, Err(Error::RestartFailed));
+    // The unrelated child is not this install's process: it is never signalled, and it does not
+    // hold the restart open (REVIEW-r15b M2).
+    r.stop(|_| Ok(())).await.expect("stop");
     assert_eq!(r.backend.signals, [20]);
     assert!(r.backend.all.iter().any(|p| p.pid == 22));
+    r.start().await.expect("start");
+    assert!(r.restart_state().await.expect("state").daemon.is_none());
+    assert!(r.backend.all.iter().any(Process::desktop));
+}
+
+#[tokio::test]
+async fn a_same_executable_child_on_another_home_is_never_signalled() {
+    // Another instance's Codex child runs the same installed executable under its own home.
+    let mut other = process(22, &["codex", "app-server", "--listen", "unix://"]);
+    other.ppid = 20;
+    other.env.insert("CODEX_HOME".into(), "/other/.codex".into());
+    let mut server = process(21, &["codex", "app-server"]);
+    server.ppid = 20;
+    let mut r = runtime(vec![desktop(20), server, other]);
+    r.backend.surviving_child = Some(22);
+    r.stop(|_| Ok(())).await.expect("stop");
+    assert!(
+        !r.backend.signals.contains(&22),
+        "another home's Codex child was signalled: {:?}",
+        r.backend.signals
+    );
+    assert!(r.backend.all.iter().any(|p| p.pid == 22));
+    r.start().await.expect("start");
+    assert!(r.backend.all.iter().any(Process::desktop));
+}
+
+#[test]
+fn owned_targets_need_the_update_home_and_the_instance_role() {
+    let home = Path::new("/fixture/.codex");
+    let root = desktop(20);
+    let mut app_server = process(21, &["codex", "app-server"]);
+    app_server.ppid = 20;
+    let mut helper = desktop(23);
+    helper.ppid = 20;
+    helper.args = vec!["ChatGPT --type=renderer".into()];
+    let mut other_home = process(22, &["codex", "app-server"]);
+    other_home.ppid = 20;
+    other_home.env.insert("CODEX_HOME".into(), "/other/.codex".into());
+    let mut renderer_other_home = desktop(24);
+    renderer_other_home.ppid = 20;
+    renderer_other_home.args = vec!["ChatGPT --type=renderer".into()];
+    renderer_other_home
+        .env
+        .insert("CODEX_HOME".into(), "/other/.codex".into());
+    let mut sleep = process(25, &["sleep", "100"]);
+    sleep.exe = "/bin/sleep".into();
+    sleep.ppid = 20;
+    let all = vec![
+        root.clone(),
+        app_server,
+        other_home,
+        helper,
+        renderer_other_home,
+        sleep,
+    ];
+    let pids: Vec<u32> = super::runtime::owned_targets(home, &[root], &all)
+        .iter()
+        .map(|p| p.pid)
+        .collect();
+    assert_eq!(pids, [20, 21, 23]);
 }
 #[tokio::test]
 async fn partial_stop_restores_closed_desktop_and_releases_locks() {

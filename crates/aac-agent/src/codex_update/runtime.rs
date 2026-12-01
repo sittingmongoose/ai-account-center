@@ -192,7 +192,12 @@ impl<B: Backend> Runtime<B> {
         }
     }
     async fn retire(&mut self, roots: &[Process], all: &[Process]) -> Result<()> {
-        let targets: Vec<_> = roots.iter().flat_map(|p| descendants(p, all)).collect();
+        // Only this install's own processes are signalled and waited for: the root, the Codex
+        // processes reading the update's home, and a desktop's helpers running its own executable
+        // with that home. An unrelated same-executable descendant (another instance's Codex child
+        // on another home) is neither signalled nor waited for, so it cannot fail the restart
+        // (REVIEW-r15b M2).
+        let targets = owned_targets(&self.home, roots, all);
         for p in roots {
             self.backend.signal(p, false).await?;
         }
@@ -202,7 +207,7 @@ impl<B: Backend> Runtime<B> {
         for (kill, ms) in [(false, 2000), (true, 5000)] {
             let current = self.scan().await?;
             for p in &targets {
-                if roots.iter().any(|root| root.exe == p.exe) && current.iter().any(|n| n.same(p)) {
+                if current.iter().any(|n| n.same(p)) {
                     self.backend.signal(p, kill).await?;
                 }
             }
@@ -382,6 +387,26 @@ impl<B: Backend> Runtime<B> {
         }
         Ok(())
     }
+}
+/// The processes a stop may signal and wait for, from each root: the root itself, the Codex
+/// processes reading this update's home (its daemon, proxy, app servers and CLIs), and a desktop's
+/// helpers running the root's own executable with that home. Ownership needs both the executable
+/// identity and the home: a Codex child on another home, or a child of another executable, is not
+/// part of this instance.
+pub(crate) fn owned_targets(home: &Path, roots: &[Process], all: &[Process]) -> Vec<Process> {
+    let mut targets: Vec<Process> = Vec::new();
+    for root in roots {
+        let exe = root.exe.trim_end_matches(" (deleted)");
+        for p in descendants(root, all) {
+            let ours = p.same(root)
+                || (p.on_home(home)
+                    && (p.codex() || p.exe.trim_end_matches(" (deleted)") == exe));
+            if ours && !targets.iter().any(|t| t.same(&p)) {
+                targets.push(p);
+            }
+        }
+    }
+    targets
 }
 fn plan(targets: &[Process]) -> RestartPlan {
     RestartPlan {
