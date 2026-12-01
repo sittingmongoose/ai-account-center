@@ -161,6 +161,11 @@ const ZONE_DAY = 86_400_000;
 const ZONE_STEP = 6 * 3_600_000;
 /** The window the zone facts cover, in days around today (UTC): older or later instants make the server decline. */
 export const HOME_ZONE_DAYS = { past: 120, future: 400 };
+/**
+ * Analytics' window: its calendar can reach the oldest stored day (ten years back) and its words can name any day
+ * the answer covers, so the zone facts must cover every instant the view writes.
+ */
+export const ANALYTICS_ZONE_DAYS = { past: 3700, future: 400 };
 const zoneFacts = new Map();
 /**
  * This engine's UTC offsets (minutes) for `timeZone` over a window of whole UTC days around `now`, as
@@ -170,8 +175,17 @@ const zoneFacts = new Map();
  * which another engine's time zone data can set differently (Africa/Casablanca from 2026-09-20). Cached per zone and day.
  */
 export function homeZoneFacts(timeZone, now) {
+  return zoneFactsOver(timeZone, now, HOME_ZONE_DAYS);
+}
+
+/** Analytics' zone facts: Home's offsets over the window its view can write (`ANALYTICS_ZONE_DAYS`). */
+export function analyticsZoneFacts(timeZone, now = Date.now()) {
+  return zoneFactsOver(timeZone, now, ANALYTICS_ZONE_DAYS);
+}
+
+function zoneFactsOver(timeZone, now, days) {
   const day = Math.floor(now / ZONE_DAY) * ZONE_DAY;
-  const key = `${timeZone}|${day}`;
+  const key = `${timeZone}|${day}|${days.past}|${days.future}`;
   const known = zoneFacts.get(key);
   if (known) return known;
   const parts = new Intl.DateTimeFormat('en-US', {

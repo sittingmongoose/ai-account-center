@@ -1,33 +1,24 @@
-// The app frame's Analytics: the frame reads /api/accounts/analytics itself, as Status reads /api/status, and builds
-// the page's view with the same builders bridge.js uses (analytics-usage.mjs, analytics-quota.mjs, analytics-data.mjs,
-// ANALYTICS_VIEW_VERSION 7; the page rules in analytics-page.mjs). The tab never loads the Slint dashboard or waits on
-// its bridge. The page (web-dashboard/leptos/src/analytics/) draws the views and sends its action kinds here.
-// Pure apart from the injected fetch, clock, timers and sinks (tests/frame-analytics.test.mjs).
+// The app frame's Analytics: the frame asks the dashboard for the served view (GET /api/views/analytics, composed by
+// aac-views from the answer the page reads and the page's own facts) and pushes it to the page, which draws it and
+// sends its action kinds here. No view is built in this file: the page's words, blocks and paths are the server's.
+// What stays here is the page state the page owns (range, provider, open/collapsed groups, compare, chart boxes),
+// the read scheduling, the saved answers and the freshness strip. The tab never loads the Slint dashboard or waits
+// on its bridge. Pure apart from the injected fetch, clock, timers and sinks (tests/frame-analytics.test.mjs).
 //
-// What it sends, through `emit(key, json)`: `analytics` (the view; `analytics-motion` "morph" or "static" just before
-// it), `analytics-head` (the header between refreshes), `analytics-loading` ({loading, error}), `analytics-fresh`
-// ({shown, updating, stale, asOf, note}: whether the numbers on screen are current and whether newer ones are on
-// their way, worded for the page's updating strip) and `chrome` ({statusLead, statusStrong, statusMore}: the frame
-// header's line, worded as bridge.js words it). `signedOut(reason)` says a read found the session gone.
+// What it sends, through `emit(key, json)`: `analytics` (the served view; `analytics-motion` "morph" or "static" just
+// before it), `analytics-head` (the header between refreshes, from the served answer), `analytics-loading`
+// ({loading, error}), `analytics-fresh` ({shown, updating, stale, asOf, note, tip}: whether the numbers on screen are
+// current and whether newer ones are on their way, worded for the page's updating strip) and `chrome`
+// ({statusLead, statusStrong, statusMore}: the frame header's line, worded as the dashboard words it).
+// `signedOut(reason)` says a read found the session gone.
 //
-// The last answers are kept in this browser (`storage`, ANALYTICS_SAVED_KEY, cleared at sign-out), so the next visit
-// draws them at once, said to be older ("Updating · showing data from 2 min ago"), while the read for current numbers
-// runs. With nothing kept, nothing is sent until the first answer but `analytics-loading`: the page shows its loading
-// state, never zeros.
-import { analyticsSlintModel } from './analytics-data.mjs';
-import { usageView, usageHead, apiRangeFor, apiQueryFor, payloadViewKey, trendPaths, hostProgress } from './analytics-usage.mjs';
-import { quotaView, agendaView } from './analytics-quota.mjs';
-import {
-  createAnalyticsPage,
-  analyticsCovers,
-  analyticsPollDelay,
-  applyAnalyticsAction,
-  applyAnalyticsLayout,
-} from './analytics-page.mjs';
-import { chromeView } from './view-model.mjs';
-import { setDisplayTimeZone } from './time-format.mjs';
+// The last answers are kept in this browser (`storage`, ANALYTICS_SAVED_KEY, cleared at sign-out), the served view
+// beside the facts it was drawn with, so the next visit draws them at once, said to be older ("Updating · showing data
+// from 2 min ago"), while the read for current numbers runs. With nothing kept, nothing is sent until the first
+// answer but `analytics-loading`: the page shows its loading state, never zeros.
+import { chromeView, homeFormatProbe, analyticsZoneFacts } from './view-model.mjs';
+import { displayZoneName, getDisplayTimeZone, setDisplayTimeZone, zonedAddDays, zonedDayStart, zonedMonthStart, zonedParts } from './time-format.mjs';
 import { rememberSeen, ANALYTICS_SAVED_KEY } from './auth-view.mjs';
-import { relTxt } from './analytics-usage.mjs';
 import { HOST_IDS, HOST_LABELS } from './computers.mjs';
 
 /** The header and the chrome line are worded again this often while the page is shown (bridge.js does the same). */
@@ -36,22 +27,251 @@ export const HEAD_EVERY_MS = 15_000;
 export const DEFAULT_INTERVAL_SECONDS = 60;
 /** A burst of dashboard changes elsewhere in the frame is read once, this long after the last. */
 export const SIDE_SETTLE_MS = 250;
+/** A chart box the page reported is composed once, this long after the last box of a resize. */
+export const LAYOUT_SETTLE_MS = 150;
 /** The kept answers are written at most this often (and when the page leaves the screen). */
 export const SAVE_EVERY_MS = 30_000;
 /** Kept answers older than this are not drawn. */
 export const SAVED_MAX_AGE_MS = 7 * 24 * 3_600_000;
 /** What this browser keeps at most, in characters (localStorage holds about 5 million per site). */
 export const SAVED_MAX_CHARS = 2_500_000;
-
+/** The served view's version this frame draws (ANALYTICS_VIEW_VERSION). */
+export const ANALYTICS_VIEW_VERSION = 7;
 /** A kept or served answer timed more than this ahead of this clock is from an earlier read (clocks can differ). */
 export const FUTURE_SLACK_MS = 120_000;
+/** A page holding an answer the server could not update reads again this soon. */
+export const FAILED_RETRY_MS = 15_000;
+
+const H = 3_600_000;
+const D = 24 * H;
+const finite = (value) => typeof value === 'number' && Number.isFinite(value);
 const REMOTE_NAMES = Object.fromEntries(HOST_IDS.filter((h) => h !== 'ubuntu').map((h) => [h, HOST_LABELS[h]]));
 /** The remote computers a scan is still waiting on, by name, in page order. */
 const remoteNames = (list) => (Array.isArray(list) ? Object.keys(REMOTE_NAMES).filter((h) => list.includes(h)).map((h) => REMOTE_NAMES[h]) : []);
 
-const validPayload = (p) => !!p && typeof p === 'object' && p.schemaVersion === 1 && Array.isArray(p.accounts) && !!p.activity && typeof p.activity === 'object' && typeof p.updatedAt === 'string';
-/** When an answer's numbers were computed. */
-const asOfOf = (p) => { const t = Date.parse(p?.asOf ?? p?.updatedAt ?? ''); return Number.isFinite(t) ? t : null; };
+// ---------------------------------------------------------------- the page state (the page's own, kept here)
+/** The page's range presets, in the header's order. */
+export const RANGES = [['24h', '24H'], ['7d', '7D'], ['30d', '30D'], ['90d', '90D'], ['month', 'Month'], ['all', 'All']];
+/** The quota providers a group may be collapsed for (the table's order). */
+export const QUOTA_PROVIDERS = [
+  'claude', 'codex', 'antigravity', 'cursor', 'muse', 'kimi-code', 'qwen', 'zai', 'opencode-go', 'mistral',
+];
+
+/** The page state (version 3): every number and label is computed by the server from the answer with it. */
+export function createAnalyticsPage() {
+  return {
+    range: '7d', from: null, to: null, prov: 'all', split: false, cache: false, donut: 'tokens', heat: 'cost', cbmSort: 'cost',
+    // donutOpen: the donut legend groups that are open (_other: the models under 1%; _undrawn: by cost, no arc)
+    open: new Set(), compare: new Set(), collapsed: new Set(), donutOpen: new Set(),
+    // chart boxes reported by the page's layout (analytics-layout): the charts are laid out in these pixels
+    sizes: { trend: null, daily: null, heat: null, focus: null },
+  };
+}
+
+const isoDay = (t) => { const d = zonedParts(t); return `${d.year}-${String(d.month).padStart(2, '0')}-${String(d.day).padStart(2, '0')}`; };
+/** `YYYY-MM-DD` of a local day back to the local instant that starts it (the custom-range action carries days). */
+export function parseIsoDay(value) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(value || ''));
+  if (!m) return NaN;
+  const guess = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 12);
+  const d = new Date(guess);
+  if (d.getUTCFullYear() !== Number(m[1]) || d.getUTCMonth() !== Number(m[2]) - 1 || d.getUTCDate() !== Number(m[3])) return NaN;
+  const start = zonedDayStart(guess);
+  const p = zonedParts(start);
+  const delta = Date.UTC(p.year, p.month - 1, p.day) - Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  return zonedAddDays(start, -Math.round(delta / D));
+}
+const addDays = (t, n) => zonedAddDays(t, n);
+const dayStart = (t) => zonedDayStart(t);
+
+/** The answer key the page's state needs: an owner preset covering the range, or the custom days. */
+export function apiRangeFor(state, now = Date.now()) {
+  const range = state?.range;
+  if (range === '24h' || range === '7d' || range === '30d' || range === '90d' || range === 'all') return range;
+  if (range === 'month') {
+    const start = zonedMonthStart(now);
+    if (start >= now - D) return '24h';
+    if (start >= now - 7 * D) return '7d';
+    if (start >= now - 30 * D) return '30d';
+    return 'month';
+  }
+  if (range === 'custom' && finite(state.from)) {
+    if (state.from >= now - 30 * D + H) return state.from >= now - D ? '24h' : state.from >= now - 7 * D ? '7d' : '30d';
+    return `custom:${isoDay(state.from)}:${isoDay(Math.max(state.from, (finite(state.to) ? state.to : now) - 1))}`;
+  }
+  return '30d';
+}
+/** The query parameters for an answer key (apiRangeFor). */
+export function apiQueryFor(key) {
+  const m = /^custom:(\d{4}-\d{2}-\d{2}):(\d{4}-\d{2}-\d{2})$/.exec(String(key));
+  return m ? { range: 'custom', from: m[1], to: m[2] } : { range: String(key) };
+}
+
+/** True when the answer in hand already holds the hours of the page range (no read is needed to draw it). */
+export function analyticsCovers(answer, page, now = Date.now()) {
+  const from = answer?.facts?.rangeFrom;
+  if (!finite(from)) return false;
+  const { range } = page;
+  const key = answer?.facts?.key;
+  if (range === 'all') return key === 'all';
+  // a custom range longer than the last 30 days is drawn from its own answer
+  const want = apiRangeFor(page, now);
+  if (want.startsWith('custom:')) return key === want;
+  // day rows (an answer over 92 days) cannot draw a range that needs hours
+  if (answer?.facts?.resolution === 'day') return false;
+  const start = range === '24h' ? now - D : range === '7d' ? now - 7 * D : range === '30d' ? now - 30 * D
+    : range === '90d' ? now - 90 * D
+    : range === 'month' ? zonedMonthStart(now)
+    : finite(page.from) ? page.from : now - 30 * D;
+  return from <= (range === 'month' ? start : start + H);
+}
+
+/**
+ * How long until the page reads again while the server is still reading (0: it is settled). Once totals exist, every
+ * minute; while cells only wait for the next scheduled scan, every 15 s. While a read runs with no totals yet (a
+ * server that just started answers "loading" first) every 10 s - a live analytics projection costs real server CPU,
+ * so the poll stays calm - except at the start: `waitedMs` (how long the page has waited for its first numbers) reads
+ * again after 2 s for the first 10 s and 5 s until 30 s, since the first totals usually land within seconds of that
+ * first answer. An answer the server kept from before the read (`stale`, while it computes the next) is read again on
+ * the same steps; one it could not update (`refreshError`) after FAILED_RETRY_MS.
+ */
+export function analyticsPollDelay(answer, waitedMs = Infinity) {
+  const facts = answer?.facts;
+  if (facts?.stale === true && facts.refreshError) return FAILED_RETRY_MS;
+  if (facts?.stale === true) return waitedMs < 10_000 ? 2000 : waitedMs < 30_000 ? 5000 : 10000;
+  const act = facts?.activity;
+  const busyNow = act?.status === 'loading' || act?.refreshing === true;
+  const converging = act?.scanning === true;
+  if (!busyNow && !converging) return 0;
+  if (act?.totals) return 60000;
+  if (!busyNow) return 15000;
+  return waitedMs < 10_000 ? 2000 : waitedMs < 30_000 ? 5000 : 10000;
+}
+
+const toggleIn = (set, value) => { if (set.has(value)) set.delete(value); else set.add(value); };
+
+/**
+ * One of the page's own actions applied to `page`. Returns null for a kind that isn't one of them, `{}` for one refused
+ * or changing nothing, `{ range: true }` when the range changed (the served view no longer holds it, so read), or
+ * `{ render: 'morph' | 'static' }` when the answer on screen still holds every block it changes.
+ */
+export function applyAnalyticsAction(page, action, value, { known = () => false, now = Date.now(), oldest = NaN } = {}) {
+  switch (action) {
+    case 'analytics-range':
+      if (!RANGES.some(([id]) => id === value) || page.range === value) return {};
+      page.range = value; page.from = null; page.to = null;
+      return { range: true };
+    case 'analytics-custom': {
+      const [first, last] = String(value).split(',').map(parseIsoDay);
+      // the picker reaches back to the oldest stored day (the last 31 days without the history store)
+      const floor = dayStart(Number.isFinite(oldest) ? Math.min(oldest, now - 31 * D) : now - 31 * D);
+      if (!Number.isFinite(first) || !Number.isFinite(last) || last < first || first < floor || first > now) return {};
+      page.range = 'custom'; page.from = first; page.to = addDays(last, 1);
+      return { range: true };
+    }
+    // the picker offers All and the providers that served usage (dashboard ids, or "other")
+    case 'analytics-provider':
+      if (!(value === 'all' || /^[a-z][a-z0-9-]{0,39}$/.test(value)) || page.prov === value) return {};
+      page.prov = value;
+      return { render: 'morph' };
+    case 'analytics-split': page.split = value === 'true'; return { render: 'morph' };
+    case 'analytics-cache': page.cache = value === 'true'; return { render: 'morph' };
+    case 'analytics-donut':
+      if (!['tokens', 'cost'].includes(value)) return {};
+      page.donut = value; return { render: 'static' };
+    case 'analytics-cbm-sort':
+      if (!['cost', 'tokens'].includes(value)) return {};
+      page.cbmSort = value; return { render: 'static' };
+    case 'analytics-donut-open':
+      if (!['_other', '_undrawn'].includes(value)) return {};
+      toggleIn(page.donutOpen, value); return { render: 'static' };
+    case 'analytics-heat':
+      if (!['cost', 'tokens'].includes(value)) return {};
+      page.heat = value; return { render: 'static' };
+    case 'analytics-focus':
+    case 'analytics-compare':
+      if (!known(value)) return {};
+      toggleIn(action === 'analytics-focus' ? page.open : page.compare, value); return { render: 'static' };
+    case 'analytics-group':
+      if (!QUOTA_PROVIDERS.includes(value)) return {};
+      toggleIn(page.collapsed, value); return { render: 'static' };
+    default:
+      return null;
+  }
+}
+
+/** A chart box's size ("kind,w,h" or "heat-cell,w"): true when it changed (the view must be composed again). */
+export function applyAnalyticsLayout(page, value) {
+  const [kind, w, h] = String(value).split(',');
+  const width = Number(w), height = Number(h);
+  if (kind === 'heat-cell') {
+    const prior = page.sizes.heat;
+    if (!Number.isFinite(width) || width <= 0 || Math.abs((prior?.cellW || 0) - width) < 0.1) return false;
+    page.sizes.heat = { ...prior, cellW: width };
+    return true;
+  }
+  if (!(kind in page.sizes) || !Number.isFinite(width) || !Number.isFinite(height) || width <= 0) return false;
+  const prior = page.sizes[kind];
+  if (prior && Math.abs(prior.w - width) < 1 && Math.abs(prior.h - height) < 1) return false;
+  page.sizes[kind] = { ...prior, w: width, h: height };
+  return true;
+}
+
+/** The page facts the composer needs from this browser: its proven style, its wide zone window, its clock and state. */
+function viewContext(page, now, headOnly) {
+  const sizes = page.sizes;
+  return {
+    probe: homeFormatProbe(),
+    zone: analyticsZoneFacts(displayTimeZone(), now),
+    zoneName: displayZoneName(now),
+    now,
+    page: {
+      range: page.range, from: page.from, to: page.to, prov: page.prov, split: page.split, cache: page.cache,
+      donut: page.donut, heat: page.heat, cbmSort: page.cbmSort,
+      open: [...page.open], compare: [...page.compare], collapsed: [...page.collapsed], donutOpen: [...page.donutOpen],
+    },
+    sizes: {
+      trend: sizes.trend ? { w: sizes.trend.w, h: sizes.trend.h } : null,
+      daily: sizes.daily ? { w: sizes.daily.w, h: sizes.daily.h } : null,
+      heat: sizes.heat ? { w: sizes.heat.w, h: sizes.heat.h ?? 0, cellW: sizes.heat.cellW } : null,
+      focus: sizes.focus ? { w: sizes.focus.w, h: sizes.focus.h } : null,
+    },
+    headOnly: !!headOnly,
+  };
+}
+
+/** The display zone the composer's words are proven against. */
+function displayTimeZone() {
+  try {
+    return getDisplayTimeZone();
+  } catch {
+    return 'America/New_York';
+  }
+}
+
+/** A served answer is the version-7 model with the facts the strip reads. */
+const validAnswer = (r) =>
+  !!r && typeof r === 'object' && !!r.view && typeof r.view === 'object' && r.view.version === ANALYTICS_VIEW_VERSION
+  && !!r.facts && typeof r.facts === 'object' && typeof r.facts.key === 'string' && typeof r.facts.updatedAt === 'string';
+
+/** A kept answer: its facts and its view, frame and page aware. */
+const validKept = (entry) =>
+  !!entry && typeof entry === 'object' && !!entry.view && entry.view.version === ANALYTICS_VIEW_VERSION
+  && !!entry.facts && typeof entry.facts.key === 'string' && typeof entry.facts.updatedAt === 'string';
+
+/** `Date.parse`-free relative words for the strip (the page's own words are served). */
+const duration = (ms) => {
+  ms = Math.max(0, ms);
+  const m = Math.floor(ms / 60000), h = Math.floor(m / 60), d = Math.floor(h / 24);
+  if (d >= 1) return `${d}d ${h % 24}h`;
+  if (h >= 1) return `${h}h ${m % 60}m`;
+  if (m >= 1) return `${m}m`;
+  return `${Math.max(1, Math.floor(ms / 1000))}s`;
+};
+const relTxt = (t, now) => (!finite(t) ? 'time unavailable' : now - t < 10_000 ? 'just now' : `${duration(now - t)} ago`);
+
+/** The trend path's sample count: two answers glide (morph) only when their paths drew the same number of points. */
+const samplesOf = (line) => (typeof line === 'string' ? line.split('L').length : 0);
 
 /**
  * The frame's Analytics controller. `fetch`, `now()`, `setTimeout`/`clearTimeout`, `visible()` (the document is on
@@ -72,7 +292,8 @@ export function createFrameAnalytics({
   storage = null,
 }) {
   const page = createAnalyticsPage();
-  let payload = null;
+  /** The served answer on screen: {view, head, facts}, or null before the first one. */
+  let answer = null;
   let dashboard = null;
   let intervalSeconds = DEFAULT_INTERVAL_SECONDS;
   let shown = false;
@@ -82,7 +303,7 @@ export function createFrameAnalytics({
   let ended = false;
   let generation = 0;
   let pollFails = 0;
-  let lastGeo = null;
+  let lastSamples = null;
   let lastSize = '';
   // when the page first got an answer without numbers (a server that just started), or one the server kept from before
   // the read: its next polls come quickly
@@ -96,6 +317,8 @@ export function createFrameAnalytics({
   let readErrorRange = '';
   // a read is out for a range the answer on screen was not read for (a range change): the strip says "Updating"
   let rangeRead = false;
+  // the dashboard changed while the tab was away: the composed view no longer holds its hidden accounts
+  let dashboardDirty = false;
   let lastSaved = -Infinity;
   const timers = { poll: 0, retry: 0, layout: 0, tick: 0, interval: 0, side: 0, save: 0 };
   const pushed = new Map();
@@ -120,11 +343,11 @@ export function createFrameAnalytics({
   const dropped = () => Object.assign(new Error('This page has signed out.'), { dropped: true, status: 0, payload: null });
 
   /** One GET, as bridge.js's sendNow: the payload, or a thrown error with status and payload (`network` offline). */
-  async function read(path) {
+  async function read(path, headers = undefined) {
     if (gone()) throw dropped();
     let response;
     try {
-      response = await fetchImpl(path, { credentials: 'same-origin', ...(lifetime ? { signal: lifetime.signal } : {}) });
+      response = await fetchImpl(path, { credentials: 'same-origin', ...(headers ? { headers } : {}), ...(lifetime ? { signal: lifetime.signal } : {}) });
     } catch (cause) {
       if (gone()) throw dropped();
       online = false;
@@ -201,22 +424,23 @@ export function createFrameAnalytics({
    * nothing newer is on its way and the strip says so instead of "Updating" (one message, never both).
    */
   function renderFresh() {
-    if (!payload || stopped) return;
+    if (!answer || stopped) return;
+    const facts = answer.facts || {};
     const t = now();
-    const asOf = asOfOf(payload);
+    const asOf = finite(facts.asOf) ? facts.asOf : null;
     // a time ahead of this clock (a clock stepped back on either side): from an earlier read, never "a moment ago"
     const ahead = asOf !== null && asOf - t > FUTURE_SLACK_MS;
     const ago = asOf === null || ahead ? 'an earlier read' : t - asOf < 10_000 ? 'a moment ago' : relTxt(asOf, t);
-    const failure = readError ?? (typeof payload.refreshError === 'string' && payload.refreshError ? payload.refreshError : null);
-    const stale = restored || payload.stale === true || ahead || failure !== null || !online;
+    const failure = readError ?? (typeof facts.refreshError === 'string' && facts.refreshError ? facts.refreshError : null);
+    const stale = restored || facts.stale === true || ahead || failure !== null || !online;
     // a kept answer's own scan flags say nothing about now; only the read under way does
-    const act = restored ? {} : payload.activity || {};
-    const scanning = restored ? [] : hostProgress(payload).filter((p) => p.scanning > 0);
-    const collecting = !restored && (payload.refreshing === true || act.refreshing === true || act.status === 'loading' || scanning.length > 0);
-    const updating = online && failure === null && ((restored && fetching) || rangeRead || (payload.stale === true && payload.refreshing !== false) || collecting);
-    const remote = restored ? [] : remoteNames(act.refreshingRemote);
+    const act = restored ? {} : facts.activity || {};
+    const scanning = restored ? [] : (Array.isArray(facts.scanning) ? facts.scanning : []);
+    const collecting = !restored && (facts.refreshing === true || act.refreshing === true || act.status === 'loading' || scanning.length > 0);
+    const updating = online && failure === null && ((restored && fetching) || rangeRead || (facts.stale === true && facts.refreshing !== false) || collecting);
+    const remote = restored ? [] : remoteNames(facts.refreshingRemote);
     const tools = scanning.length
-      ? `${scanning.reduce((n, p) => n + p.done, 0)} of ${scanning.reduce((n, p) => n + p.total, 0)} tools`
+      ? `${scanning.reduce((n, p) => n + (p.done || 0), 0)} of ${scanning.reduce((n, p) => n + (p.total || 0), 0)} tools`
       : remote.length ? remote.join(', ') : '';
     const from = `data from ${ago}`;
     const shownFrom = ahead || asOf === null ? 'from an earlier read' : `from ${ago}`;
@@ -230,7 +454,7 @@ export function createFrameAnalytics({
       tip = `The dashboard did not answer. The numbers shown are ${shownFrom}.`;
     } else if (updating) {
       note = ['Updating', tools, stale ? from : ''].filter(Boolean).join(' · ');
-      const scan = restored ? '' : (() => { try { return usageHead(payload, page, { now: t }).updateNote; } catch { return ''; } })();
+      const scan = restored ? '' : (answer.head?.updateNote || '');
       tip = [stale ? `Updating. The numbers shown are ${shownFrom}; newer ones are on their way.` : 'Updating: new log lines are being read.', scan].filter(Boolean).join(' ');
     } else if (stale) {
       note = `Data from ${ago} · not updated`;
@@ -241,18 +465,19 @@ export function createFrameAnalytics({
 
   /** The kept answer for the page's range, drawn at once on a visit with nothing read yet. */
   function restore() {
-    if (payload || !storage) return false;
+    if (answer || !storage) return false;
     let kept = null;
     try {
       kept = JSON.parse(storage.getItem(ANALYTICS_SAVED_KEY) || 'null');
     } catch {
       return false;
     }
-    if (!kept || kept.v !== 1 || kept.platform !== platform || !kept.views || typeof kept.views !== 'object') return false;
+    if (!kept || kept.v !== 2 || kept.platform !== platform || !kept.views || typeof kept.views !== 'object') return false;
     const candidate = kept.views[apiRangeFor(page, now())];
-    const at = asOfOf(candidate);
-    if (!validPayload(candidate) || at === null || now() - at > SAVED_MAX_AGE_MS || at - now() > 60_000) return false;
-    payload = candidate;
+    if (!validKept(candidate)) return false;
+    const at = candidate.facts.asOf;
+    if (!finite(at) || now() - at > SAVED_MAX_AGE_MS || at - now() > 60_000) return false;
+    answer = candidate;
     restored = true;
     // the account list it was drawn with (hidden accounts stay hidden) until the dashboard is read
     if (!dashboard && kept.dashboard?.schemaVersion === 1 && Array.isArray(kept.dashboard.accounts)) {
@@ -263,27 +488,27 @@ export function createFrameAnalytics({
 
   /** Keeps the newest answer (at most every SAVE_EVERY_MS; `force` when the page leaves the screen). */
   function save(force = false) {
-    if (!storage || !payload || restored || stopped || ended) return;
+    if (!storage || !answer || restored || stopped || ended) return;
     const wait = lastSaved + SAVE_EVERY_MS - now();
     if (!force && wait > 0) {
       if (!timers.save) timers.save = later(() => { timers.save = 0; save(true); }, wait);
       return;
     }
     clear('save');
-    const preset = payloadViewKey(payload);
+    const preset = answer.facts?.key;
     if (!preset) return;
-    let views = { [preset]: payload };
+    let views = { [preset]: answer };
     try {
       const kept = JSON.parse(storage.getItem(ANALYTICS_SAVED_KEY) || 'null');
       // one other range is kept beside it (the one a person switches back to)
-      if (kept?.v === 1 && kept.platform === platform && kept.views && typeof kept.views === 'object') {
-        const other = Object.entries(kept.views).find(([key, value]) => key !== preset && validPayload(value));
-        if (other) views = { [other[0]]: other[1], [preset]: payload };
+      if (kept?.v === 2 && kept.platform === platform && kept.views && typeof kept.views === 'object') {
+        const other = Object.entries(kept.views).find(([key, value]) => key !== preset && validKept(value));
+        if (other) views = { [other[0]]: other[1], [preset]: answer };
       }
     } catch {}
     const extra = dashboard ? { dashboard } : {};
-    let json = JSON.stringify({ v: 1, platform, views, ...extra });
-    if (json.length > SAVED_MAX_CHARS) json = JSON.stringify({ v: 1, platform, views: { [preset]: payload }, ...extra });
+    let json = JSON.stringify({ v: 2, platform, views, ...extra });
+    if (json.length > SAVED_MAX_CHARS) json = JSON.stringify({ v: 2, platform, views: { [preset]: answer }, ...dashboard ? { dashboard } : {} });
     if (json.length > SAVED_MAX_CHARS) return;
     try {
       storage.setItem(ANALYTICS_SAVED_KEY, json);
@@ -293,51 +518,36 @@ export function createFrameAnalytics({
 
   /** mode 'morph' lets the page glide the usage trend from the shape on screen to the new one. */
   function render(mode = 'static') {
-    if (!payload || stopped) return;
-    const t = now();
-    const usage = usageView(payload, page, { now: t, sizes: page.sizes });
-    const ctx = {
-      now: t,
-      dashboard,
-      open: page.open,
-      compare: page.compare,
-      collapsed: page.collapsed,
-      focusWidth: page.sizes.focus?.w,
-      focusHeight: page.sizes.focus?.h,
-    };
-    // quota and agenda times read at minute precision, so they run on a minute clock (bridge.js renderAnalytics)
-    const slow = { ...ctx, now: Math.floor(t / 60000) * 60000 };
-    const quota = quotaView(payload, slow);
-    const agenda = agendaView(payload, slow);
-    const next = usage.trend.geo;
-    const size = `${usage.trend.pw}x${usage.trend.ph}`;
-    const morph = mode === 'morph' && !reducedMotion() && !!lastGeo && lastSize === size && lastGeo.lv[0].length === next.lv[0].length;
-    const view = analyticsSlintModel(null, { usage, quota, agenda, state: page, paths: trendPaths(next) });
+    if (!answer?.view || stopped) return;
+    const view = answer.view;
     if (onView) onView(view);
     const json = JSON.stringify(view);
     if (pushed.get('analytics') !== json) {
+      const samples = samplesOf(view.usage?.trend?.paths?.totalLine);
+      const size = `${page.sizes.trend?.w}x${page.sizes.trend?.h}`;
+      const morph = mode === 'morph' && !reducedMotion() && lastSamples !== null && lastSize === size && lastSamples === samples;
       push('analytics-motion', morph ? 'morph' : 'static');
       push('analytics', json);
+      lastSamples = samples;
+      lastSize = size;
     }
-    lastGeo = next;
-    lastSize = size;
     renderFresh();
     schedulePoll();
   }
 
   function renderHead() {
-    if (!payload || stopped) return;
-    try {
-      push('analytics-head', JSON.stringify(usageHead(payload, page, { now: now() })));
-    } catch {}
+    if (!answer?.head || stopped) return;
+    push('analytics-head', JSON.stringify(answer.head));
   }
 
-  /** While the server is still reading, the page reads again (analytics-page.mjs analyticsPollDelay). */
+  /** While the server is still reading, the page reads again (analyticsPollDelay). */
   function schedulePoll() {
     clear('poll');
-    if (payload?.activity?.totals && payload?.stale !== true) waitingSince = null;
+    if (!answer) return;
+    const facts = answer.facts || {};
+    if (facts.activity?.totals && facts.stale !== true) waitingSince = null;
     else if (waitingSince === null) waitingSince = now();
-    const ms = analyticsPollDelay(payload, waitingSince === null ? Infinity : now() - waitingSince);
+    const ms = analyticsPollDelay(answer, waitingSince === null ? Infinity : now() - waitingSince);
     if (!shown || ms <= 0) return;
     timers.poll = later(() => {
       timers.poll = 0;
@@ -345,11 +555,24 @@ export function createFrameAnalytics({
     }, ms);
   }
 
+  /** The served answer for the page's state (`headOnly`: the header words alone, for the tick). */
+  function readView(headOnly, force) {
+    const key = apiRangeFor(page, now());
+    const query = new URLSearchParams({ platform, ...apiQueryFor(key), provider: 'all', account: 'all' });
+    if (force) query.set('refresh', 'true');
+    const context = viewContext(page, now(), headOnly);
+    if (dashboard) context.dashboard = dashboard;
+    return read(`/api/views/analytics?${query}`, { 'x-aac-analytics-context': JSON.stringify(context) }).then((r) => {
+      if (r && typeof r === 'object' && typeof r.head !== 'undefined') return r;
+      throw new Error('Unsupported analytics response.');
+    });
+  }
+
   /**
-   * Reads the analytics (and beside it the dashboard). A refresh (`force`) asks every provider first, as bridge.js's
-   * Refresh does, then reads the analytics afresh. `silent`: a background poll, which reads the analytics only (as
+   * Reads the served analytics view (and beside it the dashboard). A refresh (`force`) asks every provider first, as
+   * bridge.js's Refresh does, then reads the view afresh. `silent`: a background poll, which reads the view only (as
    * bridge.js's poll does) and keeps the header as it is; one failed poll keeps the page's words. `side: false` reads
-   * the analytics only (a range change). `announce`: the header says "Refreshing" (the refresh interval, Refresh).
+   * the view only (a range change). `announce`: the header says "Refreshing" (the refresh interval, Refresh).
    */
   async function refresh(force = false, mode = 'static', { silent = false, side = !silent, announce = force } = {}) {
     if (gone()) return;
@@ -360,29 +583,36 @@ export function createFrameAnalytics({
     const range = apiRangeFor(page, now());
     // another range's read failed: this range's read is under way, so the strip says "Updating", not that failure
     if (!quiet && readError !== null && readErrorRange !== range) readError = null;
-    const query = new URLSearchParams({ platform, ...apiQueryFor(range), provider: 'all', account: 'all' });
-    if (force) query.set('refresh', 'true');
     const analytics = () => {
       fetching = true;
-      rangeRead = !quiet && !!payload && payloadViewKey(payload) !== range;
+      rangeRead = !quiet && !!answer && answer.facts?.key !== range;
       renderFresh();
-      return read(`/api/accounts/analytics?${query}`).then((r) => ({ r }), (error) => ({ error })).finally(() => { fetching = false; rangeRead = false; });
+      return readView(false, force).then((r) => ({ r }), (error) => ({ error })).finally(() => { fetching = false; rangeRead = false; });
     };
     let result;
     if (force) {
       await readSide(true, true);
       result = await analytics();
     } else if (side) {
-      [result] = await Promise.all([analytics(), readSide(false, announce)]);
+      // The view is composed with the dashboard (its hidden accounts and providers): the first read has to land
+      // first. Later reads compose in parallel, as bridge.js read them.
+      if (!dashboard) {
+        await readSide(false, announce);
+        result = await analytics();
+      } else {
+        [result] = await Promise.all([analytics(), readSide(false, announce)]);
+      }
     } else {
       result = await analytics();
     }
     if (gen !== generation || gone()) return;
     armInterval();
-    if (result.r && result.r.schemaVersion === 1 && Array.isArray(result.r.accounts)) {
-      payload = result.r;
+    if (result.r && validAnswer(result.r)) {
+      answer = result.r;
       restored = false;
+      dashboardDirty = false;
       readError = null;
+      renderHead();
       render(mode);
       save();
       pollFails = 0;
@@ -391,7 +621,9 @@ export function createFrameAnalytics({
     }
     const error = result.error || new Error('Unsupported analytics response.');
     render();
-    const retry = error.status === 503 && error.payload?.code === 'analytics_unavailable' && /^\d+$/.test(error.retryAfter || '');
+    const retry = error.status === 503
+      && (error.payload?.code === 'analytics_unavailable' || error.payload?.code === 'analytics_view_unavailable')
+      && /^\d+$/.test(error.retryAfter || '');
     if (retry && shown && visible()) {
       clear('poll');
       clear('interval');
@@ -415,7 +647,7 @@ export function createFrameAnalytics({
     }
     renderFresh();
     // numbers on screen: the strip says it could not update (one message); with nothing on screen, the banner does
-    loading(false, payload ? '' : message);
+    loading(false, answer ? '' : message);
   }
 
   /**
@@ -425,14 +657,19 @@ export function createFrameAnalytics({
    * tab meanwhile is never drawn the old way. Until then the page keeps the view it had.
    */
   function enter() {
+    if (answer && !restored && dashboardDirty) {
+      void refresh();
+      return;
+    }
     // a first visit with answers kept in this browser draws them at once, said to be older, while it reads
-    if (!payload && restore()) {
+    if (!answer && restore()) {
+      renderHead();
       render();
       void refresh(false, 'morph');
       return;
     }
-    const age = now() - Date.parse(payload?.updatedAt ?? '');
-    if (payload && !restored && readError === null && payload.stale !== true && Number.isFinite(age) && age >= 0 && age < intervalSeconds * 1000 && analyticsCovers(payload, page, now())) {
+    const age = now() - (answer?.facts?.asOf ?? NaN);
+    if (answer && !restored && readError === null && answer.facts.stale !== true && finite(age) && age >= 0 && age < intervalSeconds * 1000 && analyticsCovers(answer, page, now())) {
       const gen = generation;
       void readSide(false).then(() => {
         if (gen !== generation || !shown || stopped) return;
@@ -450,13 +687,13 @@ export function createFrameAnalytics({
    * so it is current before it comes back on screen. Nothing else is read.
    */
   function dashboardChanged() {
-    if (stopped || shown || !payload) return;
+    if (stopped || shown || !answer) return;
     clear('side');
     timers.side = later(() => {
       timers.side = 0;
       const gen = generation;
       void readSide(false).then(() => {
-        if (gen === generation && !shown && !stopped) render();
+        if (gen === generation && !stopped) dashboardDirty = true;
       });
     }, SIDE_SETTLE_MS);
   }
@@ -464,9 +701,22 @@ export function createFrameAnalytics({
   async function changeRange() {
     const retrying = timers.retry;
     clear('retry');
-    const covered = !!payload && analyticsCovers(payload, page, now());
-    if (covered) render('morph');
-    if (retrying || !payload || payloadViewKey(payload) !== apiRangeFor(page, now())) await refresh(false, covered ? 'static' : 'morph', { side: false });
+    const key = apiRangeFor(page, now());
+    // The served view holds one range: a different one is read, never re-drawn from the answer on screen.
+    if (retrying || !answer || answer.facts?.key !== key) await refresh(false, 'morph', { side: false });
+  }
+
+  /** The 15-second tick: the header line and the freshness strip, from the served head. */
+  async function readHead() {
+    if (!answer || stopped || !shown || fetching) return;
+    const gen = generation;
+    try {
+      const r = await readView(true, false);
+      if (gen !== generation || gone() || !r?.head || !r?.facts) return;
+      answer = { ...answer, head: r.head, facts: r.facts };
+      renderHead();
+      renderFresh();
+    } catch {}
   }
 
   function armTick() {
@@ -475,8 +725,7 @@ export function createFrameAnalytics({
     timers.tick = later(() => {
       timers.tick = 0;
       renderChrome();
-      renderHead();
-      renderFresh();
+      void readHead();
       armTick();
     }, HEAD_EVERY_MS);
   }
@@ -527,8 +776,9 @@ export function createFrameAnalytics({
           clear('layout');
           timers.layout = later(() => {
             timers.layout = 0;
-            render('static');
-          }, 30);
+            // the charts are laid out in these pixels: the view's paths, focus charts and labels are composed for them
+            if (shown && !stopped) void refresh(false, 'static', { side: false, silent: true });
+          }, LAYOUT_SETTLE_MS);
         }
         return true;
       }
@@ -537,11 +787,12 @@ export function createFrameAnalytics({
         if (typeof done === 'function') ran.then(() => finished(done), () => finished(done));
         return true;
       }
-      const known = (id) => !!payload?.accounts?.some((a) => a?.id === id) || !!dashboard?.accounts?.some((a) => a?.id === id);
-      const step = applyAnalyticsAction(page, kind, text, { known, now: now(), oldest: Date.parse(payload?.range?.availableFrom) });
+      const known = (id) => !!answer?.facts?.accountIds?.includes(id) || !!dashboard?.accounts?.some((a) => a?.id === id);
+      const step = applyAnalyticsAction(page, kind, text, { known, now: now(), oldest: answer?.facts?.availableFrom });
       if (!step) return false;
       if (step.range) void changeRange();
-      else if (step.render) render(step.render);
+      // Every page-state change moves the composed view (blocks, words, paths): the server composes it again.
+      else if (step.render) void refresh(false, step.render, { side: false, silent: true });
       return true;
     },
     /** Signed out (the page is gone): nothing more is read or sent. */
@@ -554,7 +805,7 @@ export function createFrameAnalytics({
     },
     /** For tests and the kit: the page state and what is held. */
     state() {
-      return { range: page.range, prov: page.prov, shown, stopped, hasPayload: !!payload, intervalSeconds };
+      return { range: page.range, prov: page.prov, shown, stopped, hasPayload: !!answer, intervalSeconds };
     },
   };
 }
