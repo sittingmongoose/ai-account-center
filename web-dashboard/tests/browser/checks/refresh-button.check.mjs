@@ -42,6 +42,48 @@ async function answered(t, pathname, json, counted = () => true) {
 	return {
 		get count() { return s.count; },
 		get waiting() { return s.held.length; },
+		/** The refresh reads (the view's, and the fallback dashboard's) answer HTTP 500 from now on. */
+		fail(on = true) { s.failing = on; },
+		hold() { s.holding = true; },
+		release() { s.holding = false; for (const go of s.held.splice(0)) go(); },
+	};
+}
+
+/**
+ * Home's refresh reads the served view (`GET /api/views/home`, `/api/views/home?refresh=true` for a press), which the
+ * kit's Rust service builds from the same made-up answer; the dashboard answer only carries the offer and the settings.
+ * Counts the refresh reads only (the first boot's read is not a press).
+ */
+async function servedHome(t) {
+	const s = { count: 0, held: [], holding: false, failing: false };
+	const answer = () => ({ ...homeAccounts(), server: { version: '', commit: null, views: ['home'] } });
+	// The dashboard answer first: the profiles stub installs the kit's own views route, and the newest match answers.
+	await t.page.route((u) => new URL(u).pathname === '/api/accounts/dashboard', (route) => {
+		// A failed view read falls back to this read; failing both is what makes the refresh fail (and says so).
+		const counted = new URL(route.request().url()).searchParams.get('refresh') === 'true';
+		if (s.failing && counted) return route.fulfill({ status: 500, json: { error: 'Synthetic failure for the kit.' } }).catch(() => {});
+		return route.fulfill({ json: answer() }).catch(() => {});
+	});
+	await t.page.route((u) => new URL(u).pathname === '/api/views/home', async (route) => {
+		const request = route.request();
+		const counted = new URL(request.url()).searchParams.get('refresh') === 'true';
+		if (counted) s.count++;
+		if (s.holding) await new Promise((resolve) => s.held.push(resolve));
+		if (s.failing && counted) { await route.fulfill({ status: 500, json: { error: 'Synthetic failure for the kit.' } }).catch(() => {}); return; }
+		const json = await t.app.homeView({
+			dashboard: answer(),
+			profiles: homeProfiles().profiles,
+			// The composer proves the inventory envelope it is handed: the front door's empty Ubuntu one.
+			antigravity: { schemaVersion: 1, hostId: 'ubuntu', profiles: [] },
+			contextHeader: request.headers()['x-aac-home-context'],
+			platform: new URL(request.url()).searchParams.get('platform') ?? 'mac',
+		});
+		if (json) await route.fulfill({ json }).catch(() => {});
+		else await route.continue();
+	});
+	return {
+		get count() { return s.count; },
+		get waiting() { return s.held.length; },
 		/** The counted requests answer HTTP 500 from now on. */
 		fail(on = true) { s.failing = on; },
 		hold() { s.holding = true; },
@@ -58,7 +100,7 @@ async function openPage(t, page, profile, { reducedMotion = 'no-preference', the
 		source = await answered(t, '/api/status', STATUS_VIEW);
 	} else {
 		await t.app.stub('/api/claude/desktop-profiles', homeProfiles());
-		source = await answered(t, '/api/accounts/dashboard', homeAccounts(), (u) => u.searchParams.get('refresh') === 'true');
+		source = await servedHome(t);
 	}
 	await t.goto(`/app/${page}?e2e${query ? `&${query}` : ''}`, { settleMs: 300 });
 	await t.until(`${page} is drawn, signed in, with its first reading`, () => !!document.querySelector('.shell') && !document.querySelector('.boot-splash')
@@ -347,6 +389,6 @@ export const tests = {
 			await t.check(`${page}: the page says the refresh failed`, /answered 500|Synthetic failure|could not|Refresh failed/i.test(said.value), said.value);
 			await t.noConsoleErrors(`${page}: console: only the failed read`, { allow: [/status of 500/] });
 		}
-		await t.app.provokedRequests([/\/api\/status$/, /\/api\/accounts\/dashboard\?.*refresh=true/], 'the stubbed refresh failures (500)');
+		await t.app.provokedRequests([/\/api\/status$/, /\/api\/views\/home\?.*refresh=true/, /\/api\/accounts\/dashboard\?.*refresh=true/], 'the stubbed refresh failures (500)');
 	},
 };
