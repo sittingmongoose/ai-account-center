@@ -1103,6 +1103,56 @@ mod tests {
     }
 
     #[test]
+    fn an_undo_never_replaces_a_file_that_came_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let places = Places {
+            ccs: home.join(".ccs"),
+            home,
+        };
+        std::fs::create_dir_all(&places.ccs).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for path in [&places.home, &places.ccs] {
+                std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+            }
+        }
+        std::fs::create_dir_all(places.folder()).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(places.folder(), std::fs::Permissions::from_mode(0o700))
+                .unwrap();
+        }
+        let moved = Moved {
+            id: "0001".into(),
+            kind: Kind::CodexSaved,
+            profile: "alpha".into(),
+            from: "codex-instances/alpha/auth.json".into(),
+            size: 4,
+            digest: digest(b"data"),
+        };
+        let manifest = Manifest {
+            version: 1,
+            at: "2026-11-27T18:00:00Z".into(),
+            restore: "restore".into(),
+            moved: vec![moved.clone()],
+        };
+        std::fs::write(moved_path(&places, &moved.id), b"data").unwrap();
+        let store = crate::registry::claim_as_agent(MANIFEST_ROW, &places.ccs, None).unwrap();
+        store.write(&encode(&manifest).unwrap()).unwrap();
+        // A sign-in is written at the place the undo would put the quarantined file back to.
+        let back = places.ccs.join("codex-instances/alpha/auth.json");
+        std::fs::create_dir_all(back.parent().unwrap()).unwrap();
+        std::fs::write(&back, b"fresh-login").unwrap();
+        assert!(!undo_moves(&places, &store, &manifest, &[(moved, back.clone())]));
+        assert_eq!(std::fs::read(&back).unwrap(), b"fresh-login");
+        let kept = read_manifest(&places.ccs).unwrap().expect("record stays");
+        assert_eq!(kept.moved.len(), 1);
+    }
+
+    #[test]
     fn a_failed_undo_keeps_a_recovery_record_for_what_stays_quarantined() {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().join("home");
