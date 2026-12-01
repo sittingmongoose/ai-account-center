@@ -483,3 +483,25 @@ pub fn trend_paths_for(
     });
     Ok(trend_paths(&plot.geo))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::hatch;
+
+    /// `analytics-usage.mjs`'s own `hatch`, recorded from the script (it is not exported, so the numbers below are
+    /// node's answer for the same boxes; `node -e` with the function's text and its `clamp`/`pt` helpers).
+    #[test]
+    fn the_hatch_band_is_the_scripts_own_lines() {
+        let cases: &[(f64, f64, f64, f64, &str)] = &[
+            (0.0, 0.0, 40.0, 25.0, "M0 0L0 0M0 8.5L8.5 0M0 17L17 0M0.5 25L25.5 0M8.9 25L33.9 0M17.4 25L40 2.4M25.9 25L40 10.9M34.4 25L40 19.4"),
+            (12.3, 0.0, 57.7, 19.0, "M12.3 0L12.3 0M12.3 8.5L20.8 0M12.3 17L29.3 0M18.8 19L37.8 0M27.2 19L46.2 0M35.7 19L54.7 0M44.2 19L57.7 5.5M52.7 19L57.7 14"),
+            // the real shape of an unread tail: one column wide, so every line collapses to a point
+            (100.0, 0.0, 100.0, 33.0, "M100 0L100 0M100 8.5L100 8.5M100 17L100 17M100 25.5L100 25.5"),
+            (5.0, 5.0, 5.0, 5.0, ""),
+            (0.0, 0.0, 200.0, 8.5, "M0 0L0 0M0 8.5L8.5 0M8.5 8.5L17 0M17 8.5L25.5 0M25.4 8.5L33.9 0M33.9 8.5L42.4 0M42.4 8.5L50.9 0M50.9 8.5L59.4 0M59.4 8.5L67.9 0M67.9 8.5L76.4 0M76.4 8.5L84.9 0M84.8 8.5L93.3 0M93.3 8.5L101.8 0M101.8 8.5L110.3 0M110.3 8.5L118.8 0M118.8 8.5L127.3 0M127.3 8.5L135.8 0M135.7 8.5L144.2 0M144.2 8.5L152.7 0M152.7 8.5L161.2 0M161.2 8.5L169.7 0M169.7 8.5L178.2 0M178.2 8.5L186.7 0M186.7 8.5L195.2 0M195.1 8.5L200 3.6"),
+        ];
+        for (x0, y0, x1, y1, want) in cases {
+            assert_eq!(hatch(*x0, *y0, *x1, *y1), *want, "hatch({x0}, {y0}, {x1}, {y1})");
+        }
+    }
+}
