@@ -285,6 +285,32 @@ pub fn trend_geometry(input: &TrendInput) -> TrendPlot {
         }
     }
     let mut flat: Vec<FlatRun> = Vec::new();
+    // one bucket's flat segment, built from its own knot: its five levels and its cost
+    let flat_run = |bucket: &Bucket| -> FlatRun {
+        let mut acc = 0.0;
+        let mut ys = [y(0.0); 5];
+        for t in 0..4 {
+            if t != 3 || input.cache {
+                acc += count(bucket, t);
+            }
+            ys[t + 1] = y(acc);
+        }
+        let cost = if bucket.unk
+            && !matches!(
+                bucket.cost.partial_cmp(&TINY),
+                Some(std::cmp::Ordering::Greater)
+            ) {
+            None
+        } else {
+            Some(yc(bucket.cost))
+        };
+        FlatRun {
+            x0: coord(x_of(bucket.lo)),
+            x1: coord(x_of(bucket.hi)),
+            lv: ys,
+            cost,
+        }
+    };
     for (j, run) in runs.iter().enumerate() {
         if run_n[j] > 1 {
             continue;
@@ -295,29 +321,42 @@ pub fn trend_geometry(input: &TrendInput) -> TrendPlot {
             }
         }
         for bucket in &run.buckets {
-            let mut acc = 0.0;
-            let mut ys = [y(0.0); 5];
-            for t in 0..4 {
-                if t != 3 || input.cache {
-                    acc += count(bucket, t);
-                }
-                ys[t + 1] = y(acc);
+            flat.push(flat_run(bucket));
+        }
+    }
+    // a band can swallow the only sample that sees a run's edge bucket: the first bucket after a band and
+    // the last one before it then hold no sample at all, and the curve's own samples miss their knots. Each
+    // such bucket draws flat across itself, built from its observed knots, so masking a gap never erases a
+    // readable run's measured value (REVIEW-r15a B2). A bucket that keeps a sample is left to the curve
+    let sampled = |bucket: &Bucket| -> bool {
+        let lo = x_of(bucket.lo);
+        let hi = x_of(bucket.hi);
+        sxs.iter()
+            .enumerate()
+            .any(|(i, at)| !gap_hit[i] && *at >= lo - 0.01 && *at <= hi + 0.01)
+    };
+    for (j, run) in runs.iter().enumerate() {
+        if run_n[j] <= 1 {
+            continue;
+        }
+        let (Some(first), Some(last)) = (run.buckets.first(), run.buckets.last()) else {
+            continue;
+        };
+        for bucket in [first, last] {
+            if sampled(bucket) {
+                continue;
             }
-            let cost = if bucket.unk
-                && !matches!(
-                    bucket.cost.partial_cmp(&TINY),
-                    Some(std::cmp::Ordering::Greater)
-                ) {
-                None
-            } else {
-                Some(yc(bucket.cost))
-            };
-            flat.push(FlatRun {
-                x0: coord(x_of(bucket.lo)),
-                x1: coord(x_of(bucket.hi)),
-                lv: ys,
-                cost,
-            });
+            let segment = flat_run(bucket);
+            let top: f64 = (0..4)
+                .filter(|t| *t != 3 || input.cache)
+                .map(|t| count(bucket, t))
+                .sum();
+            let logged = segment.cost.is_some() && bucket.cost > TINY;
+            let tokens = top > TINY;
+            if !tokens && !logged {
+                continue;
+            }
+            flat.push(segment);
         }
     }
     // a band that holds no sample opens the curve between the two samples that straddle it. Nulling either
@@ -924,6 +963,86 @@ mod tests {
                 "{key}: left curve, the flat reading, right curve"
             );
         }
+    }
+
+    /// REVIEW-r15a B2: a band can hold the only sample between the knots either side of it, so the first
+    /// readable bucket after it keeps no sample of its own and every surviving sample sits at the baseline.
+    /// The measured week (5,000 tokens, $50.00) must still be drawn from its own knot, in both paths.
+    #[test]
+    fn a_band_keeps_the_measured_week_after_it() {
+        const W: i64 = 604_800_000;
+        let range = BlockRange {
+            a2: 0,
+            b: 800 * W,
+            end: 800 * W,
+            step: W,
+        };
+        let cut: Vec<Bucket> = (0..800)
+            .map(|i| {
+                let lo = i as i64 * W;
+                // the band is 1.5 px wide and the 360 samples sit 3.3 px apart: this week's band holds
+                // exactly one sample, so the next week keeps none of its own
+                let mut b = bucket(lo, lo + W, i == 401);
+                if i == 402 {
+                    b.input = 5000.0;
+                    b.cost = 50.0;
+                }
+                b
+            })
+            .collect();
+        let plot = trend_geometry(&TrendInput {
+            buckets: &cut,
+            range,
+            cache: false,
+            cost_ok: true,
+            size: Some((1320.0, 380.0)),
+        });
+        assert_eq!(plot.pw, 1188.0);
+        // the band holds the only sample near the spike: every surviving sample is the zero baseline
+        assert_eq!(plot.geo.lv[4].iter().filter(|v| v.is_none()).count(), 1);
+        let highest = plot.geo.lv[4]
+            .iter()
+            .flatten()
+            .fold(f64::NEG_INFINITY, |a, v| a.max(*v));
+        assert!(
+            (highest - plot.ph).abs() < 1e-9,
+            "the sampled grid alone draws the spike at the baseline"
+        );
+        let (_, gx1) = band(cut[401].lo, cut[401].hi, range, plot.pw);
+        assert_eq!(
+            plot.geo.flat.len(),
+            1,
+            "the week after the band draws from its own knot"
+        );
+        let flat = &plot.geo.flat[0];
+        assert_eq!(flat.x0, gx1, "at the band's right edge");
+        assert!(flat.lv[4] < plot.ph / 2.0, "the segment sits at the spike");
+        let cost = flat.cost.expect("the week's cost is logged");
+        assert!(cost < plot.ph / 2.0, "and so does the cost line");
+        let paths = trend_paths(&plot.geo);
+        for (key, text) in [("totalLine", &paths.total_line), ("line0", &paths.lines[0])] {
+            let tail = format!(
+                "M{} {}L{} {}",
+                point(flat.x0),
+                point(flat.lv[4]),
+                point(flat.x1),
+                point(flat.lv[4])
+            );
+            assert!(
+                text.ends_with(&tail),
+                "{key} ends with the measured week's segment"
+            );
+        }
+        assert!(
+            paths.cost.ends_with(&format!(
+                "M{} {}L{} {}",
+                point(flat.x0),
+                point(cost),
+                point(flat.x1),
+                point(cost)
+            )),
+            "the cost line ends with the measured week's segment"
+        );
     }
 
     /// An all-gap range has no curve at all: no line at zero, and no band reaching into the unread tail.
