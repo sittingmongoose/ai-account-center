@@ -326,6 +326,18 @@ Scoreboard content alone (no chrome).
   (`leptos/fonts/MartianMono.ttf`, served at `/app/MartianMono.ttf`); Lucide line icons and the official provider
   marks in `leptos/src/ui/icons.rs` (`leptos/src/ui/marks/sources.json` is the marks' provenance record).
 
+## Port questions settled (2026-12-01)
+
+- **`public/accounts-data.mjs` is dead.** Wave 3 deletes it; nothing new may import it. The Accounts page composes
+  from the Rust `aac-views` accounts data and `leptos/src/accounts/` only.
+- **The Analytics engine owner is `aac-views` (wave 4).** `crates/aac-views/src/analytics/*` computes the series,
+  attribution and quota rows; `aac-http` serves the fed view and the page consumes it. No second engine may grow in
+  JavaScript, and a number the page needs goes into the Rust owner first.
+- **`MONO_ADVANCE` stays `7.15`** (Martian Mono at 11 px is 0.65 em a character). It is pinned by
+  `web-dashboard/tests/analytics-quota.test.mjs`; a font or size change must move the test with a new measurement.
+- **`tests/spec/views/home/cases.json` freezes after wave 5 lands.** It is the recorded reference the Home cutover
+  proves itself against; after that landing, new cases need a dated reason, not a regeneration from the ported code.
+
 ## Builds and checks
 
 `node scripts/build-ui.js` (`bun run ui:build`) builds the crate with wasm-pack, strips the wasm's name section,

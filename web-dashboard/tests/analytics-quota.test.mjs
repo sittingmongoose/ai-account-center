@@ -409,3 +409,10 @@ test('Antigravity charts its history within its own range offsets, not the share
   const codexSpark = sparkRuns(codexAcc, codexAcc.windows[0], now - 7 * 24 * H, now, range);
   assert.equal(codexSpark.points, 3);
 });
+
+// Port question answer (2026-12-01): the quota chart's label boxes are measured at this exact
+// advance. A font or size change must move this test with the measurement, not drift silently.
+test('MONO_ADVANCE stays the measured Martian Mono 0.65 em at 11 px', async () => {
+  const { MONO_ADVANCE } = await import('../public/analytics-quota.mjs');
+  assert.equal(MONO_ADVANCE, 7.15);
+});
