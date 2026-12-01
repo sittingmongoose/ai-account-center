@@ -340,6 +340,26 @@ impl DashboardAuth {
             if let Some(root) = cut_root.as_deref()
                 && analytics_routes::owns(request.method(), request.uri().path())
             {
+                if request.uri().path().trim_end_matches('/') == "/api/views/analytics" {
+                    let access = request.extensions().get::<DashboardAccess>().cloned();
+                    let context = header(request.headers(), analytics_routes::CONTEXT_HEADER)
+                        .map(str::to_owned);
+                    let head = request.method() == Method::HEAD;
+                    let cross_site = request
+                        .headers()
+                        .get("sec-fetch-site")
+                        .and_then(|value| value.to_str().ok())
+                        == Some("cross-site");
+                    return analytics_routes::analytics_view(
+                        access,
+                        request.uri().query().map(str::to_owned),
+                        head,
+                        cross_site,
+                        context,
+                        analytics_hop.clone(),
+                    )
+                    .await;
+                }
                 if analytics_routes::is_capture(request.uri().path()) {
                     return analytics_routes::capture(
                         request,

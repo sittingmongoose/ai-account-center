@@ -10,6 +10,7 @@ use axum::{
     extract::Request,
     http::{Method, header},
 };
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -41,6 +42,14 @@ const INVALID_PROVIDER: &str = "Select a provider that this server reports.";
 
 /// The paths this owner answers (GET also covers HEAD).
 pub(super) fn owns(method: &Method, path: &str) -> bool {
+    if path.trim_end_matches('/') == "/api/views/analytics" {
+        let method = if *method == Method::HEAD {
+            Method::GET
+        } else {
+            method.clone()
+        };
+        return method == Method::GET;
+    }
     if path.contains("/api/accounts/analytics") {
         let path = path.strip_suffix('/').unwrap_or(path);
         let method = if *method == Method::HEAD {
@@ -560,6 +569,261 @@ async fn composed(
     unavailable()
 }
 
+/// The page-state facts the frame sends with the view request (`x-aac-analytics-context`).
+pub(super) const CONTEXT_HEADER: &str = "x-aac-analytics-context";
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ZoneFacts {
+    from: i64,
+    to: i64,
+    offsets: Vec<[i64; 2]>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct BoxSpec {
+    w: f64,
+    h: f64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct HeatSpec {
+    w: Option<f64>,
+    #[serde(default)]
+    h: Option<f64>,
+    #[serde(default)]
+    cell_w: Option<f64>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ViewSizes {
+    trend: Option<BoxSpec>,
+    daily: Option<BoxSpec>,
+    heat: Option<HeatSpec>,
+    focus: Option<BoxSpec>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PageCtx {
+    range: String,
+    #[serde(default)]
+    from: Option<i64>,
+    #[serde(default)]
+    to: Option<i64>,
+    #[serde(default)]
+    prov: String,
+    #[serde(default)]
+    split: bool,
+    #[serde(default)]
+    cache: bool,
+    #[serde(default)]
+    donut: String,
+    #[serde(default)]
+    heat: String,
+    #[serde(default)]
+    cbm_sort: String,
+    #[serde(default)]
+    open: Vec<String>,
+    #[serde(default)]
+    compare: Vec<String>,
+    #[serde(default)]
+    collapsed: Vec<String>,
+    #[serde(default)]
+    donut_open: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ViewContext {
+    probe: Vec<String>,
+    zone: ZoneFacts,
+    #[serde(default)]
+    zone_name: String,
+    #[serde(default)]
+    now: Option<i64>,
+    page: PageCtx,
+    #[serde(default)]
+    sizes: ViewSizes,
+    #[serde(default)]
+    dashboard: Option<Value>,
+}
+
+fn view_unavailable() -> Reply {
+    refused(
+        503,
+        "analytics_view_unavailable",
+        "The Analytics view could not be composed safely. Try again.",
+    )
+}
+
+/// `GET /api/views/analytics`: the whole version-7 Analytics view, composed in Rust from the same answer the page
+/// reads and the page's own facts (its proven style and zone, its chart boxes, its dashboard and visual state). The
+/// request is the analytics read's query plus the context header; the session and origin rules are the read's.
+pub(super) async fn analytics_view(
+    access: Option<DashboardAccess>,
+    raw_query: Option<String>,
+    head: bool,
+    cross_site: bool,
+    context: Option<String>,
+    hop: Option<Hop>,
+) -> Reply {
+    let Some(access) = access else {
+        return super::service_error();
+    };
+    if let Err(reply) = session(&access) {
+        return reply;
+    }
+    if !access.same_origin || cross_site {
+        return refused(
+            403,
+            "origin_required",
+            "Account analytics requires the dashboard origin.",
+        );
+    }
+    let providers: Vec<&str> = aac_providers::analytics_provider_table()
+        .into_iter()
+        .map(|(id, _, _)| id)
+        .collect();
+    let query = match admitted_analytics(raw_query.as_deref(), &providers) {
+        Ok(query) => query,
+        Err(reply) => return reply,
+    };
+    let Some(context) = context else {
+        return refused(
+            400,
+            "analytics_context_required",
+            "The Analytics view needs the page's context.",
+        );
+    };
+    if context.len() > 4 * 1024 * 1024 {
+        return refused(413, "analytics_context_too_large", "The page context is too large.");
+    }
+    let context: ViewContext = match serde_json::from_str(&context) {
+        Ok(context) => context,
+        Err(_) => {
+            return refused(
+                400,
+                "analytics_context_invalid",
+                "The page context is not the shape this view needs.",
+            );
+        }
+    };
+    let principal = json!({
+        "kind":"session",
+        "id": access.session_key(),
+        "role":"admin",
+    })
+    .to_string();
+    let uri = match query.as_deref() {
+        Some(query) => format!("/api/accounts/analytics?{query}"),
+        None => "/api/accounts/analytics".to_owned(),
+    };
+    let Some(hop) = hop else { return unavailable() };
+    let Some(reply) = hop(uri, principal, Vec::new()).await else {
+        return unavailable();
+    };
+    if reply.status != 200 {
+        return unavailable();
+    }
+    let payload: Value = match serde_json::from_slice(&reply.body) {
+        Ok(payload) => payload,
+        Err(_) => return unavailable(),
+    };
+    let server_now = aac_core::UtcMs::now().ok().map(|t| t.get() as i64);
+    // The page's own clock titles its own words, exactly as its composer did; without one the server's clock.
+    let Some(now) = context.now.or(server_now) else {
+        return super::service_error();
+    };
+    let minute = now.div_euclid(60_000) * 60_000;
+    let composed = tokio::task::spawn_blocking(move || -> Option<Vec<u8>> {
+        let style = aac_num::intl::proven_style(&context.probe)?;
+        let zone = aac_num::intl::Zone::proven(
+            context.zone.from,
+            context.zone.to,
+            &context.zone.offsets,
+        )?;
+        let page = aac_views::analytics_usage::PageState {
+            range: context.page.range,
+            from: context.page.from,
+            to: context.page.to,
+            prov: context.page.prov,
+            heat: if context.page.heat.is_empty() { "cost".into() } else { context.page.heat },
+            donut: if context.page.donut.is_empty() { "tokens".into() } else { context.page.donut },
+            cbm_sort: if context.page.cbm_sort.is_empty() { "cost".into() } else { context.page.cbm_sort },
+            donut_open: context.page.donut_open,
+            split: context.page.split,
+            cache: context.page.cache,
+        };
+        let sizes = aac_views::analytics_usage_view::Sizes {
+            trend: context.sizes.trend.as_ref().map(|b| (b.w, b.h)),
+            daily: context.sizes.daily.as_ref().map(|b| (b.w, b.h)),
+            heat: context
+                .sizes
+                .heat
+                .as_ref()
+                .map(|h| (h.w, h.h, h.cell_w)),
+        };
+        let dashboard = context.dashboard.as_ref();
+        let hidden = dashboard
+            .map(|d| aac_views::analytics_accounts::hidden_providers(Some(d)))
+            .unwrap_or_default();
+        let (usage, paths) = aac_views::analytics_usage_view::usage_view(
+            &payload,
+            &page,
+            now,
+            &context.zone_name,
+            &zone,
+            style,
+            &sizes,
+        )
+        .ok()?;
+        let open: std::collections::HashSet<String> = context.page.open.into_iter().collect();
+        let compare: std::collections::HashSet<String> = context.page.compare.into_iter().collect();
+        let collapsed: std::collections::HashSet<String> = context.page.collapsed.into_iter().collect();
+        let quota_ctx = aac_views::analytics_quota_view::Ctx {
+            now: minute,
+            dashboard,
+            hidden: Some(&hidden),
+            open: &open,
+            collapsed: &collapsed,
+            focus_width: context.sizes.focus.as_ref().map(|b| b.w),
+            focus_height: context.sizes.focus.as_ref().map(|b| b.h),
+            compare: &compare,
+        };
+        let quota = aac_views::analytics_quota_view::quota_view(&payload, &quota_ctx, &zone, style).ok()?;
+        let accounts = aac_views::analytics_accounts::accounts(
+            &payload,
+            dashboard,
+            Some(&hidden),
+            minute,
+        )
+        .ok()?;
+        let agenda =
+            aac_views::analytics_accounts::agenda_view(&accounts, minute, &zone, style).ok()?;
+        let view = aac_views::analytics_usage_view::analytics_slint_model(
+            &page,
+            &usage,
+            &quota,
+            &aac_views::analytics_accounts::agenda_json(&agenda),
+            &paths,
+        );
+        Some(aac_views::js_json::write(&view))
+    })
+    .await;
+    let Some(Some(bytes)) = composed.ok() else {
+        return view_unavailable();
+    };
+    let mut out = no_store(super::json_bytes(200, bytes));
+    if head {
+        *out.body_mut() = axum::body::Body::empty();
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
@@ -642,6 +906,92 @@ mod tests {
                 "code": "analytics_unavailable"
             })
         );
+    }
+
+    #[tokio::test]
+    async fn the_view_route_serves_the_recorded_page_view() {
+        let record: Value = serde_json::from_str(include_str!(
+            "../../../../tests/spec/views/analytics/cases.json"
+        ))
+        .expect("the recorded cases parse");
+        let case = &record["cases"][0];
+        let page = &case["page"];
+        let context = json!({
+            "probe": record["probe"].clone(),
+            "zone": record["zone"].clone(),
+            "zoneName": record["zoneName"].clone(),
+            "now": record["now"].clone(),
+            "page": {
+                "range": page["range"].clone(),
+                "from": page["from"].clone(),
+                "to": page["to"].clone(),
+                "prov": page["prov"].clone(),
+                "split": page["split"].clone(),
+                "cache": page["cache"].clone(),
+                "donut": page["donut"].clone(),
+                "heat": page["heat"].clone(),
+                "cbmSort": page["cbmSort"].clone(),
+                "open": page["open"].clone(),
+                "compare": page["compare"].clone(),
+                "collapsed": page["collapsed"].clone(),
+                "donutOpen": page["donutOpen"].clone(),
+            },
+            "sizes": page["sizes"].clone(),
+            "dashboard": case["dashboard"].clone(),
+        });
+        let body = std::sync::Arc::new(
+            serde_json::to_vec(&case["payload"]).expect("the recorded answer serialises"),
+        );
+        let hop: Hop = Arc::new(move |_, _, _| {
+            let body = body.clone();
+            Box::pin(async move {
+                Some(super::super::owner_host::ServiceReply {
+                    status: 200,
+                    headers: axum::http::HeaderMap::new(),
+                    body: axum::body::Bytes::from((*body).clone()),
+                })
+            })
+        });
+        let reply = analytics_view(
+            Some(access()),
+            Some("range=7d&platform=mac&provider=all&account=all".into()),
+            false,
+            false,
+            Some(context.to_string()),
+            Some(hop),
+        )
+        .await;
+        assert_eq!(reply.status(), axum::http::StatusCode::OK);
+        assert_eq!(reply.headers()["cache-control"], "no-store");
+        let bytes = axum::body::to_bytes(reply.into_body(), 4 * 1024 * 1024)
+            .await
+            .expect("the view body");
+        let view: Value = serde_json::from_slice(&bytes).expect("the view parses");
+        assert_eq!(view, case["views"]["view"], "the served view is the recorded one");
+    }
+
+    #[tokio::test]
+    async fn the_view_route_requires_the_page_context_and_the_origin() {
+        let missing = analytics_view(
+            Some(access()),
+            Some("range=7d".into()),
+            false,
+            false,
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(missing.status(), axum::http::StatusCode::BAD_REQUEST);
+        let cross = analytics_view(
+            Some(access()),
+            Some("range=7d".into()),
+            false,
+            true,
+            Some("{}".into()),
+            None,
+        )
+        .await;
+        assert_eq!(cross.status(), axum::http::StatusCode::FORBIDDEN);
     }
 
     #[tokio::test]
