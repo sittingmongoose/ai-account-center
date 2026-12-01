@@ -40346,6 +40346,512 @@
     }
    },
    "expected": "{\"version\":3,\"sections\":[{\"id\":\"claude\",\"kind\":\"claude\",\"label\":\"Claude\",\"longLabel\":\"Claude\",\"meta\":\"0 accounts · desktop profiles\",\"metaRuns\":[{\"text\":\"0\",\"strong\":true,\"tone\":\"\"},{\"text\":\" accounts · desktop profiles\",\"strong\":false,\"tone\":\"\"}],\"metaWords\":[{\"text\":\"0\",\"strong\":true,\"tone\":\"\"},{\"text\":\"accounts\",\"strong\":false,\"tone\":\"\"},{\"text\":\"·\",\"strong\":false,\"tone\":\"\"},{\"text\":\"desktop\",\"strong\":false,\"tone\":\"\"},{\"text\":\"profiles\",\"strong\":false,\"tone\":\"\"}],\"foot\":{\"shown\":false,\"warn\":false,\"runs\":[],\"words\":[],\"when\":\"\"},\"empty\":\"No Claude accounts are reported yet.\",\"columns\":[],\"rows\":[]},{\"id\":\"codex\",\"kind\":\"accounts\",\"label\":\"Codex\",\"longLabel\":\"Codex\",\"meta\":\"0 accounts\",\"metaRuns\":[{\"text\":\"0\",\"strong\":true,\"tone\":\"\"},{\"text\":\" accounts\",\"strong\":false,\"tone\":\"\"}],\"metaWords\":[{\"text\":\"0\",\"strong\":true,\"tone\":\"\"},{\"text\":\"accounts\",\"strong\":false,\"tone\":\"\"}],\"foot\":{\"shown\":false,\"warn\":false,\"runs\":[],\"words\":[],\"when\":\"\"},\"empty\":\"No Codex accounts are reported yet.\",\"columns\":[{\"key\":\"weekly\",\"label\":\"Weekly\"}],\"rows\":[]}],\"cards\":[{\"id\":\"cursor:one\",\"provider\":\"cursor\",\"accountId\":\"cursor:one\",\"label\":\"Cursor\",\"identity\":\"Account 2\",\"identitySub\":\"owner@example.test\",\"plan\":\"X Plus\",\"status\":\"Live\",\"source\":\"Live · Cursor desktop\",\"flag\":\"\",\"sampled\":\"sampled just now\",\"platform\":\"Windows\",\"planNote\":\"Weekly Grok usage is shared across Cursor, Grok and X.\",\"packsNote\":\"\",\"note\":\"\",\"meters\":[{\"key\":\"cursor:one|grok-shared-weekly\",\"label\":\"Grok and Composer\",\"fullLabel\":\"Grok and Composer\",\"hasValue\":true,\"value\":25,\"valueText\":\"25\",\"overText\":\"\",\"reset\":\"resets in 2d 0h\",\"resetExact\":\"Resets Oct 16, 8:00 AM\",\"resetSoon\":false,\"naText\":\"\",\"naSub\":\"\",\"amount\":\"\",\"left\":\"\",\"sampled\":\"Oct 14, 8:00 AM · just now\",\"source\":\"Cursor desktop · Windows · Live\",\"caption\":\"\",\"captionTip\":\"\"}],\"amounts\":[]}],\"registry\":[{\"id\":\"claude\",\"label\":\"Claude\",\"longLabel\":\"Claude\",\"signIn\":\"Desktop profile\",\"multi\":true,\"visible\":true,\"count\":0},{\"id\":\"codex\",\"label\":\"Codex\",\"longLabel\":\"Codex\",\"signIn\":\"Device-code sign-in\",\"multi\":true,\"visible\":true,\"count\":0},{\"id\":\"antigravity\",\"label\":\"Antigravity\",\"longLabel\":\"Google Antigravity CLI\",\"signIn\":\"Supervised CLI login\",\"multi\":true,\"visible\":true,\"count\":0},{\"id\":\"cursor\",\"label\":\"Cursor\",\"longLabel\":\"Cursor\",\"signIn\":\"Desktop app session\",\"multi\":false,\"visible\":true,\"count\":1},{\"id\":\"muse\",\"label\":\"Muse Code\",\"longLabel\":\"Muse Code\",\"signIn\":\"Desktop app session\",\"multi\":false,\"visible\":true,\"count\":0},{\"id\":\"kimi-code\",\"label\":\"Kimi Code\",\"longLabel\":\"Kimi Code\",\"signIn\":\"API key\",\"multi\":false,\"visible\":true,\"count\":0},{\"id\":\"qwen\",\"label\":\"Qwen Token Plan\",\"longLabel\":\"Qwen Token Plan\",\"signIn\":\"API key, web extras by browser extension\",\"multi\":false,\"visible\":true,\"count\":0},{\"id\":\"zai\",\"label\":\"Z.ai Coding Plan\",\"longLabel\":\"Z.ai Coding Plan\",\"signIn\":\"API key\",\"multi\":false,\"visible\":true,\"count\":0},{\"id\":\"opencode-go\",\"label\":\"OpenCode Go\",\"longLabel\":\"OpenCode Go\",\"signIn\":\"API key, console wallet by browser session\",\"multi\":true,\"visible\":true,\"count\":0},{\"id\":\"mistral\",\"label\":\"Mistral Vibe\",\"longLabel\":\"Mistral Vibe\",\"signIn\":\"API key\",\"multi\":false,\"visible\":true,\"count\":0}],\"chrome\":{\"statusLead\":\"Updated\",\"statusStrong\":\"just now\",\"statusMore\":\"live\",\"statusTip\":\"Last refresh Oct 14, 8:00 AM · live · every 1 min\",\"refreshing\":false,\"username\":\"\",\"host\":\"\"}}"
+  },
+  {
+   "name": "view-model#49",
+   "dashboard": {
+    "schemaVersion": 1,
+    "updatedAt": "2026-10-01T15:16:00.000Z",
+    "settings": {
+     "refreshIntervalSeconds": 60
+    },
+    "accounts": [
+     {
+      "id": "codex:work",
+      "provider": "codex",
+      "providerLabel": "Codex",
+      "label": "Work",
+      "email": "w@example.test",
+      "plan": "pro",
+      "platform": "ubuntu",
+      "source": "Native quota",
+      "status": "ok",
+      "message": null,
+      "fetchedAt": "2026-10-01T15:15:00.000Z",
+      "sampledAt": "2026-10-01T15:15:00.000Z",
+      "isActive": false,
+      "windows": [
+       {
+        "key": "seven_day",
+        "label": "Weekly usage",
+        "kind": "rate_limit",
+        "usedPercent": 10,
+        "remainingPercent": 90,
+        "resetAt": "2026-10-02T15:16:00.000Z",
+        "windowMinutes": 10080,
+        "used": null,
+        "limit": null,
+        "unit": null
+       }
+      ],
+      "capabilities": {
+       "codexProfile": "one",
+       "claudeProfileId": null,
+       "claudePlatforms": []
+      }
+     },
+     {
+      "id": "codex:plain",
+      "provider": "codex",
+      "providerLabel": "Codex",
+      "label": "p@example.test",
+      "email": "p@example.test",
+      "plan": "pro",
+      "platform": "ubuntu",
+      "source": "Native quota",
+      "status": "ok",
+      "message": null,
+      "fetchedAt": "2026-10-01T15:15:00.000Z",
+      "sampledAt": "2026-10-01T15:15:00.000Z",
+      "isActive": false,
+      "windows": [
+       {
+        "key": "seven_day",
+        "label": "Weekly usage",
+        "kind": "rate_limit",
+        "usedPercent": 10,
+        "remainingPercent": 90,
+        "resetAt": "2026-10-02T15:16:00.000Z",
+        "windowMinutes": 10080,
+        "used": null,
+        "limit": null,
+        "unit": null
+       }
+      ],
+      "capabilities": {
+       "codexProfile": "one",
+       "claudeProfileId": null,
+       "claudePlatforms": []
+      }
+     },
+     {
+      "id": "opencode-go:acct:0123abcd",
+      "provider": "opencode-go",
+      "providerLabel": "OpenCode Go",
+      "label": "Account 2",
+      "email": null,
+      "plan": "pro",
+      "platform": "ubuntu",
+      "source": "Native quota",
+      "status": "ok",
+      "message": null,
+      "fetchedAt": "2026-10-01T15:15:00.000Z",
+      "sampledAt": "2026-10-01T15:15:00.000Z",
+      "isActive": false,
+      "windows": [
+       {
+        "key": "seven_day",
+        "label": "Weekly usage",
+        "kind": "rate_limit",
+        "usedPercent": 10,
+        "remainingPercent": 90,
+        "resetAt": "2026-10-02T15:16:00.000Z",
+        "windowMinutes": 10080,
+        "used": null,
+        "limit": null,
+        "unit": null
+       }
+      ],
+      "capabilities": {},
+      "ownerEmail": "go@example.test"
+     }
+    ]
+   },
+   "profiles": [],
+   "antigravity": null,
+   "ctx": {
+    "now": 1790867760000,
+    "timeZone": "America/New_York",
+    "platform": "mac",
+    "intervalSeconds": 60,
+    "username": "",
+    "host": "",
+    "formatProbe": [
+     "-1,234.57",
+     "1.23M",
+     "-$1,234.50",
+     "Jan 5, 12:07 AM",
+     "1:07 PM",
+     "Mon, Jan 5, 1:07 PM",
+     "Jan 5",
+     "_abB"
+    ],
+    "zone": {
+     "from": 1780444800000,
+     "to": 1825372800000,
+     "offsets": [
+      [
+       1780444800000,
+       -240
+      ],
+      [
+       1793512800000,
+       -300
+      ],
+      [
+       1805007600000,
+       -240
+      ]
+     ]
+    }
+   },
+   "presentation": {
+    "dates": {
+     "1790867760000": {
+      "iso": "2026-10-01T15:16:00.000Z",
+      "clock": "11:16 AM",
+      "day": "Oct 1"
+     },
+     "1780444800000": {
+      "iso": "2026-06-03T00:00:00.000Z",
+      "clock": "8:00 PM",
+      "day": "Jun 2"
+     },
+     "1825372800000": {
+      "iso": "2027-11-05T00:00:00.000Z",
+      "clock": "8:00 PM",
+      "day": "Nov 4"
+     },
+     "1793512800000": {
+      "iso": "2026-11-01T06:00:00.000Z",
+      "clock": "1:00 AM",
+      "day": "Nov 1"
+     },
+     "1805007600000": {
+      "iso": "2027-03-14T07:00:00.000Z",
+      "clock": "3:00 AM",
+      "day": "Mar 14"
+     },
+     "1790867700000": {
+      "iso": "2026-10-01T15:15:00.000Z",
+      "clock": "11:15 AM",
+      "day": "Oct 1"
+     },
+     "1790954160000": {
+      "iso": "2026-10-02T15:16:00.000Z",
+      "clock": "11:16 AM",
+      "day": "Oct 2"
+     }
+    },
+    "epochs": {
+     "2026-10-01T15:16:00.000Z": 1790867760000,
+     "2026-10-01T15:15:00.000Z": 1790867700000,
+     "2026-10-02T15:16:00.000Z": 1790954160000
+    },
+    "order": {
+     "codex:plain": 0,
+     "codex:work": 1,
+     "opencode-go:acct:0123abcd": 2
+    }
+   },
+   "expected": "{\"version\":3,\"sections\":[{\"id\":\"claude\",\"kind\":\"claude\",\"label\":\"Claude\",\"longLabel\":\"Claude\",\"meta\":\"0 accounts · desktop profiles\",\"metaRuns\":[{\"text\":\"0\",\"strong\":true,\"tone\":\"\"},{\"text\":\" accounts · desktop profiles\",\"strong\":false,\"tone\":\"\"}],\"metaWords\":[{\"text\":\"0\",\"strong\":true,\"tone\":\"\"},{\"text\":\"accounts\",\"strong\":false,\"tone\":\"\"},{\"text\":\"·\",\"strong\":false,\"tone\":\"\"},{\"text\":\"desktop\",\"strong\":false,\"tone\":\"\"},{\"text\":\"profiles\",\"strong\":false,\"tone\":\"\"}],\"foot\":{\"shown\":false,\"warn\":false,\"runs\":[],\"words\":[],\"when\":\"\"},\"empty\":\"No Claude accounts are reported yet.\",\"columns\":[],\"rows\":[]},{\"id\":\"codex\",\"kind\":\"accounts\",\"label\":\"Codex\",\"longLabel\":\"Codex\",\"meta\":\"2 accounts\",\"metaRuns\":[{\"text\":\"2\",\"strong\":true,\"tone\":\"\"},{\"text\":\" accounts\",\"strong\":false,\"tone\":\"\"}],\"metaWords\":[{\"text\":\"2\",\"strong\":true,\"tone\":\"\"},{\"text\":\"accounts\",\"strong\":false,\"tone\":\"\"}],\"foot\":{\"shown\":false,\"warn\":false,\"runs\":[],\"words\":[],\"when\":\"\"},\"empty\":\"No Codex accounts are reported yet.\",\"columns\":[{\"key\":\"weekly\",\"label\":\"Weekly\"}],\"rows\":[{\"id\":\"codex:work\",\"provider\":\"codex\",\"profile\":\"one\",\"email\":\"Work\",\"subEmail\":\"w@example.test\",\"plan\":\"pro\",\"meta\":\"Pro · Ubuntu · 1m ago\",\"status\":\"Live\",\"note\":\"\",\"platform\":\"Ubuntu\",\"setup\":false,\"canMac\":false,\"canWindows\":false,\"amountsLine\":\"\",\"amountsRuns\":[],\"amountsWords\":[],\"cells\":[{\"key\":\"codex:work|seven_day\",\"label\":\"Weekly\",\"fullLabel\":\"Weekly usage\",\"hasValue\":true,\"value\":10,\"valueText\":\"10\",\"overText\":\"\",\"reset\":\"resets in 1d 0h\",\"resetExact\":\"Resets Oct 2, 11:16 AM\",\"resetSoon\":false,\"naText\":\"\",\"naSub\":\"\",\"amount\":\"\",\"left\":\"\",\"sampled\":\"Oct 1, 11:15 AM · 1m ago\",\"source\":\"Native quota · Ubuntu · Live\",\"caption\":\"\",\"captionTip\":\"\"}]},{\"id\":\"codex:plain\",\"provider\":\"codex\",\"profile\":\"one\",\"email\":\"p@example.test\",\"subEmail\":\"\",\"plan\":\"pro\",\"meta\":\"Pro · Ubuntu · 1m ago\",\"status\":\"Live\",\"note\":\"\",\"platform\":\"Ubuntu\",\"setup\":false,\"canMac\":false,\"canWindows\":false,\"amountsLine\":\"\",\"amountsRuns\":[],\"amountsWords\":[],\"cells\":[{\"key\":\"codex:plain|seven_day\",\"label\":\"Weekly\",\"fullLabel\":\"Weekly usage\",\"hasValue\":true,\"value\":10,\"valueText\":\"10\",\"overText\":\"\",\"reset\":\"resets in 1d 0h\",\"resetExact\":\"Resets Oct 2, 11:16 AM\",\"resetSoon\":false,\"naText\":\"\",\"naSub\":\"\",\"amount\":\"\",\"left\":\"\",\"sampled\":\"Oct 1, 11:15 AM · 1m ago\",\"source\":\"Native quota · Ubuntu · Live\",\"caption\":\"\",\"captionTip\":\"\"}]}]}],\"cards\":[{\"id\":\"opencode-go:acct:0123abcd\",\"provider\":\"opencode-go\",\"accountId\":\"opencode-go:acct:0123abcd\",\"label\":\"OpenCode Go\",\"identity\":\"Account 2\",\"identitySub\":\"go@example.test\",\"plan\":\"Pro\",\"status\":\"Live\",\"source\":\"Live · Native quota\",\"flag\":\"\",\"sampled\":\"sampled 1m ago\",\"platform\":\"Ubuntu\",\"planNote\":\"\",\"packsNote\":\"\",\"note\":\"\",\"meters\":[{\"key\":\"opencode-go:acct:0123abcd|seven_day\",\"label\":\"Weekly\",\"fullLabel\":\"Weekly usage\",\"hasValue\":true,\"value\":10,\"valueText\":\"10\",\"overText\":\"\",\"reset\":\"resets in 1d 0h\",\"resetExact\":\"Resets Oct 2, 11:16 AM\",\"resetSoon\":false,\"naText\":\"\",\"naSub\":\"\",\"amount\":\"\",\"left\":\"\",\"sampled\":\"Oct 1, 11:15 AM · 1m ago\",\"source\":\"Native quota · Ubuntu · Live\",\"caption\":\"\",\"captionTip\":\"\"}],\"amounts\":[]}],\"registry\":[{\"id\":\"claude\",\"label\":\"Claude\",\"longLabel\":\"Claude\",\"signIn\":\"Desktop profile\",\"multi\":true,\"visible\":true,\"count\":0},{\"id\":\"codex\",\"label\":\"Codex\",\"longLabel\":\"Codex\",\"signIn\":\"Device-code sign-in\",\"multi\":true,\"visible\":true,\"count\":2},{\"id\":\"antigravity\",\"label\":\"Antigravity\",\"longLabel\":\"Google Antigravity CLI\",\"signIn\":\"Supervised CLI login\",\"multi\":true,\"visible\":true,\"count\":0},{\"id\":\"cursor\",\"label\":\"Cursor\",\"longLabel\":\"Cursor\",\"signIn\":\"Desktop app session\",\"multi\":false,\"visible\":true,\"count\":0},{\"id\":\"muse\",\"label\":\"Muse Code\",\"longLabel\":\"Muse Code\",\"signIn\":\"Desktop app session\",\"multi\":false,\"visible\":true,\"count\":0},{\"id\":\"kimi-code\",\"label\":\"Kimi Code\",\"longLabel\":\"Kimi Code\",\"signIn\":\"API key\",\"multi\":false,\"visible\":true,\"count\":0},{\"id\":\"qwen\",\"label\":\"Qwen Token Plan\",\"longLabel\":\"Qwen Token Plan\",\"signIn\":\"API key, web extras by browser extension\",\"multi\":false,\"visible\":true,\"count\":0},{\"id\":\"zai\",\"label\":\"Z.ai Coding Plan\",\"longLabel\":\"Z.ai Coding Plan\",\"signIn\":\"API key\",\"multi\":false,\"visible\":true,\"count\":0},{\"id\":\"opencode-go\",\"label\":\"OpenCode Go\",\"longLabel\":\"OpenCode Go\",\"signIn\":\"API key, console wallet by browser session\",\"multi\":true,\"visible\":true,\"count\":1},{\"id\":\"mistral\",\"label\":\"Mistral Vibe\",\"longLabel\":\"Mistral Vibe\",\"signIn\":\"API key\",\"multi\":false,\"visible\":true,\"count\":0}],\"chrome\":{\"statusLead\":\"Updated\",\"statusStrong\":\"just now\",\"statusMore\":\"live\",\"statusTip\":\"Last refresh Oct 1, 11:16 AM · live · every 1 min\",\"refreshing\":false,\"username\":\"\",\"host\":\"\"}}"
+  },
+  {
+   "name": "view-model#50",
+   "dashboard": {
+    "schemaVersion": 1,
+    "updatedAt": "2026-10-01T15:16:00.000Z",
+    "settings": {
+     "refreshIntervalSeconds": 60
+    },
+    "accounts": [
+     {
+      "id": "mistral:acct:11111111",
+      "provider": "mistral",
+      "providerLabel": "Mistral Vibe",
+      "label": "Mistral Vibe",
+      "email": null,
+      "plan": "Individual",
+      "platform": "ubuntu",
+      "source": "Native quota",
+      "status": "ok",
+      "message": null,
+      "fetchedAt": "2026-10-01T15:15:00.000Z",
+      "sampledAt": "2026-10-01T15:15:00.000Z",
+      "isActive": false,
+      "windows": [
+       {
+        "key": "vibe-monthly",
+        "label": "Vibe monthly",
+        "kind": "rate_limit",
+        "usedPercent": 6.25,
+        "remainingPercent": 93.75,
+        "resetAt": "2026-11-01T00:00:00Z",
+        "windowMinutes": null,
+        "used": 18.75,
+        "limit": 300,
+        "unit": "USD"
+       },
+       {
+        "key": "api-monthly",
+        "label": "API monthly",
+        "kind": "spend",
+        "usedPercent": 12.5,
+        "remainingPercent": 87.5,
+        "resetAt": "2026-11-01T00:00:00Z",
+        "windowMinutes": null,
+        "used": 3.75,
+        "limit": 30,
+        "unit": "USD"
+       }
+      ],
+      "capabilities": {}
+     }
+    ]
+   },
+   "profiles": [],
+   "antigravity": null,
+   "ctx": {
+    "now": 1790867760000,
+    "timeZone": "America/New_York",
+    "platform": "mac",
+    "intervalSeconds": 60,
+    "username": "",
+    "host": "",
+    "formatProbe": [
+     "-1,234.57",
+     "1.23M",
+     "-$1,234.50",
+     "Jan 5, 12:07 AM",
+     "1:07 PM",
+     "Mon, Jan 5, 1:07 PM",
+     "Jan 5",
+     "_abB"
+    ],
+    "zone": {
+     "from": 1780444800000,
+     "to": 1825372800000,
+     "offsets": [
+      [
+       1780444800000,
+       -240
+      ],
+      [
+       1793512800000,
+       -300
+      ],
+      [
+       1805007600000,
+       -240
+      ]
+     ]
+    }
+   },
+   "presentation": {
+    "dates": {
+     "1790867760000": {
+      "iso": "2026-10-01T15:16:00.000Z",
+      "clock": "11:16 AM",
+      "day": "Oct 1"
+     },
+     "1780444800000": {
+      "iso": "2026-06-03T00:00:00.000Z",
+      "clock": "8:00 PM",
+      "day": "Jun 2"
+     },
+     "1825372800000": {
+      "iso": "2027-11-05T00:00:00.000Z",
+      "clock": "8:00 PM",
+      "day": "Nov 4"
+     },
+     "1793512800000": {
+      "iso": "2026-11-01T06:00:00.000Z",
+      "clock": "1:00 AM",
+      "day": "Nov 1"
+     },
+     "1805007600000": {
+      "iso": "2027-03-14T07:00:00.000Z",
+      "clock": "3:00 AM",
+      "day": "Mar 14"
+     },
+     "1790867700000": {
+      "iso": "2026-10-01T15:15:00.000Z",
+      "clock": "11:15 AM",
+      "day": "Oct 1"
+     },
+     "1793491200000": {
+      "iso": "2026-11-01T00:00:00.000Z",
+      "clock": "8:00 PM",
+      "day": "Oct 31"
+     }
+    },
+    "epochs": {
+     "2026-10-01T15:16:00.000Z": 1790867760000,
+     "2026-10-01T15:15:00.000Z": 1790867700000,
+     "2026-11-01T00:00:00Z": 1793491200000
+    },
+    "order": {
+     "mistral:acct:11111111": 0
+    }
+   },
+   "expected": "{\"version\":3,\"sections\":[{\"id\":\"claude\",\"kind\":\"claude\",\"label\":\"Claude\",\"longLabel\":\"Claude\",\"meta\":\"0 accounts · desktop profiles\",\"metaRuns\":[{\"text\":\"0\",\"strong\":true,\"tone\":\"\"},{\"text\":\" accounts · desktop profiles\",\"strong\":false,\"tone\":\"\"}],\"metaWords\":[{\"text\":\"0\",\"strong\":true,\"tone\":\"\"},{\"text\":\"accounts\",\"strong\":false,\"tone\":\"\"},{\"text\":\"·\",\"strong\":false,\"tone\":\"\"},{\"text\":\"desktop\",\"strong\":false,\"tone\":\"\"},{\"text\":\"profiles\",\"strong\":false,\"tone\":\"\"}],\"foot\":{\"shown\":false,\"warn\":false,\"runs\":[],\"words\":[],\"when\":\"\"},\"empty\":\"No Claude accounts are reported yet.\",\"columns\":[],\"rows\":[]},{\"id\":\"codex\",\"kind\":\"accounts\",\"label\":\"Codex\",\"longLabel\":\"Codex\",\"meta\":\"0 accounts\",\"metaRuns\":[{\"text\":\"0\",\"strong\":true,\"tone\":\"\"},{\"text\":\" accounts\",\"strong\":false,\"tone\":\"\"}],\"metaWords\":[{\"text\":\"0\",\"strong\":true,\"tone\":\"\"},{\"text\":\"accounts\",\"strong\":false,\"tone\":\"\"}],\"foot\":{\"shown\":false,\"warn\":false,\"runs\":[],\"words\":[],\"when\":\"\"},\"empty\":\"No Codex accounts are reported yet.\",\"columns\":[{\"key\":\"weekly\",\"label\":\"Weekly\"}],\"rows\":[]}],\"cards\":[{\"id\":\"mistral:acct:11111111\",\"provider\":\"mistral\",\"accountId\":\"mistral:acct:11111111\",\"label\":\"Mistral Vibe\",\"identity\":\"Mistral Vibe\",\"identitySub\":\"\",\"plan\":\"Individual\",\"status\":\"Live\",\"source\":\"Live · Native quota\",\"flag\":\"\",\"sampled\":\"sampled 1m ago\",\"platform\":\"Ubuntu\",\"planNote\":\"\",\"packsNote\":\"\",\"note\":\"\",\"meters\":[{\"key\":\"mistral:acct:11111111|vibe-monthly\",\"label\":\"Vibe monthly\",\"fullLabel\":\"Vibe monthly\",\"hasValue\":true,\"value\":6.25,\"valueText\":\"6.25\",\"overText\":\"\",\"reset\":\"resets in 30d 8h\",\"resetExact\":\"Resets Oct 31, 8:00 PM\",\"resetSoon\":false,\"naText\":\"\",\"naSub\":\"\",\"amount\":\"18.75 of 300 USD\",\"left\":\"\",\"sampled\":\"Oct 1, 11:15 AM · 1m ago\",\"source\":\"Native quota · Ubuntu · Live\",\"caption\":\"\",\"captionTip\":\"\"}],\"amounts\":[{\"key\":\"mistral:acct:11111111|api-monthly\",\"label\":\"API monthly\",\"value\":\"$3.75\",\"unit\":\"of $30.00 spent\",\"sub\":\"Resets Oct 31, 8:00 PM\",\"icon\":\"wallet\",\"spent\":false}]}],\"registry\":[{\"id\":\"claude\",\"label\":\"Claude\",\"longLabel\":\"Claude\",\"signIn\":\"Desktop profile\",\"multi\":true,\"visible\":true,\"count\":0},{\"id\":\"codex\",\"label\":\"Codex\",\"longLabel\":\"Codex\",\"signIn\":\"Device-code sign-in\",\"multi\":true,\"visible\":true,\"count\":0},{\"id\":\"antigravity\",\"label\":\"Antigravity\",\"longLabel\":\"Google Antigravity CLI\",\"signIn\":\"Supervised CLI login\",\"multi\":true,\"visible\":true,\"count\":0},{\"id\":\"cursor\",\"label\":\"Cursor\",\"longLabel\":\"Cursor\",\"signIn\":\"Desktop app session\",\"multi\":false,\"visible\":true,\"count\":0},{\"id\":\"muse\",\"label\":\"Muse Code\",\"longLabel\":\"Muse Code\",\"signIn\":\"Desktop app session\",\"multi\":false,\"visible\":true,\"count\":0},{\"id\":\"kimi-code\",\"label\":\"Kimi Code\",\"longLabel\":\"Kimi Code\",\"signIn\":\"API key\",\"multi\":false,\"visible\":true,\"count\":0},{\"id\":\"qwen\",\"label\":\"Qwen Token Plan\",\"longLabel\":\"Qwen Token Plan\",\"signIn\":\"API key, web extras by browser extension\",\"multi\":false,\"visible\":true,\"count\":0},{\"id\":\"zai\",\"label\":\"Z.ai Coding Plan\",\"longLabel\":\"Z.ai Coding Plan\",\"signIn\":\"API key\",\"multi\":false,\"visible\":true,\"count\":0},{\"id\":\"opencode-go\",\"label\":\"OpenCode Go\",\"longLabel\":\"OpenCode Go\",\"signIn\":\"API key, console wallet by browser session\",\"multi\":true,\"visible\":true,\"count\":0},{\"id\":\"mistral\",\"label\":\"Mistral Vibe\",\"longLabel\":\"Mistral Vibe\",\"signIn\":\"API key\",\"multi\":false,\"visible\":true,\"count\":1}],\"chrome\":{\"statusLead\":\"Updated\",\"statusStrong\":\"just now\",\"statusMore\":\"live\",\"statusTip\":\"Last refresh Oct 1, 11:16 AM · live · every 1 min\",\"refreshing\":false,\"username\":\"\",\"host\":\"\"}}"
+  },
+  {
+   "name": "view-model#51",
+   "dashboard": {
+    "schemaVersion": 1,
+    "updatedAt": "2026-10-01T15:16:00.000Z",
+    "settings": {
+     "refreshIntervalSeconds": 60
+    },
+    "accounts": [
+     {
+      "id": "codex:failed",
+      "provider": "codex",
+      "providerLabel": "Codex",
+      "label": "Codex",
+      "email": "one@example.test",
+      "plan": "pro",
+      "platform": "ubuntu",
+      "source": "Native quota",
+      "status": "error",
+      "message": null,
+      "fetchedAt": "2026-10-01T11:56:00.000Z",
+      "sampledAt": "2026-10-01T11:56:00.000Z",
+      "isActive": false,
+      "windows": [
+       {
+        "key": "seven_day",
+        "label": "Weekly usage",
+        "kind": "rate_limit",
+        "usedPercent": 10,
+        "remainingPercent": 90,
+        "resetAt": "2026-10-02T15:16:00.000Z",
+        "windowMinutes": 10080,
+        "used": null,
+        "limit": null,
+        "unit": null
+       }
+      ],
+      "capabilities": {
+       "codexProfile": "one",
+       "claudeProfileId": null,
+       "claudePlatforms": []
+      }
+     },
+     {
+      "id": "codex:unknown",
+      "provider": "codex",
+      "providerLabel": "Codex",
+      "label": "Codex",
+      "email": "one@example.test",
+      "plan": "pro",
+      "platform": "ubuntu",
+      "source": "Native quota",
+      "status": "unavailable",
+      "message": null,
+      "fetchedAt": null,
+      "sampledAt": null,
+      "isActive": false,
+      "windows": [
+       {
+        "key": "seven_day",
+        "label": "Weekly usage",
+        "kind": "rate_limit",
+        "usedPercent": 10,
+        "remainingPercent": 90,
+        "resetAt": "2026-10-02T15:16:00.000Z",
+        "windowMinutes": 10080,
+        "used": null,
+        "limit": null,
+        "unit": null
+       }
+      ],
+      "capabilities": {
+       "codexProfile": "one",
+       "claudeProfileId": null,
+       "claudePlatforms": []
+      }
+     }
+    ]
+   },
+   "profiles": [],
+   "antigravity": null,
+   "ctx": {
+    "now": 1790867760000,
+    "timeZone": "America/New_York",
+    "platform": "mac",
+    "intervalSeconds": 60,
+    "username": "",
+    "host": "",
+    "formatProbe": [
+     "-1,234.57",
+     "1.23M",
+     "-$1,234.50",
+     "Jan 5, 12:07 AM",
+     "1:07 PM",
+     "Mon, Jan 5, 1:07 PM",
+     "Jan 5",
+     "_abB"
+    ],
+    "zone": {
+     "from": 1780444800000,
+     "to": 1825372800000,
+     "offsets": [
+      [
+       1780444800000,
+       -240
+      ],
+      [
+       1793512800000,
+       -300
+      ],
+      [
+       1805007600000,
+       -240
+      ]
+     ]
+    }
+   },
+   "presentation": {
+    "dates": {
+     "1790867760000": {
+      "iso": "2026-10-01T15:16:00.000Z",
+      "clock": "11:16 AM",
+      "day": "Oct 1"
+     },
+     "1780444800000": {
+      "iso": "2026-06-03T00:00:00.000Z",
+      "clock": "8:00 PM",
+      "day": "Jun 2"
+     },
+     "1825372800000": {
+      "iso": "2027-11-05T00:00:00.000Z",
+      "clock": "8:00 PM",
+      "day": "Nov 4"
+     },
+     "1793512800000": {
+      "iso": "2026-11-01T06:00:00.000Z",
+      "clock": "1:00 AM",
+      "day": "Nov 1"
+     },
+     "1805007600000": {
+      "iso": "2027-03-14T07:00:00.000Z",
+      "clock": "3:00 AM",
+      "day": "Mar 14"
+     },
+     "1790855760000": {
+      "iso": "2026-10-01T11:56:00.000Z",
+      "clock": "7:56 AM",
+      "day": "Oct 1"
+     },
+     "1790954160000": {
+      "iso": "2026-10-02T15:16:00.000Z",
+      "clock": "11:16 AM",
+      "day": "Oct 2"
+     }
+    },
+    "epochs": {
+     "2026-10-01T15:16:00.000Z": 1790867760000,
+     "2026-10-01T11:56:00.000Z": 1790855760000,
+     "2026-10-02T15:16:00.000Z": 1790954160000
+    },
+    "order": {
+     "codex:failed": 0,
+     "codex:unknown": 1
+    }
+   },
+   "expected": "{\"version\":3,\"sections\":[{\"id\":\"claude\",\"kind\":\"claude\",\"label\":\"Claude\",\"longLabel\":\"Claude\",\"meta\":\"0 accounts · desktop profiles\",\"metaRuns\":[{\"text\":\"0\",\"strong\":true,\"tone\":\"\"},{\"text\":\" accounts · desktop profiles\",\"strong\":false,\"tone\":\"\"}],\"metaWords\":[{\"text\":\"0\",\"strong\":true,\"tone\":\"\"},{\"text\":\"accounts\",\"strong\":false,\"tone\":\"\"},{\"text\":\"·\",\"strong\":false,\"tone\":\"\"},{\"text\":\"desktop\",\"strong\":false,\"tone\":\"\"},{\"text\":\"profiles\",\"strong\":false,\"tone\":\"\"}],\"foot\":{\"shown\":false,\"warn\":false,\"runs\":[],\"words\":[],\"when\":\"\"},\"empty\":\"No Claude accounts are reported yet.\",\"columns\":[],\"rows\":[]},{\"id\":\"codex\",\"kind\":\"accounts\",\"label\":\"Codex\",\"longLabel\":\"Codex\",\"meta\":\"2 accounts\",\"metaRuns\":[{\"text\":\"2\",\"strong\":true,\"tone\":\"\"},{\"text\":\" accounts\",\"strong\":false,\"tone\":\"\"}],\"metaWords\":[{\"text\":\"2\",\"strong\":true,\"tone\":\"\"},{\"text\":\"accounts\",\"strong\":false,\"tone\":\"\"}],\"foot\":{\"shown\":false,\"warn\":false,\"runs\":[],\"words\":[],\"when\":\"\"},\"empty\":\"No Codex accounts are reported yet.\",\"columns\":[{\"key\":\"weekly\",\"label\":\"Weekly\"}],\"rows\":[{\"id\":\"codex:failed\",\"provider\":\"codex\",\"profile\":\"one\",\"email\":\"one@example.test\",\"subEmail\":\"\",\"plan\":\"pro\",\"meta\":\"Pro · Ubuntu · Refresh failed · 3h 20m ago\",\"status\":\"Refresh failed\",\"note\":\"\",\"platform\":\"Ubuntu\",\"setup\":false,\"canMac\":false,\"canWindows\":false,\"amountsLine\":\"\",\"amountsRuns\":[],\"amountsWords\":[],\"cells\":[{\"key\":\"codex:failed|seven_day\",\"label\":\"Weekly\",\"fullLabel\":\"Weekly usage\",\"hasValue\":true,\"value\":10,\"valueText\":\"10\",\"overText\":\"\",\"reset\":\"resets in 1d 0h\",\"resetExact\":\"Resets Oct 2, 11:16 AM\",\"resetSoon\":false,\"naText\":\"\",\"naSub\":\"\",\"amount\":\"\",\"left\":\"\",\"sampled\":\"Oct 1, 7:56 AM · 3h 20m ago\",\"source\":\"Native quota · Ubuntu · Refresh failed\",\"caption\":\"\",\"captionTip\":\"\"}]},{\"id\":\"codex:unknown\",\"provider\":\"codex\",\"profile\":\"one\",\"email\":\"one@example.test\",\"subEmail\":\"\",\"plan\":\"pro\",\"meta\":\"Pro · Ubuntu · Unavailable\",\"status\":\"Unavailable\",\"note\":\"\",\"platform\":\"Ubuntu\",\"setup\":false,\"canMac\":false,\"canWindows\":false,\"amountsLine\":\"\",\"amountsRuns\":[],\"amountsWords\":[],\"cells\":[{\"key\":\"codex:unknown|seven_day\",\"label\":\"Weekly\",\"fullLabel\":\"Weekly usage\",\"hasValue\":true,\"value\":10,\"valueText\":\"10\",\"overText\":\"\",\"reset\":\"resets in 1d 0h\",\"resetExact\":\"Resets Oct 2, 11:16 AM\",\"resetSoon\":false,\"naText\":\"\",\"naSub\":\"\",\"amount\":\"\",\"left\":\"\",\"sampled\":\"\",\"source\":\"Native quota · Ubuntu · Unavailable\",\"caption\":\"\",\"captionTip\":\"\"}]}]}],\"cards\":[],\"registry\":[{\"id\":\"claude\",\"label\":\"Claude\",\"longLabel\":\"Claude\",\"signIn\":\"Desktop profile\",\"multi\":true,\"visible\":true,\"count\":0},{\"id\":\"codex\",\"label\":\"Codex\",\"longLabel\":\"Codex\",\"signIn\":\"Device-code sign-in\",\"multi\":true,\"visible\":true,\"count\":2},{\"id\":\"antigravity\",\"label\":\"Antigravity\",\"longLabel\":\"Google Antigravity CLI\",\"signIn\":\"Supervised CLI login\",\"multi\":true,\"visible\":true,\"count\":0},{\"id\":\"cursor\",\"label\":\"Cursor\",\"longLabel\":\"Cursor\",\"signIn\":\"Desktop app session\",\"multi\":false,\"visible\":true,\"count\":0},{\"id\":\"muse\",\"label\":\"Muse Code\",\"longLabel\":\"Muse Code\",\"signIn\":\"Desktop app session\",\"multi\":false,\"visible\":true,\"count\":0},{\"id\":\"kimi-code\",\"label\":\"Kimi Code\",\"longLabel\":\"Kimi Code\",\"signIn\":\"API key\",\"multi\":false,\"visible\":true,\"count\":0},{\"id\":\"qwen\",\"label\":\"Qwen Token Plan\",\"longLabel\":\"Qwen Token Plan\",\"signIn\":\"API key, web extras by browser extension\",\"multi\":false,\"visible\":true,\"count\":0},{\"id\":\"zai\",\"label\":\"Z.ai Coding Plan\",\"longLabel\":\"Z.ai Coding Plan\",\"signIn\":\"API key\",\"multi\":false,\"visible\":true,\"count\":0},{\"id\":\"opencode-go\",\"label\":\"OpenCode Go\",\"longLabel\":\"OpenCode Go\",\"signIn\":\"API key, console wallet by browser session\",\"multi\":true,\"visible\":true,\"count\":0},{\"id\":\"mistral\",\"label\":\"Mistral Vibe\",\"longLabel\":\"Mistral Vibe\",\"signIn\":\"API key\",\"multi\":false,\"visible\":true,\"count\":0}],\"chrome\":{\"statusLead\":\"Updated\",\"statusStrong\":\"just now\",\"statusMore\":\"live\",\"statusTip\":\"Last refresh Oct 1, 11:16 AM · live · every 1 min\",\"refreshing\":false,\"username\":\"\",\"host\":\"\"}}"
   }
  ]
 }
