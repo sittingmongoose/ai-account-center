@@ -17,36 +17,19 @@ use aac_num::intl;
 
 use crate::analytics_view;
 
-/// The providers the quota block has rows for, in the page's order (`QUOTA_PROVIDERS`).
-pub const QUOTA_PROVIDERS: [(&str, &str); 10] = [
-    ("claude", "Claude"),
-    ("codex", "Codex"),
-    ("antigravity", "Google Antigravity CLI"),
-    ("cursor", "Cursor"),
-    ("muse", "Muse Code"),
-    ("kimi-code", "Kimi Code"),
-    ("qwen", "Qwen Token Plan"),
-    ("zai", "Z.ai Coding Plan"),
-    ("opencode-go", "OpenCode Go"),
-    ("mistral", "Mistral Vibe"),
-];
-
-/// The canonical weekly window per provider (`MAIN_WINDOW`).
-pub const MAIN_WINDOW: [(&str, &str); 3] = [
-    ("codex", "seven_day"),
-    ("claude", "seven_day"),
-    ("antigravity", "cli-gemini-weekly"),
-];
-
 /// Antigravity's app-side weekly window: a separate quota from the CLI's.
 pub const ANTIGRAVITY_APP_WEEKLY: &str = "gemini-weekly";
 
-/// The canonical weekly window of a provider, if it has one.
+/// The canonical weekly window of a provider, if it has one (`MAIN_WINDOW` in the page's script).
+/// The provider table carries no weekly-window field, so the three keys live here; membership is
+/// still the table's answer (`aac_providers::provider`), never a second provider list.
 fn main_window_key(provider: &str) -> Option<&'static str> {
-    MAIN_WINDOW
-        .iter()
-        .find(|(id, _)| *id == provider)
-        .map(|(_, key)| *key)
+    aac_providers::provider(provider)?;
+    match provider {
+        "codex" | "claude" => Some("seven_day"),
+        "antigravity" => Some("cli-gemini-weekly"),
+        _ => None,
+    }
 }
 
 /// The kinds that are amounts, not meters: never a quota window.
