@@ -31,7 +31,7 @@ cached classic page (`upgrade/fixtures/previous`, never edited), delaying classi
 
 ## What a run does
 
-- **Build needed.** The kit runs the shipped native launcher in `dist/native`. Run `bun run build` on a Rust build host (Nas1 or the 1070ti; Rust never builds on the VM), or copy a built `dist/` from one. The launcher links the store and the Status readers directly, so it needs no `.node` module beside it.
+- **Build needed.** The kit runs the shipped native launcher in `dist/native`. Run `bun run build` on a Rust build host (Nas1 or the 1070ti; Rust never builds on the VM), or copy a built `dist/` from one. That includes the native reader modules: without `dist/native/aac-status.<platform>-<arch>.node` (`bun run status:build`) the dashboard refuses every Status card, and without `dist/native/aac-store.<platform>-<arch>.node` (`bun run store:build`) it cannot read answer history; the kit warns when either is missing.
 - **Isolated home.** The server starts with `CCS_HOME` and every home-like variable pointing at a temporary folder: `HOME`, `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, the XDG folders, `CODEX_HOME` and `CLAUDE_CONFIG_DIR`. Some collectors read the real home, so with only `CCS_HOME` set, real account emails and usage appear. Never point `home=` at a real home.
 - **Real sign-in.** `t.app.signIn()` goes through the real loopback setup (`POST /api/auth/setup`), or logs in once setup has happened. It runs as a `fetch` inside the page, so the session cookie lands in that page's jar.
 - **Pages.** `t.app.open({ page })` opens `/app/<page>?e2e` and waits for the frame (or, with `signIn: false`, the sign-in page). With `?e2e` the controllers keep their last views and toasts on `window` (`__aacLastAccounts`, `__aacLastAnalytics`, `__aacToasts`) and controls carry `data-probe` names; checks judge the DOM, so `t.audit` checks every control itself.
@@ -44,7 +44,7 @@ cached classic page (`upgrade/fixtures/previous`, never edited), delaying classi
 | `checks/accounts-clicks.check.mjs` | Every account row's click (Details) and the provider header switches keep the page on screen at ten widths and on a phone. |
 | `checks/claude-signins.check.mjs` | Claude sign-in renewal: the notice once, the header and rows, and Details from the Accounts rows. |
 | `checks/frame.check.mjs` | The frame's tabs, address and Back, the Duo rail and band, the new-build notice, `/` serving the frame and every classic address landing on its tab, and the offline start. |
-| `checks/page-load.check.mjs` | No tab loads or waits on the retired Slint dashboard; `load timing:` records each tab's cold and warm load and judges the marks (first before full, a full draw within `--set budgetMs=`, 8 s by default). |
+| `checks/page-load.check.mjs` | No tab loads or waits on the retired Slint dashboard; `load timing:` records each tab's cold and warm load. |
 | `checks/refresh-button.check.mjs` | The header's Refresh on desktop (mouse) and phone (touch): `.pressed` from the pointer's down to its up; while its refresh runs the icon turns, aria-busy, "Refreshing", one read for two presses; it stops when Status' read or the dashboard controller's answers (at least ~600 ms); reduced motion pulses; light and dark crops. |
 
 The other files cover Home, Accounts & Settings, Analytics, Status, the Scoreboard, sign-in, overlays, reset claims and the pages together; each says what it asserts at its top.
@@ -62,12 +62,11 @@ blank frames and scroll or focus resets; its `film` test is the one to record (`
 
 ```sh
 browser-check run web-dashboard/tests/browser/checks --grep 'status real pins' \
-  --set realPins=1 --set t3db=<copy of the T3 state database> --set ssh=<copy of the ssh folder> \
-  --set reports=<copy of the reports share> --set registry=<copy of the pm-mail registry> [--set shoot=<title>]
+  --set realPins=1 --set reports=<copy of the reports share> --set registry=<copy of the pm-mail registry> [--set shoot=<title>]
 ```
 
 - **The reports.** `reports=` and `registry=` are copied into the run's temporary home, because the server writes reader receipts beside the reports. Pass a copy, never the share itself.
-- **The pins.** `realPins=1` reads a copy of this machine's T3 pins: `--set t3db=` names a copy of `~/.t3/userdata/statev2.sqlite` (required; the live database is never opened) and the config copies it into the home as `t3-state.sqlite`. `--set ssh=` names a copy of the ssh folder the other machines' pins use (config and keys; without it those pins have no route). The run links and reads nothing of the real home, and the copies are removed with the home.
+- **The pins.** `realPins=1` reads this machine's T3 pins read-only (`AAC_T3_STATE_DB`). It links the real `~/.ssh` into the temporary home, so ssh's `Include ~/...` lines resolve for the other machines' pins. Teardown unlinks it before removing the home.
 - **Nothing else is real.** HOME and every other home-like variable stay temporary, the doorbell is off, and nothing is answered.
 
 `checks/status-page.check.mjs` and `checks/scoreboard-page.check.mjs` cover the Status and Scoreboard pages: deck flows, the layout in each format (with `?safe=t,r,b,l` giving the measured Duo insets), the `?embed=1` page drawing no chrome, and honest words when `spendByStream` or `byModel` are missing. `frames/` (its own config) shoots whole-page images for review: `browser-check run web-dashboard/tests/browser/frames --set out=<folder>`, needing only `web-dashboard/leptos/pkg` built.
@@ -84,29 +83,25 @@ polling. It uses only synthetic status responses and media.
 viewport and combined probe dimensions. For those edge regressions, add `--set rawProbe=1` to exercise the
 computed-padding seam. Each edge must update safe properties and content clearance without a viewport event.
 
-**Home built by Rust.** The cut launcher serves Home natively. `--set rustHome=1` starts that launcher
-and enables the kit's Rust renderer for fixture data. The kit runs
-`dist/native/aac-http` (`--set rustBinary=<path>` for another build) so `t.app.stub` can offer the server view on the dashboard answer and
-answers `/api/views/home` with the Rust view of the stubbed data, from the first read. The envelope is the real
-front door's `homeReadInput`: the TypeScript recorder that computed it (`envelope.ts`) was deleted with `src/` on
-2026-11-27 and no native recorder exists yet, and the Home spec's `cases.json` is a case table, not a recorder. So
-`--set rustHome=1` refuses at setup with that sentence and the flag, instead of starting a service that can only
-answer `noContext`; without the flag the two tests it feeds record no assertion rather than a passing one.
-`t.app.rustHome()` and the run folder's `rust-home.json` count what it built and refused. `checks/home-server-view.check.mjs` covers the
-switch, the real front-door wiring, and the fixture Home drawn from Rust against the page's own draw (same JSON,
-DOM and pixels). The device fixture proxy takes `AAC_FIXTURE_RUST_HOME=<aac-http>` for the same, and then serves
-`/__d7/home-spec`, which runs the Home spec in the device's own browser.
+**Home built by Rust.** The cut launcher serves Home natively, and the fixture servers answer the served view by
+default. `RUST_SERVICE_BINARY` names the `aac-http` binary the kit's own Rust service runs (else
+`dist/native/aac-http`, else `--set rustBinary=<path>`); a run without one refuses at setup, and `--set rustHome=0`
+runs the page's own view. The service gets the stubbed answers through the front door's native path — the three Home
+answers become its held generations (`/internal/home-inputs`), the composed Claude profiles become the manifest it
+reads, and the page's context header plus the feed ids answer `GET /api/views/home` and `GET /api/views/details`.
+`t.app.rustHome()` and the run folder's `rust-home.json` count what it built and refused.
+`checks/home-server-view.check.mjs` covers the switch, the real front-door wiring, the fixture Home drawn from Rust
+against the page's own draw (same JSON, DOM and pixels), and the Details sheet served for the stubbed accounts. The
+device fixture proxy takes `AAC_FIXTURE_RUST_HOME=<aac-http>` for the same, and then serves `/__d7/home-spec`, which
+runs the Home spec in the device's own browser.
 
-`--set rustHomeFed=1` is an alias for `rustHome=1`. The kit always runs the native shipping
+`--set rustHomeFed=1` is a deprecated alias (the switch is on by default). Use `--set cut=1` for the native shipping
 launcher and the default Home fixtures.
 
 **Analytics served by Rust.** The page draws `GET /api/views/analytics` (the server composes it); the kit's Rust
 service answers that route for made-up data through its private fixture read, `t.app.rustAnalytics(payload, context)`
-(the same process that serves Home; `t.app.rustAnalyticsStats()` counts it). It starts whenever `dist/native/aac-http`
-exists, so `checks/analytics-page.check.mjs`, `live-updates`, `splash`, `overlay-close`, `provider-marks`, the image
-kits and the device fixture proxy (`AAC_FIXTURE_RUST_HOME=<aac-http>`) all draw the view the product's composer
-builds. Without the binary those checks cannot compose a view; the page falls back to the server's own (empty)
-answer.
+(the same process that serves Home; `t.app.rustAnalyticsStats()` counts it). Without the binary those checks cannot compose a view; the page falls back to the server's own
+(empty) answer.
 
 **Native Status and Scoreboard.** Run `browser-check run web-dashboard/tests/browser/checks --grep status --set rustOwned=1`
 and then the same command with `--grep scoreboard`. The kit starts `dist/native/ai-account-center` with a temporary
@@ -126,7 +121,7 @@ exercise card media, answers, and the Scoreboard's run ingest.
 
 ```js
 export default async function (t) {
-	await t.app.stub('/api/accounts/dashboard', fixture);   // synthetic data, shaped like the native server's /api/accounts/dashboard answer
+	await t.app.stub('/api/accounts/dashboard', fixture);   // synthetic data, shaped like src/web-server/services/*-types.ts
 	await t.app.open({ page: 'analytics' });
 	await t.page.waitForSelector('.ax-page .kpi');
 	await t.crop('quota-head', '.ax-page .quota-head', 'quota header title at 1360 px: not cut off');

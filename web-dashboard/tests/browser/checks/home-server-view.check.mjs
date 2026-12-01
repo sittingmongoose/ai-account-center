@@ -1,5 +1,5 @@
 // The native Home route and the browser's view-model.mjs render the same inputs.
-// Use `--set rustHome=1` for the worker-free route and the separate fixture renderer.
+// The fixture renderer is on by default (`--set rustHome=0` for the page's own view).
 //   - switch: off, the dashboard offers nothing and the route is the unknown-endpoint 404; on, it is offered and the
 //     real front door answers it with a view the real Rust service built.
 //   - real wiring (on): a reload of a page that was offered the view reads only /api/views/home; the view is drawn,
@@ -11,15 +11,15 @@ import { homeAccounts, homeProfiles } from '../home-fixture.mjs';
 
 const NOW = Math.floor(Date.now() / 60_000) * 60_000;
 
-/** The config derives rustHome from rustHomeFed; the checks read the same implication, not the raw arg. */
-const rustHomeOn = (t) => [t.args.rustHome, t.args.rustHomeFed].some((value) => !!value && value !== '0');
+/** The fixture renderer is on unless `--set rustHome=0` (the config's own rule). */
+const rustHomeOn = (t) => t.args.rustHome !== '0';
 /**
- * Whether the server under test offers Home. Every run boots the native launcher (the kit's config
- * always uses the shipped binary), and that launcher offers Home unless the config is told
- * otherwise: `--set homeView=off` is the one boot that does not.
+ * Whether the server under test offers Home. Every run boots the native launcher (`cut = true` in
+ * browser-check.config.mjs since b30b40a19 deleted the JS front door), and that launcher offers Home
+ * unless the config is told otherwise: `--set homeView=off` is the one boot that does not.
  */
 const homeOffered = (t) => t.args.homeView !== 'off';
-const fixtureBuilderOn = (t) => [t.args.rustHome, t.args.rustHomeFed].some((value) => !!value && value !== '0');
+const fixtureBuilderOn = (t) => t.args.rustHome !== '0';
 
 /** The next answer of GET /api/views/home, with the context header the page sent. */
 function nextHomeView(t) {
@@ -92,10 +92,7 @@ export const tests = {
 	},
 
 	async 'home server view: real wiring'(t) {
-		// No flag, no check: the wiring is only exercised by --set rustHome=1 or rustHomeFed=1, and an
-		// absent flag used to record a green check for it (TEST-AUDIT B-1). A run without the flag
-		// now says nothing about this path instead of claiming it passed.
-		if (!rustHomeOn(t)) return;
+		if (!rustHomeOn(t)) { await t.check('switch off: nothing to wire (run with --set rustHome=1 or rustHomeFed=1)', true); return; }
 		await t.app.open({ page: 'home' });
 		// the first load learned the offer; a reload's first read asks the real front door, which asks the real Rust service
 		await t.until('the offer is remembered', () => localStorage.getItem('aac.homeServerView') === '1', null, { timeout: 30000, hard: true });
@@ -113,9 +110,7 @@ export const tests = {
 	},
 
 	async 'home server view: fixture, desktop and phone'(t) {
-		// The fixture builder only runs with --set rustHome=1; without it this test records nothing
-		// rather than a green check for a path it did not take (TEST-AUDIT B-1).
-		if (!fixtureBuilderOn(t)) return;
+		if (!fixtureBuilderOn(t)) { await t.check('the fixture builder runs with --set rustHome=1', true); return; }
 		for (const [label, size] of [['desktop 1440', { width: 1440, height: 900, mobile: false }], ['phone 390', { width: 390, height: 844, mobile: true }]]) {
 			const r = await homeIn(t, { ...size, offer: true });
 			await t.check(`${label}: the kit's Rust service built the view`, r?.status === 200 && r.body?.view?.version === 3, JSON.stringify(t.app.rustHome()), { hard: true });

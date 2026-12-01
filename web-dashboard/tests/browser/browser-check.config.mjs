@@ -13,7 +13,9 @@ export default (ctx) => {
 	const root = ctx.args.repo ? path.resolve(ctx.args.repo) : path.resolve(ctx.configDir, '..', '..', '..');
 	const rustOwned = !!ctx.args.rustOwned && ctx.args.rustOwned !== '0';
 	const rustHomeFed = !!ctx.args.rustHomeFed && ctx.args.rustHomeFed !== '0';
-	const rustHome = (!!ctx.args.rustHome && ctx.args.rustHome !== '0') || rustHomeFed;
+	// The fixture servers answer the served view by default (the native builder below); `--set rustHome=0` is the
+	// switched-off page. Every run needs the service binary: `RUST_SERVICE_BINARY`, or `dist/native/aac-http`.
+	const rustHome = ctx.args.rustHome !== '0';
 	// The shipped product is the native launcher; the historical dist/ccs.js front door was deleted with src/.
 	const cut = true;
 	const cli = path.join(root, 'dist', 'native', process.platform === 'win32' ? 'ai-account-center.exe' : 'ai-account-center');
@@ -21,8 +23,8 @@ export default (ctx) => {
 		throw new Error(`no built native dashboard in ${root}/dist: run bun run build on a Rust build host (Nas1 or the 1070ti; never the VM), or copy a built dist/ (see web-dashboard/tests/browser/README.md)`);
 	}
 	if (ctx.fleet) throw new Error('--host: the dashboard listens on 127.0.0.1 and setup is loopback-only, so a browser on another machine can\'t use it. Run from a checkout on that machine.');
-  const rustBinary = path.resolve(String(ctx.args.rustBinary || path.join(root, 'dist', 'native', 'aac-http')));
-  if (rustHome && !fs.existsSync(rustBinary)) throw new Error(`rustHome: no aac-http binary at ${rustBinary} (build it on a build host: cargo build --release --locked -p aac-http)`);
+	const rustBinary = path.resolve(String(ctx.args.rustBinary || process.env.RUST_SERVICE_BINARY || path.join(root, 'dist', 'native', 'aac-http')));
+	if (rustHome && !fs.existsSync(rustBinary)) throw new Error(`rustHome: no aac-http binary at ${rustBinary} (set RUST_SERVICE_BINARY, or build it on a build host: cargo build --release --locked -p aac-http; --set rustHome=0 runs the page's own view)`);
 	let builder = null;
 	/** Per page: the Home inputs a check stubbed (path -> JSON). */
 	const homeStubs = new WeakMap();
@@ -157,10 +159,11 @@ export default (ctx) => {
 				else await t.until(`${page} ready (sign-in page)`, () => !!document.querySelector('.signin-page input[name="username"]'), null, { timeout: 60000, hard: true });
 				return true;
 			},
-			// Synthetic API answers (shape them like src/web-server/services/*-types.ts; made-up names only). With
-			// `--set rustHome=1`, Home's three answers also feed GET /api/views/home: the dashboard offers the server
-			// view (and the page is told it was offered before, so its first read asks), and the kit's Rust service
-			// builds that view from the stubbed data (startRustBuilder above).
+			// Synthetic API answers (shape them like src/web-server/services/*-types.ts; made-up names only). The
+			// fixture servers answer the served view by default (`--set rustHome=0` for the page's own): Home's three
+			// answers also feed GET /api/views/home and GET /api/views/details — the dashboard offers the server view
+			// (and the page is told it was offered before, so its first read asks), and the kit's Rust service builds
+			// those views from the stubbed data through its own fed generations (startRustBuilder above).
 			async stub(t, apiPath, json) {
 				if (!rustHome || !builder || !HOME_INPUTS.has(apiPath)) {
 					await t.page.route((u) => new URL(u).pathname === apiPath, (r) => r.fulfill({ json }));
@@ -171,23 +174,37 @@ export default (ctx) => {
 					stubs = new Map();
 					homeStubs.set(t.page, stubs);
 					await t.page.addInitScript(() => { try { localStorage.setItem('aac.homeServerView', '1'); } catch {} });
+					// The page's own request headers, cookie included, to the real route for anything not stubbed.
+					const read = async (route, p) => {
+						if (stubs.has(p)) return stubs.get(p);
+						const answer = await route.fetch({ url: new URL(p, new URL(route.request().url())).href });
+						return answer.ok() ? answer.json() : null;
+					};
 					await t.page.route((u) => new URL(u).pathname === '/api/views/home', async (route) => {
 						const request = route.request();
 						const url = new URL(request.url());
-						const read = async (p) => {
-							if (stubs.has(p)) return stubs.get(p);
-							// the page's own request headers, cookie included, to the real route
-							const answer = await route.fetch({ url: new URL(p, url).href });
-							return answer.ok() ? answer.json() : null;
-						};
 						const json = await builder.reply({
-							dashboard: await read('/api/accounts/dashboard'),
-							profiles: (await read('/api/claude/desktop-profiles'))?.profiles ?? null,
-							antigravity: await read('/api/antigravity/profiles'),
+							dashboard: await read(route, '/api/accounts/dashboard'),
+							profiles: (await read(route, '/api/claude/desktop-profiles'))?.profiles ?? null,
+							antigravity: await read(route, '/api/antigravity/profiles'),
 							contextHeader: request.headers()['x-aac-home-context'],
 							platform: url.searchParams.get('platform') ?? 'mac',
 						});
 						await route.fulfill({ json });
+					});
+					// Details, from the same stubbed answers: the page asks for the account it opened in the data it drew.
+					await t.page.route((u) => new URL(u).pathname === '/api/views/details', async (route) => {
+						const request = route.request();
+						const url = new URL(request.url());
+						const view = await builder.details({
+							id: url.searchParams.get('id') ?? '',
+							dashboard: await read(route, '/api/accounts/dashboard'),
+							profiles: (await read(route, '/api/claude/desktop-profiles'))?.profiles ?? null,
+							antigravity: await read(route, '/api/antigravity/profiles'),
+							contextHeader: request.headers()['x-aac-home-context'],
+							platform: url.searchParams.get('platform') ?? 'mac',
+						});
+						await route.fulfill(view ? { json: view } : { status: 404, json: { error: 'No account view is available.' } });
 					});
 				}
 				const offered = apiPath === '/api/accounts/dashboard' ? builder.offered(json) : json;
