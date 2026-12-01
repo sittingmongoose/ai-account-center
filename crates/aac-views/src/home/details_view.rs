@@ -480,6 +480,32 @@ mod tests {
     }
 
     #[test]
+    fn served_details_keeps_large_banked_counts_and_the_regular_meter() {
+        let data = json!({"accounts":[{
+            "id":"codex:one", "provider":"codex", "status":"ok",
+            "sampledAt":"2026-11-11T14:40:00Z",
+            "windows":[
+                {"key":"primary","kind":"ratio","usedPercent":25,"windowMinutes":300},
+                {"key":"banked_resets","kind":"balance","remaining":5_000_000_000_u64,"unit":"resets"}
+            ]
+        }]});
+        let details = details(
+            &cx(),
+            &context(),
+            &data,
+            &json!([]),
+            &Value::Null,
+            "codex:one",
+        )
+        .expect("view");
+        assert_eq!(details.meters.len(), 1);
+        assert_eq!(details.meters[0].value, Some(25.0));
+        let view = serde_json::to_value(details).expect("serialized view");
+        assert_eq!(view["resetRows"][0]["left"], json!(5_000_000_000_u64));
+        assert_eq!(view["resetRows"][0]["count"], json!(5_000_000_000_u64));
+    }
+
+    #[test]
     fn claude_launch_columns_follow_the_launcher_row() {
         let data = value(
             r#"{"accounts":[{"id":"claude:a","provider":"claude","email":"a@example.test","status":"ok","sampledAt":"2026-11-11T14:40:00Z","capabilities":{"claudeProfileId":"party"},"windows":[]}]}"#,

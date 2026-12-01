@@ -243,9 +243,11 @@ pub fn is_reset_window(account: Acc, w: &Win) -> bool {
     }
 }
 
-/// `finite(value) && value >= 0 ? Math.floor(value) : null`.
-fn count(v: Option<&Value>) -> Option<f64> {
-    finite(v).filter(|x| *x >= 0.0).map(f64::floor)
+/// Admit whole, nonnegative counts that are exact across the numeric wire.
+fn count(v: Option<&Value>) -> Option<u64> {
+    let n = finite(v)?;
+    (n >= 0.0 && n <= aac_num::ecma::MAX_SAFE_INTEGER as f64 && n.fract() == 0.0)
+        .then_some(n as u64)
 }
 
 /// `typeof value === 'string' ? Date.parse(value) : NaN`, as a time when it is one.
@@ -286,27 +288,36 @@ pub fn reset_rows_of(account: Acc, windows: &[Win]) -> R<Vec<ResetRow>> {
             let Some(left) = count(w.get("remaining")) else {
                 continue;
             };
+            let limit = match w.get("limit") {
+                None | Some(Value::Null) => 0,
+                value => {
+                    let Some(limit) = count(value) else {
+                        continue;
+                    };
+                    limit
+                }
+            };
             rows.push(ResetRow {
                 key: format!("{id}|{key}"),
                 refills: refill_words(w)?,
                 state: state.into(),
-                left: left as u32,
-                count: 1.0_f64.max(left).max(count(w.get("limit")).unwrap_or(0.0)) as u32,
+                left,
+                count: 1.max(left).max(limit),
                 expires_at_ms: expires(w.get("expiresAt"))?,
             });
         } else if provider == "codex" && codex_banked(key) {
             let Some(left) = count(w.get("remaining")) else {
                 continue;
             };
-            if left == 0.0 {
+            if left == 0 {
                 continue;
             }
             rows.push(ResetRow {
                 key: format!("{id}|{key}"),
                 refills: "Eligible Codex usage windows".into(),
                 state: "ready".into(),
-                left: left as u32,
-                count: left as u32,
+                left,
+                count: left,
                 expires_at_ms: expires(w.get("expiresAt"))?,
             });
         } else if provider == "zai" {
@@ -320,23 +331,23 @@ pub fn reset_rows_of(account: Acc, windows: &[Win]) -> R<Vec<ResetRow>> {
             };
             let left = count(w.get("remaining"));
             let used = count(w.get("used"));
-            if let Some(left) = left.filter(|l| *l > 0.0) {
+            if let Some(left) = left.filter(|l| *l > 0) {
                 rows.push(ResetRow {
                     key: format!("{id}|{key}"),
                     refills: refills.into(),
                     state: "ready".into(),
-                    left: left as u32,
-                    count: left as u32,
+                    left,
+                    count: left,
                     expires_at_ms: expires(w.get("expiresAt"))?,
                 });
             }
-            if let Some(used) = used.filter(|u| *u > 0.0) {
+            if let Some(used) = used.filter(|u| *u > 0) {
                 rows.push(ResetRow {
                     key: format!("{id}|{key}|used"),
                     refills: refills.into(),
                     state: "used".into(),
                     left: 0,
-                    count: used as u32,
+                    count: used,
                     expires_at_ms: None,
                 });
             }
@@ -1093,7 +1104,7 @@ mod tests {
         let account: Value = serde_json::from_str(&text).expect("account");
         let wins = wins(&account);
         let rows = reset_rows_of(acc(&account), &wins).expect("rows");
-        let seen: Vec<(&str, &str, u32)> = rows
+        let seen: Vec<(&str, &str, u64)> = rows
             .iter()
             .map(|r| (r.state.as_str(), r.refills.as_str(), r.left))
             .collect();
@@ -1112,6 +1123,37 @@ mod tests {
         assert_eq!(rows[0].count, 1);
         assert!(is_reset_window(acc(&account), &wins[0]));
         assert!(!is_reset_window(acc(&account), &wins[5]));
+    }
+
+    #[test]
+    fn reset_counts_preserve_large_integers_and_decline_inexact_rows() {
+        let claude = json!({
+            "id":"claude:fixture","provider":"claude","windows":[
+                {"key":"reset_credit_available_grant_1","remaining":4_500_000_000_u64,"limit":5_000_000_000_u64},
+                {"key":"reset_credit_used_grant_2","remaining":0,"limit":9_007_199_254_740_992_u64},
+                {"key":"reset_credit_saved_grant_3","remaining":1.5}
+            ]
+        });
+        let rows = reset_rows_of(acc(&claude), &wins(&claude)).expect("Claude rows");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            (rows[0].left, rows[0].count),
+            (4_500_000_000, 5_000_000_000)
+        );
+
+        let zai = json!({
+            "id":"zai:fixture","provider":"zai","windows":[
+                {"key":"reset-packs-5h","remaining":4_500_000_000_u64,"used":5_000_000_000_u64},
+                {"key":"reset-packs-weekly","remaining":9_007_199_254_740_992_u64,"used":2}
+            ]
+        });
+        let rows = reset_rows_of(acc(&zai), &wins(&zai)).expect("Z.ai rows");
+        assert_eq!(
+            rows.iter()
+                .map(|row| (row.left, row.count))
+                .collect::<Vec<_>>(),
+            [(4_500_000_000, 4_500_000_000), (0, 5_000_000_000), (0, 2)]
+        );
     }
 
     #[test]
@@ -1140,7 +1182,7 @@ mod tests {
         )
         .expect("zai");
         let rows = reset_rows_of(acc(&zai), &wins(&zai)).expect("rows");
-        let seen: Vec<(&str, &str, u32)> = rows
+        let seen: Vec<(&str, &str, u64)> = rows
             .iter()
             .map(|r| (r.refills.as_str(), r.state.as_str(), r.count))
             .collect();

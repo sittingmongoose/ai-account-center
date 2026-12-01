@@ -28,6 +28,10 @@ const ZAI = account('zai:z1', 'zai', 'zai.coding.plan@example.invalid', [
 	{ key: 'reset-packs-5h', label: '5-hour reset packs', kind: 'balance', unit: 'packs', remaining: 2, used: 1, limit: 3, expiresAt: at(3 * DAY) },
 ]);
 const QWEN = account('qwen:q1', 'qwen', 'qwen.token.plan@example.invalid', [quota('monthly', 'Monthly usage', 41, 43200, 15000)]);
+const BANKED_CODEX = account('codex:banked', 'codex', 'banked.codex@example.invalid', [
+	quota('primary', '5-hour usage', 25, 300, 120),
+	{ key: 'banked_resets', label: 'Banked resets', kind: 'balance', unit: 'resets', remaining: 5_000_000_000 },
+], { plan: 'plus' });
 const DASHBOARD = {
 	schemaVersion: 1, updatedAt: at(-1), accounts: [CLAUDE, ZAI, QWEN],
 	providers: ['claude', 'codex', 'antigravity', 'cursor', 'muse', 'kimi-code', 'qwen', 'zai', 'opencode-go'].map((id) => ({ id, accountCount: id === 'claude' || id === 'zai' || id === 'qwen' ? 1 : 0, signIn: { available: true }, capabilities: {} })),
@@ -56,10 +60,12 @@ const inventory = (spent = false, pending = null) => ({
 });
 
 /** The reset routes, answered in the page. `claim` picks the claim's answer; every request is recorded. */
-function resetServer({ claim = 'claimed', emptyWeekly = false, confirmMs = 120_000, two = false, checkGate = null, zaiLocal = false } = {}) {
+function resetServer({ claim = 'claimed', emptyWeekly = false, confirmMs = 120_000, two = false, checkGate = null, zaiLocal = false, largeCodex = false } = {}) {
 	const server = fakeServer();
 	const r = { spent: false, pending: null, claim };
-	const accounts = two ? [...DASHBOARD.accounts, CLAUDE_TWO] : DASHBOARD.accounts;
+	const accounts = [...DASHBOARD.accounts];
+	if (two) accounts.push(CLAUDE_TWO);
+	if (largeCodex) accounts.push(BANKED_CODEX);
 	const dashboard = {
 		...DASHBOARD,
 		accounts: emptyWeekly ? accounts.map((account) => account === CLAUDE ? {
@@ -67,7 +73,7 @@ function resetServer({ claim = 'claimed', emptyWeekly = false, confirmMs = 120_0
 			windows: account.windows.map((window) => window.key === 'seven_day'
 				? { ...window, usedPercent: 0, remainingPercent: 100 } : window),
 		} : account) : accounts,
-		providers: DASHBOARD.providers.map((p) => (two && p.id === 'claude' ? { ...p, accountCount: 2 } : p)),
+		providers: DASHBOARD.providers.map((p) => ({ ...p, accountCount: accounts.filter((a) => a.provider === p.id).length })),
 	};
 	const canonicalAccountKey = KEY('7');
 	const confirmationKey = KEY('2');
@@ -102,6 +108,8 @@ function resetServer({ claim = 'claimed', emptyWeekly = false, confirmMs = 120_0
 		})],
 		['GET', /^\/api\/accounts\/preferences$/, () => json(200, {})],
 		['GET', /^\/api\/(?:(?:antigravity|codex)\/profiles|claude\/desktop-profiles)$/, () => json(200, { profiles: [] })],
+		['GET', /^\/api\/accounts\/codex%3Abanked\/reset-claims$/, () =>
+			json(200, { status: 'unavailable', reason: 'fixture-reading-only', grants: [] })],
 		['GET', /^\/api\/accounts\/zai%3Az1\/reset-claims$/, () => json(200, zaiLocal ? {
 			status: 'ok', observedAtMs: Date.now(), canonicalAccountKey: KEY('6'), bindingRevision: '1',
 			grants: [
@@ -320,6 +328,25 @@ export const tests = {
 		const after = resetRequests(server).slice(before);
 		await t.check('the recovery read hit inventory or prepare', after.some((q) => q.path.includes('/reset-claims')), JSON.stringify(after));
 		await t.until('the dialog reopened', () => !!document.querySelector('[data-probe="reset-dialog"]'), null, { timeout: 5000 });
+	},
+
+	async 'resets: Details renders an exact large banked Codex count'(t) {
+		for (const pose of [
+			{ name: 'desktop', width: 1920, height: 1080 },
+			{ name: 'phone', width: 402, height: 874, phone: true },
+		]) {
+			const { server } = resetServer({ largeCodex: true });
+			await open(t, server, pose);
+			await openDetails(t, BANKED_CODEX.id);
+			await t.text('.details .dm-val', '25%');
+			const group = t.page.locator('.details [data-probe="resets"]');
+			await t.text('.details [data-probe="resets"] .fg-sum b', '5000000000 rate-limit resets ready.');
+			await group.scrollIntoViewIfNeeded();
+			const rows = await tableRows(t);
+			await t.check('the reading row reports the exact count', rows.length === 1
+				&& rows[0].text.includes('5000000000 left') && !rows[0].button, JSON.stringify(rows));
+			await t.shot(`banked-codex-${pose.name}`, `${pose.name}: the real banked reset count in Details`);
+		}
 	},
 
 	async 'resets: remote Z.ai cards link to Z.ai and Qwen has no resets'(t) {

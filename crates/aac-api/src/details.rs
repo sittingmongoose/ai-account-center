@@ -96,9 +96,9 @@ pub struct ResetRow {
     #[serde(deserialize_with = "nullable")]
     pub state: String,
     /// How many uses the row still has.
-    pub left: u32,
+    pub left: u64,
     /// How many the row stands for.
-    pub count: u32,
+    pub count: u64,
     /// When it expires, when the reading says.
     #[serde(serialize_with = "js_number")]
     pub expires_at_ms: Option<f64>,

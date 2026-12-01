@@ -198,9 +198,9 @@ pub struct Row {
     pub note: String,
     pub unknown: bool,
     /// Uses this row still has (one grant may hold more than one).
-    pub left: u32,
+    pub left: u64,
     /// How many resets the row stands for (a used row counts what was used).
-    pub count: u32,
+    pub count: u64,
     pub expires_at_ms: Option<f64>,
     pub claimable: bool,
 }
@@ -375,8 +375,8 @@ pub fn rows_from_inventory(inv: &Inventory, provider: &str, now_ms: f64) -> Vec<
                 refills,
                 note,
                 unknown,
-                left: g.resets_left,
-                count: g.resets_left.max(1),
+                left: u64::from(g.resets_left),
+                count: u64::from(g.resets_left.max(1)),
                 expires_at_ms: g.expires_at_ms,
                 claimable,
             }
@@ -449,35 +449,35 @@ pub fn sort_rows(rows: &mut [Row]) {
 /// What the counts add up to.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Counts {
-    pub ready: u32,
+    pub ready: u128,
     /// Codex credits OpenAI is redeeming now; never part of `not_yet` or `ready`.
-    pub redeeming: u32,
-    pub not_yet: u32,
-    pub unknown: u32,
-    pub used: u32,
+    pub redeeming: u128,
+    pub not_yet: u128,
+    pub unknown: u128,
+    pub used: u128,
 }
 
 pub fn counts(rows: &[Row]) -> Counts {
     let mut c = Counts::default();
     for r in rows {
         match r.phase {
-            Phase::Ready | Phase::NotYet if r.unknown => c.unknown += r.left,
-            Phase::Ready => c.ready += r.left,
-            Phase::Redeeming => c.redeeming += r.left,
-            Phase::NotYet => c.not_yet += r.left,
-            Phase::Used => c.used += r.count,
+            Phase::Ready | Phase::NotYet if r.unknown => c.unknown += u128::from(r.left),
+            Phase::Ready => c.ready += u128::from(r.left),
+            Phase::Redeeming => c.redeeming += u128::from(r.left),
+            Phase::NotYet => c.not_yet += u128::from(r.left),
+            Phase::Used => c.used += u128::from(r.count),
             Phase::Expired => {}
         }
     }
     c
 }
 
-fn plural(n: u32, one: &str, many: &str) -> String {
+fn plural(n: u128, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
 /// A reset OpenAI is redeeming right now, in the owner's words: neither saved for later nor ready to use.
-fn redeeming_words(n: u32) -> String {
+fn redeeming_words(n: u128) -> String {
     if n == 1 {
         "OpenAI is using this reset now.".into()
     } else {
@@ -549,7 +549,7 @@ pub fn summary(rows: &[Row], mode: &str, day: &dyn Fn(f64) -> String) -> (String
 }
 
 /// The head's end: "2 ready, 1 used" (the ready count bold); empty without rows.
-pub fn head_end(rows: &[Row]) -> Option<(u32, String)> {
+pub fn head_end(rows: &[Row]) -> Option<(u128, String)> {
     if rows.is_empty() {
         return None;
     }
@@ -1081,12 +1081,12 @@ pub enum Dialog {
         grant_key: String,
         prepared: Prepared,
         deadline_ms: f64,
-        ready: u32,
+        ready: u128,
     },
     Sending {
         grant_key: String,
         prepared: Prepared,
-        ready: u32,
+        ready: u128,
     },
 }
 
@@ -1556,7 +1556,7 @@ impl ResetCtx {
         }
         true
     }
-    pub fn open(&self, grant_key: String, ready: u32) {
+    pub fn open(&self, grant_key: String, ready: u128) {
         if !self.may_read_for_open() {
             return;
         }
@@ -1946,7 +1946,7 @@ pub fn ResetsGroup(
 }
 
 #[component]
-fn ResetRow(rc: ResetCtx, row: Row, ready_total: Memo<u32>) -> impl IntoView {
+fn ResetRow(rc: ResetCtx, row: Row, ready_total: Memo<u128>) -> impl IntoView {
     let spent = row.phase.spent();
     let now = js_sys::Date::now();
     let expires = row.expires_at_ms.map(when).filter(|s| !s.is_empty());
@@ -2054,7 +2054,7 @@ fn ResetConfirm(rc: ResetCtx) -> impl IntoView {
                 format!("{}, {rel}", when(at))
             }
         });
-        let have = ready.max(g.resets_left).max(1);
+        let have = ready.max(u128::from(g.resets_left)).max(1);
         let cost = format!(
             "You have {}; this spends one and can't be undone.",
             plural(have, "reset", "resets")
@@ -2207,6 +2207,23 @@ mod tests {
             &serde_json::json!({"status":"ok","grants":grants,"history":[],"pendingAttempt":null})
                 .to_string(),
         )
+    }
+
+    #[test]
+    fn reading_rows_show_large_counts_and_exact_totals() {
+        let answer = r#"[
+            {"key":"first","state":"ready","left":5000000000,"count":5000000000},
+            {"key":"second","state":"ready","left":2,"count":2}
+        ]"#;
+        let reading: Vec<ReadingRow> = serde_json::from_str(answer).expect("reading rows");
+        let rows = rows_from_reading(&reading, NOW);
+        assert_eq!(rows[0].left, 5_000_000_000);
+        assert_eq!(counts(&rows).ready, 5_000_000_002);
+        assert_eq!(head_end(&rows), Some((5_000_000_002, " ready".into())));
+        assert_eq!(
+            summary(&rows, "claim", &fake_day).0,
+            "5000000002 rate-limit resets ready."
+        );
     }
 
     #[test]
