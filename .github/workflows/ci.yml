@@ -277,6 +277,52 @@ jobs:
           AAC_AGENT_BENCH_BIN="$PWD/target/release/aac-agent" \
             cargo test -p aac-agent --test scan_memory --release --locked -- --ignored --nocapture --test-threads=1
 
+  # Windows Rust suites. The workspace compiles and runs on Windows (the platform the shipped
+  # tray and the agent's update/desktop paths run on), but no job has ever executed a
+  # `#[cfg(windows)]` test: 24 integration files head with `#![cfg(unix)]` because they drive a
+  # Unix socket or POSIX modes. These are the targets measured green there on Windows 11,
+  # rustc 1.99.1 MSVC: aac-http --lib (609 passed, 1 ignored) and all of aac-files (60 lib,
+  # 16 integration, doc-tests). The rest of the workspace stays on Linux.
+  windows-tests:
+    if: >-
+      contains(fromJSON('["COLLABORATOR","MEMBER","OWNER"]'), github.event.pull_request.author_association)
+    runs-on: windows-latest
+    name: windows-tests
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de
+        with:
+          toolchain: '1.99.1'
+
+      - name: Restore Rust test cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/src
+            target
+          key: ${{ runner.os }}-rust-tests-v1-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+
+      # --no-fail-fast so a second failure is visible in the same run; the timeout above turns a
+      # stalled SQLite wait into a named failure instead of a hung job. aac-files runs whole: its
+      # lib and every integration target are green on Windows (measured 60 lib + 16 integration +
+      # doc-tests), including the two Windows-only proof files. aac-http runs --lib because its 16
+      # integration files drive a Unix socket.
+      - name: Test the aac-http Windows lib suite
+        run: cargo test --locked --lib -p aac-http --no-fail-fast
+
+      - name: Test aac-files on Windows (lib and integration)
+        run: cargo test --locked -p aac-files --no-fail-fast
+
   # Single always-reporting status that branch protection requires.
   #
   # The validate/build/test jobs are gated to trusted author associations so
@@ -292,7 +338,7 @@ jobs:
   # third-party code.
   ci-gate:
     if: always()
-    needs: [validate, build, test, rust-tests]
+    needs: [validate, build, test, rust-tests, windows-tests]
     runs-on: ubuntu-latest
     name: CI Gate
     steps:
@@ -302,9 +348,10 @@ jobs:
           BUILD: ${{ needs.build.result }}
           TEST: ${{ needs.test.result }}
           RUST_TESTS: ${{ needs.rust-tests.result }}
+          WINDOWS_TESTS: ${{ needs.windows-tests.result }}
         run: |
-          echo "validate=$VALIDATE build=$BUILD test=$TEST rust-tests=$RUST_TESTS"
-          for result in "$VALIDATE" "$BUILD" "$TEST" "$RUST_TESTS"; do
+          echo "validate=$VALIDATE build=$BUILD test=$TEST rust-tests=$RUST_TESTS windows-tests=$WINDOWS_TESTS"
+          for result in "$VALIDATE" "$BUILD" "$TEST" "$RUST_TESTS" "$WINDOWS_TESTS"; do
             if [ "$result" = "failure" ] || [ "$result" = "cancelled" ]; then
               echo "[X] A required CI job did not pass (result: $result)"
               exit 1
