@@ -1249,6 +1249,45 @@ mod tests {
         assert_eq!(feeds.preparations(), 2);
     }
 
+    /// A cold dashboard is validated on its first read: one that cannot prepare answers its own
+    /// reason and never another variant's prepared body. The warm variant is left alone.
+    #[test]
+    fn a_cold_dashboard_that_cannot_prepare_declines_with_its_reason() {
+        let feeds = Feeds::new();
+        let (body, _, _) = home_dashboard("1", "account-warm");
+        feeds
+            .put_dashboard("home-dashboard-mac-0", &body)
+            .expect("warm dashboard");
+        // The same dashboard with a window whose `resetAt` has no epoch fact in `epochs`.
+        let data = json!({
+            "schemaVersion": 1,
+            "updatedAt": "",
+            "accounts": [{
+                "id": "account-cold",
+                "windows": [{"key": "five_hour", "resetAt": "2026-12-01T00:00:00.000Z"}],
+            }],
+        });
+        let facts = json!({"order": {}, "epochs": {}});
+        let body = aac_views::js_json::write(&json!({
+            "generation": "1",
+            "data": data,
+            "facts": facts,
+        }));
+        feeds
+            .put_dashboard("home-dashboard-mac-1", &body)
+            .expect("a cold publication is accepted and validated on its first read");
+        assert_eq!(
+            feeds.dashboard("home-dashboard-mac-1", "1").err(),
+            Some(Decline::Locale)
+        );
+        assert_eq!(
+            feeds.warm_variant().map(|(source, _)| source),
+            Some("home-dashboard-mac-0".to_owned()),
+            "a failed preparation never replaces the warm variant"
+        );
+        assert!(feeds.dashboard("home-dashboard-mac-0", "1").is_ok());
+    }
+
     /// Concurrent first reads of one cold variant prepare it once; every answer is its bytes.
     #[test]
     fn concurrent_first_requests_prepare_once() {
