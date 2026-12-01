@@ -18,6 +18,32 @@ value changes. `sourceComputer` resolves the host of existing saved sources.
 This is U4 only. Collector/service splitting (U2/U5) and failover restructuring
 (U7) are cancelled by the 2026-11-13 decision.
 
+## What discovery does not look at
+
+The scanner reads the computer it runs on, from that computer's own environment:
+
+- **A Windows computer does not read WSL distro homes.** Logs written by tools
+  running inside WSL live in the distro's home, which the Windows scan never
+  visits. Scan the distro as its own computer, or add its `\\wsl$` path as an
+  extra root for that tool.
+- **Environment variables are the scan's own.** A tool home set only in an
+  interactive shell profile is not found; a non-interactive ssh session or the
+  service's environment is what the scanner sees. `XDG_DATA_HOME`,
+  `XDG_CONFIG_HOME`, `CODEX_HOME`, `CLAUDE_CONFIG_DIR` and each tool's own
+  variable are honored from there.
+- **T3's settings are read from `~/.t3/userdata/settings.json` only**, and
+  `~/PM-Experiments` is a fixed experiment-folder name.
+- **Windows app data is `%APPDATA%` for the tools whose documents live there**
+  (Claude, Codex, Cursor, Windsurf); `%LOCALAPPDATA%` homes are not searched
+  yet, so a tool that keeps its logs only there is seen as presence-only.
+- **Bounds are disclosed, never silent.** A home with more than 512 children
+  is searched to 512 and the cut is reported (`discoveryTruncated`); one scan
+  notes at most 20,000 files and a file left by that cap is reported partial,
+  never confirmed; a tool accepts at most 16 extra roots and the overflow is
+  named. A read cut by the deadline resumes at the last complete line on the
+  next scan; a log with a prefix that cannot be skipped in one call is read on
+  from where it stopped, however many scans that takes.
+
 Native scanner coverage includes every existing Analytics tool on the dashboard
 computer as well as remote computers. Each local collector remains active until
 the scanner completes that tool's first read; binary failure or excess roots
