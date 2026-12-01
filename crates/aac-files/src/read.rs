@@ -34,6 +34,7 @@ pub type Meta = fs::Metadata;
 /// Owner, mode and identity are Unix facts: Windows has no owner check, no POSIX bits and no
 /// `(dev, ino)` pair to compare, so those checks are not compiled there. Keeping the methods out
 /// of the trait on Windows is what let them stay warning-free under `-D warnings`.
+/// The Windows `OwnerOnly` policy checks the opened file's security descriptor separately.
 trait Facts {
     fn link(&self) -> bool;
     fn regular(&self) -> bool;
@@ -388,6 +389,20 @@ fn read_with(path: &Path, policy: &ReadPolicy, between: &mut dyn FnMut(Stage)) -
 }
 
 fn open_with(
+    path: &Path,
+    policy: &ReadPolicy,
+    between: &mut dyn FnMut(Stage),
+) -> Result<(File, Meta), Read> {
+    let (file, meta) = open_path(path, policy, between)?;
+    // Check the final data handle regardless of how the path was resolved.
+    #[cfg(windows)]
+    if policy.mode == Mode::OwnerOnly {
+        crate::windows_acl::admit_owner_only(&file)?;
+    }
+    Ok((file, meta))
+}
+
+fn open_path(
     path: &Path,
     policy: &ReadPolicy,
     between: &mut dyn FnMut(Stage),
@@ -767,10 +782,6 @@ fn opened_checks<B: Facts>(
     }
     // The descriptor is authoritative: the same inode may have grown or changed hands.
     admit(&opened, policy)?;
-    #[cfg(windows)]
-    if policy.mode == Mode::OwnerOnly {
-        crate::windows_acl::admit_owner_only(&file)?;
-    }
     Ok((file, opened))
 }
 
