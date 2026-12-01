@@ -84,25 +84,26 @@ pub fn open(db: &Path, deadline: Instant) -> Option<(Connection, bool)> {
     let log_beside = PathBuf::from(format!("{text}-wal")).exists() || PathBuf::from(format!("{text}-journal")).exists();
     let order = if log_beside { [false, true] } else { [true, false] };
     for immutable in order {
-        let Ok(connection) = Connection::open_with_flags(
-            uri(db, immutable),
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        ) else {
-            continue;
-        };
-        if connection.busy_timeout(Duration::from_millis(500)).is_err() {
-            continue;
-        }
-        connection.progress_handler(20_000, Some(move || Instant::now() >= deadline));
-        // A schema read proves the open works (a locked or damaged file fails here, not later).
-        if connection
-            .query_row("SELECT count(*) FROM sqlite_master", [], |row| row.get::<_, i64>(0))
-            .is_ok()
-        {
+        if let Some(connection) = open_mode(db, deadline, immutable) {
             return Some((connection, immutable));
         }
     }
     None
+}
+
+pub fn open_mode(db: &Path, deadline: Instant, immutable: bool) -> Option<Connection> {
+    let connection = Connection::open_with_flags(
+        uri(db, immutable),
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .ok()?;
+    connection.busy_timeout(Duration::from_millis(500)).ok()?;
+    connection.progress_handler(20_000, Some(move || Instant::now() >= deadline));
+    // A schema read proves the open works (a locked or damaged file fails here, not later).
+    connection
+        .query_row("SELECT count(*) FROM sqlite_master", [], |row| row.get::<_, i64>(0))
+        .ok()?;
+    Some(connection)
 }
 
 pub fn tables(connection: &Connection) -> rusqlite::Result<Vec<String>> {
@@ -184,14 +185,17 @@ impl Unreadable {
 
 /// Carry the evidence of an unchanged scan whose count still applies to the requested window.
 pub fn replay(collector: &mut Collector, kind: &str, key: &str) {
+    unreadable_before(collector, kind, key).publish(collector, kind, key);
+}
+
+pub fn unreadable_before(collector: &Collector, kind: &str, key: &str) -> Unreadable {
     let Some(prior) = collector.prior_print(kind, key) else {
-        return;
+        return Unreadable::default();
     };
     Unreadable {
         count: prior.unreadable_records().unwrap_or(0),
         oldest_ms: prior.oldest_unreadable_ms_entry().flatten(),
     }
-    .publish(collector, kind, key);
 }
 
 #[cfg(test)]

@@ -2160,6 +2160,7 @@ impl<'de> DeserializeSeed<'de> for OptionPriorPrintSeed<'_> {
 #[derive(Clone, Debug, Default)]
 pub struct PriorState {
     pub store_incremental: bool,
+    pub cursor_incremental: bool,
     pub settled_slot: Option<u64>,
     pub settled_before: HashMap<String, i64>,
     pub settled_packed_kinds: HashSet<String>,
@@ -2178,6 +2179,7 @@ impl PriorState {
             self.store_incremental = true;
         }
         if let Some(store) = map.get("_store").and_then(Value::as_object) {
+            self.cursor_incremental = store.get("cursorIncremental").and_then(Value::as_bool) == Some(true);
             if let Some(slot) = store.get("settledSlot").and_then(Value::as_u64) {
                 self.settled_slot = Some(slot);
             }
@@ -2359,6 +2361,7 @@ impl<'de> Deserialize<'de> for LenientStrMap<'de> {
 /// Zero-Value streaming visitor for `_store`.
 #[derive(Default)]
 struct StoreSettings<'de> {
+    cursor_incremental: bool,
     settled_slot: Option<u64>,
     settled_before: HashMap<String, i64>,
     settled_packed: HashMap<String, Cow<'de, str>>,
@@ -2376,6 +2379,9 @@ impl<'de> Deserialize<'de> for StoreSettings<'de> {
                 let mut out = StoreSettings::default();
                 while let Some(key) = map.next_key::<Cow<'de, str>>()? {
                     match key.as_ref() {
+                        "cursorIncremental" => {
+                            out.cursor_incremental = map.next_value::<Value>()?.as_bool() == Some(true);
+                        }
                         "settledSlot" => {
                             out.settled_slot = map.next_value::<LenientU64>()?.0;
                         }
@@ -2443,6 +2449,7 @@ impl<'de> Deserialize<'de> for RawFingerprints<'de> {
                     if kind == "_store" {
                         let store: StoreSettings<'de> = map.next_value()?;
                         out.state.store_incremental = true;
+                        out.state.cursor_incremental = store.cursor_incremental;
                         out.state.settled_slot = store.settled_slot;
                         out.state.settled_before = store.settled_before;
                         out.settled_packed_raw = store.settled_packed;

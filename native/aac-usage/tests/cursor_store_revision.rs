@@ -33,10 +33,14 @@ fn request() -> Request {
 
 /// A request that hands back an earlier answer's prints, as the server does.
 fn scan_with_prior(home: &Path, prior: &Value) -> Value {
+    scan_prior(home, prior, false)
+}
+
+fn scan_prior(home: &Path, prior: &Value, incremental: bool) -> Value {
     let ask = protocol::parse_request(
         json!({"kinds": ["cursor"], "minDateMs": 1_790_000_000_000u64, "deadlineMs": 60_000,
                "messages": false,
-               "fingerprints": {"cursor": prior["kinds"]["cursor"]["fingerprints"].clone()}})
+               "fingerprints": {"_store":{"cursorIncremental": incremental}, "cursor": prior["kinds"]["cursor"]["fingerprints"].clone()}})
         .to_string()
         .as_bytes(),
     )
@@ -188,4 +192,74 @@ fn copied_cursor_stores_do_not_accumulate_across_passes() {
         "an unchanged pass re-sent rows: {}",
         fourth["kinds"]["cursor"]
     );
+}
+
+#[test]
+fn a_cursor_store_sends_only_new_runs_across_repeated_appends() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    let db = store(h, "p");
+    write_store(&db, MODEL_A, 0, 4_100);
+
+    let first = protocol::scan(&request(), h, &env(h));
+    assert_eq!(events(&first), 4_100);
+    append_run(&db, "append-one", MODEL_A);
+    let second = scan_prior(h, &first, true);
+    assert_eq!(events(&second), 1);
+    append_run(&db, "append-two", MODEL_A);
+    let third = scan_prior(h, &second, true);
+    assert_eq!(events(&third), 1);
+    assert_eq!(events(&scan_prior(h, &third, true)), 0);
+}
+
+#[test]
+fn an_interior_rewrite_uses_the_current_store_rows() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    let db = store(h, "p");
+    write_store(&db, MODEL_A, 0, 3);
+    let before = protocol::scan(&request(), h, &env(h));
+
+    let connection = Connection::open(&db).unwrap();
+    connection
+        .execute("UPDATE runs SET model = ?1 WHERE run_id = 'run-00001'", [MODEL_B])
+        .unwrap();
+    drop(connection);
+    fs::File::open(&db)
+        .unwrap()
+        .set_modified(
+            std::time::UNIX_EPOCH
+                + std::time::Duration::from_millis(
+                    before["kinds"]["cursor"]["fingerprints"]
+                        .as_object()
+                        .unwrap()
+                        .values()
+                        .next()
+                        .unwrap()["mtimeMs"]
+                        .as_u64()
+                        .unwrap(),
+                ),
+        )
+        .unwrap();
+
+    let after = scan_prior(h, &before, true);
+    assert_eq!(events(&after), 3);
+    assert!(after["rows"].as_array().unwrap().iter().any(|row| row["m"] == MODEL_B));
+}
+
+#[test]
+fn a_capped_cursor_scan_publishes_no_earlier_store_rows() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    write_store(&store(h, "a"), MODEL_A, 0, 3);
+    write_store(&store(h, "b"), MODEL_B, 3, 3);
+    let ask = Request {
+        line_budget: Some(4),
+        ..request()
+    };
+    let answer = protocol::scan(&ask, h, &env(h));
+    assert_eq!(answer["truncated"], true);
+    assert_eq!(answer["kinds"]["cursor"]["partial"], true);
+    assert_eq!(answer["kinds"]["cursor"]["fingerprints"], json!({}));
+    assert_eq!(events(&answer), 0);
 }

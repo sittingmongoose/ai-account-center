@@ -232,6 +232,44 @@ pub fn open_regular(path: &Path) -> io::Result<fs::File> {
     Ok(file)
 }
 
+/// Open a regular database while allowing SQLite writes but preventing path replacement.
+#[cfg(windows)]
+pub fn open_pinned_regular(path: &Path) -> io::Result<fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+
+    if avoided(path) {
+        return Err(io::Error::new(io::ErrorKind::TimedOut, "did not answer"));
+    }
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() || placeholder(&meta) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a regular file"));
+    }
+    Ok(file)
+}
+
+/// Kernel change time of the open database, independent of its user-settable modification time.
+#[cfg(windows)]
+pub fn windows_change_time(file: &std::fs::File) -> Option<i64> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_BASIC_INFO, FileBasicInfo, GetFileInformationByHandleEx};
+    let mut info = std::mem::MaybeUninit::<FILE_BASIC_INFO>::uninit();
+    // SAFETY: the file handle is open. On success Windows fills FILE_BASIC_INFO.
+    unsafe {
+        (GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileBasicInfo,
+            info.as_mut_ptr().cast(),
+            size_of::<FILE_BASIC_INFO>() as u32,
+        ) != 0)
+            .then(|| info.assume_init().ChangeTime)
+    }
+}
+
 /// A whole regular file of at most `limit` bytes; None when larger, not regular or unreadable.
 pub fn read_regular(path: &Path, limit: u64) -> Option<Vec<u8>> {
     use std::io::Read;

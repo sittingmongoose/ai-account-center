@@ -8,11 +8,18 @@
 
 use super::sqlite;
 use crate::collector::Collector;
-use crate::util;
-use rusqlite::types::Value as Sql;
-use serde_json::Value;
+use crate::prior::CompactHash;
+use crate::util::{self, Print, ReadProgress};
+use rusqlite::types::{Value as Sql, ValueRef};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
+use std::ops::Bound;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+mod store;
+use store::Store;
 
 pub const MAX_PROJECTS: usize = 4096;
 pub const MAX_STORES_PER_PROJECT: usize = 256;
@@ -104,19 +111,9 @@ pub fn tokens(input: u64, output: u64, read: u64, write: u64, total: Option<u64>
     }
 }
 
-const RUNS: &str = "SELECT r.run_id, r.agent_id, r.model, r.started_at, r.finished_at, \
-     json_extract(r.usage_json, '$.inputTokens'), json_extract(r.usage_json, '$.outputTokens'), \
-     json_extract(r.usage_json, '$.cacheReadTokens'), json_extract(r.usage_json, '$.cacheWriteTokens'), \
-     json_extract(r.usage_json, '$.totalTokens'), a.workspace_ref \
-     FROM runs r LEFT JOIN agents a ON a.agent_id = r.agent_id \
-     WHERE r.usage_json IS NOT NULL AND json_valid(r.usage_json)";
-const RUNS_NO_AGENTS: &str = "SELECT r.run_id, r.agent_id, r.model, r.started_at, r.finished_at, \
-     json_extract(r.usage_json, '$.inputTokens'), json_extract(r.usage_json, '$.outputTokens'), \
-     json_extract(r.usage_json, '$.cacheReadTokens'), json_extract(r.usage_json, '$.cacheWriteTokens'), \
-     json_extract(r.usage_json, '$.totalTokens'), NULL \
-     FROM runs r WHERE r.usage_json IS NOT NULL AND json_valid(r.usage_json)";
-const BROKEN: &str =
-    "SELECT started_at, finished_at FROM runs WHERE usage_json IS NOT NULL AND NOT json_valid(usage_json)";
+const MAX_SCAN_ROWS: usize = 250_000;
+const MAX_DELTA_BYTES: usize = 16 * 1024 * 1024;
+type RunId = [u8; 32];
 
 fn run_time(started: &Sql, finished: &Sql) -> Option<i64> {
     [finished, started]
@@ -124,135 +121,365 @@ fn run_time(started: &Sql, finished: &Sql) -> Option<i64> {
         .find_map(|column| sqlite::text(column).and_then(|stamp| util::iso_ms(&stamp)))
 }
 
-/// One store: "ok", "empty" (no `runs` table yet), "error" or "cut". A run another store already
-/// counted (a copied store) counts once, in the first store by path (FIX-ROUND-BIG 2). A store is
-/// confirmed only when every run in it was counted or named unreadable: a row cap that drops a
-/// run leaves it unconfirmed (FIX-ROUND-BIG 5).
-fn scan_store(
+fn hash_column(hash: &mut Sha256, value: ValueRef<'_>) {
+    let mut bytes = |tag: u8, value: &[u8]| {
+        hash.update([tag]);
+        hash.update((value.len() as u64).to_le_bytes());
+        hash.update(value);
+    };
+    match value {
+        ValueRef::Null => bytes(0, &[]),
+        ValueRef::Integer(n) => bytes(1, &n.to_le_bytes()),
+        ValueRef::Real(n) => bytes(2, &n.to_bits().to_le_bytes()),
+        ValueRef::Text(s) => bytes(3, s),
+        ValueRef::Blob(s) => bytes(4, s),
+    }
+}
+
+fn same_revision(prior: &crate::prior::PriorPrint, print: &Print) -> bool {
+    prior.head_eq(&print.head)
+        && prior.tail_eq(&print.tail)
+        && prior.read_through() == print.progress.as_ref().and_then(|progress| progress.through)
+        && print
+            .file_identity
+            .as_deref()
+            .is_some_and(|identity| prior.file_identity_eq_str(identity))
+        && sqlite::same(Some(prior), print)
+}
+
+#[derive(Default)]
+struct Prefix {
+    hash: Sha256,
+    last: Option<i64>,
+}
+
+impl Prefix {
+    fn note(&mut self, rowid: i64, row: &rusqlite::Row<'_>) -> rusqlite::Result<()> {
+        self.last = Some(rowid);
+        for column in 0..13 {
+            hash_column(&mut self.hash, row.get_ref(column)?);
+        }
+        Ok(())
+    }
+
+    fn digest(&self) -> String {
+        CompactHash::Sha256(self.hash.clone().finalize().into()).to_hex_string()
+    }
+}
+
+struct ReadBudget {
+    row_limit: usize,
+    rows: usize,
+    bytes: usize,
+    deadline: Instant,
+}
+
+impl ReadBudget {
+    fn note(&mut self) -> rusqlite::Result<()> {
+        self.rows += 1;
+        if self.rows > self.row_limit || Instant::now() >= self.deadline {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        Ok(())
+    }
+
+    fn buffer(&mut self, row: &rusqlite::Row<'_>) -> rusqlite::Result<()> {
+        self.bytes += size_of::<[Sql; 12]>();
+        for i in 1..13 {
+            self.bytes += match row.get_ref(i)? {
+                ValueRef::Text(value) | ValueRef::Blob(value) => value.len(),
+                _ => 0,
+            };
+        }
+        if self.bytes > MAX_DELTA_BYTES {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        Ok(())
+    }
+}
+
+type Run = Vec<Sql>;
+
+fn run_of(row: &rusqlite::Row<'_>) -> rusqlite::Result<Run> {
+    let mut run = Vec::with_capacity(12);
+    for i in 1..13 {
+        run.push(row.get(i)?);
+    }
+    Ok(run)
+}
+
+fn run_id(run: &[Sql], cutoff: i64) -> Option<RunId> {
+    if run[10] != Sql::Integer(1) || run_time(&run[3], &run[4]).is_some_and(|at| at < cutoff) {
+        return None;
+    }
+    let (Sql::Text(id), Sql::Text(_)) = (&run[0], &run[1]) else {
+        return None;
+    };
+    Some(Sha256::digest(id.as_bytes()).into())
+}
+
+fn emit_run(
+    collector: &mut Collector,
+    filekey: &str,
+    agents: &mut HashMap<String, Option<String>>,
+    runs_seen: &mut HashSet<RunId>,
+    unreadable: &mut sqlite::Unreadable,
+    run: &[Sql],
+) {
+    let at = run_time(&run[3], &run[4]);
+    if run[10] == Sql::Integer(2) && at.is_none_or(|at| at >= collector.min_date_ms) {
+        unreadable.record(at);
+    }
+    let Some(id) = run_id(run, collector.min_date_ms) else {
+        return;
+    };
+    if !runs_seen.insert(id) {
+        return;
+    }
+    let (Sql::Text(run_id), Sql::Text(agent_id)) = (&run[0], &run[1]) else {
+        return;
+    };
+    // Every counter must be there: a missing one is "not logged", never 0 (FIX-ROUND-BIG 5).
+    let numbers: Vec<Option<u64>> = run[5..9].iter().map(sqlite::count).collect();
+    let total = match &run[9] {
+        Sql::Null => None,
+        other => sqlite::count(other),
+    };
+    let (Some(input), Some(output), Some(read), Some(write)) = (numbers[0], numbers[1], numbers[2], numbers[3]) else {
+        unreadable.record(at);
+        return;
+    };
+    let Some(split) = tokens(input, output, read, write, total) else {
+        unreadable.record(at);
+        return;
+    };
+    let Some(epoch_ms) = at else {
+        unreadable.record(at);
+        return;
+    };
+    let Some(hour) = util::hour_label(epoch_ms, collector.now_ms) else {
+        return;
+    };
+    let model = util::clean_model(Some(&Value::String(
+        sqlite::text(&run[2]).unwrap_or_else(|| "unknown-cursor-model".into()),
+    )))
+    .unwrap_or_else(|| "unknown-cursor-model".into());
+    collector.add("cursor", filekey, &model, None, &hour, split, 0.0);
+    if collector.row_cap {
+        return;
+    }
+    let session_key = util::session_key("cursor", Some(agent_id));
+    if !collector.sadd_range(
+        "cursor",
+        filekey,
+        session_key.as_deref(),
+        &model,
+        None,
+        (epoch_ms, epoch_ms),
+        split,
+        0.0,
+        1,
+    ) {
+        collector.row_cap = true;
+        return;
+    }
+    let cwd = agents.entry(agent_id.clone()).or_default();
+    if collector.capture_cwd && cwd.is_none() {
+        *cwd = sqlite::text(&run[11]);
+    }
+    let key = util::sha256_hex(format!("aac-msg-v1:cursor:{run_id}").as_bytes())[..16].to_string();
+    collector.message(
+        "cursor",
+        filekey,
+        key,
+        epoch_ms,
+        session_key.as_deref(),
+        &model,
+        None,
+        split,
+        0.0,
+        None,
+    );
+}
+
+struct Resume {
+    through: u64,
+    prefix: String,
+    cutoff: i64,
+}
+
+fn finish_print(print: &mut Print, prefix: Prefix, cutoff: i64, resume: Option<Resume>) {
+    print.tail = prefix.digest();
+    print.sqlite_min_date_ms = Some(cutoff);
+    print.progress = Some(ReadProgress {
+        through: u64::try_from(prefix.last.unwrap_or(0)).ok(),
+        from: resume.as_ref().map(|resume| resume.through),
+        state: resume.map(|resume| {
+            json!({
+                "cursorPrefix": resume.prefix,
+                "cursorMinDateMs": resume.cutoff,
+            })
+        }),
+        ..ReadProgress::default()
+    });
+}
+
+struct Delta {
+    key: String,
+    print: Print,
+    runs: Vec<Run>,
+}
+
+fn read_delta(
+    collector: &Collector,
+    db: &Path,
+    key: String,
+    order: usize,
+    owners: &mut HashMap<RunId, usize>,
+    budget: &mut ReadBudget,
+) -> Option<Delta> {
+    let prior = collector.prior_print("cursor", &key)?;
+    let previous_cutoff = prior.sqlite_min_date_ms()?;
+    let cutoff = collector.min_date_ms;
+    let through = prior.read_through()?;
+    if cutoff < previous_cutoff || prior.wal_unread() || collector.messages_wanted {
+        return None;
+    }
+    let mut store = Store::open(db, collector.deadline())?;
+    let identity = store.print.file_identity.as_deref()?;
+    if !prior.file_identity_eq_str(identity) || store.print.wal_unread == Some(true) {
+        return None;
+    }
+    let (join, creation) = store.schema(collector.capture_cwd).ok()??;
+    let creation = creation?;
+    if !prior.head_eq(&creation) {
+        return None;
+    }
+    let end = i64::try_from(through).ok()?;
+    let mut prefix = Prefix::default();
+    store
+        .rows(join, true, Bound::Included(end), |rowid, row| {
+            budget.note()?;
+            prefix.note(rowid, row)?;
+            let usage: i64 = row.get(11)?;
+            let at = run_time(&row.get(4)?, &row.get(5)?);
+            if usage != 0
+                && at.is_some_and(|at| {
+                    (previous_cutoff <= at && at < cutoff) || at > collector.now_ms.saturating_add(3_600_000)
+                })
+            {
+                // A duplicate with a newer date could otherwise change owners when this row ages out.
+                return Err(rusqlite::Error::InvalidQuery);
+            }
+            if usage == 1
+                && at.is_none_or(|at| at >= cutoff)
+                && let (ValueRef::Text(id), ValueRef::Text(_)) = (row.get_ref(1)?, row.get_ref(2)?)
+            {
+                owners.entry(Sha256::digest(id).into()).or_insert(order);
+            }
+            Ok(())
+        })
+        .ok()?;
+    let before = prefix.digest();
+    if prefix.last.unwrap_or(0) != end || !prior.tail_eq(&before) {
+        return None;
+    }
+    let mut runs = Vec::new();
+    store
+        .rows(join, true, Bound::Excluded(end), |rowid, row| {
+            budget.note()?;
+            budget.buffer(row)?;
+            prefix.note(rowid, row)?;
+            let run = run_of(row)?;
+            if run_time(&run[3], &run[4]).is_some_and(|at| at > collector.now_ms.saturating_add(3_600_000)) {
+                return Err(rusqlite::Error::InvalidQuery);
+            }
+            runs.push(run);
+            Ok(())
+        })
+        .ok()?;
+    if !store.verified() {
+        return None;
+    }
+    store.print.head = creation;
+    let delta = collector.cursor_incremental;
+    let resume = delta.then_some(Resume {
+        through,
+        prefix: before,
+        cutoff: previous_cutoff,
+    });
+    finish_print(&mut store.print, prefix, cutoff, resume);
+    if !delta && (!runs.is_empty() || !same_revision(prior, &store.print)) {
+        return None;
+    }
+    Some(Delta {
+        key,
+        print: store.print,
+        runs,
+    })
+}
+
+fn read_full(
     collector: &mut Collector,
     db: &Path,
-    agents: &mut HashMap<String, ()>,
-    runs_seen: &mut HashSet<String>,
-) -> &'static str {
-    let filekey = util::filekey("cursor", db);
-    let Some((connection, immutable)) = sqlite::open(db, collector.deadline()) else {
-        collector.read_failure("cursor", filekey);
-        return "error";
+    key: &str,
+    agents: &mut HashMap<String, Option<String>>,
+    seen: &mut HashSet<RunId>,
+    budget: &mut ReadBudget,
+) -> bool {
+    let Some(mut store) = Store::open(db, collector.deadline()) else {
+        return false;
     };
-    let wal_waiting = immutable
-        && collector
-            .pending
-            .get("cursor")
-            .and_then(|m| m.get(&filekey))
-            .is_some_and(|p| p.wal_size.unwrap_or(0) > 0);
-    if wal_waiting {
-        collector.kind_wal_unread.insert("cursor".into());
-        collector.set_pending("cursor", &filekey, |print| print.wal_unread = Some(true));
-    }
-    let Ok(tables) = sqlite::tables(&connection) else {
-        collector.read_failure("cursor", filekey);
-        return "error";
-    };
-    if !tables.iter().any(|t| t == "runs") {
-        collector.confirm_file("cursor", &filekey);
-        return "empty";
-    }
-    let query = if tables.iter().any(|t| t == "agents") {
-        RUNS
-    } else {
-        RUNS_NO_AGENTS
-    };
+    let mut unreadable = sqlite::Unreadable::default();
     let read: rusqlite::Result<_> = (|| {
-        let mut statement = connection.prepare(query)?;
-        let rows = statement.query_map([], |row| (0..11).map(|i| row.get::<_, Sql>(i)).collect())?;
-        let runs = rows.collect::<rusqlite::Result<Vec<Vec<Sql>>>>()?;
-        let mut broken = connection.prepare(BROKEN)?;
-        let dates = broken.query_map([], |row| Ok(run_time(&row.get(0)?, &row.get(1)?)))?;
-        let mut unreadable = sqlite::Unreadable::default();
-        for at in dates {
-            let at = at?;
-            if at.is_none_or(|at| at >= collector.min_date_ms) {
-                unreadable.record(at);
+        if let Some((join, creation)) = store.schema(collector.capture_cwd)? {
+            let mut prefix = Prefix::default();
+            let mut seal = creation.is_some();
+            store.rows(join, seal, Bound::Unbounded, |rowid, row| {
+                budget.note()?;
+                if seal {
+                    prefix.note(rowid, row)?;
+                }
+                let run = run_of(row)?;
+                seal &= !run_time(&run[3], &run[4]).is_some_and(|at| at > collector.now_ms.saturating_add(3_600_000));
+                emit_run(collector, key, agents, seen, &mut unreadable, &run);
+                if collector.row_cap {
+                    return Err(rusqlite::Error::InvalidQuery);
+                }
+                Ok(())
+            })?;
+            if let Some(creation) = creation.filter(|_| seal) {
+                store.print.head = creation;
+                finish_print(&mut store.print, prefix, collector.min_date_ms, None);
             }
         }
-        Ok((runs, unreadable))
+        Ok(())
     })();
-    let Ok((runs, mut unreadable)) = read else {
-        if collector.expired() {
-            collector.truncated = true;
-            return "cut";
-        }
-        collector.read_failure("cursor", filekey);
-        return "error";
-    };
-    for run in runs {
-        let (Some(run_id), Some(agent_id)) = (sqlite::text(&run[0]), sqlite::text(&run[1])) else {
-            continue;
-        };
-        let at = run_time(&run[3], &run[4]);
-        if at.is_some_and(|at| at < collector.min_date_ms) || !runs_seen.insert(run_id.clone()) {
-            continue;
-        }
-        // Every counter must be there: a missing one is "not logged", never 0 (FIX-ROUND-BIG 5).
-        let numbers: Vec<Option<u64>> = run[5..9].iter().map(sqlite::count).collect();
-        let total = match &run[9] {
-            Sql::Null => None,
-            other => sqlite::count(other),
-        };
-        let (Some(input), Some(output), Some(read), Some(write)) = (numbers[0], numbers[1], numbers[2], numbers[3])
-        else {
-            unreadable.record(at);
-            continue;
-        };
-        let Some(split) = tokens(input, output, read, write, total) else {
-            unreadable.record(at);
-            continue;
-        };
-        let Some(epoch_ms) = at else {
-            unreadable.record(at);
-            continue;
-        };
-        let Some(hour) = util::hour_label(epoch_ms, collector.now_ms) else {
-            continue;
-        };
-        let model = util::clean_model(Some(&Value::String(
-            sqlite::text(&run[2]).unwrap_or_else(|| "unknown-cursor-model".into()),
-        )))
-        .unwrap_or_else(|| "unknown-cursor-model".into());
-        collector.add("cursor", &filekey, &model, None, &hour, split, 0.0);
-        if collector.row_cap {
-            return "cut";
-        }
-        let session_key = util::session_key("cursor", Some(&agent_id));
-        collector.sadd(
-            "cursor",
-            &filekey,
-            session_key.as_deref(),
-            &model,
-            None,
-            epoch_ms,
-            split,
-            0.0,
-        );
-        collector.note_session("cursor", &agent_id, sqlite::text(&run[10]));
-        agents.insert(agent_id, ());
-        let key = util::sha256_hex(format!("aac-msg-v1:cursor:{run_id}").as_bytes())[..16].to_string();
-        collector.message(
-            "cursor",
-            &filekey,
-            key,
-            epoch_ms,
-            session_key.as_deref(),
-            &model,
-            None,
-            split,
-            0.0,
-            None,
-        );
+    if read.is_err() || !store.verified() {
+        return false;
     }
-    unreadable.publish(collector, "cursor", &filekey);
-    collector.confirm_file("cursor", &filekey);
-    "ok"
+    if store.print.wal_unread == Some(true) {
+        collector.kind_wal_unread.insert("cursor".into());
+    }
+    publish_print(collector, key, store.print, &unreadable);
+    true
+}
+
+fn publish_print(collector: &mut Collector, key: &str, print: Print, unreadable: &sqlite::Unreadable) {
+    collector
+        .pending
+        .entry("cursor".into())
+        .or_default()
+        .insert(key.to_owned(), print);
+    unreadable.publish(collector, "cursor", key);
+    collector.confirm_file("cursor", key);
+}
+
+fn discard_set(collector: &mut Collector) {
+    collector.fresh.remove("cursor");
+    collector.usage_partial.insert("cursor".into());
+    collector.keep_confirmed_kind("cursor");
+    collector.verified_clocks.retain(|(kind, _), _| kind != "cursor");
 }
 
 /// T3 Code's own record of which of its threads drove each Cursor agent (CURSOR.md 3): one
@@ -296,10 +523,8 @@ pub fn t3_threads(home: &Path, collector: &mut Collector) -> HashMap<String, (St
 /// "No local usage records"); "error" when every store failed; else "ok". A run store without a
 /// `runs` table yet counts as found, with no logs.
 ///
-/// Stores are read together (FIX-ROUND-BIG 2): when none changed and they are the stores of the
-/// last scan, nothing is read and each keeps its rows, with the unreadable runs and write-ahead-log
-/// note its print carries (FIX-ROUND-BIG 5); when any changed, every store is read again in path
-/// order and each run counts once, in the first store that holds it.
+/// All stores share one run-ID set. A continuation is sent only when every prior prefix
+/// still contributes the same rows under the current window and store ordering.
 pub fn collect(collector: &mut Collector, home: &Path, extra: &[PathBuf]) -> &'static str {
     // Every configured Cursor home is read like the default one (Astra L2): a Settings extra root
     // is a tool home, so its `.cursor/projects` stores are the same layout.
@@ -326,81 +551,97 @@ pub fn collect(collector: &mut Collector, home: &Path, extra: &[PathBuf]) -> &'s
         failures.extend(failed);
         cut |= cut_here;
     }
-    if !any_root {
-        return "not_installed";
-    }
-    // A store folder that could not be listed is named and the kind is partial, so what an
-    // earlier scan read there is kept (RECHECK-BIG-1 M3).
+    collector.cursor_snapshot = Some("whole");
     for folder in &failures {
         collector.unreadable_folder("cursor", folder);
     }
     if cut {
         collector.search_limit("cursor", dbs.len(), None);
     }
-    if dbs.is_empty() {
-        return if failures.is_empty() { "not_installed" } else { "ok" };
+    if cut || !failures.is_empty() || collector.usage_partial.contains("cursor") {
+        return "ok";
+    }
+    if !any_root || dbs.is_empty() {
+        return "not_installed";
     }
     dbs.sort();
     dbs.dedup();
     collector.run_stores += dbs.len();
-    let mut changed = false;
-    let mut failed = 0usize;
-    let mut keys: HashSet<String> = HashSet::new();
-    for db in &dbs {
-        let filekey = util::filekey("cursor", db);
-        keys.insert(filekey.clone());
-        let Some(current) = sqlite::print_of(db) else {
-            collector.read_failure("cursor", filekey);
-            failed += 1;
-            continue;
-        };
-        if !sqlite::note_db(collector, "cursor", &filekey, current) {
-            changed = true;
-        }
-    }
-    let before: HashSet<String> = collector
-        .prior_kind("cursor")
-        .map(|prints| prints.keys().map(|k| k.to_hex_string()).collect())
-        .unwrap_or_default();
-    if !changed && before == keys {
-        for key in keys {
-            if collector.is_pending("cursor", &key) {
-                sqlite::replay(collector, "cursor", &key);
-                collector.confirm_file("cursor", &key);
-            }
-        }
-        return if failed == dbs.len() { "error" } else { "ok" };
-    }
     let mut agents = HashMap::new();
-    let mut runs_seen = HashSet::new();
-    let mut read = 0usize;
-    for db in &dbs {
-        let filekey = util::filekey("cursor", db);
-        if !collector.is_pending("cursor", &filekey) {
-            continue;
-        }
-        if collector.expired() {
-            collector.truncated = true;
-            return "ok";
-        }
-        match scan_store(collector, db, &mut agents, &mut runs_seen) {
-            "cut" => {
-                collector.truncated = true;
-                return "ok";
+    let mut seen = HashSet::new();
+    let deadline = collector.deadline();
+    let row_limit = collector
+        .lines_left
+        .and_then(|limit| usize::try_from(limit).ok())
+        .map_or(MAX_SCAN_ROWS, |limit| limit.min(MAX_SCAN_ROWS));
+    let new_budget = || ReadBudget {
+        row_limit,
+        rows: 0,
+        bytes: 0,
+        deadline,
+    };
+    let mut budget = new_budget();
+    let mut owners = HashMap::new();
+    let cutoff = collector.min_date_ms;
+    let deltas = collector
+        .prior_kind("cursor")
+        .filter(|prior| prior.len() == dbs.len())
+        .and_then(|_| {
+            dbs.iter()
+                .enumerate()
+                .map(|(i, db)| read_delta(collector, db, util::filekey("cursor", db), i, &mut owners, &mut budget))
+                .collect::<Option<Vec<_>>>()
+        })
+        .filter(|deltas| {
+            !deltas.iter().enumerate().any(|(i, delta)| {
+                delta.runs.iter().any(|run| {
+                    run_id(run, cutoff).is_some_and(|id| owners.get(&id).is_some_and(|previous| i < *previous))
+                })
+            })
+        });
+
+    if let Some(deltas) = deltas {
+        seen.extend(owners.into_keys());
+        collector.cursor_snapshot = Some(if collector.cursor_incremental { "delta" } else { "same" });
+        for delta in deltas {
+            let mut unreadable = sqlite::unreadable_before(collector, "cursor", &delta.key);
+            for run in delta.runs {
+                emit_run(collector, &delta.key, &mut agents, &mut seen, &mut unreadable, &run);
+                if collector.row_cap {
+                    collector.cursor_snapshot = Some("whole");
+                    discard_set(collector);
+                    return "ok";
+                }
             }
-            "error" => failed += 1,
-            _ => read += 1,
+            publish_print(collector, &delta.key, delta.print, &unreadable);
+        }
+    } else {
+        // On any proof failure, rebuild the deduplicated set together, including remaining copies
+        // whose runs used to be attributed to a removed or rewritten store.
+        drop(owners);
+        budget = new_budget();
+        for db in &dbs {
+            let key = util::filekey("cursor", db);
+            if !read_full(collector, db, &key, &mut agents, &mut seen, &mut budget) {
+                discard_set(collector);
+                if collector.expired() || collector.row_cap || budget.rows > budget.row_limit {
+                    collector.truncated = true;
+                    return "ok";
+                }
+                collector.read_failure("cursor", key);
+                return if dbs.len() == 1 { "error" } else { "ok" };
+            }
         }
     }
-    if read == 0 && failed > 0 {
-        return "error";
-    }
-    if !agents.is_empty() && !collector.expired() {
-        let threads = t3_threads(home, collector);
-        for agent in agents.keys() {
-            if let Some((thread, instance)) = threads.get(agent) {
-                collector.note_t3("cursor", agent, thread, instance);
-            }
+    let threads = if agents.is_empty() || collector.expired() {
+        HashMap::new()
+    } else {
+        t3_threads(home, collector)
+    };
+    for (agent, cwd) in agents {
+        collector.note_session("cursor", &agent, cwd);
+        if let Some((thread, instance)) = threads.get(&agent) {
+            collector.note_t3("cursor", &agent, thread, instance);
         }
     }
     "ok"

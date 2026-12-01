@@ -543,6 +543,7 @@ impl Serialize for KindFingerprintsWire {
 
 struct KindAnswer {
     state: &'static str,
+    cursor_snapshot: Option<&'static str>,
     fingerprints: KindFingerprintsWire,
     settled_packed: bool,
     partial: bool,
@@ -565,6 +566,9 @@ impl Serialize for KindAnswer {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut map = serializer.serialize_map(None)?;
         map.serialize_entry("state", self.state)?;
+        if let Some(snapshot) = self.cursor_snapshot {
+            map.serialize_entry("cursorSnapshot", snapshot)?;
+        }
         map.serialize_entry("fingerprints", &self.fingerprints)?;
         if self.settled_packed {
             map.serialize_entry("settledPacked", &true)?;
@@ -816,13 +820,15 @@ fn finalize_kind_clocks(collector: &mut Collector, kind: &str) {
     for (key, print) in &mut fresh {
         let newest = data_clocks.get(key).copied();
         let prior = collector.prior_print(kind, key);
-        let unchanged = if print.wal_size.is_some() {
+        let unchanged = if kind == "cursor" {
+            matches!(collector.cursor_snapshot, Some("delta" | "same"))
+        } else if print.wal_size.is_some() {
             read::sqlite::same(prior, print)
                 && prior.is_some_and(PriorPrint::wal_unread) == print.wal_unread.unwrap_or(false)
         } else {
             util::same_prior_print(prior, print)
         };
-        let retained = (unchanged || print.progress.is_some())
+        let retained = (unchanged || kind != "cursor" && print.progress.is_some())
             .then(|| prior.and_then(PriorPrint::newest_usage_ms))
             .flatten();
         print.newest_usage_ms = newest.into_iter().chain(retained).max();
@@ -856,8 +862,15 @@ fn finalize_kind(
         partial = true;
         f.len()
     });
-    let replaced_files = (kind == "claude" && !collector.replaced_files.is_empty())
-        .then(|| collector.replaced_files.iter().cloned().collect::<Vec<_>>());
+    let cursor_snapshot = (kind == "cursor" && ran).then_some(collector.cursor_snapshot).flatten();
+    let replaced_files = if cursor_snapshot == Some("whole") {
+        collector
+            .prior_kind(kind)
+            .map(|prior| prior.keys().map(|key| key.to_hex_string()).collect())
+    } else {
+        (kind == "claude" && !collector.replaced_files.is_empty())
+            .then(|| collector.replaced_files.iter().cloned().collect::<Vec<_>>())
+    };
     let compressed_unread = (kind == "codex" && !collector.codex_compressed_unread.is_empty()).then(|| {
         partial = true;
         collector.codex_compressed_unread.len()
@@ -879,7 +892,7 @@ fn finalize_kind(
         .get(kind)
         .is_some_and(|prints| prints.values().any(|p| p.unread_usage == Some(true)))
         || discover::settled_flag(collector, kind, "unreadUsage");
-    if unread_usage {
+    if unread_usage || kind == "cursor" && wal_unread {
         partial = true;
     }
     let estimated_clock = collector.estimated_clocks.contains(kind)
@@ -936,7 +949,7 @@ fn finalize_kind(
     // Build discovery before taking `settled` / `fresh` / dropping `prior` for this kind.
     let discovery = if ran {
         let mut discovered = discover::discovery_kind(collector, home, env, kind, instances);
-        if partial {
+        if partial && kind != "cursor" {
             let fresh = collector.fresh.get(kind);
             let retained = collector
                 .prior_kind(kind)
@@ -979,6 +992,7 @@ fn finalize_kind(
 
     let answer = KindAnswer {
         state,
+        cursor_snapshot,
         fingerprints: KindFingerprintsWire { settled, fresh },
         settled_packed: packed,
         partial,

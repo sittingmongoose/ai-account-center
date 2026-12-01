@@ -126,6 +126,8 @@ pub struct Collector {
     pub kind_wal_unread: HashSet<String>,
     /// Cursor SDK run stores found; with any, presence does not report Cursor apart.
     pub run_stores: usize,
+    pub cursor_incremental: bool,
+    pub cursor_snapshot: Option<&'static str>,
     /// Roots (log folders, databases) that are there but could not be read (DESIGN 16.4,
     /// FIX-ROUND-BIG 4 and 9): (kind, path) -> (root state, cause). Never stat'ed again.
     pub root_failures: HashMap<(String, PathBuf), (&'static str, &'static str)>,
@@ -225,6 +227,7 @@ impl Collector {
 
     pub fn with_prior(min_date_ms: i64, budget_seconds: f64, prior: PriorState) -> Collector {
         let store_incremental = prior.store_incremental;
+        let cursor_incremental = prior.cursor_incremental;
         let mut settled_paths: HashMap<String, SettledPathIndex> = HashMap::new();
         for (kind, cutoff) in &prior.settled_before {
             let Some(prints) = prior.kinds.get(kind) else {
@@ -297,6 +300,8 @@ impl Collector {
             unreadable_records: HashMap::new(),
             kind_wal_unread: HashSet::new(),
             run_stores: 0,
+            cursor_incremental,
+            cursor_snapshot: None,
             root_failures: HashMap::new(),
             unreadable_folders: HashMap::new(),
             search_limits: HashMap::new(),
