@@ -395,14 +395,30 @@ fn resume(state: &Rc<State>) {
         if !me.running.get() || me.generation.get() != generation {
             return;
         }
-        match answer {
-            Some(value) if value.get("wsAllowed") == Some(&serde_json::Value::Bool(true)) => {
-                connect(&me)
-            }
-            Some(_) => me.blocked.set(true),
-            None => retry(&me),
+        match resume_decision(answer.as_ref()) {
+            Resume::Connect => connect(&me),
+            Resume::Blocked => me.blocked.set(true),
+            Resume::Retry => retry(&me),
         }
     });
+}
+
+/// What `/api/auth/check`'s answer means. Only an explicit `wsAllowed: false` is a definitive refusal (signed
+/// out, or an upgrade the server refuses); a body that is not that answer at all — a proxy's error page, a
+/// truncated read — backs off and asks again instead of leaving the page on a socket it never reopens.
+#[derive(Debug, PartialEq, Eq)]
+enum Resume {
+    Connect,
+    Blocked,
+    Retry,
+}
+
+fn resume_decision(answer: Option<&serde_json::Value>) -> Resume {
+    match answer.and_then(|value| value.get("wsAllowed")) {
+        Some(serde_json::Value::Bool(true)) => Resume::Connect,
+        Some(serde_json::Value::Bool(false)) => Resume::Blocked,
+        _ => Resume::Retry,
+    }
 }
 
 /// Try again after the backoff delay (1 s doubling to 30 s).
@@ -476,8 +492,11 @@ fn connect(state: &Rc<State>) {
     let me = state.clone();
     let on_close = Closure::<dyn FnMut()>::new(move || {
         // A closed connection means the server may have sent something this page missed.
+        let generation = me.generation.get();
         me.core.borrow().notify(RESETS);
-        if me.running.get() && !me.blocked.get() {
+        // A listener may stop and subscribe again inside notify(): that start owns the next socket, and this
+        // close must not arm a second retry for a connection that no longer exists (cl-reset-live-retry-L).
+        if me.running.get() && me.generation.get() == generation && !me.blocked.get() {
             retry(&me);
         }
     });
@@ -516,12 +535,37 @@ fn relay(state: &Rc<State>, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
     use std::cell::Cell;
 
     fn counted() -> (Rc<Cell<u32>>, Rc<dyn Fn()>) {
         let count = Rc::new(Cell::new(0));
         let seen = count.clone();
         (count, Rc::new(move || seen.set(seen.get() + 1)))
+    }
+
+    #[test]
+    fn only_an_explicit_refusal_stops_the_resume_retries() {
+        // cl-reset-live-retry-L: a 200 body that is not the auth check's answer (a proxy's error page, a
+        // truncated read) used to be read as a definitive sign-out and left the page with no socket.
+        assert_eq!(resume_decision(None), Resume::Retry);
+        assert_eq!(resume_decision(Some(&json!({}))), Resume::Retry);
+        assert_eq!(
+            resume_decision(Some(&json!({"authenticated": true}))),
+            Resume::Retry
+        );
+        assert_eq!(
+            resume_decision(Some(&json!({"wsAllowed": "yes"}))),
+            Resume::Retry
+        );
+        assert_eq!(
+            resume_decision(Some(&json!({"authenticated": true, "wsAllowed": true}))),
+            Resume::Connect
+        );
+        assert_eq!(
+            resume_decision(Some(&json!({"authenticated": false, "wsAllowed": false}))),
+            Resume::Blocked
+        );
     }
 
     #[test]
