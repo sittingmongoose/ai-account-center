@@ -344,7 +344,7 @@ pub fn tick(
             report.outcomes.push((key, "waiting_for_you".into()));
             continue;
         }
-        deps.say(&format!("{key} ({email}): renewing ({})", reason.word()));
+        deps.say(&format!("{key}: renewing ({})", reason.word()));
         let mut result = renew_one(cfg, st, deps, &host, &claude, &reading, reason);
         if result == "signed_out" {
             result = match sign_in_profile(cfg, st, deps, &email) {
@@ -429,9 +429,7 @@ pub fn sign_in_profile(cfg: &Config, st: &mut State, deps: &Deps, email: &str) -
         return SignInByMail::Failed("link_recently_requested");
     }
     acc.link_requested_at = Some(now);
-    deps.say(&format!(
-        "{email}: its Chrome profile is signed out of claude.ai; asking for a sign-in link"
-    ));
+    deps.say("its Chrome profile is signed out of claude.ai; asking for a sign-in link");
     let mut browser = Browser::new(
         deps.remote,
         browser_host,
@@ -446,9 +444,7 @@ pub fn sign_in_profile(cfg: &Config, st: &mut State, deps: &Deps, email: &str) -
         SignInByMail::SignedIn => {
             st.clear_need(email);
             st.event(now, "browser_signed_in", None, Some(email), None);
-            deps.say(&format!(
-                "{email}: Chrome profile signed in to claude.ai again"
-            ));
+            deps.say("Chrome profile signed in to claude.ai again");
         }
         SignInByMail::Check => {}
         SignInByMail::Failed(word) => {

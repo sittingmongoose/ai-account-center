@@ -52,8 +52,11 @@ impl Drop for Lock {
 }
 
 /// A logger that appends scrubbed lines to `<dir>/renew.log` (and echoes them when asked).
+/// An existing log is redacted in place first: addresses an earlier release wrote must not
+/// outlive the upgrade (REVIEW-r21 R21-1).
 pub fn logger(dir: &Path, echo: bool) -> impl Fn(&str) + use<> {
     let path = dir.join("renew.log");
+    redact_existing(&path);
     move |line: &str| {
         let stamp = hostcmd::iso(now_ms());
         let text = format!("{} {}\n", &stamp[..19], scrub(line));
@@ -67,6 +70,33 @@ pub fn logger(dir: &Path, echo: bool) -> impl Fn(&str) + use<> {
         {
             let _ = f.write_all(text.as_bytes());
         }
+    }
+}
+
+/// Rewrites an existing renewal log with every address (and every other scrubbed shape)
+/// removed, atomically and with its own mode kept, so a reader never sees a half file.
+fn redact_existing(path: &Path) {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return;
+    };
+    let redacted: String = text
+        .lines()
+        .map(|line| format!("{}\n", scrub(line)))
+        .collect();
+    if redacted == text {
+        return;
+    }
+    let Ok(meta) = std::fs::metadata(path) else {
+        return;
+    };
+    let dir = path.parent().unwrap_or_else(|| Path::new("."));
+    let temp = dir.join(".renew.log.redacting");
+    if std::fs::write(&temp, redacted.as_bytes()).is_err() {
+        return;
+    }
+    let _ = std::fs::set_permissions(&temp, meta.permissions());
+    if std::fs::rename(&temp, path).is_err() {
+        let _ = std::fs::remove_file(&temp);
     }
 }
 
