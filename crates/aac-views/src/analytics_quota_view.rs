@@ -9,7 +9,7 @@
 
 use crate::analytics_accounts::{self, Account, QuotaWindow};
 use crate::analytics_focus;
-use crate::analytics_quota::{self, Window, QUOTA_PROVIDERS};
+use crate::analytics_quota::{self, Window};
 use crate::analytics_spark;
 use crate::analytics_view;
 use crate::js::{self, R, Zone};
@@ -158,7 +158,7 @@ pub fn quota_view(
     let range = analytics_accounts::range_bounds(payload, now)?;
     let mut groups = Vec::new();
     let mut focus = Vec::new();
-    for (provider, label) in QUOTA_PROVIDERS {
+    for (provider, label) in analytics_quota::quota_providers() {
         let mut list: Vec<&Account> = accounts
             .iter()
             .filter(|a| a.provider == provider)

@@ -238,9 +238,9 @@ pub fn accounts(
             .filter_map(|a| a.as_object().cloned())
             .collect(),
     };
-    let known: HashSet<&str> = analytics_quota::QUOTA_PROVIDERS
-        .iter()
-        .map(|(id, _)| *id)
+    let known: HashSet<&str> = analytics_quota::quota_providers()
+        .into_iter()
+        .map(|(id, _)| id)
         .collect();
     let hidden_ids: HashSet<String> = array(get(
         get(dashboard, "settings"),

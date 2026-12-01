@@ -17,6 +17,16 @@ use aac_num::intl;
 
 use crate::analytics_view;
 
+/// The providers the quota block has rows for, in the page's order (`QUOTA_PROVIDERS`): every
+/// dashboard provider with an analytics row, by the table's own long label. Derived from
+/// `aac-providers`, never a second list.
+pub fn quota_providers() -> Vec<(&'static str, &'static str)> {
+    aac_providers::dashboard_providers()
+        .filter(|provider| provider.analytics.is_some())
+        .map(|provider| (provider.id.as_str(), provider.long_label))
+        .collect()
+}
+
 /// Antigravity's app-side weekly window: a separate quota from the CLI's.
 pub const ANTIGRAVITY_APP_WEEKLY: &str = "gemini-weekly";
 

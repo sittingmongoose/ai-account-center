@@ -687,7 +687,7 @@ pub(super) async fn analytics_view(
     let Some(access) = access else {
         return super::service_error();
     };
-    if let Err(reply) = session(&access) {
+    if let Err(reply) = session(&access, &Method::GET) {
         return reply;
     }
     if !access.same_origin || cross_site {

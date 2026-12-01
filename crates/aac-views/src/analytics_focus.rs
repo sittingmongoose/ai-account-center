@@ -445,10 +445,10 @@ pub fn focus_chart(
             });
         }
     }
-    let provider_label = analytics_quota::QUOTA_PROVIDERS
-        .iter()
+    let provider_label = analytics_quota::quota_providers()
+        .into_iter()
         .find(|(id, _)| *id == account.provider)
-        .map(|(_, label)| *label)
+        .map(|(_, label)| label)
         .unwrap_or(account.provider.as_str());
     let mut base = json!({
         "id": account.id,
