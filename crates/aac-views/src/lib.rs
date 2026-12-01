@@ -10,6 +10,7 @@ pub mod analytics_accounts;
 pub mod analytics_activity;
 pub mod analytics_charts;
 pub mod analytics_focus;
+pub mod analytics_model_rates;
 pub mod analytics_owned;
 pub mod analytics_quota;
 pub mod analytics_quota_view;

@@ -14,7 +14,7 @@
 //! `tests/spec/pricing/generate-table.ts`; editing rates after the cut means editing that file.
 pub mod models_dev;
 pub mod resolver;
-mod table;
+pub(crate) mod table;
 
 pub use models_dev::{
     CACHE_FILE_NAME, CACHE_TTL_MS, CachedRegistry, Fetched, LIVE_FETCH_TIMEOUT_MS,
