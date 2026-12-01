@@ -908,13 +908,12 @@ fn the_documented_installer_stages_through_the_rust_stager() {
         "dev-install.sh must stage through the Rust stager"
     );
     assert!(!script.contains("stage-dashboard-package"));
-    let stager =
-        fs::read_to_string(root().join("scripts/stage-dashboard-package.js")).expect("fixture");
+    // The Node stager is retired: staging belongs to the Rust stager alone, so the script that
+    // followed a link out of the checkout no longer exists at all.
     assert!(
-        !stager.contains("dereference: true"),
-        "a package source may not follow a link out"
+        !root().join("scripts/stage-dashboard-package.js").exists(),
+        "the retired Node stager must not come back"
     );
-    assert!(!stager.contains("function stagePackage("));
 }
 /// Astra review row 3: one build-output link selected a source outside the checkout. The stager the
 /// installer now runs refuses it before anything is copied.
