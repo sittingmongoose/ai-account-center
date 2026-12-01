@@ -322,14 +322,31 @@ fn undo_moves(
     manifest: &Manifest,
     done: &[(Moved, PathBuf)],
 ) -> bool {
+    undo_moves_with_probe(places, manifest_store, manifest, done, None)
+}
+
+/// `undo_moves` with a probe run after each destination has been checked absent and before the
+/// file is put back, so a test can write the sign-in that arrives in that window.
+fn undo_moves_with_probe(
+    places: &Places,
+    manifest_store: &crate::OwnedStore,
+    manifest: &Manifest,
+    done: &[(Moved, PathBuf)],
+    probe: Option<&dyn Fn(&Path)>,
+) -> bool {
     let mut still = Vec::new();
     for (m, from) in done.iter().rev() {
-        // Restore checks this, then moves; undo must too (review L4 item 5). A sign-in written
-        // between the quarantine and this undo stays where it is, and the quarantine record
-        // keeps naming the file it did not put back.
-        if std::fs::symlink_metadata(from).is_ok()
-            || std::fs::rename(moved_path(places, &m.id), from).is_err()
-        {
+        // A sign-in written between the quarantine and this undo stays where it is, and the
+        // quarantine record keeps naming the file it did not put back. The check and the move are
+        // one atomic no-replace publication, so a file that arrives after the check is never
+        // replaced either (REVIEW-r15b M6).
+        let back = std::fs::symlink_metadata(from).is_err() && {
+            if let Some(probe) = probe {
+                probe(from);
+            }
+            publish_back(places, m, from)
+        };
+        if !back {
             still.push(m.clone());
         }
     }
@@ -553,12 +570,28 @@ fn destination_parent_clear(root: &Path, parent: &Path) -> bool {
     true
 }
 
+/// Put one quarantined file back at the place it was taken from, without replacing anything that
+/// is there now. The recovery record keeps the entry when the publication refuses.
+fn publish_back(places: &Places, m: &Moved, from: &Path) -> bool {
+    let Some(parent) = from.parent() else {
+        return false;
+    };
+    move_back_below(places.root(m.kind), parent, &moved_path(places, &m.id), from, false).is_ok()
+}
+
 /// Move `source` to `dest` without replacement. On Linux the destination parent chain is pinned
 /// below `root` with `openat`/`renameat`, and missing folders are made relative to those pinned
-/// directories; a link swapped into the chain cannot redirect the move. Other platforms use the
-/// checked path after the same chain refusal (the pre-existing-link case this restores against).
+/// directories when `create` allows it; a link swapped into the chain cannot redirect the move.
+/// Other platforms use the checked path after the same chain refusal (the pre-existing-link case
+/// this restores against). An undo never creates the folder it would put a file back into.
 #[cfg(target_os = "linux")]
-fn move_back_below(root: &Path, parent: &Path, source: &Path, dest: &Path) -> std::io::Result<()> {
+fn move_back_below(
+    root: &Path,
+    parent: &Path,
+    source: &Path,
+    dest: &Path,
+    create: bool,
+) -> std::io::Result<()> {
     use rustix::fs::{self, Mode, OFlags, RenameFlags};
     let flags = OFlags::RDONLY
         .union(OFlags::DIRECTORY)
@@ -579,7 +612,7 @@ fn move_back_below(root: &Path, parent: &Path, source: &Path, dest: &Path) -> st
         let name = part.as_os_str();
         dir = match fs::openat(&dir, name, flags, Mode::empty()) {
             Ok(next) => next,
-            Err(rustix::io::Errno::NOENT) => {
+            Err(rustix::io::Errno::NOENT) if create => {
                 fs::mkdirat(&dir, name, Mode::from_raw_mode(0o700))?;
                 fs::openat(&dir, name, flags, Mode::empty())?
             }
@@ -602,15 +635,27 @@ fn move_back_below(root: &Path, parent: &Path, source: &Path, dest: &Path) -> st
 }
 
 #[cfg(not(target_os = "linux"))]
-fn move_back_below(root: &Path, parent: &Path, source: &Path, dest: &Path) -> std::io::Result<()> {
+fn move_back_below(
+    root: &Path,
+    parent: &Path,
+    source: &Path,
+    dest: &Path,
+    create: bool,
+) -> std::io::Result<()> {
     let _ = root;
     if !parent.is_dir() {
+        if !create {
+            return Err(std::io::ErrorKind::NotFound.into());
+        }
         std::fs::create_dir_all(parent)?;
         owner_only_folder(parent)?;
     }
-    // Never replace a file that appeared after the caller's check where the OS offers no
-    // no-replace rename through std; the checked path is still confined by the caller.
-    std::fs::rename(source, dest)
+    // Std offers no no-replace rename here, so publish by hard link: the link fails when the
+    // destination exists, so a file that appeared after the caller's check is never replaced.
+    // The quarantine copy is unlinked only after the link exists.
+    std::fs::hard_link(source, dest)?;
+    let _ = std::fs::remove_file(source);
+    Ok(())
 }
 
 /// Put every quarantined file back where it was (never over a file that is there now), then
@@ -662,7 +707,7 @@ pub fn restore(places: &Places) -> Result<Restored, Failure> {
             out.kept.push((m.clone(), Kept::NewerThere));
             continue;
         }
-        if move_back_below(places.root(m.kind), parent, &source, &from).is_err() {
+        if move_back_below(places.root(m.kind), parent, &source, &from, true).is_err() {
             out.kept.push((m.clone(), Kept::MoveFailed));
             continue;
         }
@@ -1158,6 +1203,67 @@ mod tests {
             &[(moved, back.clone())]
         ));
         assert_eq!(std::fs::read(&back).unwrap(), b"fresh-login");
+        let kept = read_manifest(&places.ccs).unwrap().expect("record stays");
+        assert_eq!(kept.moved.len(), 1);
+    }
+
+    #[test]
+    fn an_undo_never_replaces_a_sign_in_that_arrives_after_its_preflight() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let places = Places {
+            ccs: home.join(".ccs"),
+            home,
+        };
+        std::fs::create_dir_all(&places.ccs).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for path in [&places.home, &places.ccs] {
+                std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+            }
+        }
+        std::fs::create_dir_all(places.folder()).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(places.folder(), std::fs::Permissions::from_mode(0o700))
+                .unwrap();
+        }
+        let moved = Moved {
+            id: "0001".into(),
+            kind: Kind::CodexSaved,
+            profile: "alpha".into(),
+            from: "codex-instances/alpha/auth.json".into(),
+            size: 4,
+            digest: digest(b"data"),
+        };
+        let manifest = Manifest {
+            version: 1,
+            at: "2026-11-27T18:00:00Z".into(),
+            restore: "restore".into(),
+            moved: vec![moved.clone()],
+        };
+        std::fs::write(moved_path(&places, &moved.id), b"data").unwrap();
+        let store = crate::registry::claim_as_agent(MANIFEST_ROW, &places.ccs, None).unwrap();
+        store.write(&encode(&manifest).unwrap()).unwrap();
+        let back = places.ccs.join("codex-instances/alpha/auth.json");
+        std::fs::create_dir_all(back.parent().unwrap()).unwrap();
+        // The preflight sees the place empty; the sign-in lands before the move. The undo must
+        // refuse to replace it, put nothing back, and keep the recovery record.
+        let arriving = |at: &Path| {
+            assert_eq!(at, back.as_path());
+            std::fs::write(at, b"renewed-login").unwrap();
+        };
+        assert!(!undo_moves_with_probe(
+            &places,
+            &store,
+            &manifest,
+            &[(moved.clone(), back.clone())],
+            Some(&arriving)
+        ));
+        assert_eq!(std::fs::read(&back).unwrap(), b"renewed-login");
+        assert_eq!(std::fs::read(moved_path(&places, &moved.id)).unwrap(), b"data");
         let kept = read_manifest(&places.ccs).unwrap().expect("record stays");
         assert_eq!(kept.moved.len(), 1);
     }
