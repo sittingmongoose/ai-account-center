@@ -49,11 +49,6 @@ fn set(values: &mut Env, key: &str, value: &str) {
     }
 }
 
-/// Mark a Linux relaunch without putting its inherited environment on the command line.
-pub(crate) fn tag_restart(values: &mut Env, unit: &str) {
-    set(values, crate::codex_update::RESTART_TAG, unit);
-}
-
 /// Python `environment(extra)`: this process's environment, the no-auto-update switches, then `extra`.
 pub(crate) fn environment(extra: &[(String, String)]) -> Env {
     let mut values: Env = std::env::vars_os()
@@ -213,8 +208,11 @@ pub(crate) fn systemd_user_service_argv(
 
 /// Python `in_service_cgroup`.
 pub(crate) fn in_service_cgroup() -> bool {
+    static SERVICE: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"/user@[0-9]+\.service/(?:.*/)?[^/]+\.service(?:/|$)").expect("cgroup")
+    });
     std::fs::read_to_string("/proc/self/cgroup")
-        .is_ok_and(|text| crate::codex_update::inside_user_service(&text))
+        .is_ok_and(|text| text.lines().any(|line| SERVICE.is_match(line.trim())))
 }
 
 fn numeric_version(value: &str) -> Option<&str> {

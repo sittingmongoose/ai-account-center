@@ -20,7 +20,7 @@ pub struct Process {
     pub cwd: String,
     /// Credentials may be present. Never persist or log this field.
     pub env: BTreeMap<String, String>,
-    /// Systemd service in the process cgroup, preferring the AAC launch unit.
+    /// Systemd service from the unified cgroup.
     pub unit: Option<String>,
 }
 impl Process {
@@ -222,47 +222,13 @@ pub(super) fn desktop_launcher(
     }
     Ok(launch)
 }
-/// Launch evidence that survives wrappers that reparent their children.
-pub(crate) const RESTART_TAG: &str = "AAC_UPDATE_LAUNCH_ID";
-
-fn systemd_cgroups(text: &str) -> impl Iterator<Item = &str> {
-    text.lines().filter_map(|line| {
-        let (hierarchy, rest) = line.split_once(':')?;
-        let (controllers, path) = rest.split_once(':')?;
-        let systemd = (hierarchy == "0" && controllers.is_empty())
-            || controllers.split(',').any(|name| name == "name=systemd");
-        (systemd && path.starts_with('/')).then_some(path)
-    })
-}
-
-/// The systemd service for a launch, including when the process moved into a child cgroup.
+/// The unified cgroup's leaf service, if present.
 pub fn systemd_unit_of(text: &str) -> Option<String> {
-    let services = || {
-        systemd_cgroups(text)
-            .flat_map(|path| path.split('/'))
-            .filter(|name| name.ends_with(".service"))
-    };
-    services()
-        .find(|name| name.starts_with("aac-launch-"))
-        .or_else(|| services().last())
+    text.lines()
+        .find_map(|s| s.strip_prefix("0::"))
+        .and_then(|s| s.rsplit('/').next())
+        .filter(|s| s.ends_with(".service"))
         .map(str::to_owned)
-}
-
-pub(crate) fn inside_user_service(text: &str) -> bool {
-    systemd_cgroups(text).any(|path| {
-        let mut components = path.split('/');
-        components.any(|part| {
-            part.strip_prefix("user@")
-                .and_then(|uid| uid.strip_suffix(".service"))
-                .is_some_and(|uid| !uid.is_empty() && uid.bytes().all(|b| b.is_ascii_digit()))
-        }) && components.any(|part| part.ends_with(".service"))
-    })
-}
-
-pub(crate) fn launch_matches(unit: &str, cgroup_unit: Option<&str>, tag: Option<&str>) -> bool {
-    cgroup_unit.and_then(|name| name.strip_suffix(".service"))
-        == Some(unit.strip_suffix(".service").unwrap_or(unit))
-        || tag == Some(unit)
 }
 
 fn js_space(c: char) -> bool {

@@ -11,10 +11,7 @@ mod process;
 mod runtime;
 #[cfg(target_os = "linux")]
 pub use native::{Native, read_processes, rollout_lifecycle};
-#[cfg(target_os = "linux")]
-pub(crate) use native::{signal_current, signal_process};
 pub use process::{Process, systemd_unit_of};
-pub(crate) use process::{RESTART_TAG, inside_user_service, launch_matches};
 use process::{descendants, desktop_launcher};
 pub use runtime::{Backend, Identity, Launch, RestartPlan, RestartState, Runtime};
 /// Sanitized runtime failures; private subprocess output never enters errors.

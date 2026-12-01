@@ -30,17 +30,15 @@ pub struct RestartState {
 pub struct Launch {
     /// Started process identity.
     pub identity: Option<Identity>,
-    /// Per-launch marker, also used for the transient systemd unit when one is needed.
+    /// Transient systemd unit started by this launch.
     pub unit: Option<String>,
 }
 impl Launch {
     fn owns(&self, main: &Process, all: &[Process]) -> bool {
-        if self.unit.as_deref().is_some_and(|unit| {
-            launch_matches(
-                unit,
-                main.unit.as_deref(),
-                main.env.get(RESTART_TAG).map(String::as_str),
-            )
+        if self.unit.as_ref().is_some_and(|u| {
+            main.unit
+                .as_ref()
+                .is_some_and(|s| s == u || s == &format!("{u}.service"))
         }) {
             return true;
         }
@@ -55,14 +53,7 @@ impl Launch {
             if p.pid == id.pid {
                 return p.start_time == id.start_time;
             }
-            entry = all.iter().find(|n| {
-                n.pid == p.ppid
-                    && n.start_time
-                        .parse::<u64>()
-                        .ok()
-                        .zip(p.start_time.parse::<u64>().ok())
-                        .is_some_and(|(parent, child)| parent <= child)
-            });
+            entry = all.iter().find(|n| n.pid == p.ppid);
         }
         false
     }
@@ -139,13 +130,7 @@ impl<B: Backend> Runtime<B> {
             &self
                 .launchers
                 .iter()
-                .filter(|p| {
-                    !all.iter().any(|n| n.same(p))
-                        && !self
-                            .relaunched
-                            .get(&p.pid)
-                            .is_some_and(|r| all.iter().any(|n| n.same(r) && n.desktop()))
-                })
+                .filter(|p| !all.iter().any(|n| n.same(p)) && !self.relaunched.contains_key(&p.pid))
                 .cloned()
                 .collect::<Vec<_>>(),
         ))
@@ -202,7 +187,7 @@ impl<B: Backend> Runtime<B> {
         for (kill, ms) in [(false, 2000), (true, 5000)] {
             let current = self.scan().await?;
             for p in &targets {
-                if roots.iter().any(|root| root.exe == p.exe) && current.iter().any(|n| n.same(p)) {
+                if current.iter().any(|n| n.same(p)) {
                     self.backend.signal(p, kill).await?;
                 }
             }
