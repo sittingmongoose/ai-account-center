@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { assertSafeRealPinsOutputDir } from './real-pins-guard.mjs';
 import { startRustBuilder } from './rust-home-builder.mjs';
 
 export default (ctx) => {
@@ -32,6 +33,7 @@ export default (ctx) => {
 	return {
 		name: 'aac',
 		async setup() {
+			if (ctx.args.realPins) assertSafeRealPinsOutputDir(ctx.dir);
 			const home = path.join(ctx.dir, 'home');
 			if (ctx.args.home) {
 				const src = path.resolve(ctx.args.home);

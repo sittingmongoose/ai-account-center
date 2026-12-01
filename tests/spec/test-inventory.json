@@ -4088,6 +4088,13 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "web-dashboard/tests/status-real-pins-guard.test.mjs",
+      "kind": "safety",
+      "evidence": [
+        "safety"
+      ]
+    },
+    {
       "file": "web-dashboard/tests/sw-fallback.test.mjs",
       "kind": "HTTP",
       "evidence": [

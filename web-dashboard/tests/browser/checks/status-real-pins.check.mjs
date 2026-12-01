@@ -3,9 +3,11 @@
 //   browser-check run web-dashboard/tests/browser/checks --grep 'status real pins' \
 //     --set realPins=1 --set reports=<copy of the reports share> [--set registry=<copy>] [--set repo=<other tree>] [--set shoot=<title>]
 // The server reads a copy of the reports (never the share) and this machine's T3 pins read-only; the doorbell is off
-// and nothing is answered. Without realPins the test records that it was skipped.
+// and nothing is answered. Real-pins captures contain private thread/sheet text and must stay outside any Git checkout,
+// repository artifacts, and CI uploads; output paths inside a Git checkout are refused. Without realPins the test is a no-op.
 import fs from 'node:fs';
 import path from 'node:path';
+import { assertSafeRealPinsOutputDir } from '../real-pins-guard.mjs';
 
 const FORMATS = [
   { name: 'desktop', w: 1440, h: 900, mobile: false },
@@ -66,6 +68,7 @@ export const tests = {
       // green check for the real pins (TEST-AUDIT B-1).
       return;
     }
+    assertSafeRealPinsOutputDir(t.run.dir);
     for (const format of FORMATS) {
       if (format.mobile)
         await t.newContext({ viewport: { width: format.w, height: format.h }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
