@@ -99,28 +99,67 @@ fn x_at(x0: f64, x1: f64, i: usize, n: usize) -> f64 {
     x0 + (x1 - x0) * i as f64 / (n.max(2) - 1) as f64
 }
 
-/// A polyline across the plot from `x0` to `x1`: one point per `y`, evenly spaced.
-pub fn line_d(x0: f64, x1: f64, ys: &[f64]) -> String {
+/// A polyline across the plot from `x0` to `x1`: one point per `y`, evenly spaced. A `None` sample (a gap, a
+/// cost that is not logged) or a `true` break before a sample lifts the pen: the path becomes subpaths, so
+/// nothing is drawn through a time no computer read.
+pub fn line_d(x0: f64, x1: f64, ys: &[Option<f64>], brk: &[bool]) -> String {
     let mut d = String::new();
+    let mut pen = false;
     for (i, y) in ys.iter().enumerate() {
-        d.push_str(if i == 0 { "M" } else { "L" });
+        let Some(y) = y else {
+            pen = false;
+            continue;
+        };
+        if brk.get(i).copied().unwrap_or(false) {
+            pen = false;
+        }
+        d.push_str(if pen { "L" } else { "M" });
         d.push_str(&format!("{} {}", pt(x_at(x0, x1, i, ys.len())), pt(*y)));
+        pen = true;
     }
     d
 }
 
-/// A band between two series: up along `top`, back along `bottom`, closed.
-pub fn band_d(x0: f64, x1: f64, top: &[f64], bottom: &[f64]) -> String {
+/// A band between two series: up along `top`, back along `bottom`, closed. A `None` in either series or a break
+/// splits it into closed subpaths, so a band never reaches across a gap.
+pub fn band_d(
+    x0: f64,
+    x1: f64,
+    top: &[Option<f64>],
+    bottom: &[Option<f64>],
+    brk: &[bool],
+) -> String {
     let n = top.len();
     let mut d = String::new();
-    for (i, y) in top.iter().enumerate() {
-        d.push_str(if i == 0 { "M" } else { "L" });
-        d.push_str(&format!("{} {}", pt(x_at(x0, x1, i, n)), pt(*y)));
+    let mut i = 0;
+    while i < n {
+        let joined = |k: usize| top[k].is_some() && bottom.get(k).is_some_and(Option::is_some);
+        if !joined(i) {
+            i += 1;
+            continue;
+        }
+        let mut j = i;
+        while j + 1 < n && joined(j + 1) && !brk.get(j + 1).copied().unwrap_or(false) {
+            j += 1;
+        }
+        for (k, y) in top.iter().enumerate().take(j + 1).skip(i) {
+            d.push_str(if k == i { "M" } else { "L" });
+            d.push_str(&format!(
+                "{} {}",
+                pt(x_at(x0, x1, k, n)),
+                pt(y.unwrap_or(0.0))
+            ));
+        }
+        for (k, y) in bottom.iter().enumerate().take(j + 1).skip(i).rev() {
+            d.push_str(&format!(
+                "L{} {}",
+                pt(x_at(x0, x1, k, n)),
+                pt(y.unwrap_or(0.0))
+            ));
+        }
+        d.push('Z');
+        i = j + 1;
     }
-    for (i, y) in bottom.iter().enumerate().rev() {
-        d.push_str(&format!("L{} {}", pt(x_at(x0, x1, i, n)), pt(*y)));
-    }
-    d.push('Z');
     d
 }
 
@@ -749,17 +788,48 @@ mod tests {
     /// The path strings are the script's own, coordinate for coordinate.
     #[test]
     fn paths_are_written_as_the_script_writes_them() {
+        let some = |ys: &[f64]| ys.iter().copied().map(Some).collect::<Vec<_>>();
+        let no = [false; 4];
         assert_eq!(
-            line_d(0.0, 100.0, &[10.0, 20.0, 30.0]),
+            line_d(0.0, 100.0, &some(&[10.0, 20.0, 30.0]), &no),
             "M0 10L50 20L100 30"
         );
-        assert_eq!(line_d(0.0, 100.0, &[10.0]), "M0 10");
-        assert_eq!(line_d(0.0, 100.0, &[]), "");
+        assert_eq!(line_d(0.0, 100.0, &some(&[10.0]), &no), "M0 10");
+        assert_eq!(line_d(0.0, 100.0, &[], &no), "");
         // one point short of a step: the spacing follows the count, as `Math.max(1, n - 1)` does
-        assert_eq!(line_d(0.0, 10.0, &[1.04, 2.06]), "M0 1L10 2.1");
+        assert_eq!(line_d(0.0, 10.0, &some(&[1.04, 2.06]), &no), "M0 1L10 2.1");
         assert_eq!(
-            band_d(0.0, 100.0, &[10.0, 20.0], &[30.0, 40.0]),
+            band_d(0.0, 100.0, &some(&[10.0, 20.0]), &some(&[30.0, 40.0]), &no),
             "M0 10L100 20L100 40L0 30Z"
+        );
+        // a null sample lifts the pen and a break starts a new subpath: the line never crosses a gap
+        assert_eq!(
+            line_d(0.0, 100.0, &[Some(10.0), None, Some(30.0)], &no),
+            "M0 10M100 30"
+        );
+        assert_eq!(
+            line_d(0.0, 100.0, &some(&[1.0, 2.0, 3.0]), &[false, true, false]),
+            "M0 1M50 2L100 3"
+        );
+        assert_eq!(
+            band_d(
+                0.0,
+                100.0,
+                &[Some(10.0), Some(20.0), None],
+                &[Some(30.0), Some(40.0), Some(50.0)],
+                &no
+            ),
+            "M0 10L50 20L50 40L0 30Z"
+        );
+        assert_eq!(
+            band_d(
+                0.0,
+                100.0,
+                &some(&[10.0, 20.0, 30.0, 40.0]),
+                &some(&[5.0, 5.0, 5.0, 5.0]),
+                &[false, true, false, false]
+            ),
+            "M0 10L0 5ZM33.3 20L66.7 30L100 40L100 5L66.7 5L33.3 5Z"
         );
         assert_eq!(
             dash_line(0.0, 0.0, 30.0, 0.0, 10.0, 5.0),
