@@ -232,4 +232,21 @@ describe('slow bucket build on machines without local Rust builds', () => {
     expect(bucket.slowBucketBuildScript({})).toBe('build');
     expect(bucket.slowBucketBuildScript({ AAC_NO_LOCAL_RUST_BUILD: '0' })).toBe('build');
   });
+
+  // Row 79's fix (5fe615d3e): the slow bucket asks for a build only when the build's own
+  // last step is absent. The retired pre-TS1 marker must never stand in for a build.
+  test('decides the slow bucket build by dist/build-info.json, never the retired dist/ccs.js marker', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ccs-slow-build-'));
+    const dist = path.join(root, 'dist');
+    try {
+      expect(bucket.needsSlowBucketBuild(dist)).toBe(true);
+      fs.mkdirSync(dist);
+      fs.writeFileSync(path.join(dist, 'ccs.js'), '');
+      expect(bucket.needsSlowBucketBuild(dist)).toBe(true);
+      fs.writeFileSync(path.join(dist, 'build-info.json'), '{}');
+      expect(bucket.needsSlowBucketBuild(dist)).toBe(false);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
 });

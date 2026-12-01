@@ -234,8 +234,13 @@ function slowBucketBuildScript(env = process.env) {
 // tail of build:server) and ships in the CI dist artifact, so its presence means dist/
 // is built. (dist/ccs.js was the pre-TS1 marker; the src-free build never produces it,
 // and checking for it made every CI test job rebuild - and fail on the absent wasm-pack.)
+// `needsSlowBucketBuild` is exported so a test can pin that decision without building.
+function needsSlowBucketBuild(distDir = path.join(rootDir, 'dist')) {
+  return !fs.existsSync(path.join(distDir, 'build-info.json'));
+}
+
 function ensureBuildForSlowBucket() {
-  if (fs.existsSync(path.join(rootDir, 'dist', 'build-info.json'))) {
+  if (!needsSlowBucketBuild()) {
     return 0;
   }
 
@@ -435,6 +440,7 @@ if (require.main === module) {
 
 module.exports = {
   slowBucketBuildScript,
+  needsSlowBucketBuild,
   slowTests,
   fastJsTests,
   isolatedTests,
