@@ -1498,6 +1498,18 @@ mod tests {
         )
     }
 
+    /// An install whose own binary is `path`: on Ubuntu `terminate_cli` keeps only the family its
+    /// install owns, so a fixture child must be the install's own executable to be signalled.
+    fn install_at(path: &str) -> Installed {
+        Installed::new(
+            "t3",
+            Platform::Ubuntu,
+            PathBuf::from(path),
+            Some("1.0.0".into()),
+            "native",
+        )
+    }
+
     /// A pid no signal can reach: `safe_signal` only converts ids that fit `i32`, so the scripted
     /// table exercises the loops and counts without touching a real process.
     fn unreachable_target() -> Process {
@@ -1620,7 +1632,7 @@ mod tests {
         let cx = context(system, Platform::Ubuntu);
         let survivors = terminate_cli(
             &cx,
-            &install(Platform::Ubuntu),
+            &install_at(&target.exe),
             &[target],
             Duration::from_secs(2),
             true,
@@ -1645,7 +1657,7 @@ mod tests {
         let cx = context(system, Platform::Ubuntu);
         let survivors = terminate_cli(
             &cx,
-            &install(Platform::Ubuntu),
+            &install_at(&target.exe),
             &[target],
             Duration::from_millis(300),
             true,
