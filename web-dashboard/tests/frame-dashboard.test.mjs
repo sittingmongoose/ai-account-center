@@ -98,7 +98,7 @@ test('a session that ends under the page says why once, and forgets what it read
   }
 });
 
-test('open access reads Home through the same reads and keeps Accounts restricted', async () => {
+test('open access reads Home through the same reads', async () => {
   const updated = new Date(Date.now() - 30_000).toISOString();
   const dashboard = {
     schemaVersion: 1,
@@ -130,7 +130,6 @@ test('open access reads Home through the same reads and keeps Accounts restricte
     // Open mode draws the readings it can read (F4), never a blank "sign-in is off" Home.
     assert.equal(JSON.parse(ctl.last('dashboard')).chrome.statusLead, 'Updated');
     assert.equal(ctl.emitted.some((e) => e.key === 'signed-out'), false);
-    assert.match(JSON.parse(ctl.last('accounts')).accessMessage, /Accounts & Settings needs dashboard sign-in/);
     // The next read asks for the server's view (the dashboard offered it) and draws exactly it.
     await ctl.command('refresh');
     assert.ok(ctl.calls.some((c) => c.path.startsWith('/api/views/home?')));

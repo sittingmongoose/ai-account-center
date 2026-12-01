@@ -16,9 +16,10 @@ const modules = readdirSync(dir)
   .sort();
 
 test('every page module loads with no wasm seam published', async () => {
-  // The floor catches an empty or missing public dir; the sign-in machine's module left this
-  // folder with the Rust session port (frame-session.mjs), so the count is 19 today.
-  assert.ok(modules.length >= 19, `expected the packaged page modules, found ${modules.length}`);
+  // The floor catches an empty or missing public dir; the Rust session port and the Accounts
+  // runtime port removed four modules from this folder (frame-session, accounts-view,
+  // accounts-controller, account-actions), so the count is 16 today.
+  assert.ok(modules.length >= 16, `expected the packaged page modules, found ${modules.length}`);
   for (const file of modules) {
     const url = pathToFileURL(new URL(file, dir).pathname).href;
     try {
