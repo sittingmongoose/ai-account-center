@@ -330,6 +330,14 @@ mod tests {
         let _ = (path, mode);
     }
 
+    /// A file URL for a module specifier: Node refuses a raw Windows path (and the `\\?\`
+    /// verbatim spelling `canonicalize` returns there) as a module name.
+    fn module_url(path: &Path) -> String {
+        let text = path.to_string_lossy().replace('\\', "/");
+        let text = text.strip_prefix("//?/").unwrap_or(&text);
+        format!("file:///{}", text.trim_start_matches('/'))
+    }
+
     fn opencode_row(id: &str, label: &str) -> Value {
         json!({
             "id": id,
@@ -471,8 +479,8 @@ mod tests {
              const vm = accountsViewModel(input.dashboard, {{ now: Date.parse('2026-11-21T17:01:00.000Z'), registry: input.registry }}); \
              const provider = [...vm.colA, ...vm.colB].find(p => p.id === 'opencode-go'); \
              process.stdout.write(JSON.stringify(provider.rows));",
-            seam_module.display().to_string(),
-            view_module.display().to_string()
+            module_url(&seam_module),
+            module_url(&view_module)
         );
         let mut child = Command::new("node")
             .args(["--input-type=module", "-e", &script])
