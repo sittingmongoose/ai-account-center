@@ -49,9 +49,10 @@ pub(crate) const HOME_ANTIGRAVITY: &str = "home-antigravity";
 pub(crate) enum Prepared {
     /// A source no composer reads yet: held as sent.
     Held,
-    /// A dashboard generation validated when it arrived (D8 option A): `Some(reason)` is its
-    /// preparation decline; `None` means its prepared dashboard lives in the feed's one warm slot
-    /// ([`Feeds::dashboard`]) and is rebuilt from the compressed payload after it goes cold.
+    /// A dashboard generation (D8 option A): `Some(reason)` is its preparation decline; `None`
+    /// means its prepared dashboard lives in the feed's one warm slot ([`Feeds::dashboard`]) or is
+    /// rebuilt from the compressed payload on its first read (a cold publication is validated then,
+    /// not when it arrives).
     Dashboard(Option<Decline>),
     Opens(Result<fed::Opens, Decline>),
     Antigravity(Result<serde_json::Value, Decline>),
@@ -374,20 +375,28 @@ impl Feeds {
         }
         // Prepared outside the lock (a large dashboard takes a moment); the order is checked again.
         // D8 option A: a prepared dashboard is kept only while its variant is the warm one; the
-        // others keep the validated decline only, and their bytes are compressed below.
+        // others are stored cold (their bytes compressed below) and validate on first read.
         let mut candidate = None;
         let prepared = if source.starts_with(HOME_DASHBOARD) {
-            match fed::prepare_dashboard(put.data.get().as_bytes(), put.facts.get().as_bytes()) {
-                Ok(dashboard) => {
-                    candidate = Some(Arc::new(dashboard));
-                    Prepared::Dashboard(None)
-                }
-                Err(reason) => {
-                    if require_prepared {
-                        return Err(reason);
+            // D8 option A: only the variant that will stay warm is prepared here. A cold one is
+            // validated on its first read, where a decline is answered honestly; preparing it now
+            // builds (and frees) a template the store is about to drop.
+            if !require_prepared || self.warm_wants(source) {
+                match fed::prepare_dashboard(put.data.get().as_bytes(), put.facts.get().as_bytes())
+                {
+                    Ok(dashboard) => {
+                        candidate = Some(Arc::new(dashboard));
+                        Prepared::Dashboard(None)
                     }
-                    Prepared::Dashboard(Some(reason))
+                    Err(reason) => {
+                        if require_prepared {
+                            return Err(reason);
+                        }
+                        Prepared::Dashboard(Some(reason))
+                    }
                 }
+            } else {
+                Prepared::Dashboard(None)
             }
         } else {
             if require_prepared {
@@ -763,6 +772,15 @@ impl Feeds {
             });
         }
         Ok(dashboard)
+    }
+
+    /// Whether a publication of `source` would keep its prepared dashboard: nothing is warm yet
+    /// (this becomes the default) or the same variant is warm (its next generation replaces it).
+    fn warm_wants(&self, source: &str) -> bool {
+        self.warm
+            .lock()
+            .map(|state| state.warm.as_ref().is_none_or(|warm| warm.source == source))
+            .unwrap_or(false)
     }
 
     /// Keep a newly published prepared dashboard warm when its variant is the warm one (its next
