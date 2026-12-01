@@ -30,17 +30,17 @@ fn max1_relative_root_cannot_redirect_a_held_writer() {
             Err(failure) => {
                 assert_eq!(failure.cause, Cause::Refused);
                 assert!(
-                    !root.join("a/private").exists(),
+                    !root.join("a").join("private").exists(),
                     "relative root created directories before refusal"
                 );
                 registry
-                    .claim(&root.join("a/private"), Path::new("state.json"), "writer")
+                    .claim(&root.join("a").join("private"), Path::new("state.json"), "writer")
                     .unwrap()
             }
         };
         first.write(b"original A").unwrap();
         let second = registry
-            .claim(&root.join("b/private"), Path::new("state.json"), "writer")
+            .claim(&root.join("b").join("private"), Path::new("state.json"), "writer")
             .unwrap();
         second.write(b"original B").unwrap();
         std::env::set_current_dir(root.join("b")).unwrap();
@@ -53,7 +53,7 @@ fn max1_relative_root_cannot_redirect_a_held_writer() {
         assert_eq!(first.read().unwrap(), b"updated A");
         assert!(rejected, "relative roots must be refused");
         assert!(
-            matches!(registry.claim(&root.join("a/../b/private"),Path::new("state.json"),"writer"),Err(error) if error.cause==Cause::Refused)
+            matches!(registry.claim(&root.join("a").join("..").join("b").join("private"),Path::new("state.json"),"writer"),Err(error) if error.cause==Cause::Refused)
         );
         return;
     }
