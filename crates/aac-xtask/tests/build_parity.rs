@@ -457,7 +457,9 @@ fn agent_source_hash_ignores_unrelated_lock_edits_and_tracks_closure_changes() {
         "config/tables/tools.json",
         "config/tables/hosts.json",
         "config/tables/antigravity-columns.json",
+        "config/tables/agent-transport-policy.json",
         "web-dashboard/public/computers.json",
+        "native/shared/secret_policy.rs",
         "tests/spec/wire-words.json",
     ] {
         write(rel, "stub\n");
@@ -540,4 +542,25 @@ fn agent_source_hash_ignores_unrelated_lock_edits_and_tracks_closure_changes() {
     let after_presentation_change = build::source_hash(r, Kind::Agent).expect("presentation");
     assert_ne!(after_presentation_change, baseline);
     assert_eq!(json!(after_presentation_change), node_hash());
+
+    // The transport policy (`artifact_cap`) and the shared secret policy are compiled into the
+    // agent with `include_str!`, so an edit to either must move the pin in both implementations.
+    write("crates/aac-presentation/src/read_context.rs", "// fixture\n");
+    assert_eq!(
+        build::source_hash(r, Kind::Agent).expect("restored"),
+        baseline
+    );
+    write("config/tables/agent-transport-policy.json", "// changed\n");
+    let after_policy_change = build::source_hash(r, Kind::Agent).expect("policy");
+    assert_ne!(after_policy_change, baseline);
+    assert_eq!(json!(after_policy_change), node_hash());
+    write("config/tables/agent-transport-policy.json", "stub\n");
+    assert_eq!(
+        build::source_hash(r, Kind::Agent).expect("restored policy"),
+        baseline
+    );
+    write("native/shared/secret_policy.rs", "// changed\n");
+    let after_secret_change = build::source_hash(r, Kind::Agent).expect("secret policy");
+    assert_ne!(after_secret_change, baseline);
+    assert_eq!(json!(after_secret_change), node_hash());
 }

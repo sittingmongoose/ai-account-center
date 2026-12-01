@@ -63,7 +63,9 @@ const EMBEDDED = [
   'config/tables/tools.json',
   'config/tables/hosts.json',
   'config/tables/antigravity-columns.json',
+  'config/tables/agent-transport-policy.json',
   'web-dashboard/public/computers.json',
+  'native/shared/secret_policy.rs',
   'tests/spec/wire-words.json',
 ];
 const NAS1 = os.hostname() === 'ubuntu-agent-nas1';

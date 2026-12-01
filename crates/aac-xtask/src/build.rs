@@ -33,7 +33,9 @@ const EMBEDDED: &[&str] = &[
     "config/tables/tools.json",
     "config/tables/hosts.json",
     "config/tables/antigravity-columns.json",
+    "config/tables/agent-transport-policy.json",
     "web-dashboard/public/computers.json",
+    "native/shared/secret_policy.rs",
     "tests/spec/wire-words.json",
 ];
 /// SHA-256 in lowercase hex.
