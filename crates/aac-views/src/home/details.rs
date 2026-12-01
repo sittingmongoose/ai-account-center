@@ -722,7 +722,7 @@ fn browser_session(cx: &Ctx, r: &Map<String, Value>, email: Option<&str>) -> R<S
     let Some(email) = email else {
         return Ok(String::new());
     };
-    let addr = address(email)?;
+    let addr = address(Some(email))?;
     let Some(session) = array(r.get("browserSessions"))
         .iter()
         .find(|b| is_str(get(Some(*b), "email"), &addr))
