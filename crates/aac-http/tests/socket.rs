@@ -511,16 +511,17 @@ fn status_file_reads_are_confined_to_the_services_own_roots() -> Result<()> {
         .and_then(|rows| rows.values().find_map(|row| row["machineId"].as_str()))
         .ok_or("no machine id")?;
     let writer = format!("{machine}.lead");
-    let media = format!("v1/writers/{writer}/media");
+    let media = format!("v1/writers/{writer}");
     fs::create_dir_all(reports.join(&media))?;
     fs::write(reports.join(&media).join("test.txt"), b"fixture")?;
     fs::create_dir_all(hostile.join(&media))?;
     fs::write(hostile.join(&media).join("test.txt"), b"hostile")?;
     let service = Service::start_with_settings_owner_and_reports(false, Some(&reports))?;
-    let input = json!({"root":hostile,"writer":null,"path":format!("agent-reports/{media}/test.txt"),"start":1,"length":3,"head":false});
-    let request = |input: &Value| {
+    let input =
+        json!({"root":hostile,"writer":writer,"path":"test.txt","start":1,"length":3,"head":false});
+    let request = |route: &str, input: &Value| {
         service.request_input(
-            "/api/status/deliverable",
+            route,
             Some(&"b".repeat(64)),
             Some(&principal("session", "admin")),
             "GET",
@@ -528,37 +529,36 @@ fn status_file_reads_are_confined_to_the_services_own_roots() -> Result<()> {
         )
     };
     // The service's own reports root serves the file; the body's tree holds a different copy.
-    let result = request(&input)?;
+    let result = request("/api/status/files/test.txt", &input)?;
     assert!(result.starts_with("HTTP/1.1 200"), "{result}");
     assert_eq!(
         serde_json::from_str::<Value>(result.split("\r\n\r\n").nth(1).ok_or("body")?.trim())?,
         json!({"size":7,"bytes":"aXh0"})
     );
-    // A file only the body's root holds is never served.
+    // A deliverable file only the body's root holds is never served.
     fs::create_dir_all(hostile.join("share"))?;
     fs::write(hostile.join("share/test.txt"), b"hostile")?;
-    let mut body_only = input.clone();
-    body_only["path"] = json!("share/test.txt");
-    assert!(request(&body_only)?.starts_with("HTTP/1.1 503"));
-    // Malformed and escaping paths are refused before a root is chosen.
+    let deliverable = json!({"root":hostile,"writer":null,"path":"share/test.txt","start":1,"length":3,"head":false});
+    assert!(request("/api/status/deliverable", &deliverable)?.starts_with("HTTP/1.1 503"));
+    // Malformed and escaping deliverable paths are refused before a root is chosen.
     for path in [
         "share/../private.txt",
         "share/.hidden",
         "share/test.txt%00",
         "/share/test.txt",
     ] {
-        let mut invalid = input.clone();
+        let mut invalid = deliverable.clone();
         invalid["path"] = json!(path);
-        assert!(request(&invalid)?.starts_with("HTTP/1.1 503"));
+        assert!(request("/api/status/deliverable", &invalid)?.starts_with("HTTP/1.1 503"));
     }
     // A symlink inside the served base that resolves outside it is refused.
     let outside = fixture.path().join("outside.txt");
     fs::write(&outside, b"outside")?;
     std::os::unix::fs::symlink(&outside, reports.join(&media).join("link.txt"))?;
     let mut linked = input.clone();
-    linked["path"] = json!(format!("agent-reports/{media}/link.txt"));
+    linked["path"] = json!("link.txt");
     linked["start"] = json!(0);
-    assert!(request(&linked)?.starts_with("HTTP/1.1 503"));
+    assert!(request("/api/status/files/link.txt", &linked)?.starts_with("HTTP/1.1 503"));
     Ok(())
 }
 
