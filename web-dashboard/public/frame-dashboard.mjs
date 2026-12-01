@@ -487,6 +487,9 @@ export function createFrameDashboard({
         registry: st.registry, flows: st.flows, lines: st.lines, busyAct: st.busyAct, visPending: st.visPending, check: authCheck, signin: st.signin, prefs: st.prefs,
       }));
       vm.install = ctx.install;
+      // which builder drew this view, for the kit's row only (window.__aacLastAccounts carries the delivered view):
+      // the `?e2e` decision is the frame's (dash.rs `e2ePage`), so a golden or a person never sees this key.
+      if (globalThis.aacWasm?.exports?.e2ePage?.() === true) vm.builtBy = builtInRuntime ? 'runtime' : 'page';
       pushModel('accounts', JSON.stringify(vm));
     } catch (error) { try { console.error('Accounts & Settings could not be drawn.', error); } catch {} }
   }

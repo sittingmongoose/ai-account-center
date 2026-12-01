@@ -344,6 +344,14 @@ pub(crate) fn e2e() -> bool {
     *E2E.get_or_init(|| is_e2e(&address()))
 }
 
+/// The page's `?e2e` decision, for the frame: the kit's hooks are set here, and the view annotation they read
+/// (`builtBy`) is the frame's, so the frame asks this rather than reading the address a second time.
+#[allow(dead_code)] // exported to the page through the seam; the browser calls it, Rust does not
+#[wasm_bindgen::prelude::wasm_bindgen(js_name = e2ePage)]
+pub fn e2e_page() -> bool {
+    e2e()
+}
+
 /// The last Accounts view, as an object (`window.__aacLastAccounts`).
 #[cfg(target_arch = "wasm32")]
 fn hook_accounts(json: &str) {
