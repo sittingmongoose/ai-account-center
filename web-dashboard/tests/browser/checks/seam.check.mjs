@@ -50,7 +50,7 @@ export const tests = {
   },
 
   async 'seam: an embedding page skips the sign-in module but keeps the seam'(t) {
-    // ?embed=1 installs no controllers except reset-live.mjs, so the publish has to survive that path too.
+    // ?embed=1 installs no dashboard, analytics or session controller: the seam alone has to survive that path.
     await t.app.open({ page: 'status', query: 'embed=1' });
     const shape = await t.page.evaluate(() => ({
       present: typeof globalThis.aacWasm === 'object' && globalThis.aacWasm !== null,

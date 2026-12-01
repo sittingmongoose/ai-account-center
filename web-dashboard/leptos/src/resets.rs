@@ -23,14 +23,6 @@ use serde::{Deserialize, Serialize};
 mod reset_state;
 use reset_state::{AccountState, Evidence, Unresolved};
 
-#[wasm_bindgen::prelude::wasm_bindgen]
-extern "C" {
-    #[wasm_bindgen(js_namespace = aacResetHints, js_name = subscribe)]
-    fn subscribe_reset_changes(callback: &js_sys::Function) -> js_sys::Function;
-    #[wasm_bindgen(js_namespace = aacResetHints, js_name = publish)]
-    fn publish_reset_change();
-}
-
 // ---- the wire (reset-claim-routes.ts) ----------------------------------------------------------------------------
 
 /// GET `/api/accounts/:id/reset-claims`.
@@ -1468,17 +1460,13 @@ impl ResetCtx {
     }
     pub fn watch_changes(&self) {
         let me = *self;
-        let callback = wasm_bindgen::closure::Closure::<dyn Fn()>::new(move || {
+        let subscription = crate::hints::subscribe(crate::hints::RESETS, move || {
             if me.account.try_get_untracked().is_some() {
                 me.invalidate();
                 me.refresh();
             }
         });
-        let stop = subscribe_reset_changes(wasm_bindgen::JsCast::unchecked_ref(callback.as_ref()));
-        crate::owned::on_owner_cleanup(move || {
-            let _ = stop.call0(&wasm_bindgen::JsValue::NULL);
-            drop(callback);
-        });
+        crate::owned::on_owner_cleanup(move || drop(subscription));
     }
     fn action_not_sent(&self, identity: &str, action: u64, text: String) {
         self.update_state(identity, |s| s.action_not_sent(action, text));
@@ -1614,7 +1602,7 @@ impl ResetCtx {
                 false
             };
             if accepted {
-                publish_reset_change();
+                crate::hints::publish();
             }
             let still = me.account.try_get_untracked().as_deref() == Some(account.as_str())
                 && me.lock_key(&account) == identity
@@ -1729,10 +1717,10 @@ impl ResetCtx {
             .update_value(|c| c.retain(|(a, _, _)| *a != account));
         // This obligation exists before transport starts, including across aliases and navigation.
         let id = self.begin_send(&identity, js_sys::Date::now());
-        publish_reset_change();
+        crate::hints::publish();
         spawn_local(async move {
             let got = claim(&account, &grant_key, &prepared.confirmation_token).await;
-            publish_reset_change();
+            crate::hints::publish();
             me.claim_answer(&identity, id, got, js_sys::Date::now());
             if me.account.try_get_untracked().as_deref() != Some(account.as_str())
                 || me.lock_key(&account) != identity

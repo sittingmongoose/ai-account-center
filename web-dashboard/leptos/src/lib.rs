@@ -33,6 +33,7 @@ mod details;
 mod drafts;
 pub mod fmt;
 mod frame;
+mod hints;
 mod home;
 pub mod host_labels;
 mod live;

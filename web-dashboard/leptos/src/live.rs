@@ -1,7 +1,10 @@
-//! Keeping the view live: read /api/status on start, on a /ws "status-changed" hint while the page is on screen,
-//! when it comes back on screen (the shell's `aac-visible`, or the document's own visibility) or back online, and
-//! every `pollSeconds` while it is on screen. A hidden page reads nothing, so the server's collectors can idle. A
+//! Keeping the view live: read /api/status on start, on the frame's `/ws` "status-changed" hint while the page is on
+//! screen, when it comes back on screen (the shell's `aac-visible`, or the document's own visibility) or back online,
+//! and every `pollSeconds` while it is on screen. A hidden page reads nothing, so the server's collectors can idle. A
 //! failed read keeps the last good view on screen, marked as old; nothing is ever shown as live after a failure.
+//!
+//! The socket itself belongs to the frame (`hints.rs`), shared with the reset channel: this page subscribes to the
+//! status kind and keeps its own on-screen/refusal rules at the callback.
 
 use crate::api::{FetchError, StatusView, fetch_status};
 use crate::owned;
@@ -117,20 +120,6 @@ pub(crate) fn on_status_event(
     }
 }
 
-/// The `/ws` socket's message body: a `status-changed` hint, then the same on-screen/refusal rule.
-pub(crate) fn on_status_hint(
-    on_screen: impl Fn() -> bool + 'static,
-    error: RwSignal<Option<FetchError>>,
-    reload: impl Fn() + 'static,
-) -> impl Fn(&str) {
-    let read = on_status_event(on_screen, error, reload);
-    move |text: &str| {
-        if text.contains("\"status-changed\"") {
-            read();
-        }
-    }
-}
-
 pub fn start() -> Live {
     let live = Live {
         view: RwSignal::new(None),
@@ -188,64 +177,14 @@ pub fn start() -> Live {
         );
     }
 
-    let socket: Rc<RefCell<Option<web_sys::WebSocket>>> = Rc::new(RefCell::new(None));
-    connect_hints(live, socket.clone(), 1_000);
-    owned::on_owner_cleanup(move || {
-        if let Some(socket) = socket.borrow_mut().take() {
-            socket.set_onclose(None);
-            let _ = socket.close();
-        }
-    });
+    // The frame's one /ws connection (hints.rs): a `status-changed` hint reads under the same on-screen/refusal rule
+    // as the events. The subscription ends with the page, and the socket with the last subscriber.
+    let subscription = crate::hints::subscribe(
+        crate::hints::STATUS,
+        on_status_event(visible, live.error, move || live.reload()),
+    );
+    owned::on_owner_cleanup(move || drop(subscription));
     live
-}
-
-/// The /ws socket only carries hints ("re-read the API"); it reconnects with a growing delay, up to a minute, while
-/// the page lasts. `slot` holds the current socket so the page's cleanup can close it.
-fn connect_hints(live: Live, slot: Rc<RefCell<Option<web_sys::WebSocket>>>, delay_ms: u32) {
-    if live.loading.try_get_untracked().is_none() {
-        return;
-    }
-    let location = window().location();
-    let scheme = if location.protocol().unwrap_or_default() == "https:" {
-        "wss"
-    } else {
-        "ws"
-    };
-    let host = location.host().unwrap_or_default();
-    let Ok(socket) = web_sys::WebSocket::new(&format!("{scheme}://{host}/ws")) else {
-        return;
-    };
-
-    let hint = on_status_hint(visible, live.error, move || live.reload());
-    let on_message =
-        Closure::<dyn Fn(web_sys::MessageEvent)>::new(move |event: web_sys::MessageEvent| {
-            let Some(text) = event.data().as_string() else {
-                return;
-            };
-            // a hidden page ignores hints (its reads would keep the server's collectors busy); returning to it reads
-            hint(&text);
-        });
-    socket.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
-    on_message.forget();
-
-    let on_open = Closure::<dyn Fn()>::new(on_status_event(visible, live.error, move || {
-        live.reload();
-    }));
-    socket.set_onopen(Some(on_open.as_ref().unchecked_ref()));
-    on_open.forget();
-
-    let again = slot.clone();
-    let on_close = Closure::<dyn Fn()>::new(move || {
-        let next = (delay_ms * 2).min(60_000);
-        let again = again.clone();
-        let _ = set_timeout(
-            move || connect_hints(live, again, next),
-            Duration::from_millis(delay_ms as u64),
-        );
-    });
-    socket.set_onclose(Some(on_close.as_ref().unchecked_ref()));
-    on_close.forget();
-    *slot.borrow_mut() = Some(socket);
 }
 
 #[cfg(test)]
@@ -288,17 +227,13 @@ mod tests {
             let reads = reads.clone();
             move || reads.set(reads.get() + 1)
         };
-        // the bodies the page registers: the poll, visibilitychange, shown-again, online, and socket open
-        let events: Vec<_> = (0..4)
+        // the bodies the page registers: the poll, visibilitychange, shown-again, online, and the hint callback
+        let events: Vec<_> = (0..5)
             .map(|_| {
                 let screen = screen.clone();
                 on_status_event(move || screen.get(), error, read.clone())
             })
             .collect();
-        let hint = {
-            let screen = screen.clone();
-            on_status_hint(move || screen.get(), error, read.clone())
-        };
         // a refusal the server explains: no event or hint adds a second read on screen
         error.set(Some(FetchError::Refused(
             "These tabs need dashboard sign-in turned on.".into(),
@@ -306,33 +241,28 @@ mod tests {
         for event in &events {
             event();
         }
-        hint("{\"type\":\"status-changed\"}");
         assert_eq!(
             reads.get(),
             1,
             "a refused answer must re-read once, not twice"
         );
-        // a hint that is not a status change never reads
-        error.set(None);
-        hint("{\"type\":\"hello\"}");
-        assert_eq!(reads.get(), 1);
         // healthy and on screen: each of the five callbacks reads once
+        error.set(None);
         for event in &events {
             event();
         }
-        hint("{\"type\":\"status-changed\"}");
         assert_eq!(reads.get(), 6);
-        // hidden: the events and the hint read nothing, even when healthy
+        // hidden: the events read nothing, even when healthy
         screen.set(false);
         for _ in 0..2 {
             events[0]();
-            hint("{\"type\":\"status-changed\"}");
+            events[4]();
         }
         assert_eq!(reads.get(), 6);
         // back on screen: the next event and the next hint read once each
         screen.set(true);
         events[1]();
-        hint("{\"type\":\"status-changed\"}");
+        events[4]();
         assert_eq!(reads.get(), 8);
     }
 }

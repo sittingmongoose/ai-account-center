@@ -70,8 +70,10 @@ reading in a page, never add or average across accounts, never turn a missing va
   loading state until the first view, never zeros.
 - **Live re-reads**: the dashboard controller listens for the server's `accounts-changed` hint on `/ws`
   (`installFrameDashboard`): an account write in any browser triggers one coalesced re-read, so Home redraws
-  without a reload; the interval read remains the safety net. Status keeps its own `status-changed` socket
-  (`live.rs`), and reset claims theirs (`reset-live.mjs`).
+  without a reload; the interval read remains the safety net. Status and the reset channel share the frame's one
+  `/ws` connection (`leptos/src/hints.rs`): `live.rs` subscribes to `status-changed` and keeps its on-screen rules at
+  the callback, while a `reset-claims-changed` hint reaches the Details reset group and the other tabs through the
+  same module's relay.
 - **Intent comes back through the controller**: a page calls `aacFrameDashboard.act(kind, value)` or
   `aacFrameAnalytics.act(kind, value)` (through `dash.rs` and `feed.rs`, with the controller's id, so a page only
   drives the controller it installed). Only the kinds in `PAGE_ACTIONS` (`public/frame-seam.mjs`) run: Details and

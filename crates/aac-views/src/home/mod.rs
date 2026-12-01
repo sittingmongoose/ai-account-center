@@ -11,6 +11,7 @@
 // that follow remove this allowance as they add their caller.
 #![cfg_attr(not(feature = "server"), allow(dead_code))]
 mod antigravity;
+pub mod details;
 #[cfg(feature = "server")]
 pub mod fed;
 pub mod memo;

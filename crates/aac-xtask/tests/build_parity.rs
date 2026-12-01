@@ -438,6 +438,7 @@ fn agent_source_hash_ignores_unrelated_lock_edits_and_tracks_closure_changes() {
         "crates/aac-core",
         "crates/aac-files",
         "crates/aac-num",
+        "crates/aac-presentation",
         "crates/aac-protocol",
         "crates/aac-providers",
         "crates/aac-status",
@@ -524,4 +525,19 @@ fn agent_source_hash_ignores_unrelated_lock_edits_and_tracks_closure_changes() {
     let after_source_change = build::source_hash(r, Kind::Agent).expect("source change");
     assert_ne!(after_source_change, baseline);
     assert_eq!(json!(after_source_change), node_hash());
+
+    // `aac-presentation` moved `read_context` out of `aac-status`, so it is linked into the agent
+    // just as that crate is: an edit there must move the pin, in both implementations.
+    write("crates/aac-core/src/lib.rs", "// fixture\n");
+    assert_eq!(
+        build::source_hash(r, Kind::Agent).expect("restored again"),
+        baseline
+    );
+    write(
+        "crates/aac-presentation/src/read_context.rs",
+        "// changed\n",
+    );
+    let after_presentation_change = build::source_hash(r, Kind::Agent).expect("presentation");
+    assert_ne!(after_presentation_change, baseline);
+    assert_eq!(json!(after_presentation_change), node_hash());
 }

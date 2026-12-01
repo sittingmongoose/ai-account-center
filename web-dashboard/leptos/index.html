@@ -89,8 +89,6 @@
           const { installFrameSession } = await loadModule('/frame-session.mjs');
           installFrameSession(window);
         }
-        const { installResetHints } = await loadModule('/reset-live.mjs');
-        installResetHints(window);
       };
       // Historical controllers have relative static imports (including JSON). Resolve that known module graph
       // entirely from one cache, then import its Blob URLs. Network-first old workers cannot mix in new controllers.
@@ -178,7 +176,7 @@
             try {
               const module = await WebAssembly.compile(await wasm.arrayBuffer());
               const modules = cachedModules(cache);
-              for (const address of ['/frame-session.mjs', '/frame-dashboard.mjs', '/frame-analytics.mjs', '/reset-live.mjs']) await modules.prepare(address);
+              for (const address of ['/frame-session.mjs', '/frame-dashboard.mjs', '/frame-analytics.mjs']) await modules.prepare(address);
               const runtime = await modules(pkg + '/aac_web.js');
               const { default: init } = runtime;
               glue = runtime;

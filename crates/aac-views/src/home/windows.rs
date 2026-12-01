@@ -353,7 +353,7 @@ fn clear_word(name: &str) -> R<String> {
 }
 
 /// visible-usage.mjs `clearsText`.
-fn clears_text(w: &Win) -> R<String> {
+pub(crate) fn clears_text(w: &Win) -> R<String> {
     let mut words = Vec::new();
     for target in array(w.get("clears")) {
         if let Value::String(name) = target {

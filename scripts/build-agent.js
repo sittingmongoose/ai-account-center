@@ -52,6 +52,7 @@ const CRATES = [
   'crates/aac-num',
   'crates/aac-protocol',
   'crates/aac-providers',
+  'crates/aac-presentation',
   'crates/aac-status',
   'native/aac-usage',
 ];
