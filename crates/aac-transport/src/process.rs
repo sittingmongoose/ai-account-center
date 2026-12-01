@@ -984,7 +984,29 @@ impl Computer {
 
     fn remote_command(&self, argv: &[OsString]) -> Result<String, Failure> {
         if self.config.os == aac_config::OperatingSystem::Windows {
-            windows_remote_command(argv)
+            // Windows OpenSSH hands the command to cmd.exe by default. Fixed PowerShell
+            // source is UTF-16LE/Base64 encoded, so cmd never interprets argument metacharacters.
+            let args = argv
+                .iter()
+                .map(|s| {
+                    s.to_str()
+                        .ok_or_else(|| Failure::new(Cause::Refused, "non-UTF8 remote argv"))
+                        .and_then(|s| {
+                            if s.chars().any(|c| ('\u{2018}'..='\u{201b}').contains(&c)) {
+                                return Err(Failure::new(
+                                    Cause::Refused,
+                                    "unsupported PowerShell quote",
+                                ));
+                            }
+                            Ok(format!("'{}'", s.replace('\'', "''")))
+                        })
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let source = format!("& {}; exit $LASTEXITCODE", args.join(" "));
+            Ok(format!(
+                "powershell.exe -NoProfile -NonInteractive -EncodedCommand {}",
+                encode_powershell(&source)
+            ))
         } else {
             argv.iter()
                 .map(|s| {
@@ -996,36 +1018,6 @@ impl Computer {
                 .map(|v| v.join(" "))
         }
     }
-
-/// The exact command line Windows OpenSSH is handed for one argv: what the remote shell's length
-/// limit applies to. Shipping's launchers are measured through this function rather than through a
-/// copy of the encoding.
-#[doc(hidden)]
-pub fn windows_remote_command(argv: &[OsString]) -> Result<String, Failure> {
-    // Windows OpenSSH hands the command to cmd.exe by default. Fixed PowerShell source is
-    // UTF-16LE/Base64 encoded, so cmd never interprets argument metacharacters.
-    let args = argv
-        .iter()
-        .map(|s| {
-            s.to_str()
-                .ok_or_else(|| Failure::new(Cause::Refused, "non-UTF8 remote argv"))
-                .and_then(|s| {
-                    if s.chars().any(|c| ('\u{2018}'..='\u{201b}').contains(&c)) {
-                        return Err(Failure::new(
-                            Cause::Refused,
-                            "unsupported PowerShell quote",
-                        ));
-                    }
-                    Ok(format!("'{}'", s.replace('\'', "''")))
-                })
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    let source = format!("& {}; exit $LASTEXITCODE", args.join(" "));
-    Ok(format!(
-        "powershell.exe -NoProfile -NonInteractive -EncodedCommand {}",
-        encode_powershell(&source)
-    ))
-}
 
     async fn run_command(
         &self,

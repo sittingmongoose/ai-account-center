@@ -43,46 +43,37 @@ elif mode == "shipping":
     command = shlex.split(argv[-1])
     windows = command[0] == "powershell.exe"
     if windows:
-        # The outer layer is always the same: PowerShell source, UTF-16LE/Base64 encoded.
         outer = base64.b64decode(command[-1]).decode("utf-16-le")
-        if "-File" in outer:
-            # commit runs the swap script the host wrote, by path, with its mode and pin.
-            match = re.search(r"'-Mode' '(commit)'", outer)
-            script = ""
-            stage = match[1] if match else None
-        else:
-            match = re.search(r"'-Command' '(.*)'; exit \$LASTEXITCODE$", outer, re.S)
-            if not match:
-                raise RuntimeError("unexpected launcher command")
-            script = match[1].replace("''", "'")
+        encoded = re.findall(r"'([^']*)'", outer)[-1]
+        script = base64.b64decode(encoded).decode("utf-16-le")
     else:
         script = command[-1]
-        stage = None
-    # Every launcher spells its stage as `mode='<stage>'`; the shell syntax around it differs,
+    # Both launchers spell their stage as `mode='<stage>'`; the shell syntax around it differs,
     # and tests/shipping_swap.rs runs the real POSIX text rather than this imitation.
     match = re.search(r"\bmode='(probe|prepare|commit|run)'", script)
-    if match:
-        stage = match[1]
-    if stage is None:
+    if not match:
         raise RuntimeError("unexpected launcher command")
+    stage = match[1]
     # The stage the launcher asked for, in its own file so a test can pick one out without
     # matching shell text and without changing what `trace.jsonl` already means.
     with (root / "stages.jsonl").open("a") as log:
         log.write(json.dumps({"tool": tool, "stage": stage}) + "\n")
     if stage == "prepare":
         if windows:
-            # prepare writes the swap script beside the agent from stdin and names both paths.
-            (root / "swap.ps1").write_bytes(sys.stdin.buffer.read())
-            print(
-                json.dumps(
-                    {
-                        "partPath": scenario["partPath"],
-                        "scriptPath": scenario.get(
-                            "scriptPath", "C:/redirected-cache/ai-account-center/bin/aac-agent-swap.ps1"
-                        ),
-                    }
+            if "partPath" in scenario:
+                # Raw reply, for the cases that assert the transport refuses a path it did
+                # not derive.
+                reply = scenario["partPath"]
+            else:
+                # Mirrors the launcher: Join-Path $env:LOCALAPPDATA 'ai-account-center\bin'
+                # then Join-Path $d 'aac-agent-<hash>.part', with backslashes.
+                reply = (
+                    scenario["localAppData"]
+                    + "\\ai-account-center\\bin\\aac-agent-"
+                    + scenario["hash"]
+                    + ".part"
                 )
-            )
+            print(json.dumps({"partPath": reply}))
         sys.exit(0)
     if stage == "commit":
         part = root / "upload.part"
