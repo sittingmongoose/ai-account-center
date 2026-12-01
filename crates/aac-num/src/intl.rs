@@ -149,6 +149,14 @@ pub fn decimal2(x: f64) -> Option<String> {
     decimal2_with(x, split)
 }
 
+/// `new Intl.NumberFormat('en-US', {maximumFractionDigits: 2}).format(x)` for any finite double: the composer's own
+/// arithmetic (a projection's pace) is not a page-supplied reading, so it needs no [`crate::view`] domain proof — the
+/// digits are the shortest round-trip repr's, which is the decimal the engine formats. A reading still uses
+/// [`decimal2`], so a value the layer cannot prove declines instead of being written.
+pub fn decimal2_any(x: f64) -> Option<String> {
+    decimal2_with(x, |x| Some(split_any(x)))
+}
+
 fn decimal2_with(x: f64, split: fn(f64) -> Option<Split>) -> Option<String> {
     if !x.is_finite() {
         return Some(if x.is_nan() {
@@ -610,6 +618,28 @@ pub fn collate(a: &str, b: &str) -> Ordering {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `decimal2_any`: the composer's own computed doubles, formatted as Node's `Intl` writes them (the shortest
+    /// round-trip decimal's two-digit rounding, not the proven readings' admitted domain).
+    #[test]
+    fn a_computed_double_is_written_as_node_writes_it() {
+        for (x, want) in [
+            (16.428571428571427, "16.43"),
+            (99.99999999999999, "100"),
+            (9.999999999999998, "10"),
+            (0.30000000000000004, "0.3"),
+            (123456789.123456, "123,456,789.12"),
+            (66.66666666666666, "66.67"),
+            (0.3333333333333333, "0.33"),
+            (1.23456789012345, "1.23"),
+            (-16.428571428571427, "-16.43"),
+            (1e21, "1,000,000,000,000,000,000,000"),
+            (0.0001, "0"),
+            (0.000025, "0"),
+        ] {
+            assert_eq!(decimal2_any(x).as_deref(), Some(want), "decimal2_any {x}");
+        }
+    }
 
     #[test]
     fn numbers_match_node_intl() {

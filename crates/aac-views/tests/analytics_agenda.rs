@@ -65,7 +65,8 @@ fn accounts_of(case: &Value, now: i64) -> Vec<analytics_accounts::Account> {
         .unwrap_or_else(|e| panic!("{}: compose declined ({e:?})", case["name"]))
 }
 
-/// The first place two JSON values differ, as a path and both values (for a readable failure).
+/// The first place two JSON values differ, as a path and both values (for a readable failure). Numbers compare as
+/// the one JS `number` both sides parse to, so a double's integral spelling (`93.0` vs `93`) is not a difference.
 fn first_diff(a: &Value, b: &Value, path: &str) -> Option<String> {
     match (a, b) {
         (Value::Object(x), Value::Object(y)) => {
@@ -92,9 +93,15 @@ fn first_diff(a: &Value, b: &Value, path: &str) -> Option<String> {
                 .enumerate()
                 .find_map(|(i, (av, bv))| first_diff(av, bv, &format!("{path}[{i}]")))
         }
+        (Value::Number(x), Value::Number(y)) if x.as_f64() == y.as_f64() => None,
         _ if a != b => Some(format!("{path}: {a} != {b}")),
         _ => None,
     }
+}
+
+/// The same JSON as the page parses it (objects by key, arrays in order, numbers as doubles).
+fn same(a: &Value, b: &Value) -> bool {
+    first_diff(a, b, "").is_none()
 }
 
 /// `agendaView`: the recorded rows, byte for byte, for every case.
@@ -150,11 +157,19 @@ fn the_quota_block_is_the_scripts_own() {
         let view = analytics_quota_view::quota_view(&case["payload"], &ctx, &facts.zone, facts.style)
             .unwrap_or_else(|e| panic!("{}: quota declined ({e:?})", case["name"]));
         let expected = &case["views"]["quota"];
-        if view != *expected {
+        if !same(&view, expected) {
+            let labels = |v: &Value| -> Vec<String> {
+                v["focus"][0]["labels"]
+                    .as_array()
+                    .map(|l| l.iter().map(|x| format!("{}:{}", x["text"].as_str().unwrap_or(""), x["plate"].as_bool().unwrap_or(false) as u8)).collect())
+                    .unwrap_or_default()
+            };
             panic!(
-                "{}: the quota block is not the recorded JS answer:\n{}",
+                "{}: the quota block is not the recorded JS answer:\n{}\n ours: {:?}\n  JS:  {:?}",
                 case["name"],
-                first_diff(&view, expected, "quota").unwrap_or_default()
+                first_diff(&view, expected, "quota").unwrap_or_default(),
+                labels(&view),
+                labels(expected)
             );
         }
     }

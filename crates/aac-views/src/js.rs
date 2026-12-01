@@ -501,6 +501,12 @@ pub fn nf2(x: f64) -> R<String> {
     aac_num::intl::decimal2(x).ok_or(Decline("number"))
 }
 
+/// `new Intl.NumberFormat('en-US', {maximumFractionDigits: 2}).format(x)` for the composer's own arithmetic (a
+/// projection's pace), where no page reading has to be proved: the same digits `Intl` writes for that double.
+pub fn nf2_any(x: f64) -> R<String> {
+    aac_num::intl::decimal2_any(x).ok_or(Decline("number"))
+}
+
 /// `new Intl.NumberFormat('en-US', {style:'currency', currency:'USD', maximumFractionDigits: 2}).format(x)`
 /// (`aac_num::intl::usd`), or a decline outside the proven view domain.
 pub fn money(x: f64) -> R<String> {
