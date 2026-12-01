@@ -46,12 +46,6 @@ pub(crate) fn resolve_asset_path(path: PathBuf) -> PathBuf {
     path
 }
 
-/// The packaged scripts sit beside `dist`, above the installed native binaries.
-#[allow(dead_code)]
-pub(crate) fn package_scripts(executable: &Path) -> Option<PathBuf> {
-    Some(executable.parent()?.parent()?.parent()?.join("scripts"))
-}
-
 fn sha256_hex(path: &PathBuf) -> io::Result<String> {
     let mut file = File::open(path)?;
     let mut hasher = Sha256::new();
@@ -96,7 +90,7 @@ impl Identity {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use super::{package_scripts, resolve_asset_path};
+    use super::resolve_asset_path;
     use std::os::unix::fs::symlink;
     use std::{fs, path::Path};
 
@@ -122,7 +116,6 @@ mod tests {
             .join("lib/node_modules/fixture-package")
             .canonicalize()
             .expect("package directory");
-        assert_eq!(package_scripts(&resolved), Some(package.join("scripts")));
         assert_eq!(
             resolved.with_file_name("aac-http"),
             package.join("dist/native/aac-http")

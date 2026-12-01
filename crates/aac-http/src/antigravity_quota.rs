@@ -4,8 +4,9 @@
 //! input: the caller supplies `collectQuota(profileId)`, so a fixture can script every sample and
 //! no native program or provider is reached here.
 //!
-//! Parity is against `tests/parity/g6/quota-cases.json` + `quota-oracle.mjs`, which drive the real
-//! TypeScript runtime with the same fixtures and a fake collector.
+//! Parity is against the recorded answers in `tests/parity/g6/quota-cases.json` +
+//! `quota-expected.json`; the TypeScript `quota-oracle.mjs` that recorded them was deleted with
+//! the switching code, so the fixtures and answers are the frozen contract.
 
 use crate::antigravity_runtime::{
     LiveIdentity, ProfileRecord, RegistryState, js_date, map_profiles, read_credential,

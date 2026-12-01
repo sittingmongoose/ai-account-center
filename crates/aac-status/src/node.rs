@@ -5,7 +5,7 @@ use crate::ops;
 use napi::bindgen_prelude::*;
 use napi_derive::napi;
 
-/// Bumped when the binding's methods change; the TypeScript loader refuses a mismatch.
+/// Bumped when the binding's methods change; a Node consumer that checks it refuses a mismatch.
 #[allow(dead_code)]
 pub const BINDING_VERSION: u32 = 1;
 

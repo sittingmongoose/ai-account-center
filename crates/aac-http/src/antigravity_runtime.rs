@@ -823,7 +823,7 @@ mod tests {
     }
 
     /// The parity gate: the same fixture answers exactly what the TypeScript runtime answered
-    /// (`tests/parity/g6/oracle.mjs` recorded `expected.json`).
+    /// (the deleted `tests/parity/g6/oracle.mjs` recorded `expected.json`).
     #[test]
     fn the_inventory_matches_the_typescript_oracle_on_every_fixture() {
         let cases: Value = serde_json::from_str(CASES).unwrap();
