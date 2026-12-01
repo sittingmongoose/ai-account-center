@@ -15,12 +15,12 @@ const DESKTOP = { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 }
 const NOTE_ONE = '  Line one.\nLine two.  ';
 const NOTE_TWO = '<b>not bold</b> & ampersand';
 
-function seed() {
+function seed([noteOne, noteTwo]) {
 	const draft = (note, nonce) => ({ choice: [], note, via: '', version: '', note_version: '', nonce, recorded: [] });
 	try {
 		localStorage.setItem('aac.status.drafts.v1', JSON.stringify({
-			'vm.lead--GONE1': draft(NOTE_ONE, 'n1'),
-			'vm.lead--GONE2': draft(NOTE_TWO, 'n2'),
+			'vm.lead--GONE1': draft(noteOne, 'n1'),
+			'vm.lead--GONE2': draft(noteTwo, 'n2'),
 		}));
 	} catch {}
 	Object.defineProperty(navigator, 'clipboard', {
@@ -32,7 +32,7 @@ function seed() {
 export const tests = {
 	async 'status: unsent words copy byte-for-byte and discard only their own row'(t) {
 		await t.newContext({ ...DESKTOP, serviceWorkers: 'block' });
-		await t.page.addInitScript(seed);
+		await t.page.addInitScript(seed, [NOTE_ONE, NOTE_TWO]);
 		await t.app.signIn();
 
 		// The answer proves the card list complete and holds neither card, which is how a closed card is known.
