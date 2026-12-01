@@ -2,7 +2,7 @@
 //! (Python `app_update_terminal.py`, `app_update_terminal_child.py`, `app_update_pipe.py`).
 use super::{
     CommandSpec, Context, Installed, Platform, Process, UpdateFailure,
-    processes::{family, linux_launches_ready, scan, user_family},
+    processes::{scan, user_family},
     shared::{self, Env},
 };
 use serde_json::{Value, json};
@@ -145,16 +145,11 @@ pub(crate) async fn restart_cli(
     if contexts.is_empty() {
         return Ok(Vec::new());
     }
-    let before: HashSet<(u32, String)> = if cx.platform == Platform::Ubuntu {
-        HashSet::new()
-    } else {
-        user_family(&cx.host, install, &scan(cx).await?)
-            .into_iter()
-            .map(|item| (item.pid, item.identity))
-            .collect()
-    };
+    let before: HashSet<(u32, String)> = user_family(&cx.host, install, &scan(cx).await?)
+        .into_iter()
+        .map(|item| (item.pid, item.identity))
+        .collect();
     let mut sessions = Vec::new();
-    let mut units = Vec::new();
     for (index, context) in contexts.iter().enumerate() {
         let args = resume_arguments(install.app_id, &context.args);
         match cx.platform {
@@ -185,8 +180,7 @@ pub(crate) async fn restart_cli(
                     cwd.clone(),
                     shell_join(&command_words),
                 ];
-                let mut environment = restart_environment(context);
-                shared::tag_restart(&mut environment, &unit);
+                let environment = restart_environment(context);
                 // forking: tmux daemonizes, so a simple unit would lose track of the server.
                 let argv = shared::systemd_user_service_argv(
                     &cx.host,
@@ -204,7 +198,6 @@ pub(crate) async fn restart_cli(
                     .map(|(key, value)| (key.into(), value.into()))
                     .collect();
                 cx.run(&spec).await?;
-                units.push(unit);
                 sessions.push(json!({"kind": "tmux", "server": server, "session": session}));
             }
             Platform::Mac => {
@@ -229,22 +222,15 @@ pub(crate) async fn restart_cli(
     }
     let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
     while tokio::time::Instant::now() < deadline {
-        let table = scan(cx).await?;
-        let ready = if cx.platform == Platform::Ubuntu {
-            linux_launches_ready(&family(&cx.host, install, &table, false), &units)
-        } else {
-            let live = user_family(&cx.host, install, &table);
-            let ids: HashSet<u32> = live.iter().map(|item| item.pid).collect();
-            let fresh = live
-                .iter()
-                .filter(|item| {
-                    !ids.contains(&item.ppid)
-                        && !before.contains(&(item.pid, item.identity.clone()))
-                })
-                .count();
-            fresh >= contexts.len()
-        };
-        if ready {
+        let live = user_family(&cx.host, install, &scan(cx).await?);
+        let ids: HashSet<u32> = live.iter().map(|item| item.pid).collect();
+        let fresh = live
+            .iter()
+            .filter(|item| {
+                !ids.contains(&item.ppid) && !before.contains(&(item.pid, item.identity.clone()))
+            })
+            .count();
+        if fresh >= contexts.len() {
             return Ok(sessions);
         }
         tokio::time::sleep(Duration::from_millis(200)).await;

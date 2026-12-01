@@ -30,17 +30,15 @@ pub struct RestartState {
 pub struct Launch {
     /// Started process identity.
     pub identity: Option<Identity>,
-    /// Per-launch marker, also used for the transient systemd unit when one is needed.
+    /// Transient systemd unit started by this launch.
     pub unit: Option<String>,
 }
 impl Launch {
     fn owns(&self, main: &Process, all: &[Process]) -> bool {
-        if self.unit.as_deref().is_some_and(|unit| {
-            launch_matches(
-                unit,
-                main.unit.as_deref(),
-                main.env.get(RESTART_TAG).map(String::as_str),
-            )
+        if self.unit.as_ref().is_some_and(|u| {
+            main.unit
+                .as_ref()
+                .is_some_and(|s| s == u || s == &format!("{u}.service"))
         }) {
             return true;
         }
@@ -55,14 +53,7 @@ impl Launch {
             if p.pid == id.pid {
                 return p.start_time == id.start_time;
             }
-            entry = all.iter().find(|n| {
-                n.pid == p.ppid
-                    && n.start_time
-                        .parse::<u64>()
-                        .ok()
-                        .zip(p.start_time.parse::<u64>().ok())
-                        .is_some_and(|(parent, child)| parent <= child)
-            });
+            entry = all.iter().find(|n| n.pid == p.ppid);
         }
         false
     }
@@ -139,13 +130,7 @@ impl<B: Backend> Runtime<B> {
             &self
                 .launchers
                 .iter()
-                .filter(|p| {
-                    !all.iter().any(|n| n.same(p))
-                        && !self
-                            .relaunched
-                            .get(&p.pid)
-                            .is_some_and(|r| all.iter().any(|n| n.same(r) && n.desktop()))
-                })
+                .filter(|p| !all.iter().any(|n| n.same(p)) && !self.relaunched.contains_key(&p.pid))
                 .cloned()
                 .collect::<Vec<_>>(),
         ))
@@ -192,12 +177,7 @@ impl<B: Backend> Runtime<B> {
         }
     }
     async fn retire(&mut self, roots: &[Process], all: &[Process]) -> Result<()> {
-        // Only this install's own processes are signalled and waited for: the root, the Codex
-        // processes reading the update's home, and a desktop's helpers running its own executable
-        // with that home. An unrelated same-executable descendant (another instance's Codex child
-        // on another home) is neither signalled nor waited for, so it cannot fail the restart
-        // (REVIEW-r15b M2).
-        let targets = owned_targets(&self.home, roots, all);
+        let targets: Vec<_> = roots.iter().flat_map(|p| descendants(p, all)).collect();
         for p in roots {
             self.backend.signal(p, false).await?;
         }
@@ -387,25 +367,6 @@ impl<B: Backend> Runtime<B> {
         }
         Ok(())
     }
-}
-/// The processes a stop may signal and wait for, from each root: the root itself, the Codex
-/// processes reading this update's home (its daemon, proxy, app servers and CLIs), and a desktop's
-/// helpers running the root's own executable with that home. Ownership needs both the executable
-/// identity and the home: a Codex child on another home, or a child of another executable, is not
-/// part of this instance.
-pub(crate) fn owned_targets(home: &Path, roots: &[Process], all: &[Process]) -> Vec<Process> {
-    let mut targets: Vec<Process> = Vec::new();
-    for root in roots {
-        let exe = root.exe.trim_end_matches(" (deleted)");
-        for p in descendants(root, all) {
-            let ours = p.same(root)
-                || (p.on_home(home) && (p.codex() || p.exe.trim_end_matches(" (deleted)") == exe));
-            if ours && !targets.iter().any(|t| t.same(&p)) {
-                targets.push(p);
-            }
-        }
-    }
-    targets
 }
 fn plan(targets: &[Process]) -> RestartPlan {
     RestartPlan {

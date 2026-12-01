@@ -142,47 +142,46 @@ pub(crate) fn linux_processes() -> Result<ProcessTable, UpdateFailure> {
         else {
             continue;
         };
-        if let Ok(Some(process)) = linux_process_at(&entry.path(), pid, uid) {
+        let one = || -> std::io::Result<Option<Process>> {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                if entry.path().metadata()?.uid() != uid {
+                    return Ok(None);
+                }
+            }
+            let parts = stat_fields(pid)?;
+            if parts.len() < 20 || matches!(parts[0].as_str(), "Z" | "X") {
+                return Ok(None);
+            }
+            let exe = std::fs::read_link(format!("/proc/{pid}/exe"))?;
+            let exe = exe.to_string_lossy();
+            let exe = exe.strip_suffix(" (deleted)").unwrap_or(&exe).to_owned();
+            let raw = std::fs::read(format!("/proc/{pid}/cmdline"))?;
+            if raw.len() > 65_536 {
+                return Ok(None);
+            }
+            let args = raw
+                .split(|byte| *byte == 0)
+                .filter(|item| !item.is_empty())
+                .map(|item| String::from_utf8_lossy(item).into_owned())
+                .collect();
+            let ppid = parts[1].parse().map_err(std::io::Error::other)?;
+            Ok(Some(Process {
+                pid,
+                ppid,
+                uid,
+                exe,
+                identity: parts[19].clone(),
+                args,
+                ..Process::default()
+            }))
+        };
+        if let Ok(Some(process)) = one() {
             values.push(process);
         }
     }
     Ok(ProcessTable::new(values))
-}
-
-fn linux_process_at(path: &Path, pid: u32, uid: u32) -> std::io::Result<Option<Process>> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if path.metadata()?.uid() != uid {
-            return Ok(None);
-        }
-    }
-    let parts = stat_fields(pid)?;
-    if parts.len() < 20 || matches!(parts[0].as_str(), "Z" | "X") {
-        return Ok(None);
-    }
-    let exe = std::fs::read_link(path.join("exe"))?;
-    let exe = exe.to_string_lossy();
-    let exe = exe.strip_suffix(" (deleted)").unwrap_or(&exe).to_owned();
-    let raw = std::fs::read(path.join("cmdline"))?;
-    if raw.len() > 65_536 {
-        return Ok(None);
-    }
-    let args = raw
-        .split(|byte| *byte == 0)
-        .filter(|item| !item.is_empty())
-        .map(|item| String::from_utf8_lossy(item).into_owned())
-        .collect();
-    let ppid = parts[1].parse().map_err(std::io::Error::other)?;
-    Ok(Some(Process {
-        pid,
-        ppid,
-        uid,
-        exe,
-        identity: parts[19].clone(),
-        args,
-        ..Process::default()
-    }))
 }
 
 /// Python `os.path.normcase(os.path.realpath(path))`.
@@ -323,50 +322,9 @@ pub(crate) fn desktop_roots(install: &Installed, processes: &[Process]) -> Vec<P
     processes
         .iter()
         .filter(|item| !pids.contains(&item.ppid))
-        .filter(|item| {
-            install.platform != Platform::Ubuntu
-                || (!electron_runs_as_node(item.pid)
-                    && crate::codex_update::chromium_switches(&item.args)
-                        .get("type")
-                        .is_none_or(String::is_empty))
-        })
+        .filter(|item| install.platform != Platform::Ubuntu || !electron_runs_as_node(item.pid))
         .cloned()
         .collect()
-}
-
-/// A restart needs one matching app process for each launch, even if its wrapper exited.
-pub(crate) fn linux_launches_ready(processes: &[Process], units: &[String]) -> bool {
-    use crate::codex_update::{RESTART_TAG, launch_matches, systemd_unit_of};
-
-    let mut observed = HashSet::new();
-    for item in processes {
-        let path = PathBuf::from(format!("/proc/{}", item.pid));
-        let cgroup = aac_files::kernel::read_text(&path.join("cgroup"), 65_536)
-            .ok()
-            .and_then(|text| systemd_unit_of(&text));
-        let env = read_environ(item.pid).unwrap_or_default();
-        let tag = env
-            .iter()
-            .find_map(|(key, value)| (key == RESTART_TAG).then_some(value.as_str()));
-        let matching = units
-            .iter()
-            .find(|unit| tag == Some(unit.as_str()))
-            .or_else(|| {
-                units
-                    .iter()
-                    .find(|unit| launch_matches(unit, cgroup.as_deref(), None))
-            });
-        if let Some(unit) = matching
-            && linux_process_at(&path, item.pid, item.uid).is_ok_and(|current| {
-                current.is_some_and(|current| {
-                    same_process(item, &current) && item.args == current.args
-                })
-            })
-        {
-            observed.insert(unit);
-        }
-    }
-    observed.len() == units.len()
 }
 
 fn read_environ(pid: u32) -> Result<Vec<(String, String)>, UpdateFailure> {
@@ -850,22 +808,6 @@ pub(crate) async fn live_contexts(cx: &Context, contexts: &[Process]) -> Vec<Pro
 
 /// Python `safe_signal`: signal a process only while it is still the same one.
 pub(crate) async fn safe_signal(cx: &Context, item: &Process, signal: i32) {
-    #[cfg(target_os = "linux")]
-    if cx.platform == Platform::Ubuntu {
-        let item = item.clone();
-        let _ = tokio::task::spawn_blocking(move || {
-            crate::codex_update::signal_current(item.pid, signal, || {
-                let path = PathBuf::from(format!("/proc/{}", item.pid));
-                linux_process_at(&path, item.pid, item.uid).is_ok_and(|current| {
-                    current.is_some_and(|current| {
-                        same_process(&item, &current) && item.args == current.args
-                    })
-                })
-            })
-        })
-        .await;
-        return;
-    }
     #[cfg(unix)]
     {
         if !live_contexts(cx, std::slice::from_ref(item))
@@ -891,20 +833,6 @@ pub(crate) async fn terminate_cli(
     grace: Duration,
     graceful: bool,
 ) -> Result<u32, UpdateFailure> {
-    // A process tree can contain shells or other tools. On Linux, ancestry is
-    // useful for finding an instance but does not establish permission to stop it.
-    let installed_targets;
-    let targets = if install.platform == Platform::Ubuntu {
-        installed_targets = family(
-            &cx.host,
-            install,
-            &ProcessTable::new(targets.to_vec()),
-            false,
-        );
-        &installed_targets
-    } else {
-        targets
-    };
     let mut grace = grace;
     if install.platform == Platform::Windows {
         if graceful {
@@ -1064,20 +992,13 @@ pub(crate) async fn terminate_desktops(
     ready: impl FnOnce() -> Result<(), UpdateFailure> + Send,
 ) -> Result<u32, UpdateFailure> {
     let table = scan(cx).await?;
-    let targets = family(
-        &cx.host,
-        install,
-        &table,
-        install.platform != Platform::Ubuntu,
-    );
+    let targets = family(&cx.host, install, &table, true);
     match install.platform {
         Platform::Ubuntu => {
             let live = live_contexts(cx, contexts).await;
             ready()?;
             for item in &live {
-                if targets.iter().any(|target| same_process(item, target)) {
-                    safe_signal(cx, item, 15).await;
-                }
+                safe_signal(cx, item, 15).await;
             }
         }
         Platform::Mac => {
@@ -1132,7 +1053,6 @@ pub(crate) async fn restart_desktops(
 ) -> Result<u32, UpdateFailure> {
     use super::shared;
     let mut restarted = 0;
-    let mut units = Vec::new();
     let path = install.path.to_string_lossy().into_owned();
     for item in contexts {
         let args = desktop_arguments(item, install.platform);
@@ -1175,58 +1095,57 @@ pub(crate) async fn restart_desktops(
                     .spawn()
                     .map_err(|_| UpdateFailure::new("restart_failed"))?;
             }
-            Platform::Ubuntu => {
+            Platform::Ubuntu if shared::in_service_cgroup() => {
+                // A plain start would stay in the dashboard's cgroup and count against its limit.
                 let unit = format!(
                     "aac-launch-{}-{}",
                     shared::sanitize_unit_fragment(install.app_id),
                     unique_suffix()
                 );
-                let mut values = shared::environment(&item.env);
-                shared::tag_restart(&mut values, &unit);
-                if shared::in_service_cgroup() {
-                    // A plain start would inherit the dashboard's cgroup limits.
-                    let mut argv = vec![path.clone()];
-                    argv.extend(args);
-                    let wrapped = shared::systemd_user_service_argv(
-                        &cx.host,
-                        &unit,
-                        item.cwd.as_deref(),
-                        &values,
-                        &argv,
-                        "simple",
-                        &[
-                            "KillMode=process",
-                            "StandardOutput=null",
-                            "StandardError=null",
-                        ],
-                    )?;
-                    let mut spec =
-                        super::CommandSpec::new(wrapped).timeout(Duration::from_secs(15));
-                    spec.env_mode = super::common::EnvMode::Exact;
-                    spec.env = shared::systemd_run_environment(&values)
-                        .into_iter()
-                        .map(|(key, value)| (key.into(), value.into()))
-                        .collect();
-                    cx.run(&spec).await?;
-                } else {
-                    let mut command = tokio::process::Command::new(&install.path);
-                    command
-                        .args(&args)
-                        .env_clear()
-                        .envs(values)
-                        .stdin(std::process::Stdio::null())
-                        .stdout(std::process::Stdio::null())
-                        .stderr(std::process::Stdio::null());
-                    if let Some(cwd) = &item.cwd {
-                        command.current_dir(cwd);
-                    }
-                    #[cfg(unix)]
-                    command.process_group(0);
-                    command
-                        .spawn()
-                        .map_err(|_| UpdateFailure::new("restart_failed"))?;
+                let values = shared::environment(&item.env);
+                let mut argv = vec![path.clone()];
+                argv.extend(args);
+                let wrapped = shared::systemd_user_service_argv(
+                    &cx.host,
+                    &unit,
+                    item.cwd.as_deref(),
+                    &values,
+                    &argv,
+                    "simple",
+                    &[
+                        "KillMode=process",
+                        "StandardOutput=null",
+                        "StandardError=null",
+                    ],
+                )?;
+                let mut spec = super::CommandSpec::new(wrapped).timeout(Duration::from_secs(15));
+                spec.env_mode = super::common::EnvMode::Exact;
+                spec.env = shared::systemd_run_environment(&values)
+                    .into_iter()
+                    .map(|(key, value)| (key.into(), value.into()))
+                    .collect();
+                cx.run(&spec).await?;
+            }
+            Platform::Ubuntu => {
+                let mut command = std::process::Command::new(&install.path);
+                command
+                    .args(&args)
+                    .env_clear()
+                    .envs(shared::environment(&item.env))
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null());
+                if let Some(cwd) = &item.cwd {
+                    command.current_dir(cwd);
                 }
-                units.push(unit);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::process::CommandExt as _;
+                    command.process_group(0);
+                }
+                command
+                    .spawn()
+                    .map_err(|_| UpdateFailure::new("restart_failed"))?;
             }
         }
         restarted += 1;
@@ -1237,25 +1156,8 @@ pub(crate) async fn restart_desktops(
     let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
     while tokio::time::Instant::now() < deadline {
         let table = scan(cx).await?;
-        let linux = install.platform == Platform::Ubuntu;
-        let mut candidates = family(&cx.host, install, &table, !linux);
-        if linux {
-            let launch_path = norm(&install.path, install.platform);
-            candidates.retain(|item| {
-                let exe = Path::new(&item.exe);
-                norm(exe, install.platform) == launch_path
-                    || contexts
-                        .iter()
-                        .any(|old| Path::new(&old.exe).file_name() == exe.file_name())
-            });
-        }
-        let roots = desktop_roots(install, &candidates);
-        let ready = if linux {
-            linux_launches_ready(&roots, &units)
-        } else {
-            roots.len() >= contexts.len()
-        };
-        if ready {
+        if desktop_roots(install, &family(&cx.host, install, &table, true)).len() >= contexts.len()
+        {
             return Ok(restarted);
         }
         tokio::time::sleep(Duration::from_millis(300)).await;
@@ -1498,18 +1400,6 @@ mod tests {
         )
     }
 
-    /// An install whose own binary is `path`: on Ubuntu `terminate_cli` keeps only the family its
-    /// install owns, so a fixture child must be the install's own executable to be signalled.
-    fn install_at(path: &str) -> Installed {
-        Installed::new(
-            "t3",
-            Platform::Ubuntu,
-            PathBuf::from(path),
-            Some("1.0.0".into()),
-            "native",
-        )
-    }
-
     /// A pid no signal can reach: `safe_signal` only converts ids that fit `i32`, so the scripted
     /// table exercises the loops and counts without touching a real process.
     fn unreachable_target() -> Process {
@@ -1632,7 +1522,7 @@ mod tests {
         let cx = context(system, Platform::Ubuntu);
         let survivors = terminate_cli(
             &cx,
-            &install_at(&target.exe),
+            &install(Platform::Ubuntu),
             &[target],
             Duration::from_secs(2),
             true,
@@ -1657,7 +1547,7 @@ mod tests {
         let cx = context(system, Platform::Ubuntu);
         let survivors = terminate_cli(
             &cx,
-            &install_at(&target.exe),
+            &install(Platform::Ubuntu),
             &[target],
             Duration::from_millis(300),
             true,
