@@ -1223,7 +1223,7 @@ pub(crate) async fn kill_tree(pid: u32) {
     let _ = pid;
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     //! `terminate_cli` driven end to end (UPD-5): its two 100 ms poll loops, the survivor count and
     //! the `restart_failed` timeout, over a scripted process table and over real children.
@@ -1412,7 +1412,6 @@ mod tests {
     }
 
     // safe_signal rescans on unix only; these two counts are the unix sequence.
-    #[cfg(unix)]
     #[tokio::test(start_paused = true)]
     async fn a_survivor_is_counted_and_killed_after_the_grace_window() {
         let target = unreachable_target();
@@ -1445,7 +1444,6 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
     #[tokio::test(start_paused = true)]
     async fn a_target_that_never_leaves_the_table_is_restart_failed() {
         let target = unreachable_target();

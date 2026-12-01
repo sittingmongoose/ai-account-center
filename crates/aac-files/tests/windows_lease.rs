@@ -12,9 +12,9 @@ use aac_files::profile_writes::AntigravityMaintenanceLease;
 /// A claim is taken, and its release leaves no marker for the next claim to refuse.
 #[test]
 fn a_released_maintenance_lease_leaves_no_transaction_lock() {
-    let root = tempfile::tempdir().unwrap();
-    let root = std::fs::canonicalize(root.path()).unwrap();
-    AntigravityMaintenanceLease::initialize(&root).unwrap();
+    let root = tempfile::tempdir().expect("create the fixture root");
+    let root = std::fs::canonicalize(root.path()).expect("canonicalize the fixture root");
+    AntigravityMaintenanceLease::initialize(&root).expect("initialize the maintenance lease");
     let marker = root.join("antigravity-profiles/.transaction-lock");
     let lease = AntigravityMaintenanceLease::claim(&root, b"fixture-holder")
         .expect("a Windows host claims the maintenance lease");
@@ -40,8 +40,8 @@ fn a_released_maintenance_lease_leaves_no_transaction_lock() {
 /// The private-store writer takes the canonical root `fs::canonicalize` answers on Windows.
 #[test]
 fn a_canonical_windows_root_takes_a_private_store_claim() {
-    let root = tempfile::tempdir().unwrap();
-    let root = std::fs::canonicalize(root.path()).unwrap();
+    let root = tempfile::tempdir().expect("create the fixture root");
+    let root = std::fs::canonicalize(root.path()).expect("canonicalize the fixture root");
     let store = OwnedStore::claim_dashboard_service(&root)
         .expect("a canonical Windows root is a private store root");
     store

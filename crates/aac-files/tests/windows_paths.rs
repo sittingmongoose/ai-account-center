@@ -12,9 +12,9 @@ use aac_files::profile_staging;
 /// A directory spelled the ordinary way must be accepted, and then really be used.
 #[test]
 fn a_plain_windows_directory_is_prepared_as_a_staging_root() {
-    let root = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().expect("create the fixture root");
     let shared = root.path().join("config.toml");
-    std::fs::write(&shared, "model = \"fixture\"\n").unwrap();
+    std::fs::write(&shared, "model = \"fixture\"\n").expect("write the fixture config");
     profile_staging::prepare(root.path(), ".staging-job_0123456789abcdef", &shared)
         .expect("a plain Windows directory is an owned directory");
     assert!(
@@ -28,17 +28,17 @@ fn a_plain_windows_directory_is_prepared_as_a_staging_root() {
 /// The rule the check exists for: a folder reached through a junction is some *other* folder.
 #[test]
 fn a_directory_reached_through_a_junction_is_refused() {
-    let outside = tempfile::tempdir().unwrap();
-    let root = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().expect("create the outside fixture root");
+    let root = tempfile::tempdir().expect("create the fixture root");
     let shared = outside.path().join("config.toml");
-    std::fs::write(&shared, "model = \"fixture\"\n").unwrap();
+    std::fs::write(&shared, "model = \"fixture\"\n").expect("write the fixture config");
     let link = root.path().join("linked");
     let status = std::process::Command::new("cmd")
         .args(["/c", "mklink", "/J"])
         .arg(&link)
         .arg(outside.path())
         .status()
-        .unwrap();
+        .expect("run the junction creation command");
     assert!(status.success(), "mklink /J did not create the junction");
     assert!(
         profile_staging::prepare(&link, ".staging-job_0123456789abcdef", &shared).is_err(),
