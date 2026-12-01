@@ -353,9 +353,14 @@ pub(super) fn attach_wallet(row: &mut Value, wallet: Option<Option<Value>>) {
     if let Some(capabilities) = row["capabilities"].as_object_mut() {
         capabilities.insert("openCodeWalletSession".into(), json!(true));
     }
-    if let Some(window) = window
-        && let Some(windows) = row["windows"].as_array_mut()
-    {
+    let Some(window) = window else {
+        return;
+    };
+    let credit = window["remaining"].as_f64();
+    if !credit.is_some_and(|credit| credit > 0.0) {
+        return;
+    }
+    if let Some(windows) = row["windows"].as_array_mut() {
         windows.push(window);
     }
 }
@@ -964,7 +969,11 @@ mod tests {
         assert_eq!(zero["remaining"], 0.0);
         let mut zero_row = json!({"windows":[],"capabilities":{}});
         attach_wallet(&mut zero_row, Some(Some(zero.clone())));
-        assert_eq!(zero_row["windows"], json!([]), "an empty wallet draws no line");
+        assert_eq!(
+            zero_row["windows"],
+            json!([]),
+            "an empty wallet draws no line"
+        );
         assert_eq!(zero_row["capabilities"]["openCodeWalletSession"], true);
         // A wallet with credit draws exactly one line.
         let mut paid_row = json!({"windows":[],"capabilities":{}});
