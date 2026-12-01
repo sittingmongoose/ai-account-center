@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use std::ffi::OsString;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
+use std::process::Command;
 use std::time::Duration;
 
 struct Fixture {
@@ -1068,6 +1069,16 @@ async fn s3_scan_and_short_share_one_mux_per_host() {
     }
 }
 
+/// Backdate the directory entry itself. Unix sockets cannot be opened for File::set_times.
+fn age_control_socket(path: &Path) {
+    let status = Command::new("touch")
+        .args(["-m", "-t", "200001010000"])
+        .arg(path)
+        .status()
+        .unwrap();
+    assert!(status.success(), "could not backdate {}", path.display());
+}
+
 /// S3 ssh-mux-orphans: stale cm-* removed, live kept, non-cm* untouched.
 #[tokio::test]
 async fn s3_stale_cm_sockets_are_purged_and_live_kept() {
@@ -1087,7 +1098,7 @@ async fn s3_stale_cm_sockets_are_purged_and_live_kept() {
     assert!(stale_path.exists());
     assert!(std::os::unix::net::UnixStream::connect(&stale_path).is_err());
     // Age the stale file past the 2 s mid-creation guard.
-    tokio::time::sleep(std::time::Duration::from_millis(2100)).await;
+    age_control_socket(&stale_path);
 
     // Fresh stale (should survive because of the 2 s guard).
     let fresh_path = dir.path().join("cm-fresh-cccc-%C");
@@ -1134,25 +1145,20 @@ async fn close_foreign_masters_exits_live_and_purges_dead() {
     std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o700)).unwrap();
 
     // Live master from another instance.
-    let live_path = dir
-        .path()
-        .join("cm-0000000000000000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    let live_path = dir.path().join("cm-live-aaaa-%C");
     let _live = std::os::unix::net::UnixListener::bind(&live_path).unwrap();
     // Dead master: bind then drop.
-    let dead_path = dir
-        .path()
-        .join("cm-1111111111111111-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+    let dead_path = dir.path().join("cm-dead-bbbb-%C");
     {
         let l = std::os::unix::net::UnixListener::bind(&dead_path).unwrap();
         drop(l);
     }
     assert!(dead_path.exists());
+    age_control_socket(&live_path);
     // Age past the 2 s mid-creation guard.
-    tokio::time::sleep(std::time::Duration::from_millis(2100)).await;
+    age_control_socket(&dead_path);
     // Fresh file, mid-creation: must survive.
-    let fresh_path = dir
-        .path()
-        .join("cm-2222222222222222-cccccccccccccccccccccccccccccccccccccccc");
+    let fresh_path = dir.path().join("cm-fresh-cccc-%C");
     {
         let l = std::os::unix::net::UnixListener::bind(&fresh_path).unwrap();
         drop(l);
