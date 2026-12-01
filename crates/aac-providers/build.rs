@@ -80,7 +80,8 @@ fn add_synthetic(providers: &mut Map<String, Value>, tools: &mut Map<String, Val
         "zz-synthetic".into(),
         serde_json::json!({
             "label": "Synthetic", "longLabel": "Synthetic provider", "dashboard": true,
-            "card": true, "keyStore": true, "analytics": {"order": order, "label": "Synthetic"},
+            "card": true, "keyStore": true,
+            "analytics": {"order": order, "label": "Synthetic", "shortWindows": true},
             "page": {"signIn": "API key", "multi": true},
             "failover": {"label": "Synthetic", "kinds": ["zz-synthetic-credential"]},
             "quota": true
@@ -206,8 +207,9 @@ fn write_providers(out: &mut String, table: &Map<String, Value>) {
                 "{at}: analytics.order {order} repeats"
             );
             format!(
-                "Some(Analytics {{ order: {order}, label: {:?} }})",
-                text(a, "label", &at)
+                "Some(Analytics {{ order: {order}, label: {:?}, short_windows: {} }})",
+                text(a, "label", &at),
+                flag(a, "shortWindows", &format!("{at}.analytics"))
             )
         };
         let page = if row["page"].is_null() {

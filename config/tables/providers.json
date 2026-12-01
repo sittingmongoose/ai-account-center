@@ -51,7 +51,7 @@
       "dashboard": true,
       "card": false,
       "keyStore": false,
-      "analytics": { "order": 0, "label": "Claude" },
+      "analytics": { "order": 0, "label": "Claude", "shortWindows": false },
       "page": { "signIn": "Desktop profile", "multi": true },
       "failover": { "label": "Claude", "kinds": ["claude-account-org-v1"] },
       "quota": false
@@ -62,7 +62,7 @@
       "dashboard": true,
       "card": false,
       "keyStore": false,
-      "analytics": { "order": 1, "label": "Codex" },
+      "analytics": { "order": 1, "label": "Codex", "shortWindows": false },
       "page": { "signIn": "Device-code sign-in", "multi": true },
       "failover": { "label": "Codex", "kinds": ["codex-principal-v1"] },
       "quota": false
@@ -73,7 +73,7 @@
       "dashboard": true,
       "card": false,
       "keyStore": false,
-      "analytics": { "order": 2, "label": "Antigravity" },
+      "analytics": { "order": 2, "label": "Antigravity", "shortWindows": true },
       "page": { "signIn": "Supervised CLI login", "multi": true },
       "failover": { "label": "Antigravity", "kinds": ["antigravity-subject"] },
       "quota": false
@@ -84,7 +84,7 @@
       "dashboard": true,
       "card": true,
       "keyStore": false,
-      "analytics": { "order": 4, "label": "Cursor" },
+      "analytics": { "order": 4, "label": "Cursor", "shortWindows": true },
       "page": { "signIn": "Desktop app session", "multi": false },
       "failover": { "label": "Cursor", "kinds": ["cursor-subject", "cursor-credential"] },
       "quota": false
@@ -95,7 +95,7 @@
       "dashboard": true,
       "card": true,
       "keyStore": false,
-      "analytics": { "order": 3, "label": "Muse Code" },
+      "analytics": { "order": 3, "label": "Muse Code", "shortWindows": false },
       "page": { "signIn": "Desktop app session", "multi": false },
       "failover": { "label": "Muse Code", "kinds": ["muse-team", "muse-native-credential"] },
       "quota": false
@@ -106,7 +106,7 @@
       "dashboard": true,
       "card": true,
       "keyStore": true,
-      "analytics": { "order": 5, "label": "Kimi Code" },
+      "analytics": { "order": 5, "label": "Kimi Code", "shortWindows": false },
       "page": { "signIn": "API key", "multi": false },
       "failover": { "label": "Kimi Code", "kinds": ["kimi-code-credential"] },
       "quota": true
@@ -117,7 +117,7 @@
       "dashboard": true,
       "card": true,
       "keyStore": false,
-      "analytics": { "order": 6, "label": "Qwen token plan" },
+      "analytics": { "order": 6, "label": "Qwen token plan", "shortWindows": false },
       "page": { "signIn": "API key, web extras by browser extension", "multi": false },
       "failover": { "label": "Qwen", "kinds": ["qwen-session"] },
       "quota": true
@@ -128,7 +128,7 @@
       "dashboard": true,
       "card": true,
       "keyStore": true,
-      "analytics": { "order": 7, "label": "Z.ai coding plan" },
+      "analytics": { "order": 7, "label": "Z.ai coding plan", "shortWindows": true },
       "page": { "signIn": "API key", "multi": false },
       "failover": { "label": "Z.ai", "kinds": ["zai-credential"] },
       "quota": true
@@ -139,7 +139,7 @@
       "dashboard": true,
       "card": true,
       "keyStore": true,
-      "analytics": { "order": 8, "label": "OpenCode Go" },
+      "analytics": { "order": 8, "label": "OpenCode Go", "shortWindows": false },
       "page": { "signIn": "API key, console wallet by browser session", "multi": true },
       "failover": { "label": "OpenCode Go", "kinds": ["opencode-go-credential"] },
       "quota": true
@@ -150,7 +150,7 @@
       "dashboard": true,
       "card": true,
       "keyStore": true,
-      "analytics": { "order": 9, "label": "Mistral Vibe" },
+      "analytics": { "order": 9, "label": "Mistral Vibe", "shortWindows": false },
       "page": { "signIn": "API key", "multi": false },
       "failover": { "label": "Mistral", "kinds": ["mistral-credential"] },
       "quota": true

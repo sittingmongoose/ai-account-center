@@ -52,6 +52,9 @@ pub struct Analytics {
     pub order: u32,
     /// Analytics' label for the provider.
     pub label: &'static str,
+    /// The page names this provider's windows by their own short words (`shortWindows`): the
+    /// account line and the reset claim say "5h tokens limit resets", never a period word.
+    pub short_windows: bool,
 }
 
 /// `page` of a provider row: the page's fallback registry facts.

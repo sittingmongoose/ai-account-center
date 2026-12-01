@@ -84,6 +84,7 @@ fn generated_provider_rows_equal_the_json() {
                     row["analytics"]["order"].as_u64().expect("order") as u32
                 );
                 assert_eq!(a.label, row["analytics"]["label"]);
+                assert_eq!(a.short_windows, row["analytics"]["shortWindows"], "{id}");
             }
         }
         match &p.page {
