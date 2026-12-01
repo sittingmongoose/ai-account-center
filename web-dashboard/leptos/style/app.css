@@ -801,6 +801,9 @@ textarea.note::placeholder { color: var(--ink-4); }
 .sbm-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
 .sbm .sbm-head .mname { margin-bottom: 0; flex: 1 1 auto; min-width: 0; }
 .sbm-head .chev { flex: none; width: 16px; height: 16px; color: var(--ink-3); }
+/* sb2-R1-L1: a Cost sort names each row's value, unit and job; no other sort draws this line. */
+.cost-basis { display: block; margin: 2px 0 0; font-size: 12px; line-height: 1.35; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.sbm .cost-basis { margin-bottom: 6px; }
 .sbm-n { flex: none; font-size: 11.5px; color: var(--ink-3); white-space: nowrap; font-variant-numeric: tabular-nums; }
 @container content (max-width: 599.98px) {
   .sb-tools, .sb-filters, .sb-range { gap: 6px 10px; }

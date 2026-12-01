@@ -92,6 +92,21 @@ impl SortKey {
     }
 }
 
+/// The cost a row is ranked by and its basis, shown while the board is sorted by Cost:
+/// `0.5 USD per task · Build`. `None` when the row has no measured cost or no unit, so a row
+/// never prints a bare number or a unitless one (sb2-R1-L1: a Cost sort's groups had no label).
+pub fn cost_text(k: Option<&RowKeys>) -> Option<String> {
+    let k = k?;
+    let cost = k.cost?;
+    let unit = k.cost_unit.as_deref().filter(|unit| !unit.is_empty())?;
+    let mut text = format!("{cost} {unit}");
+    if let Some(job) = k.cost_job.as_deref().filter(|job| !job.is_empty()) {
+        text.push_str(" · ");
+        text.push_str(job);
+    }
+    Some(text)
+}
+
 /// Unknown values sort after known ones whatever the direction.
 fn known_first<T>(a: Option<T>, b: Option<T>, cmp: impl Fn(T, T) -> Ordering) -> Ordering {
     match (a, b) {
@@ -856,6 +871,38 @@ mod tests {
             vec!["medium", "max", ""]
         );
         assert_eq!(sol.efforts[2].1, "Not recorded");
+    }
+
+    #[test]
+    fn cost_text_names_the_value_the_unit_and_the_job() {
+        let row = |cost: Option<f64>, unit: Option<&str>, job: Option<&str>| RowKeys {
+            cost,
+            cost_unit: unit.map(str::to_owned),
+            cost_job: job.map(str::to_owned),
+            ..RowKeys::default()
+        };
+        let full = row(Some(0.5), Some("USD per task"), Some("Build"));
+        assert_eq!(
+            cost_text(Some(&full)).as_deref(),
+            Some("0.5 USD per task · Build")
+        );
+        // No job label: the value and unit still name the basis.
+        let no_job = row(Some(0.1), Some("credits per word"), None);
+        assert_eq!(
+            cost_text(Some(&no_job)).as_deref(),
+            Some("0.1 credits per word")
+        );
+        // A bare number or a unitless one would not name a basis: nothing is printed.
+        assert_eq!(cost_text(Some(&row(Some(0.4), None, Some("Build")))), None);
+        assert_eq!(
+            cost_text(Some(&row(Some(0.4), Some(""), Some("Build")))),
+            None
+        );
+        assert_eq!(
+            cost_text(Some(&row(None, Some("USD per task"), Some("Build")))),
+            None
+        );
+        assert_eq!(cost_text(None), None);
     }
 
     #[test]

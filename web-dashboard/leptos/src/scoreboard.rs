@@ -992,7 +992,7 @@ pub fn ScoreboardPage(embedded: bool) -> impl IntoView {
                                     groups.with(|g| arr::arrange(refs, g.as_ref(), id, sort.get(), grouped.get(), &pick.get()))
                                 });
                                 let keys = groups.with(|g| g.as_ref().and_then(|g| g.views.get(&v.id).cloned()).unwrap_or_default());
-                                view! { <ModelsSections view=v lines=lines keys=keys selected=selected how_open=how_open runs_open=runs_open on_row=on_row on_sheet=open_sheet on_clear=on_clear board=board/> }.into_any()
+                                view! { <ModelsSections view=v lines=lines keys=keys sort=sort selected=selected how_open=how_open runs_open=runs_open on_row=on_row on_sheet=open_sheet on_clear=on_clear board=board/> }.into_any()
                             }
                         }}
                         <p class="sb-read">
@@ -1183,6 +1183,8 @@ fn ModelsSections(
     /// The rows filtered, grouped and sorted (scoreboard_arrange).
     lines: Vec<Line>,
     keys: BTreeMap<String, RowKeys>,
+    /// The active sort; a Cost sort labels each row with the cost and its basis.
+    sort: RwSignal<SortKey>,
     selected: RwSignal<Option<String>>,
     how_open: RwSignal<bool>,
     runs_open: RwSignal<bool>,
@@ -1273,11 +1275,16 @@ fn ModelsSections(
                         None => view! { <td><span class="verdict v-none">"–"</span></td> }.into_any(),
                     })
                     .collect_view();
+                // sb2-R1-L1: a Cost sort groups rows by cost basis, so the row names the value,
+                // its unit and its job; any other sort draws nothing extra.
+                let cost_base = matches!(sort.get(), SortKey::Cost)
+                    .then(|| arr::cost_text(k.as_ref()))
+                    .flatten();
                 let pass = arr::pass_text(k.as_ref());
                 let last = ago(k.as_ref().and_then(|k| k.last_run_at.as_deref()));
                 view! {
                     <tr data-row="1" data-source-state=row_state class:sub=*sub class:sel=move || selected_key.get().as_ref() == Some(&k2) on:click=move |_| on_row.run(key.clone())>
-                        <td>{row_name_with_tag(&m, *sub, false, row_tag)}</td>
+                        <td>{row_name_with_tag(&m, *sub, false, row_tag)}{cost_base.map(|text| view! { <span class="cost-basis">{text}</span> })}</td>
                         {cells}
                         <td class="num-col">{pass}</td>
                         <td class="num-col last-col">{last}</td>
@@ -1350,6 +1357,7 @@ fn ModelsSections(
                 view! {
                     <button class="sbm" data-source-state=row_state class:sub=*sub class:sel={let k = m.key.clone(); move || selected_key.get().as_ref() == Some(&k)} on:click=move |_| { on_row.run(open.key.clone()); on_sheet.run(open.clone()); }>
                         <div class="sbm-head">{row_name_with_tag(&m, *sub, false, heading_tag)}<span class="sbm-n">{stats}</span><Icon name="chev-right" class="chev"/></div>
+                        {matches!(sort.get(), SortKey::Cost).then(|| arr::cost_text(k.as_ref())).flatten().map(|text| view! { <div class="cost-basis">{text}</div> })}
                         <div class="sbm-jobs">{job_rows}</div>
                     </button>
                 }
