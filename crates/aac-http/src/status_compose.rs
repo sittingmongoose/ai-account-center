@@ -2602,6 +2602,8 @@ fn usage(i: &Inputs, source: &V) -> Option<V> {
                 "limit": w["limit"],
                 "unit": w["unit"],
                 "resetsAt": w["resetAt"],
+                "asOf": i.iso(reading_at),
+                "ageSeconds": i.age(reading_at),
                 "projectedFullAt": burn["projectedFullAt"],
                 "runsOutBeforeReset": burn["runsOutBeforeReset"],
                 "atLimit": at_limit,
@@ -3558,5 +3560,71 @@ pub(crate) fn compose_compact(
         Some(view) if valid => Ok((view, traced)),
         _ if !valid => Err(Unproven::Facts),
         _ => Err(Unproven::Input),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aac_status::produce::facts::ZoneFacts;
+
+    /// The compact composer over one raw usage sample, with a UTC zone that proves the words.
+    fn usage_with(now: i64, usage: &V) -> V {
+        let zone = ZoneFacts {
+            from: now - 2 * 86_400_000,
+            to: now + 86_400_000,
+            offsets: vec![[now - 2 * 86_400_000, 0]],
+        }
+        .zone()
+        .expect("the fixture zone proves");
+        let (clock, day) = zone.words(now).expect("clock and day");
+        let facts = FactsSource::OwnedZone(zone);
+        let ctx = FactsCtx::new(&facts, now, clock, day, [None, None]).expect("facts");
+        let i = Inputs {
+            reports: ReportsInput::Wire(&NULL),
+            registry: RegistryInput::Wire(&NULL),
+            scan_stamps: [None, None],
+            parts: Parts {
+                entries: vec![("usage", usage)],
+            },
+            ctx,
+            now,
+            owner_cards: OnceCell::new(),
+            trace: RefCell::new(TraceRecorder::recording()),
+        };
+        usage_view(&i)
+    }
+
+    fn usage_view(i: &Inputs<'_>) -> V {
+        usage(i, &json!({"state": "ok"})).expect("usage composes")
+    }
+
+    #[test]
+    fn a_usage_row_carries_its_readings_time_and_age() {
+        const NOW: i64 = 1_700_000_000_000;
+        let sample = json!({
+            "sampledAt": NOW,
+            "staleAfterSeconds": 180,
+            "accounts": [{
+                "id": "acct-1", "provider": "claude", "label": "Work", "host": "vm", "active": true,
+                "status": "cached", "sampledAt": "2023-11-14T21:23:20.000Z",
+                "windows": [{
+                    "kind": "rate_limit", "label": "session", "usedPercent": 40, "cached": true,
+                    "sampledAt": "2023-11-14T19:13:20.000Z"
+                }, {
+                    "kind": "rate_limit", "label": "weekly", "usedPercent": 20, "cached": true
+                }]
+            }]
+        });
+        let view = usage_with(NOW, &sample);
+        let window = &view["accounts"][0];
+        assert_eq!(window["asOf"], "2023-11-14T19:13:20.000Z");
+        assert_eq!(window["ageSeconds"], 10_800.0);
+        let account = &view["accounts"][1];
+        assert_eq!(
+            account["ageSeconds"], 3_000.0,
+            "a window with no time of its own takes the account's sample"
+        );
+        assert_eq!(account["asOf"], "2023-11-14T21:23:20.000Z");
     }
 }

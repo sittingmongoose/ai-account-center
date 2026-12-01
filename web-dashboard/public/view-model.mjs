@@ -444,6 +444,14 @@ export function statusWord(account) {
     }[account?.status] || 'Unavailable'
   );
 }
+/** A reading that is not live says why and, when it itself carries a sample time, how old it is:
+ *  "Refresh failed · 3h ago". An unknown time, or only a `fetchedAt` (when we last tried, not when the
+ *  provider read), leaves the age out rather than guessing one. */
+const ageOrStatus = (account, now) => {
+  const status = statusWord(account);
+  const age = account?.sampledAt ? relative(account.sampledAt, now) : '';
+  return age ? `${status} · ${age}` : status;
+};
 /**
  * F6: a meter window whose reset time has passed while its reading was sampled before that reset (or at an
  * unknown time) no longer says anything about the new period. Its old percent and fill are hidden and it
@@ -812,7 +820,7 @@ function claudeSection(accounts, profiles, platform, now, openProgress, data = n
             ? relative(account.sampledAt || account.fetchedAt, now)
             : signIn
               ? ''
-              : statusWord(account),
+              : ageOrStatus(account, now),
           signIn ? `Sign-in needed on ${signIn}` : '',
           renewal,
         ]
@@ -893,7 +901,7 @@ function codexSection(accounts, now) {
         hostLabel(account),
         account.status === 'ok' || account.status === 'cached'
           ? relative(account.sampledAt || account.fetchedAt, now)
-          : statusWord(account),
+          : ageOrStatus(account, now),
       ]
         .filter(Boolean)
         .join(' · '),
@@ -970,7 +978,7 @@ function antigravitySection(accounts, data, inventory, now) {
         hostLabel(account),
         account.status === 'ok' || account.status === 'cached'
           ? relative(account.sampledAt || account.fetchedAt, now)
-          : statusWord(account),
+          : ageOrStatus(account, now),
       ]
         .filter(Boolean)
         .join(' · '),

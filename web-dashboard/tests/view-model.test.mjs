@@ -1553,12 +1553,17 @@ test('Mistral Vibe shows the $300 Vibe budget as its headline meter bar and the 
   assert.match(card.amounts[0].sub, /^Resets /);
 });
 
-// The probe is the contract with aac-num: the served views write en-US words only, so the Analytics frame asks for
-// 'en-US' whatever the browser's locale is (a de-DE browser's own words are a retryable 503).
 test('the format probe writes the locale it is asked for', () => {
   assert.deepEqual(homeFormatProbe('en-US'), [
     '-1,234.57', '1.23M', '-$1,234.50', 'Jan 5, 12:07 AM', '1:07 PM', 'Mon, Jan 5, 1:07 PM', 'Jan 5', '_abB',
   ]);
   assert.equal(homeFormatProbe('de-DE')[0], '-1.234,57');
   assert.equal(homeFormatProbe('fr-FR')[0].replace(/[\u202f\u00a0]/g, ' '), '-1 234,57');
+});
+test('D2: a row whose reading is not live says why and how old, and an unknown age adds nothing', () => {
+  const failed = account({ id: 'codex:failed', status: 'error', sampledAt: at(-200), fetchedAt: at(-200) });
+  const unknown = account({ id: 'codex:unknown', status: 'unavailable', sampledAt: null, fetchedAt: null });
+  const rows = section(dashboardViewModel(data([failed, unknown]), { now }), 'codex').rows;
+  assert.equal(rows.find((row) => row.id === 'codex:failed').meta, 'Pro · Ubuntu · Refresh failed · 3h 20m ago');
+  assert.equal(rows.find((row) => row.id === 'codex:unknown').meta, 'Pro · Ubuntu · Unavailable');
 });

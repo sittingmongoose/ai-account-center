@@ -886,20 +886,8 @@ impl Deps for NativeDeps<'_> {
         }
         // The installed desktop SSH-WebSocket transport reconnects and creates a new fixed
         // `codex app-server proxy` whenever this one exits.
-        let signal = |item: &crate::codex_update::Process, kill: bool| {
-            if let Ok(pid) = i32::try_from(item.pid) {
-                let _ = nix::sys::signal::kill(
-                    nix::unistd::Pid::from_raw(pid),
-                    if kill {
-                        nix::sys::signal::Signal::SIGKILL
-                    } else {
-                        nix::sys::signal::Signal::SIGTERM
-                    },
-                );
-            }
-        };
         for target in self.alive(&self.supervised) {
-            signal(&target, false);
+            crate::codex_update::signal_process(&target, false).map_err(drop)?;
         }
         let limit = std::time::Instant::now() + Duration::from_secs(5);
         while std::time::Instant::now() < limit && !self.alive(&self.supervised).is_empty() {
@@ -907,7 +895,7 @@ impl Deps for NativeDeps<'_> {
         }
         let mut forced = 0;
         for target in self.alive(&self.supervised) {
-            signal(&target, true);
+            crate::codex_update::signal_process(&target, true).map_err(drop)?;
             forced += 1;
         }
         Ok(forced)

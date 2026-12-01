@@ -368,6 +368,11 @@ that pass gets the single refresh, as before). One sign-in per instance needs a
 change in T3 or Antigravity, not here; until it lands, signing in to one
 instance again signs the other in as that account.
 
+On Linux the updater checks for a running app from each relaunch. This also
+works when a wrapper exits before the app or the app runs in a nested systemd
+cgroup. If the updater cannot verify the relaunch, the row reads
+**Updated, restart failed** and you can open the installed app yourself.
+
 **Computers run at the same time.** Each computer runs up to four independent
 updates together, with live progress. Shared installers and Codex runtime work
 stay serialized; Codex Desktop follows its CLI, and T3 waits for every other

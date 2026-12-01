@@ -1473,6 +1473,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "crates/aac-http/src/status_compose.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "crates/aac-http/src/status_fed.rs",
       "kind": "internal",
       "evidence": [],
@@ -1898,6 +1904,12 @@
     },
     {
       "file": "crates/aac-snapshot/src/js.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "crates/aac-snapshot/src/markdown.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
@@ -2381,6 +2393,12 @@
       "evidence": [
         "table"
       ]
+    },
+    {
+      "file": "crates/aac-store/src/usage.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
     },
     {
       "file": "crates/aac-store/tests/activity.rs",
