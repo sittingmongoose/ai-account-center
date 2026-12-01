@@ -180,9 +180,12 @@ export async function startRustBuilder(binary, _repo) {
 			});
 			if (answer.status !== 200 || !answer.json) {
 				stats.refused++;
+				// What the service named (`x-aac-decline`), for a check's own failure message.
+				stats.lastDecline = answer.headers?.['x-aac-decline'] || `status ${answer.status}`;
 				return fallback(input);
 			}
 			stats.built++;
+			stats.lastDecline = '';
 			return answer.json;
 		},
 		/** GET /api/views/details' answer for one account, or null (the page keeps its own sheet). */
