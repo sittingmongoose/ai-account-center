@@ -244,7 +244,8 @@ export const tests = {
 	async 'home: draws the dashboard view natively, with no Slint on screen'(t) {
 		await openHome(t);
 		await t.count('.hsec', 3);
-		await t.text('.hsec[data-sec="claude"] .plate-meta', /4\s*accounts/);
+		// D2's failed-reading row (`max-e`) is the fifth: release 58 added it to home-fixture.mjs.
+		await t.text('.hsec[data-sec="claude"] .plate-meta', /5\s*accounts/);
 		await t.text('.hsec[data-sec="codex"] .plate-meta', /3\s*accounts/);
 		await t.check('Home loads no Slint dashboard: no iframe, no bridge.js, no dashboard wasm', async () => t.page.evaluate(() => !document.querySelector('iframe.slint-frame') && !performance.getEntriesByType('resource').some((e) => /\/bridge\.js|ccs_account_dashboard/.test(e.name))));
 		const meters = await t.page.evaluate(() => [...document.querySelectorAll(`.hrow .um`)].map((m) => ({ sev: m.dataset.sev, num: m.querySelector('.um-num')?.textContent || '', na: m.querySelector('.um-na')?.textContent || '' })));
