@@ -22,6 +22,7 @@ export function setDisplayTimeZone(value) {
   if (value !== displayTimeZone) {
     displayTimeZone = value;
     cache.clear();
+    zoneNameFormats.clear();
   }
   return true;
 }
@@ -126,11 +127,20 @@ export function zonedHourStart(epoch) {
   return epoch - (p.minute * 60 + p.second) * 1000 - (epoch % 1000);
 }
 
-/** The short zone name shown beside times ("EDT", "EST"); '' when it cannot be read. */
+/**
+ * The short zone name shown beside times ("EDT", "EST"); '' when it cannot be read. Always en-US: it labels the
+ * served views' en-US words (Analytics sends it to the composer), so a browser locale must not change it.
+ */
+const zoneNameFormats = new Map();
 export function displayZoneName(now = Date.now()) {
   try {
+    let formatter = zoneNameFormats.get(displayTimeZone);
+    if (!formatter) {
+      formatter = new Intl.DateTimeFormat('en-US', { timeZone: displayTimeZone, timeZoneName: 'short' });
+      zoneNameFormats.set(displayTimeZone, formatter);
+    }
     return (
-      displayFormat({ timeZoneName: 'short' })
+      formatter
         .formatToParts(new Date(now))
         .find((part) => part.type === 'timeZoneName')?.value || ''
     );

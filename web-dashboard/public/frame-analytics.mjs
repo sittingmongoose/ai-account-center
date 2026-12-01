@@ -217,11 +217,13 @@ export function applyAnalyticsLayout(page, value) {
   return true;
 }
 
-/** The page facts the composer needs from this browser: its proven style, its wide zone window, its clock and state. */
+/** The page facts the composer needs from this browser: its proven style, its wide zone window, its clock and state.
+ *  The probe and the zone name are asked for in `'en-US'`: the served view's words (aac-num) are en-US whatever the
+ *  browser's locale is, and the server declines any other punctuation (a de-DE browser's `-1.234,57` would be a 503). */
 function viewContext(page, now) {
   const sizes = page.sizes;
   return {
-    probe: homeFormatProbe(),
+    probe: homeFormatProbe('en-US'),
     zone: analyticsZoneFacts(displayTimeZone(), now),
     zoneName: displayZoneName(now),
     now,

@@ -1,0 +1,75 @@
+// A browser whose locale is not en-US still gets the served Analytics view (REVIEW-r15b M7). The cutover sends a
+// format probe to GET /api/views/analytics, and aac-num admits only the en-US words the view writes; a de-DE
+// browser's own formatters write "-1.234,57" and every request was a retryable 503 once the JS composer was gone.
+// The frame now proves the en-US words and the en-US zone name whatever the page's locale is, so the page draws and
+// its view is the en-US one, byte for byte (bar the header's relative read word, which follows the clock).
+import { analyticsFixture } from '../device/analytics-fixture.mjs';
+import { ACCOUNTS as ANALYTICS_ACCOUNTS, DASHBOARD as ANALYTICS_DASHBOARD } from './analytics-page.check.mjs';
+
+const LOCALES = ['en-US', 'de-DE', 'fr-FR'];
+/** The words aac-num's en-US probe requires (crates/aac-num/src/intl.rs `probe`). */
+const EN_US_PROBE = ['-1,234.57', '1.23M', '-$1,234.50', 'Jan 5, 12:07 AM', '1:07 PM', 'Mon, Jan 5, 1:07 PM', 'Jan 5', '_abB'];
+
+/** The composer's answers this context received, with the page context the frame sent. */
+async function serveRecording(t, seen) {
+	await t.page.route((u) => new URL(u).pathname === '/api/views/analytics', async (r) => {
+		const request = r.request();
+		const url = new URL(request.url());
+		const sent = request.headers()['x-aac-analytics-context'] || '';
+		let context = null;
+		try { context = JSON.parse(sent); } catch {}
+		const payload = analyticsFixture({ range: url.searchParams.get('range') || '7d', accounts: ANALYTICS_ACCOUNTS });
+		const answer = await t.app.rustAnalytics(payload, sent);
+		seen.push({ context, answer });
+		if (!answer) {
+			await r.fulfill({ status: 503, headers: { 'retry-after': '1' }, json: { error: 'the kit\'s composer refused this answer', code: 'analytics_view_unavailable' } });
+			return;
+		}
+		await r.fulfill({ json: answer });
+	});
+}
+
+/** The view's bytes without the header's relative read word, the only word that follows the clock ("read 2m ago"). */
+function viewBytes(answer) {
+	const view = structuredClone(answer.view);
+	if (view?.usage?.head) view.usage.head.read = '';
+	return JSON.stringify(view);
+}
+
+export const tests = {
+	async 'analytics: a de-DE and fr-FR browser get the same served view as en-US'(t) {
+		const views = new Map();
+		const probes = new Map();
+		const zones = new Map();
+		for (const locale of LOCALES) {
+			await t.newContext({ locale, viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' });
+			await t.app.signIn();
+			await t.app.stub('/api/accounts/dashboard', ANALYTICS_DASHBOARD);
+			const seen = [];
+			await serveRecording(t, seen);
+			await t.goto('/app/analytics?e2e', { settleMs: 300 });
+			await t.until(`${locale}: Analytics drawn from its served view`, () => {
+				const page = document.querySelector('.ax-page');
+				return !!page && page.querySelectorAll('.kpi').length === 5 && !!page.querySelector('.trend-svg path[d^="M"]');
+			}, null, { timeout: 60000, hard: true });
+			// the last accepted answer is the one composed for the boxes the page reported
+			const accepted = seen.filter((s) => s.answer).at(-1) ?? null;
+			await t.check(`${locale}: the composer served the view`, !!accepted, seen.length
+				? `every read was refused; the frame sent ${JSON.stringify(seen.at(-1)?.context?.probe ?? null)}`
+				: 'the frame made no read');
+			views.set(locale, accepted?.answer ?? null);
+			probes.set(locale, accepted?.context?.probe ?? seen.at(-1)?.context?.probe ?? null);
+			zones.set(locale, accepted?.context?.zoneName ?? seen.at(-1)?.context?.zoneName ?? null);
+		}
+		for (const locale of LOCALES) {
+			await t.check(`${locale}: the frame proves the en-US words`, JSON.stringify(probes.get(locale)) === JSON.stringify(EN_US_PROBE), JSON.stringify(probes.get(locale)));
+			await t.check(`${locale}: the zone name is the en-US one`, zones.get(locale) === zones.get('en-US'), `${JSON.stringify(zones.get(locale))} vs ${JSON.stringify(zones.get('en-US'))}`);
+		}
+		const enUs = views.get('en-US') ? viewBytes(views.get('en-US')) : null;
+		for (const locale of ['de-DE', 'fr-FR']) {
+			const bytes = views.get(locale) ? viewBytes(views.get(locale)) : null;
+			await t.check(`${locale}: the view bytes are the en-US view's`, !!bytes && bytes === enUs,
+				!bytes ? 'no served view' : !enUs ? 'no en-US view to compare' : `first difference at ${[...bytes].findIndex((c, i) => c !== enUs[i])}`);
+		}
+	},
+};

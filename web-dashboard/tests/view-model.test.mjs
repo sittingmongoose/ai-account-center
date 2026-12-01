@@ -23,6 +23,7 @@ import {
   isMaxPlan,
   accountName,
   period,
+  homeFormatProbe,
 } from '../public/view-model.mjs';
 import { getDisplayTimeZone, setDisplayTimeZone, displayFormat } from '../public/time-format.mjs';
 
@@ -1660,4 +1661,14 @@ test('Mistral Vibe shows the $300 Vibe budget as its headline meter bar and the 
   assert.equal(card.amounts[0].value, '$3.75');
   assert.equal(card.amounts[0].unit, 'of $30.00 spent');
   assert.match(card.amounts[0].sub, /^Resets /);
+});
+
+// The probe is the contract with aac-num: the served views write en-US words only, so the Analytics frame asks for
+// 'en-US' whatever the browser's locale is (a de-DE browser's own words are a retryable 503).
+test('the format probe writes the locale it is asked for', () => {
+  assert.deepEqual(homeFormatProbe('en-US'), [
+    '-1,234.57', '1.23M', '-$1,234.50', 'Jan 5, 12:07 AM', '1:07 PM', 'Mon, Jan 5, 1:07 PM', 'Jan 5', '_abB',
+  ]);
+  assert.equal(homeFormatProbe('de-DE')[0], '-1.234,57');
+  assert.equal(homeFormatProbe('fr-FR')[0].replace(/[\u202f\u00a0]/g, ' '), '-1 234,57');
 });

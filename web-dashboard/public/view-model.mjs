@@ -137,25 +137,53 @@ const DAY_CLOCK = { weekday: 'short', month: 'short', day: 'numeric', hour: 'num
 const dateTime = lazyFormat(DATE_TIME);
 const clockTime = lazyFormat(CLOCK_TIME);
 const dayClock = lazyFormat(DAY_CLOCK);
+const probeFormats = new Map();
+/** The probe's formatters for one locale ('' = the browser default), built once per locale. */
+function probeFormatsFor(locale) {
+  const key = locale ?? '';
+  let formats = probeFormats.get(key);
+  if (!formats) {
+    const utc = (options) => new Intl.DateTimeFormat(locale, { ...options, timeZone: 'UTC' });
+    formats = {
+      number: new Intl.NumberFormat(locale, { maximumFractionDigits: 2 }),
+      compact: new Intl.NumberFormat(locale, { notation: 'compact', maximumFractionDigits: 2 }),
+      money: new Intl.NumberFormat(locale, { style: 'currency', currency: 'USD', maximumFractionDigits: 2 }),
+      dateTime: utc(DATE_TIME),
+      clockTime: utc(CLOCK_TIME),
+      dayClock: utc(DAY_CLOCK),
+      day: utc({ month: 'short', day: 'numeric' }),
+    };
+    probeFormats.set(key, formats);
+  }
+  return formats;
+}
+const probeWords = new Map();
 /**
- * What this browser's formatters write for fixed values (UTC instants), in order: two decimals, compact, money, the
- * date and time, the clock, the day and clock, the day (claude-signins.mjs), and the collation of four letters. The
- * server builds Home (aac-views::home) only when its en-US formatters write exactly these.
+ * What the formatters of `locale` (the browser's when omitted) write for fixed values (UTC instants), in order: two
+ * decimals, compact, money, the date and time, the clock, the day and clock, the day (claude-signins.mjs), and the
+ * collation of four letters. The server builds Home (aac-views::home) only when its en-US formatters write exactly
+ * these, and its served Analytics view (aac-views::analytics_usage_view) writes en-US words only, so
+ * frame-analytics asks for `'en-US'` whatever the browser's locale is. Cached per locale.
  */
-export function homeFormatProbe() {
-  const utc = (options) => new Intl.DateTimeFormat(undefined, { ...options, timeZone: 'UTC' });
+export function homeFormatProbe(locale) {
+  const key = locale ?? '';
+  const known = probeWords.get(key);
+  if (known) return known;
+  const formats = probeFormatsFor(locale);
   const first = Date.UTC(2026, 0, 5, 0, 7);
   const second = Date.UTC(2026, 0, 5, 13, 7);
-  return [
-    nf2.format(-1234.567),
-    nfCompact.format(1234567),
-    money.format(-1234.5),
-    utc(DATE_TIME).format(first),
-    utc(CLOCK_TIME).format(second),
-    utc(DAY_CLOCK).format(second),
-    utc({ month: 'short', day: 'numeric' }).format(first),
-    ['b', 'a', 'B', '_'].sort((a, b) => a.localeCompare(b)).join(''),
+  const words = [
+    formats.number.format(-1234.567),
+    formats.compact.format(1234567),
+    formats.money.format(-1234.5),
+    formats.dateTime.format(first),
+    formats.clockTime.format(second),
+    formats.dayClock.format(second),
+    formats.day.format(first),
+    ['b', 'a', 'B', '_'].sort((a, b) => a.localeCompare(b, locale)).join(''),
   ];
+  probeWords.set(key, words);
+  return words;
 }
 const ZONE_DAY = 86_400_000;
 const ZONE_STEP = 6 * 3_600_000;

@@ -226,7 +226,10 @@ test('the request carries the page facts the composer needs: probe, the wide zon
   await c.run(LAYOUT_SETTLE_MS);
   const call = server.raw.filter((c) => c.path.startsWith('/api/views/analytics')).at(-1);
   const context = contextOf(call);
-  assert.equal(context.probe.length, 8);
+  assert.deepEqual(context.probe, [
+    '-1,234.57', '1.23M', '-$1,234.50', 'Jan 5, 12:07 AM', '1:07 PM', 'Mon, Jan 5, 1:07 PM', 'Jan 5', '_abB',
+  ], 'the en-US words the served view writes, whatever this browser locale is');
+  assert.equal(context.zoneName, 'EST', 'the zone name labels the en-US words');
   assert.ok(context.zone.offsets.length > 1, 'the zone offsets');
   assert.ok((NOW - context.zone.from) / D >= 3700, 'the window reaches ten years back');
   assert.ok((context.zone.to - NOW) / D >= 399, 'and 400 days ahead');
