@@ -234,7 +234,9 @@ fn home_source(source: &str) -> bool {
 fn prepare(source: &str, data: &RawValue, facts: &RawValue) -> Prepared {
     let bytes = data.get().as_bytes();
     if source.starts_with(HOME_DASHBOARD) {
-        Prepared::Dashboard(fed::prepare_dashboard(bytes, facts.get().as_bytes()))
+        // D8 option A: the generation carries only the validation outcome; the prepared
+        // dashboard lives in the feed's one warm slot and is rebuilt from the cold payload.
+        Prepared::Dashboard(fed::prepare_dashboard(bytes, facts.get().as_bytes()).err())
     } else if source == HOME_OPENS {
         Prepared::Opens(fed::prepare_opens(bytes))
     } else if source == HOME_ANTIGRAVITY {
@@ -374,23 +376,24 @@ impl Feeds {
         // D8 option A: a prepared dashboard is kept only while its variant is the warm one; the
         // others keep the validated decline only, and their bytes are compressed below.
         let mut candidate = None;
-        let prepared = match prepare(source, &put.data, &put.facts) {
-            Prepared::Dashboard(Ok(dashboard)) => {
-                candidate = Some(Arc::new(dashboard));
-                Prepared::Dashboard(None)
-            }
-            Prepared::Dashboard(Err(reason)) => {
-                if require_prepared {
-                    return Err(reason);
+        let prepared = if source.starts_with(HOME_DASHBOARD) {
+            match fed::prepare_dashboard(put.data.get().as_bytes(), put.facts.get().as_bytes()) {
+                Ok(dashboard) => {
+                    candidate = Some(Arc::new(dashboard));
+                    Prepared::Dashboard(None)
                 }
-                Prepared::Dashboard(Some(reason))
-            }
-            other => {
-                if require_prepared {
-                    return Err(Decline::Shape);
+                Err(reason) => {
+                    if require_prepared {
+                        return Err(reason);
+                    }
+                    Prepared::Dashboard(Some(reason))
                 }
-                other
             }
+        } else {
+            if require_prepared {
+                return Err(Decline::Shape);
+            }
+            prepare(source, &put.data, &put.facts)
         };
         let data_hash = hash_bytes(put.data.get().as_bytes());
         let facts_hash = hash_bytes(put.facts.get().as_bytes());
@@ -503,10 +506,6 @@ impl Feeds {
         let mut prepared = prepare(source, &put.data, &put.facts);
         if let Prepared::Status(Ok(part)) = &mut prepared {
             part.scan = scan;
-        }
-        if let Prepared::Dashboard(Ok(_)) = &prepared {
-            // Only the feed's one warm slot keeps a prepared dashboard; this test helper holds raw.
-            prepared = Prepared::Dashboard(None);
         }
         let data_hash = hash_bytes(put.data.get().as_bytes());
         let facts_hash = hash_bytes(put.facts.get().as_bytes());

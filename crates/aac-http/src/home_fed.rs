@@ -193,7 +193,7 @@ pub(crate) fn answer(
     let rows = profiles(manifest, &opens_gen, opens)?;
     let manifest_digest = rows.digest;
     let request = fed::Request {
-        dashboard,
+        dashboard: &dashboard,
         antigravity,
         profiles: &rows.profiles,
         profiles_text: &rows.text,
