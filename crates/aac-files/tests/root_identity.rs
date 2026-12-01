@@ -34,13 +34,21 @@ fn max1_relative_root_cannot_redirect_a_held_writer() {
                     "relative root created directories before refusal"
                 );
                 registry
-                    .claim(&root.join("a").join("private"), Path::new("state.json"), "writer")
+                    .claim(
+                        &root.join("a").join("private"),
+                        Path::new("state.json"),
+                        "writer",
+                    )
                     .unwrap()
             }
         };
         first.write(b"original A").unwrap();
         let second = registry
-            .claim(&root.join("b").join("private"), Path::new("state.json"), "writer")
+            .claim(
+                &root.join("b").join("private"),
+                Path::new("state.json"),
+                "writer",
+            )
             .unwrap();
         second.write(b"original B").unwrap();
         std::env::set_current_dir(root.join("b")).unwrap();
