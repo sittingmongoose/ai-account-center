@@ -324,7 +324,12 @@ fn undo_moves(
 ) -> bool {
     let mut still = Vec::new();
     for (m, from) in done.iter().rev() {
-        if std::fs::rename(moved_path(places, &m.id), from).is_err() {
+        // Restore checks this, then moves; undo must too (review L4 item 5). A sign-in written
+        // between the quarantine and this undo stays where it is, and the quarantine record
+        // keeps naming the file it did not put back.
+        if std::fs::symlink_metadata(from).is_ok()
+            || std::fs::rename(moved_path(places, &m.id), from).is_err()
+        {
             still.push(m.clone());
         }
     }
@@ -1146,7 +1151,12 @@ mod tests {
         let back = places.ccs.join("codex-instances/alpha/auth.json");
         std::fs::create_dir_all(back.parent().unwrap()).unwrap();
         std::fs::write(&back, b"fresh-login").unwrap();
-        assert!(!undo_moves(&places, &store, &manifest, &[(moved, back.clone())]));
+        assert!(!undo_moves(
+            &places,
+            &store,
+            &manifest,
+            &[(moved, back.clone())]
+        ));
         assert_eq!(std::fs::read(&back).unwrap(), b"fresh-login");
         let kept = read_manifest(&places.ccs).unwrap().expect("record stays");
         assert_eq!(kept.moved.len(), 1);
