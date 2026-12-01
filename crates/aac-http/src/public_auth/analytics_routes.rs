@@ -118,6 +118,13 @@ fn read_capture(root: &Path) -> Value {
     json!({ "cwd": crate::analytics_route::capture_cwd(root) })
 }
 
+// The socket test subscribes only to its own fixture root. Signal after the real lease
+// refuses a claim so the test can release it without guessing when the handler got there.
+#[cfg(test)]
+pub(super) static CAPTURE_LEASE_BLOCKED: std::sync::Mutex<
+    Option<(PathBuf, tokio::sync::oneshot::Sender<()>)>,
+> = std::sync::Mutex::new(None);
+
 /// Keep the registered writer lease through cache cleanup and receipt construction. Persist
 /// before clearing so a failed cleanup can be retried while capture is disabled.
 fn save_capture(root: &Path, cwd: bool) -> Result<Value, ()> {
@@ -130,6 +137,17 @@ fn save_capture(root: &Path, cwd: bool) -> Result<Value, ()> {
             Err(error)
                 if error.cause == Cause::Busy && started.elapsed() < Duration::from_secs(2) =>
             {
+                #[cfg(test)]
+                {
+                    let mut observer = CAPTURE_LEASE_BLOCKED
+                        .lock()
+                        .expect("capture lease observer");
+                    if observer.as_ref().is_some_and(|(path, _)| path == root)
+                        && let Some((_, reached)) = observer.take()
+                    {
+                        let _ = reached.send(());
+                    }
+                }
                 std::thread::sleep(Duration::from_millis(5));
             }
             Err(_) => return Err(()),

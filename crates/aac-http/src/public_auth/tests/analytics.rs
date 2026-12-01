@@ -101,6 +101,16 @@ async fn analytics_capture_opposite_writes_wait_for_the_file_lease_and_keep_thei
     let held = owners
         .claim(rows, "analytics-capture", &root, None)
         .unwrap();
+    let (blocked, reached) = tokio::sync::oneshot::channel();
+    let previous = analytics_routes::CAPTURE_LEASE_BLOCKED
+        .lock()
+        .unwrap()
+        .replace((root, blocked));
+    assert!(
+        previous.is_none(),
+        "a prior lease observer is still registered"
+    );
+
     let (off_headers, on_headers) = tokio::join!(headers(addr), headers(addr));
     let off = request(addr, CAPTURE, "PUT", &off_headers, r#"{"cwd":false}"#);
     let on = request(addr, CAPTURE, "PUT", &on_headers, r#"{"cwd":true}"#);
@@ -108,7 +118,9 @@ async fn analytics_capture_opposite_writes_wait_for_the_file_lease_and_keep_thei
     tokio::select! {
         _ = &mut off => panic!("off write replied while the lease was held"),
         _ = &mut on => panic!("on write replied while the lease was held"),
-        () = tokio::time::sleep(Duration::from_millis(150)) => {}
+        reached = tokio::time::timeout(Duration::from_secs(5), reached) => {
+            reached.expect("neither write reached the held file lease").unwrap();
+        }
     }
     drop(held);
     let (off, on) = tokio::join!(off, on);
