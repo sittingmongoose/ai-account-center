@@ -252,41 +252,88 @@ mod tests {
 
     #[test]
     fn home_spellings_python_normalizes_are_refused() {
-        for raw in ["/home/a", "/", "/tmp/fixture-1"] {
-            assert!(python::canonical_home(raw), "{raw:?}");
+        // The rule is the same on every platform; the spellings Python writes are not. Windows
+        // `WindowsPath` writes a drive root and backslashes, so Unix spellings are unproved there
+        // and vice versa (the product rule is cfg(windows) in `canonical_home`).
+        #[cfg(windows)]
+        {
+            for raw in [r"C:\Users\a", r"C:\", r"C:\tmp\fixture-1"] {
+                assert!(python::canonical_home(raw), "{raw:?}");
+            }
+            for raw in [
+                r"C:/Users/a",
+                r"\\server\share",
+                r"\Users\a",
+                r"C:\tmp\\fixture",
+                r"C:\tmp\fixture\.",
+                r"C:\tmp\fixture\\",
+                r"C:\tmp\.\fixture",
+                r"C:\tmp\a\..\b",
+                r"relative",
+                r"",
+                "C:\\tmp\\caf\u{e9}",
+            ] {
+                assert!(!python::canonical_home(raw), "{raw:?}");
+            }
+            assert_eq!(
+                python::normpath(Path::new(r"C:\a\.\b\..\c")),
+                PathBuf::from(r"C:\a\c")
+            );
         }
-        for raw in [
-            "//home/a",
-            "///home/a",
-            "/tmp//fixture",
-            "/tmp/fixture/.",
-            "/tmp/fixture/",
-            "/tmp/./fixture",
-            "/tmp/a/../b",
-            "relative",
-            "",
-            "/tmp/caf\u{e9}",
-        ] {
-            assert!(!python::canonical_home(raw), "{raw:?}");
+        #[cfg(not(windows))]
+        {
+            for raw in ["/home/a", "/", "/tmp/fixture-1"] {
+                assert!(python::canonical_home(raw), "{raw:?}");
+            }
+            for raw in [
+                "//home/a",
+                "///home/a",
+                "/tmp//fixture",
+                "/tmp/fixture/.",
+                "/tmp/fixture/",
+                "/tmp/./fixture",
+                "/tmp/a/../b",
+                "relative",
+                "",
+                "/tmp/caf\u{e9}",
+            ] {
+                assert!(!python::canonical_home(raw), "{raw:?}");
+            }
+            assert_eq!(
+                python::normpath(Path::new("/a/./b/../c")),
+                PathBuf::from("/a/c")
+            );
+            assert_eq!(python::normpath(Path::new("/..")), PathBuf::from("/"));
         }
         assert!(python::double_root("//x") && !python::double_root("/x"));
-        assert_eq!(
-            python::normpath(Path::new("/a/./b/../c")),
-            PathBuf::from("/a/c")
-        );
-        assert_eq!(python::normpath(Path::new("/..")), PathBuf::from("/"));
     }
 
     #[test]
     fn node_resolve_is_lexical() -> Result<(), aac_core::Failure> {
-        assert_eq!(
-            node::resolve(Path::new("/base"), Path::new("x/../y"))?,
-            PathBuf::from("/base/y")
-        );
-        assert_eq!(
-            node::resolve(Path::new("/base"), Path::new("/a/./b"))?,
-            PathBuf::from("/a/b")
-        );
+        // An absolute base is a drive root on Windows and a slash root elsewhere; the lexical
+        // rules after it are identical.
+        #[cfg(windows)]
+        {
+            assert_eq!(
+                node::resolve(Path::new(r"C:\base"), Path::new("x/../y"))?,
+                PathBuf::from(r"C:\base\y")
+            );
+            assert_eq!(
+                node::resolve(Path::new(r"C:\base"), Path::new(r"C:\a\.\b"))?,
+                PathBuf::from(r"C:\a\b")
+            );
+        }
+        #[cfg(not(windows))]
+        {
+            assert_eq!(
+                node::resolve(Path::new("/base"), Path::new("x/../y"))?,
+                PathBuf::from("/base/y")
+            );
+            assert_eq!(
+                node::resolve(Path::new("/base"), Path::new("/a/./b"))?,
+                PathBuf::from("/a/b")
+            );
+        }
         assert!(node::resolve(Path::new("base"), Path::new("x")).is_err());
         Ok(())
     }
