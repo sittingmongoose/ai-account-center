@@ -664,8 +664,13 @@ mod tests {
         assert!(!file.exists());
         let mut remaining = Vec::new();
         files_under(&journal.dir(), &mut remaining);
+        assert!(
+            !remaining.is_empty(),
+            "the sweep must have files to read; an empty list proves nothing"
+        );
         for path in remaining {
-            let text = std::fs::read_to_string(&path).unwrap_or_default();
+            let text = std::fs::read_to_string(&path)
+                .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
             assert!(
                 !text.contains("ABCD-EFGH") && !text.contains("person@example.test"),
                 "{} kept the pre-fix fields",
