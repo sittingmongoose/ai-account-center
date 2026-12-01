@@ -75,9 +75,34 @@ pub fn scrub(text: &str) -> String {
     SECRETISH.replace_all(text, "<hidden>").into_owned()
 }
 
+/// Replaces anything shaped like a link, a code, a token or an account address before text
+/// reaches a log (R20-5: renew.log must not carry email addresses).
+pub fn scrub_mail(text: &str) -> String {
+    scrub(text)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scrub_hides_account_addresses() {
+        let out = scrub("ubuntu.user@example.invalid: signed in again");
+        assert!(!out.contains("ubuntu.user@example.invalid"), "{out}");
+        assert!(out.contains("signed in again"), "{out}");
+    }
+
+    #[test]
+    fn the_renewal_log_keeps_no_address_and_names_the_phase() {
+        let dir = tempfile::tempdir().expect("dir");
+        let log = crate::service::logger(dir.path(), false);
+        log("party.person@example.invalid: its Chrome profile is signed out of claude.ai; asking for a sign-in link");
+        log("party.person@example.invalid: browser_mail_link_missing");
+        let text = std::fs::read_to_string(dir.path().join("renew.log")).expect("renew.log");
+        assert!(!text.contains("party.person@example.invalid"), "{text}");
+        assert!(text.contains("asking for a sign-in link"), "{text}");
+        assert!(text.contains("browser_mail_link_missing"), "{text}");
+    }
 
     #[test]
     fn scrub_hides_links_codes_and_tokens() {

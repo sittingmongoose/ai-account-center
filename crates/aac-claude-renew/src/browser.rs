@@ -1048,6 +1048,17 @@ mod tests {
                 );
             }
             if s.contains("AAC_MAIL_EOF") {
+                // Mail.app reads the cut-off as epoch SECONDS: a cut-off beyond the present
+                // (a millisecond clock passed through) matches no mail at all.
+                let since: i64 = s
+                    .split("exec osascript - ")
+                    .nth(1)
+                    .and_then(|rest| rest.split(' ').nth(1))
+                    .and_then(|n| n.trim().parse().ok())
+                    .unwrap_or(0);
+                if since > 4_000_000_000 {
+                    return ok("");
+                }
                 return ok("<a href=3D\"https://claude.ai/magic-link#token123\">sign in</a>\n");
             }
             if s.contains("--role textfield") {
@@ -1246,6 +1257,22 @@ mod tests {
         assert!(
             asked < filled && filled < linked && linked < again && again < pressed,
             "{log:?}"
+        );
+    }
+
+    #[test]
+    fn authorize_searches_the_mail_with_a_seconds_clock() {
+        // R20-4: `deps.now` is epoch MILLISECONDS; Mail.app's search cut-off is epoch SECONDS.
+        // A millisecond value passed through matches no mail, so the flow reports a missing link.
+        let fake = Login::new(
+            vec![],
+            vec!["Continue with email"],
+            Some(("Continue with email", vec!["Email"])),
+        );
+        let b = login_browser(&fake);
+        assert_eq!(
+            b.authorize("a@b.com", URL, || 1_700_000_000_000),
+            Authorize::Code("abcdefghijABCDEFGHIJ1234#abcdefghijABCDEFGHIJ1234".into())
         );
     }
 
