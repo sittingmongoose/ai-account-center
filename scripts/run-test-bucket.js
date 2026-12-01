@@ -30,6 +30,9 @@ const slowTests = [
   'tests/unit/spec/m6-rust-fixture-home.test.ts',
   // Starts the device fixture proxy and a stub dashboard on loopback (TOOL-ISSUES row 38).
   'tests/unit/web-dashboard/device-fixture-proxy.test.ts',
+  // Starts the native store server on loopback and reads the built store module (criteria 2-3):
+  // in the mixed fast bucket it measured 1516ms against the 1500ms budget at release 59's gate.
+  'tests/unit/web-server/status/status-store-off.test.ts',
 ];
 // CommonJS-heavy JS suites stay slow by default because many of them mutate
 // module cache or process state. Opt them into `test:fast` only after they are
