@@ -106,6 +106,17 @@ describe('the image packages the gated release tarball and keeps interpreters ou
     expect(dockerfile).not.toMatch(/^FROM node:/m);
   });
 
+  it('selects the UI manifest schema the release writes', () => {
+    // The release's own tools write and require one UI manifest schema; an image that selects
+    // another one fails only at deploy time, so the two are tied here.
+    const ui = readFileSync('crates/aac-xtask/src/ui.rs', 'utf8');
+    const written = ui.match(/json!\(\{"schemaVersion":(\d+),"framework":"leptos"/);
+    expect(written).not.toBeNull();
+    const selected = [...unpack.matchAll(/select\(\.schemaVersion == (\d+) and \.framework == "leptos"/g)];
+    expect(selected).toHaveLength(1);
+    expect(selected[0][1]).toBe(written![1]);
+  });
+
   it('requires AAC_BUILD_COMMIT and verifies the tarball matches it', () => {
     expect(unpack).toContain('ARG AAC_BUILD_COMMIT');
     expect(unpack).toContain('ENV AAC_BUILD_COMMIT=${AAC_BUILD_COMMIT}');
