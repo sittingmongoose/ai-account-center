@@ -333,6 +333,44 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// discovery-fable-L8 residual: one bad part never drops the whole answer. A print whose
+    /// fields are the wrong types, a row that is not an object, and a kind that is not an object
+    /// all read as "no values" for their own part while every other tool, print and row stays.
+    #[test]
+    fn one_bad_part_never_drops_the_whole_answer() {
+        let value = json!({
+            "version":2,
+            "kinds":{
+                "codex":{"state":"ok","fingerprints":{
+                    "good":{"size":1,"readFrom":0},
+                    "odd":{"size":"1","model":7,"readFrom":[0]}}},
+                "claude":{"state":"ok","fingerprints":{"f":{"size":2,"readFrom":0}}},
+                "muse":7
+            },
+            "rows":[
+                {"k":"codex","f":"f","m":"m","h":"2026-11-03 03","i":5,"n":1,"c":0},
+                [1],
+                {"k":"claude","f":"g","m":"m","h":"2026-11-03 03","i":7,"n":1,"c":0}
+            ],
+        });
+        let answer = Answer::from_value(&value);
+        let kinds = answer.kinds.as_ref().expect("kinds");
+        assert_eq!(kinds.len(), 3);
+        let codex = &kinds["codex"];
+        assert_eq!(codex.meta, json!({"state":"ok"}));
+        let prints = codex.fingerprints.as_ref().expect("prints");
+        assert_eq!(prints.len(), 2, "both prints are kept");
+        // The bad print's fields stay as text; the number reader answers no value.
+        let odd = prints["odd"].fields();
+        assert_eq!(odd.size.map(|f| f.get()), Some("\"1\""));
+        assert_eq!(prints["good"].fields().size.and_then(|f| f.get().parse::<u64>().ok()), Some(1));
+        assert_eq!(kinds["claude"].fingerprints.as_ref().expect("prints").len(), 1);
+        assert_eq!(answer.read("muse"), &json!(7));
+        let cost: u64 = answer.rows.iter().map(|r| r.tokens[0] as u64).sum();
+        assert_eq!(cost, 12, "the good rows of both tools stay");
+        assert!(answer.had_rows("codex") && answer.had_rows("claude"));
+    }
+
     #[test]
     fn the_typed_answer_reads_what_the_value_answer_read() {
         let value = json!({
