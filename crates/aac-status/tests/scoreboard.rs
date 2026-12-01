@@ -213,9 +213,17 @@ fn a_shared_harness_id_reads_from_the_run_s_own_provider() {
         (Some(""), Some("acp"), "ACP"),
         (Some("  "), Some("acp"), "ACP"),
         (Some("mistral-vibe"), Some("acp"), "Mistral Vibe"),
-        (Some("devin"), Some("acp"), "devin"),
+        // agent-report 1.9.6 writes the provider the fleet uses ("mistral") beside the ACP harness, and the runs
+        // before the naming rule wrote the id as `acpregistry`; both read the provider table's label.
+        (Some("mistral"), Some("acp"), "Mistral Vibe"),
+        (Some("mistral"), Some("acpregistry"), "Mistral Vibe"),
+        (Some("devin"), Some("acp"), "Devin"),
+        // A surface that is also its own harness id is named by itself, capitalised and read from the tables.
+        (Some("devin"), Some("devin"), "Devin"),
         (Some("omp"), Some("acp"), "OMP"),
+        // A harness that names itself keeps its own word, whatever provider a filer typed beside it.
         (Some("anthropic"), Some("codex"), "Codex"),
+        (Some("mistral-vibe"), Some("codex"), "Codex"),
         (Some("mistral-vibe"), None, ""),
         (None, Some("new-runtime"), "new-runtime"),
     ] {
@@ -322,7 +330,7 @@ fn a_row_of_one_acp_surface_reads_that_surface_s_own_words() {
     assert_eq!(vibe.2, "Mistral Vibe", "the row's words: {rows:#?}");
     assert!(
         rows.iter()
-            .any(|(model, _, label)| model == "devin/devin-2" && label == "devin"),
+            .any(|(model, _, label)| model == "devin/devin-2" && label == "Devin"),
         "another surface keeps its own word: {rows:#?}"
     );
     // Every other row keeps its bytes: only the ACP rows name a surface.
@@ -399,18 +407,104 @@ fn the_by_model_row_captions_a_named_surface_and_keeps_two_apart() {
     let model = &named.views[0].models[0];
     assert_eq!(model.runtime, "Mistral Vibe");
     assert_eq!(model.head, "Mistral Vibe · ");
-    // No surface words (a mixed row, or a harness id that is its own surface): the harness id's word stands.
+    // The owner's label rule (TL-AR196-BOTHNAMES): provider first, then the model, then the effort. The model
+    // word itself carries no second effort line: the page draws the server's one string.
+    assert_eq!(model.label, "Mistral Vibe, Mistral Medium 3");
+    assert_eq!(
+        model.surface_label.as_deref(),
+        Some("Mistral Vibe, Mistral Medium 3, high")
+    );
+    // No surface words: every other row keeps its bytes, label and all.
     let plain = view(vec![row(None, 0)]);
     assert_eq!(plain.views[0].models[0].runtime, "ACP");
+    assert_eq!(plain.views[0].models[0].label, "Mistral Medium 3");
+    assert_eq!(plain.views[0].models[0].surface_label, None);
     // Two surfaces of one model are two rows here too, each captioned on its own.
-    let both = view(vec![row(Some("Mistral Vibe"), 0), row(Some("devin"), 1)]);
+    let both = view(vec![row(Some("Mistral Vibe"), 0), row(Some("Devin"), 1)]);
     let captions: Vec<&str> = both.views[0]
         .models
         .iter()
         .map(|model| model.runtime.as_str())
         .collect();
     assert_eq!(captions.len(), 2, "{captions:?}");
-    assert!(captions.contains(&"Mistral Vibe") && captions.contains(&"devin"));
+    assert!(captions.contains(&"Mistral Vibe") && captions.contains(&"Devin"));
+}
+
+/// The owner's rule for a Vibe and a Devin run (card TL-AR196-BOTHNAMES): the row reads provider, model, effort, and
+/// a run with no effort omits that part. The two surfaces arrive the way agent-report 1.9.6 writes them: Vibe as
+/// provider `mistral-vibe` on harness `acp`, Devin as provider `devin` on harness `devin`.
+#[test]
+fn an_acp_run_reads_provider_then_model_then_effort() {
+    let row = |model: &str, label: &str, runtime: &str, surface: &str, effort: Option<&str>| {
+        let mut row = json!({
+            "model": model, "label": label, "runtime": runtime,
+            "effort": effort, "process": null,
+            "n": { "observed": 6, "benchmark": 0 },
+            "basis": "observed", "ranked": true, "rank": 1, "verdict": "fine", "why": "Fine row",
+            "observed": {
+                "n": 6, "reviews": 2, "ranked": true, "why": "",
+                "measures": { "quality": { "value": 1, "n": 6, "low": 0.5, "high": 1, "of": 6, "per": 6 } }
+            },
+            "benchmarks": []
+        });
+        row["runtimeLabel"] = json!(surface);
+        row
+    };
+    let small: Value = json!({
+        "catalog": {
+            "minRuns": 5,
+            "models": [
+                { "model": "deepseek/deepseek-v4.1-flash", "label": "DeepSeek V4.1 Flash" },
+                { "model": "devin/swe-2-1-max", "label": "SWE-2.1 Max" }
+            ],
+            "taskTypes": [{ "id": "worknode-build", "label": "WorkNode build" }]
+        },
+        "uses": [
+            { "id": "planning", "label": "Planning", "taskTypes": [] },
+            {
+                "id": "building",
+                "label": "Building",
+                "taskTypes": [{
+                    "id": "worknode-build",
+                    "label": "WorkNode build",
+                    "unit": "task",
+                    "rows": [
+                        row("deepseek/deepseek-v4.1-flash", "DeepSeek V4.1 Flash", "acp", "Mistral Vibe", Some("high")),
+                        row("devin/swe-2-1-max", "SWE-2.1 Max", "devin", "Devin", Some("max")),
+                        row("devin/swe-2-1-max", "SWE-2.1 Max", "devin", "Devin", None)
+                    ]
+                }]
+            },
+            { "id": "pm-users", "label": "PM users", "taskTypes": [] }
+        ],
+        "sources": []
+    });
+    let view = by_model(&serde_json::from_value::<ViewIn>(small).unwrap()).unwrap();
+    let models = &view.views[0].models;
+    let vibe = models
+        .iter()
+        .find(|m| m.model == "deepseek/deepseek-v4.1-flash")
+        .expect("the Vibe row");
+    assert_eq!(vibe.runtime, "Mistral Vibe");
+    assert_eq!(vibe.label, "Mistral Vibe, DeepSeek V4.1 Flash");
+    assert_eq!(
+        vibe.surface_label.as_deref(),
+        Some("Mistral Vibe, DeepSeek V4.1 Flash, high")
+    );
+    let devin = models
+        .iter()
+        .find(|m| m.model == "devin/swe-2-1-max" && m.effort.as_deref() == Some("max"))
+        .expect("the Devin row at max");
+    assert_eq!(devin.runtime, "Devin");
+    assert_eq!(devin.label, "Devin, SWE-2.1 Max");
+    assert_eq!(devin.surface_label.as_deref(), Some("Devin, SWE-2.1 Max, max"));
+    // A run without an effort omits that part rather than printing a placeholder.
+    let no_effort = models
+        .iter()
+        .find(|m| m.model == "devin/swe-2-1-max" && m.effort.is_none())
+        .expect("the Devin row with no effort");
+    assert_eq!(no_effort.label, "Devin, SWE-2.1 Max");
+    assert_eq!(no_effort.surface_label.as_deref(), Some("Devin, SWE-2.1 Max"));
 }
 
 #[test]

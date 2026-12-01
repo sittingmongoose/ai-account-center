@@ -787,4 +787,28 @@ export const tests = {
 			await t.page.click('.sheet-close');
 		});
 	},
+
+	// The owner's label rule (card TL-AR196-BOTHNAMES): a run whose provider names its surface reads
+	// "<Provider>, <Model>, <effort>" on one line, provider first. The server orders those words; the page draws the one
+	// string and never appends a second effort or repeats the surface line below it.
+	async 'a Vibe and a Devin row read provider, then model, then effort'(t) {
+		await t.viewport(1440, 900);
+		await openBoard(t, '', (view) => {
+			const by = view.byModel.views[0];
+			const base = by.models[0];
+			by.models = [
+				{ ...base, key: 'deepseek/deepseek-v4.1-flash|acp|high', model: 'deepseek/deepseek-v4.1-flash', label: 'Mistral Vibe, DeepSeek V4.1 Flash', surfaceLabel: 'Mistral Vibe, DeepSeek V4.1 Flash, high', effort: 'high', effortText: 'high', runtime: 'Mistral Vibe', cells: {}, report: [] },
+				{ ...base, key: 'devin/swe-2-1-max|devin|max', model: 'devin/swe-2-1-max', label: 'Devin, SWE-2.1 Max', surfaceLabel: 'Devin, SWE-2.1 Max, max', effort: 'max', effortText: 'max', runtime: 'Devin', cells: {}, report: [] },
+			];
+			return view;
+		});
+		await t.page.waitForSelector('.sb-matrix tbody tr[data-row]');
+		await t.equal('provider, then model, then effort', (await matrixLines(t)).slice(0, 2), [
+			'Mistral Vibe, DeepSeek V4.1 Flash, high',
+			'Devin, SWE-2.1 Max, max',
+		]);
+		await t.equal('one line: no repeated surface line under the name', await t.page.locator('.sb-matrix tbody tr[data-row] .r').count(), 0);
+		await t.text('.sb-models', /Devin, SWE-2\.1 Max, max/);
+		await t.audit('scoreboard provider-first labels');
+	},
 };

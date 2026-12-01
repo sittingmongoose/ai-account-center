@@ -14,11 +14,18 @@ Puppet Master's Models System names them:
 - `model`: canonical `provider_id/model_id` (for example `anthropic/claude-opus-5-5`, `zai/glm-5.3`). Display labels
   never change it.
 - `runtime`: the surface that ran it (`claude-code`, `codex`, `zcode`, `muse`, `omp`, `cursor`, `antigravity`, ...).
-  A harness id that several surfaces share is not a surface: `acp` reads "ACP", and the row's optional `runtimeLabel`
-  names the surface from what the run already records — its `model.provider`. A `mistral-vibe` provider reads "Mistral
-  Vibe", another ACP provider keeps its own word (`devin`, `omp`, ...), and a provider no rule knows leaves the row on
-  the harness id. Two providers that write the same harness id for the same model and effort are two rows, never one
-  row captioned by whichever of them ran first.
+  A harness id that several surfaces share is not a surface: `acp` (and the older `acpregistry`) reads "ACP", and the
+  row's optional `runtimeLabel` names the surface from what the run already records — its `model.provider`. The provider
+  switches are read from the tables, never invented: `mistral`, `mistral-vibe` and `vibe` read the provider table's
+  "Mistral Vibe", and the surfaces that are not usage providers read the tool table (`devin` reads "Devin"). A surface
+  that is also its own harness id (`devin` on harness `devin`) is named by itself. A provider no rule knows leaves the
+  row on the harness id, and a harness that names itself (`codex`, `claude-code`, ...) keeps its own word whatever
+  provider a filer typed beside it. Two providers that write the same harness id for the same model and effort are two
+  rows, never one row captioned by whichever of them ran first.
+  A row whose provider names its surface is labelled **provider, then model, then effort** (the owner's rule, card
+  TL-AR196-BOTHNAMES): `label` reads "Mistral Vibe, DeepSeek V4.1 Flash", and `surfaceLabel` reads "Mistral Vibe,
+  DeepSeek V4.1 Flash, high". A run with no effort omits that part ("Devin, SWE-2.1 Max"). Every other row keeps its
+  model-only label, so its words do not move.
 - `effort`: the effort or thinking level as the runtime names it (`high`, `xhigh`, `max`), or null.
 Accounts are not part of the identity (they change cost, not the model); they stay on the run for cost attribution.
 

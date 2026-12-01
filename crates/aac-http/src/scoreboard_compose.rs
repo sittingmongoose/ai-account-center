@@ -2330,9 +2330,19 @@ mod tests {
             surface_label(Some("mistral-vibe"), Some("acp")).as_deref(),
             Some("Mistral Vibe")
         );
+        // agent-report 1.9.6 writes Vibe's provider as `mistral` and Devin's as `devin` beside its own harness; both
+        // name the surface from the provider/tool tables, never from the harness id.
+        assert_eq!(
+            surface_label(Some("mistral"), Some("acp")).as_deref(),
+            Some("Mistral Vibe")
+        );
         assert_eq!(
             surface_label(Some("devin"), Some("acp")).as_deref(),
-            Some("devin")
+            Some("Devin")
+        );
+        assert_eq!(
+            surface_label(Some("devin"), Some("devin")).as_deref(),
+            Some("Devin")
         );
         assert_eq!(
             surface_label(Some("omp"), Some("acp")).as_deref(),
@@ -2386,6 +2396,15 @@ mod tests {
         assert_eq!(group_surface([key("mistral-vibe"), key("")].iter()), None);
         // A harness id every surface shares no word for keeps no label either.
         assert_eq!(group_surface([key("")].iter()), None);
+        // Devin writes its own id as harness too: the provider names the surface, so a Devin bucket is labelled.
+        let devin = BucketKey {
+            harness: "devin".into(),
+            provider: "devin".into(),
+            model_id: "devin/swe-2-1-max".into(),
+            effort: "max".into(),
+            ..key("devin")
+        };
+        assert_eq!(group_surface([devin].iter()).as_deref(), Some("Devin"));
         // The key stays model|harness|effort (and the process when the task is scored by process).
         assert_eq!(
             row_key("openai/gpt-6.1-sol", "acp", "high", false, "", ""),

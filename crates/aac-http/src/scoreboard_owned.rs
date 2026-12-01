@@ -7443,6 +7443,19 @@ mod tests {
 
     /// One observed ACP run, written as the surface `provider` records it.
     fn write_surface_run(root: &Path, id: &str, model: &str, provider: &str, ended: &str) {
+        write_surface_run_on(root, id, model, provider, "acp", "high", ended);
+    }
+
+    /// One observed run on the harness and effort the surface records (Devin writes its own id as harness).
+    fn write_surface_run_on(
+        root: &Path,
+        id: &str,
+        model: &str,
+        provider: &str,
+        harness: &str,
+        effort: &str,
+        ended: &str,
+    ) {
         let dir = root.join("v1/writers/vm.lead/runs/2026-11-04");
         std::fs::create_dir_all(&dir).expect("run folder");
         let doc = json!({
@@ -7455,7 +7468,7 @@ mod tests {
             "project": "proj",
             "stream": serde_json::Value::Null,
             "task": {"id": id, "type": "build", "title": "Surface row", "size": {"tasks": 1}},
-            "model": {"provider": provider, "id": model, "harness": "acp", "effort": "high"},
+            "model": {"provider": provider, "id": model, "harness": harness, "effort": effort},
             "startedAt": serde_json::Value::Null,
             "endedAt": ended,
             "wallSeconds": 100,
@@ -7463,6 +7476,29 @@ mod tests {
             "benchmark": serde_json::Value::Null,
         });
         std::fs::write(dir.join(format!("{id}.json")), doc.to_string()).expect("run file");
+    }
+
+    /// Six observed runs of one surface, enough for its job to clear the catalog's five-run bar and reach the
+    /// by-model view.
+    fn write_surface_runs(
+        root: &Path,
+        id_base: &str,
+        model: &str,
+        provider: &str,
+        harness: &str,
+        effort: &str,
+    ) {
+        for n in 1..=6 {
+            write_surface_run_on(
+                root,
+                &format!("{id_base}-{n}"),
+                model,
+                provider,
+                harness,
+                effort,
+                &format!("2026-11-04T12:{n:02}:00Z"),
+            );
+        }
     }
 
     /// Both answers to one unfiltered feed over the same share: the Store aggregate composer's view (an owner with a
@@ -7537,19 +7573,22 @@ mod tests {
             ],
             &[],
         );
-        write_surface_run(
+        // Six runs each: the job must clear the catalog's five-run bar for its rows to reach the by-model view.
+        write_surface_runs(
             root.path(),
             "vm.lead--medium",
             "mistral-vibe/mistral-medium-3",
             "mistral-vibe",
-            "2026-11-04T12:00:00Z",
+            "acp",
+            "high",
         );
-        write_surface_run(
+        write_surface_runs(
             root.path(),
             "vm.lead--small",
             "mistral-vibe/mistral-small-1",
             "mistral-vibe",
-            "2026-11-04T12:10:00Z",
+            "acp",
+            "high",
         );
         let (store_view, share_view) = both_answers(root.path(), now).await;
         let store_rows = build_rows(&store_view);
@@ -7580,6 +7619,39 @@ mod tests {
                 .all(|(_, _, runtime, label, _)| { runtime == "acp" && label == "Mistral Vibe" }),
             "the ACP rows keep the harness id and the surface's words: {share_rows:#?}"
         );
+        // The by-model label these rows feed is pinned in `crates/aac-status/tests/scoreboard.rs`; this
+        // fixture never clears the review bar, so its by-model view has no rows to assert here.
+    }
+
+    /// The owner's label rule (card TL-AR196-BOTHNAMES) through both answers: a Devin run (provider and harness
+    /// `devin`, as agent-report 1.9.6 writes it) reads "Devin, SWE-2.1 Max, max" on the row, and the by-model row
+    /// carries that same one string.
+    #[tokio::test]
+    async fn a_devin_run_reads_provider_then_model_then_effort_from_both_answers() {
+        let now = large_now();
+        let root = tempfile::tempdir().expect("reports");
+        write_surface_catalog(root.path(), &[("devin/swe-2-1-max", "SWE-2.1 Max")], &[]);
+        write_surface_runs(
+            root.path(),
+            "vm.lead--devin",
+            "devin/swe-2-1-max",
+            "devin",
+            "devin",
+            "max",
+        );
+        let (store_view, share_view) = both_answers(root.path(), now).await;
+        for (name, view) in [("store", &store_view), ("share", &share_view)] {
+            let rows = build_rows(view);
+            assert_eq!(rows.len(), 1, "the {name} answer reads one row: {view}");
+            assert_eq!(
+                rows[0].2, "devin",
+                "the runtime stays the harness id: {rows:#?}"
+            );
+            assert_eq!(
+                rows[0].3, "Devin",
+                "the row's surface words ({name}): {rows:#?}"
+            );
+        }
     }
 
     /// r3 REVIEW row 9 (b): a resolved catalog id is canonical. The recorded surface stays on the doc for the row's

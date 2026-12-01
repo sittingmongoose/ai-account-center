@@ -216,6 +216,9 @@ pub struct ModelRow {
     pub label: String,
     #[serde(deserialize_with = "nullable")]
     pub effort_text: String,
+    /// The row's words when its provider names the surface ("Mistral Vibe, DeepSeek V4.1 Flash, high"); the server
+    /// orders them, and absent means this row composes its own name as before.
+    pub surface_label: Option<String>,
     #[serde(deserialize_with = "nullable")]
     pub runtime: String,
     pub mark: Option<String>,
@@ -1081,6 +1084,38 @@ fn sub_chunks(sub: &[String]) -> impl IntoView + use<> {
 fn row_name_with_tag(m: &ModelRow, sub: bool, chevron: bool, row_tag: Option<AnyView>) -> AnyView {
     let eff = m.effort_text.clone();
     let runtime = m.runtime.clone();
+    // The owner's label rule (card TL-AR196-BOTHNAMES): a run whose provider names its surface reads
+    // "<Provider>, <Model>, <effort>" on one line, provider first; the effort is already in those words, so no
+    // second effort line and no repeated surface line. A sub row keeps only what its model's heading above lacks.
+    if let Some(surface) = m
+        .surface_label
+        .clone()
+        .filter(|surface| !surface.trim().is_empty())
+    {
+        if !sub {
+            return view! {
+                <div class="mname">
+                    <Mark name=m.mark.clone()/>
+                    <div>
+                        <div class="t">{surface}</div>
+                        {row_tag.map(|tag| view! { <div class="mname-src">{tag}</div> })}
+                    </div>
+                    {chevron.then(|| view! { <Icon name="chev-right" class="chev"/> })}
+                </div>
+            }
+            .into_any();
+        }
+        return view! {
+            <div class="mname sub">
+                <div>
+                    <div class="t"><span class="eff-w">{eff}</span></div>
+                    {row_tag.map(|tag| view! { <div class="mname-src">{tag}</div> })}
+                </div>
+                {chevron.then(|| view! { <Icon name="chev-right" class="chev"/> })}
+            </div>
+        }
+        .into_any();
+    }
     if !sub {
         return view! {
             <div class="mname">
@@ -1409,7 +1444,7 @@ fn ModelsSections(
             {move || detail().map(|m| view! {
                 <div class="plate-head">
                     <Mark name=m.mark.clone() size=22/>
-                    <h2>{format!("{} · {}", m.label, m.effort_text)}</h2>
+                    <h2>{m.surface_label.clone().unwrap_or_else(|| format!("{} · {}", m.label, m.effort_text))}</h2>
                     {source_state_tag(m.source_state.clone(), m.as_of.clone(), m.age_seconds, board)}
                     <span class="plate-meta">{m.head.clone()}{runs_view(m.head_runs.clone())}</span>
                     <div class="plate-tools"><button class="link" style="font-size:12.5px" on:click=move |_| runs_open.update(|o| *o = !*o)>"Latest runs of this model and effort"</button></div>
@@ -1633,7 +1668,7 @@ fn ModelSheet(
                 {move || model.get().map(|m| view! {
                     <div class="sheet-title">
                         <Mark name=m.mark.clone() size=24/>
-                        <div><div class="t">{format!("{} · {}", m.label, m.effort_text)}</div><div class="s">{m.sheet_head.clone()}</div></div>
+                        <div><div class="t">{m.surface_label.clone().unwrap_or_else(|| format!("{} · {}", m.label, m.effort_text))}</div><div class="s">{m.sheet_head.clone()}</div></div>
                         {source_state_tag(m.source_state.clone(), m.as_of.clone(), m.age_seconds, board)}
                     </div>
                     <DetailGrid report=m.report board=board/>

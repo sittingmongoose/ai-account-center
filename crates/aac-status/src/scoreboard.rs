@@ -342,6 +342,10 @@ pub struct ModelOut {
     pub effort: Option<String>,
     pub effort_text: String,
     pub runtime: String,
+    /// The row's words when its provider names the surface: "Mistral Vibe, DeepSeek V4.1 Flash, high" (the owner's
+    /// label rule, card TL-AR196-BOTHNAMES). Absent on every other row, so their bytes stay as they were.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub surface_label: Option<String>,
     pub mark: Option<&'static str>,
     pub runs: i64,
     pub head: String,
@@ -431,36 +435,50 @@ fn runtime_word(runtime: &str) -> &str {
     }
 }
 
-/// How a run's provider reads as a surface: the one id that is a surface in its own right gets its name, and the ids
-/// that are also harness ids (`zcode`, `omp`, `muse`, `devin`) keep the word [`runtime_word`] gives them.
-fn provider_word(provider: &str) -> &str {
-    match provider {
-        "mistral-vibe" => "Mistral Vibe",
-        other => runtime_word(other),
-    }
+/// The harness ids that name a wire protocol, not a surface: ACP runs Devin, zcode, OMP and Mistral Vibe alike, and the
+/// runs written before the naming rule recorded it as `acpregistry`. The run's provider names the surface there.
+fn shared_harness(harness: &str) -> bool {
+    matches!(harness, "acp" | "acpregistry")
 }
 
-/// The surface a run's own record names: its provider and harness, the pair every run already carries. `acp` is one
-/// harness id that Devin, zcode, OMP and Mistral Vibe all record, so the provider is what names the surface there
-/// ("Mistral Vibe", "devin", ...); for every other harness the known word for the harness id stands, and an id no arm
-/// knows stays as it is written. Both composers of a scoreboard row call this, the Store's aggregate and the share
-/// fallback, so the two answers cannot drift (`scoreboard-acp-word`).
-pub fn surface_word(provider: Option<&str>, harness: Option<&str>) -> String {
-    let harness = harness.unwrap_or("").trim();
-    if harness == "acp"
-        && let Some(provider) = provider.map(str::trim).filter(|provider| !provider.is_empty())
-    {
-        return provider_word(provider).to_string();
-    }
-    runtime_word(harness).to_string()
+/// How a run's provider reads as a surface word, from the tables: the provider table's label
+/// (`config/tables/providers.json`, "mistral" → "Mistral Vibe") and the tool table's labels for the surfaces that are
+/// not usage providers ("devin" → "Devin", the Devin CLI's own name). An id the tables do not name returns `None`, so a
+/// row keeps its harness word rather than guessing a vendor.
+fn provider_word(provider: &str) -> Option<&'static str> {
+    Some(match provider {
+        "mistral" | "mistral-vibe" | "vibe" => "Mistral Vibe",
+        "devin" => "Devin",
+        "omp" => "OMP",
+        "zcode" => "zcode",
+        "muse" => "Muse",
+        "cursor" => "Cursor",
+        "antigravity" => "Antigravity",
+        "opencode-go" => "OpenCode Go",
+        "claude" => "Claude Code",
+        "codex" => "Codex",
+        _ => return None,
+    })
 }
 
-/// The words a row carries when its harness id does not name its surface (`acp`), else `None`: the share reader's row,
-/// the Store composer's row and the by-model row key all ask this one question, so no two answers can drift and every
-/// other row keeps its bytes (`scoreboard-acp-word`).
+/// The words a row carries when its harness id does not name its surface, else `None`: a shared harness id (`acp`,
+/// `acpregistry`) is named by the run's provider, and a surface id that is also its own harness id (`devin`/`devin`)
+/// is named by itself. Any other harness keeps its own word, whatever provider a filer typed beside it. The share
+/// reader's row, the Store composer's row and the by-model row key all ask this one question, so no two answers can
+/// drift and every other row keeps its bytes (`scoreboard-acp-word`).
 pub fn surface_label(provider: Option<&str>, harness: Option<&str>) -> Option<String> {
-    let word = surface_word(provider, harness);
-    (word != surface_word(None, harness)).then_some(word)
+    let provider = provider.map(str::trim).filter(|provider| !provider.is_empty())?;
+    let harness = harness.unwrap_or("").trim();
+    let word = provider_word(provider)?;
+    (shared_harness(harness) || (!harness.is_empty() && provider == harness && word != runtime_word(harness)))
+        .then(|| word.to_string())
+}
+
+/// The surface a run's own record names: its provider and harness, the pair every run already carries. A shared
+/// harness id cannot name its surface, so the provider's word stands there ("Mistral Vibe", "Devin", ...); for every
+/// other harness the known word for the harness id stands, and an id no arm knows stays as it is written.
+pub fn surface_word(provider: Option<&str>, harness: Option<&str>) -> String {
+    surface_label(provider, harness).unwrap_or_else(|| runtime_word(harness.unwrap_or("").trim()).to_string())
 }
 
 /// The surface's words on a row: the run's own name when it gives one (the harness id `acp` is shared by several
@@ -1606,6 +1624,28 @@ fn build_view(view: &ViewIn, id: &str, label: &str, short: &str, use_ids: &[&str
         .iter()
         .map(|model| {
             let runtime = runtime_text(model.runtime.as_deref(), model.runtime_label.as_deref());
+            // The owner's label rule (card TL-AR196-BOTHNAMES): a run whose provider names its surface reads
+            // "<Provider>, <Model>, <effort>", provider first; a row without an effort omits that part.
+            let surface = model
+                .runtime_label
+                .as_deref()
+                .map(str::trim)
+                .filter(|word| !word.is_empty());
+            let surface_label = surface.map(|surface| {
+                match model
+                    .effort
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|effort| !effort.is_empty())
+                {
+                    Some(effort) => format!("{surface}, {}, {effort}", model.label),
+                    None => format!("{surface}, {}", model.label),
+                }
+            });
+            let label = match surface {
+                Some(surface) => format!("{surface}, {}", model.label),
+                None => model.label.clone(),
+            };
             let runs = model.real + model.bench;
             let model_rows: Vec<&RowIn> = jobs
                 .iter()
@@ -1663,10 +1703,11 @@ fn build_view(view: &ViewIn, id: &str, label: &str, short: &str, use_ids: &[&str
             Ok(ModelOut {
                 key: model.key.clone(),
                 model: model.model.clone(),
-                label: model.label.clone(),
+                label,
                 effort: model.effort.clone(),
                 effort_text: model.effort.clone().unwrap_or_else(|| "effort unknown".to_string()),
                 runtime: runtime.clone(),
+                surface_label,
                 mark: model.runtime.as_deref().and_then(mark_of),
                 runs,
                 head: format!("{runtime} · "),
