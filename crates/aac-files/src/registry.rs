@@ -289,19 +289,59 @@ impl Owners {
     /// The boot's `files` map: every row exactly once, each owner its row's own or, for a row
     /// that moves with a group, the Rust service.
     pub fn from_boot(rows: &[Row], files: &BTreeMap<String, String>) -> Result<Self, Failure> {
-        let refused = || Failure::new(Cause::Refused, "boot owners differ from the registry");
+        // The refusal names the row and the two words: the service logs this once at boot, and a
+        // reviewer who reads only "boot owners differ from the registry" cannot tell which of a
+        // dozen rows disagrees (HD-13).
+        fn refused(why: &str) -> Failure {
+            Failure::new(
+                Cause::Refused,
+                &format!("boot owners differ from the registry: {why}"),
+            )
+        }
+        let unregistered: Vec<&str> = files
+            .keys()
+            .filter(|id| !rows.iter().any(|row| &row.id == *id))
+            .map(String::as_str)
+            .collect();
+        if !unregistered.is_empty() {
+            return Err(refused(&format!(
+                "boot answers rows the registry does not have: {}",
+                unregistered.join(", ")
+            )));
+        }
         if files.len() != rows.len() {
-            return Err(refused());
+            let missing: Vec<&str> = rows
+                .iter()
+                .filter(|row| !files.contains_key(&row.id))
+                .map(|row| row.id.as_str())
+                .collect();
+            return Err(refused(&format!(
+                "{} boot answers for {} rows; no answer for {}",
+                files.len(),
+                rows.len(),
+                missing.join(", ")
+            )));
         }
         let mut owners = BTreeMap::new();
         for row in rows {
-            let word = files.get(&row.id).ok_or_else(refused)?;
+            let word = files
+                .get(&row.id)
+                .ok_or_else(|| refused(&format!("row `{}` has no boot answer", row.id)))?;
             let owner = if word == row.owner.word() {
                 row.owner
             } else if row.moves_with.is_some() && word == Role::RustService.word() {
                 Role::RustService
             } else {
-                return Err(refused());
+                return Err(refused(&format!(
+                    "row `{}` says `{word}`, where `{}` is the registry's answer{}",
+                    row.id,
+                    row.owner.word(),
+                    if row.moves_with.is_some() {
+                        " or the service's"
+                    } else {
+                        ""
+                    }
+                )));
             };
             owners.insert(row.id.clone(), owner);
         }
@@ -524,10 +564,7 @@ mod tests {
         unknown.insert("zz-unknown".into(), "ts".into());
         assert!(Owners::from_boot(&rows, &unknown).is_err());
         let failure = Owners::from_boot(&rows, &missing).unwrap_err();
-        assert!(
-            failure.detail.as_str().contains(&rows[2].id),
-            "{failure}"
-        );
+        assert!(failure.detail.as_str().contains(&rows[2].id), "{failure}");
         let failure = Owners::from_boot(&rows, &unknown).unwrap_err();
         assert!(failure.detail.as_str().contains("zz-unknown"), "{failure}");
         // Only the owner claims: TS's row is never the service's.
