@@ -2604,6 +2604,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "crates/aac-views/src/analytics_usage_trend.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "crates/aac-views/src/analytics_view.rs",
       "kind": "internal",
       "evidence": [],
@@ -3677,6 +3683,13 @@
       ]
     },
     {
+      "file": "web-dashboard/tests/browser/checks/analytics-marks.check.mjs",
+      "kind": "HTTP",
+      "evidence": [
+        "HTTP"
+      ]
+    },
+    {
       "file": "web-dashboard/tests/browser/checks/analytics-page.check.mjs",
       "kind": "HTTP",
       "evidence": [
@@ -3817,6 +3830,13 @@
       ]
     },
     {
+      "file": "web-dashboard/tests/browser/checks/status-live-hints.check.mjs",
+      "kind": "HTTP",
+      "evidence": [
+        "HTTP"
+      ]
+    },
+    {
       "file": "web-dashboard/tests/browser/checks/status-page.check.mjs",
       "kind": "HTTP",
       "evidence": [
@@ -3844,6 +3864,13 @@
       "evidence": [
         "HTTP",
         "table"
+      ]
+    },
+    {
+      "file": "web-dashboard/tests/browser/checks/status-unsent-copy.check.mjs",
+      "kind": "HTTP",
+      "evidence": [
+        "HTTP"
       ]
     },
     {
