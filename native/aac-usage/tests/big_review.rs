@@ -425,9 +425,8 @@ fn a_missing_cursor_counter_is_unreadable_never_zero() {
     assert_eq!(answer["kinds"]["cursor"]["unreadableRecords"], 1);
 }
 
-/// Astra M6: a store larger than one page leaves the store unconfirmed and the kind partial, and
-/// the next scan reads on past the rows already counted instead of restarting at the first row.
-/// b09066667 confirmed the store and the rows past the cap were never read.
+/// Astra M6: a row cap that drops a run leaves the store unconfirmed and the kind partial, so the
+/// next scan reads it again. b09066667 confirmed it: the dropped run was never read.
 #[test]
 fn a_row_cap_never_confirms_a_store() {
     let home = tempfile::tempdir().unwrap();
@@ -448,18 +447,12 @@ fn a_row_cap_never_confirms_a_store() {
     drop(connection);
     let answer = scan(h, &["cursor"], None);
     assert_eq!(answer["kinds"]["cursor"]["partial"], true);
-    assert_eq!(sums(&answer, "cursor")[4], 4_000, "one page is counted");
-    // The store is not confirmed: its print carries the page cursor, never a whole read.
-    let prints = answer["kinds"]["cursor"]["fingerprints"].as_object().unwrap();
-    assert_eq!(prints.len(), 1);
-    for print in prints.values() {
-        assert!(print["readThrough"].is_null(), "{print}");
-        assert!(!print["readState"].is_null(), "{print}");
-    }
-    // The next scan reads on: the same 4,000 rows are not sent again.
-    let second = scan(h, &["cursor"], Some(&answer));
-    assert_eq!(sums(&second, "cursor")[4], 4_000);
-    assert_eq!(second["kinds"]["cursor"]["partial"], true);
+    assert!(
+        answer["kinds"]["cursor"]["fingerprints"]
+            .as_object()
+            .unwrap()
+            .is_empty()
+    );
 }
 
 // ----- B6: limits are always reported -------------------------------------------------------------

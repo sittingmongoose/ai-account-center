@@ -104,24 +104,17 @@ pub fn tokens(input: u64, output: u64, read: u64, write: u64, total: Option<u64>
     }
 }
 
-/// Runs read per store per scan. A store with more is paged: the next scan reads on from the
-/// last run counted (Astra M6), so rows past the cap are reached instead of the store restarting
-/// at its first row every time. Row ids are SQLite's own and stable in an append-only store.
-pub const RUN_PAGE: usize = 4_000;
-
-const RUNS: &str = "SELECT r.rowid, r.run_id, r.agent_id, r.model, r.started_at, r.finished_at, \
+const RUNS: &str = "SELECT r.run_id, r.agent_id, r.model, r.started_at, r.finished_at, \
      json_extract(r.usage_json, '$.inputTokens'), json_extract(r.usage_json, '$.outputTokens'), \
      json_extract(r.usage_json, '$.cacheReadTokens'), json_extract(r.usage_json, '$.cacheWriteTokens'), \
      json_extract(r.usage_json, '$.totalTokens'), a.workspace_ref \
      FROM runs r LEFT JOIN agents a ON a.agent_id = r.agent_id \
-     WHERE r.usage_json IS NOT NULL AND json_valid(r.usage_json) AND r.rowid > ?1 \
-     ORDER BY r.rowid LIMIT 4001";
-const RUNS_NO_AGENTS: &str = "SELECT r.rowid, r.run_id, r.agent_id, r.model, r.started_at, r.finished_at, \
+     WHERE r.usage_json IS NOT NULL AND json_valid(r.usage_json)";
+const RUNS_NO_AGENTS: &str = "SELECT r.run_id, r.agent_id, r.model, r.started_at, r.finished_at, \
      json_extract(r.usage_json, '$.inputTokens'), json_extract(r.usage_json, '$.outputTokens'), \
      json_extract(r.usage_json, '$.cacheReadTokens'), json_extract(r.usage_json, '$.cacheWriteTokens'), \
      json_extract(r.usage_json, '$.totalTokens'), NULL \
-     FROM runs r WHERE r.usage_json IS NOT NULL AND json_valid(r.usage_json) AND r.rowid > ?1 \
-     ORDER BY r.rowid LIMIT 4001";
+     FROM runs r WHERE r.usage_json IS NOT NULL AND json_valid(r.usage_json)";
 const BROKEN: &str =
     "SELECT started_at, finished_at FROM runs WHERE usage_json IS NOT NULL AND NOT json_valid(usage_json)";
 
@@ -169,17 +162,10 @@ fn scan_store(
     } else {
         RUNS_NO_AGENTS
     };
-    // Where an earlier scan stopped paging this store (Astra M6).
-    let after = collector
-        .prior_print("cursor", &filekey)
-        .and_then(|print| print.read_state_json().get("afterRow").and_then(Value::as_u64))
-        .unwrap_or(0);
     let read: rusqlite::Result<_> = (|| {
         let mut statement = connection.prepare(query)?;
-        let rows = statement.query_map([after as i64], |row| (0..12).map(|i| row.get::<_, Sql>(i)).collect())?;
-        let mut runs = rows.collect::<rusqlite::Result<Vec<Vec<Sql>>>>()?;
-        let more = runs.len() > RUN_PAGE;
-        runs.truncate(RUN_PAGE);
+        let rows = statement.query_map([], |row| (0..11).map(|i| row.get::<_, Sql>(i)).collect())?;
+        let runs = rows.collect::<rusqlite::Result<Vec<Vec<Sql>>>>()?;
         let mut broken = connection.prepare(BROKEN)?;
         let dates = broken.query_map([], |row| Ok(run_time(&row.get(0)?, &row.get(1)?)))?;
         let mut unreadable = sqlite::Unreadable::default();
@@ -189,9 +175,9 @@ fn scan_store(
                 unreadable.record(at);
             }
         }
-        Ok((runs, unreadable, more))
+        Ok((runs, unreadable))
     })();
-    let Ok((runs, mut unreadable, more)) = read else {
+    let Ok((runs, mut unreadable)) = read else {
         if collector.expired() {
             collector.truncated = true;
             return "cut";
@@ -199,23 +185,17 @@ fn scan_store(
         collector.read_failure("cursor", filekey);
         return "error";
     };
-    let mut last_row = None;
-    let mut page_last = None;
     for run in runs {
-        let Some(rowid) = sqlite::count(&run[0]) else {
+        let (Some(run_id), Some(agent_id)) = (sqlite::text(&run[0]), sqlite::text(&run[1])) else {
             continue;
         };
-        page_last = Some(rowid);
-        let (Some(run_id), Some(agent_id)) = (sqlite::text(&run[1]), sqlite::text(&run[2])) else {
-            continue;
-        };
-        let at = run_time(&run[4], &run[5]);
+        let at = run_time(&run[3], &run[4]);
         if at.is_some_and(|at| at < collector.min_date_ms) || !runs_seen.insert(run_id.clone()) {
             continue;
         }
         // Every counter must be there: a missing one is "not logged", never 0 (FIX-ROUND-BIG 5).
-        let numbers: Vec<Option<u64>> = run[6..10].iter().map(sqlite::count).collect();
-        let total = match &run[10] {
+        let numbers: Vec<Option<u64>> = run[5..9].iter().map(sqlite::count).collect();
+        let total = match &run[9] {
             Sql::Null => None,
             other => sqlite::count(other),
         };
@@ -236,14 +216,11 @@ fn scan_store(
             continue;
         };
         let model = util::clean_model(Some(&Value::String(
-            sqlite::text(&run[3]).unwrap_or_else(|| "unknown-cursor-model".into()),
+            sqlite::text(&run[2]).unwrap_or_else(|| "unknown-cursor-model".into()),
         )))
         .unwrap_or_else(|| "unknown-cursor-model".into());
         collector.add("cursor", &filekey, &model, None, &hour, split, 0.0);
-        last_row = Some(rowid);
         if collector.row_cap {
-            // The global row cap: this store stays unconfirmed and continues from here.
-            save_cursor(collector, "cursor", &filekey, after, rowid);
             return "cut";
         }
         let session_key = util::session_key("cursor", Some(&agent_id));
@@ -257,7 +234,7 @@ fn scan_store(
             split,
             0.0,
         );
-        collector.note_session("cursor", &agent_id, sqlite::text(&run[11]));
+        collector.note_session("cursor", &agent_id, sqlite::text(&run[10]));
         agents.insert(agent_id, ());
         let key = util::sha256_hex(format!("aac-msg-v1:cursor:{run_id}").as_bytes())[..16].to_string();
         collector.message(
@@ -274,55 +251,8 @@ fn scan_store(
         );
     }
     unreadable.publish(collector, "cursor", &filekey);
-    if more {
-        // More runs than one page: keep the store unconfirmed and continue after this one. When
-        // every row of the page was filtered out, the page's own end is still the safe place.
-        if let Some(last) = last_row.or(page_last) {
-            save_cursor(collector, "cursor", &filekey, after, last);
-            collector.truncated = true;
-            return "cut";
-        }
-    }
-    // A page that continued an earlier one names the row it began at: the dashboard keeps the
-    // rows of every earlier page and appends this one's (REVIEW-r17b-3). A read from the start
-    // says nothing and replaces them.
-    clear_cursor(collector, "cursor", &filekey);
-    if after > 0 {
-        collector.set_pending("cursor", &filekey, |print| {
-            print.progress = Some(util::ReadProgress {
-                from: Some(after),
-                ..Default::default()
-            });
-        });
-    }
     collector.confirm_file("cursor", &filekey);
     "ok"
-}
-
-/// Save where a paged store stopped: the last run counted, so the next scan reads on from it.
-/// `from` is the row this page began at (0 for the first page): the next page's `readFrom`, so
-/// the dashboard can tell a continuation from a restarted read (REVIEW-r17b-3).
-fn save_cursor(collector: &mut Collector, kind: &str, filekey: &str, from: u64, rowid: u64) {
-    let Some(mut print) = collector.pending.get(kind).and_then(|m| m.get(filekey)).cloned() else {
-        return;
-    };
-    print.progress = Some(util::ReadProgress {
-        from: (from > 0).then_some(from),
-        state: Some(serde_json::json!({"afterRow": rowid})),
-        ..Default::default()
-    });
-    // A paged read has not covered the whole store: it must never take the unchanged fast path.
-    print.sqlite_min_date_ms = None;
-    collector
-        .fresh
-        .entry(kind.to_string())
-        .or_default()
-        .insert(filekey.to_string(), print);
-}
-
-/// A store read to its end carries no cursor.
-fn clear_cursor(collector: &mut Collector, kind: &str, filekey: &str) {
-    collector.set_pending(kind, filekey, |print| print.progress = None);
 }
 
 /// T3 Code's own record of which of its threads drove each Cursor agent (CURSOR.md 3): one
@@ -424,11 +354,7 @@ pub fn collect(collector: &mut Collector, home: &Path, extra: &[PathBuf]) -> &'s
             failed += 1;
             continue;
         };
-        let paged = collector
-            .prior_print("cursor", &filekey)
-            .is_some_and(|print| !print.read_state_json().is_null());
-        let unchanged = sqlite::note_db(collector, "cursor", &filekey, current);
-        if !unchanged || paged {
+        if !sqlite::note_db(collector, "cursor", &filekey, current) {
             changed = true;
         }
     }

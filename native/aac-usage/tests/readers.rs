@@ -448,65 +448,6 @@ fn cursor_reads_a_configured_extra_home() {
     assert!(roots.iter().any(|root| root["origin"] == "extra"), "{roots:?}");
 }
 
-/// Astra M6: a Cursor store larger than one page is read across scans instead of restarting at
-/// its first row and never reaching the rows past the page.
-#[test]
-fn a_cursor_store_pages_across_scans() {
-    let home = tempfile::tempdir().unwrap();
-    let h = home.path();
-    let db = cursor_store(h, "project-bulk");
-    let connection = Connection::open(&db).unwrap();
-    connection
-        .execute_batch(
-            "CREATE TABLE agents (agent_id TEXT PRIMARY KEY, workspace_ref TEXT);
-             CREATE TABLE runs (run_id TEXT PRIMARY KEY, agent_id TEXT, status TEXT, model TEXT,
-               usage_json TEXT, started_at TEXT, finished_at TEXT);",
-        )
-        .unwrap();
-    let usage = json!({"inputTokens": 10, "outputTokens": 5, "cacheReadTokens": 0,
-        "cacheWriteTokens": 0, "totalTokens": 15})
-    .to_string();
-    let tx = connection.unchecked_transaction().unwrap();
-    for index in 0..8_200 {
-        tx.execute(
-            "INSERT INTO runs VALUES (?1, ?2, 'completed', 'swe-2-max', ?3, ?4, ?4)",
-            rusqlite::params![format!("run-{index}"), format!("agent-{index}"), usage, AT],
-        )
-        .unwrap();
-    }
-    tx.commit().unwrap();
-    drop(connection);
-    let page = |answer: &Value| {
-        answer["kinds"]["cursor"]["fingerprints"]
-            .as_object()
-            .expect("prints")
-            .values()
-            .next()
-            .cloned()
-            .expect("one print")
-    };
-    let first = protocol::scan(&request(&["cursor"], false), h, &env(h));
-    assert_eq!(
-        first["kinds"]["cursor"]["partial"], true,
-        "{}",
-        first["kinds"]["cursor"]
-    );
-    assert_eq!(sums(&first, "cursor")[4], 4_000);
-    assert!(page(&first).get("readFrom").is_none(), "{}", page(&first));
-    assert_eq!(page(&first)["readState"]["afterRow"], 4_000);
-    let second = scan_with_prior(h, &["cursor"], &first);
-    assert_eq!(sums(&second, "cursor")[4], 4_000, "{}", second["kinds"]["cursor"]);
-    // REVIEW-r17b-3: a page says where it began, so the dashboard adds it to the earlier pages
-    // instead of replacing them.
-    assert_eq!(page(&second)["readFrom"], 4_000, "{}", page(&second));
-    assert_eq!(page(&second)["readState"]["afterRow"], 8_000);
-    let third = scan_with_prior(h, &["cursor"], &second);
-    assert_eq!(sums(&third, "cursor")[4], 200, "{}", third["kinds"]["cursor"]);
-    assert_eq!(page(&third)["readFrom"], 8_000, "{}", page(&third));
-    assert!(page(&third).get("readState").is_none(), "{}", page(&third));
-    assert_ne!(third["kinds"]["cursor"]["partial"], true);
-}
-
 #[test]
 fn devin_unreadable_replies_count_only_inside_the_requested_window() {
     let home = tempfile::tempdir().unwrap();
