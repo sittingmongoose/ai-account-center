@@ -5,10 +5,15 @@
 // Real test server and sign-in (the kit's temporary home); the update endpoint is answered in the page, so no app
 // update ever runs.
 
-const MENU = '.chrome .select-btn[aria-label="Account"]';
+const MENU = '.shell button[aria-label="Account"]:visible';
+const REFRESH = '.shell button[aria-label="Refresh"]:visible';
+const UPDATE = '.chrome .upd-btn:visible, .topbar button[aria-label="Update apps"]:visible';
+const HOME_TAB = '.chrome .nav a[href="/app/home"]:visible, .tabbar a[href="/app/home"]:visible';
 
 async function open(t, tab, beforeNavigate) {
-	await t.newContext({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' });
+	const width = Number(t.args.width) || 1440;
+	const height = Number(t.args.height) || 900;
+	await t.newContext({ viewport: { width, height }, isMobile: width < 900, hasTouch: width < 900, serviceWorkers: 'block' });
 	await t.app.signIn();
 	await beforeNavigate?.();
 	await t.goto(`/app/${tab}?e2e`, { settleMs: 300 });
@@ -60,7 +65,7 @@ export const tests = {
 			}));
 			await t.until('the Scoreboard has read once', () => !!document.querySelector('.chrome .status-line b')?.textContent, null, { timeout: 30000, hard: true });
 			// A poll may have started this read already. In either case the real server must refuse it.
-			await t.page.click('.chrome button[aria-label="Refresh"]');
+			await t.page.click(REFRESH);
 			await endOnServer(t);
 			const refused = t.page.waitForResponse((r) => scoreboard(r.url()) && r.status() === 401, { timeout: 15000 });
 			releaseRead();
@@ -83,13 +88,19 @@ export const tests = {
 		let asked = false;
 		const gate = new Promise((resolve) => { release = resolve; });
 		const homeRead = (u) => ['/api/accounts/dashboard', '/api/views/home'].includes(new URL(u).pathname);
+		let aborted = false;
+		t.page.on('requestfailed', (request) => {
+			if (homeRead(request.url()) && request.failure()?.errorText === 'net::ERR_ABORTED') {
+				aborted = true;
+			}
+		});
 		await t.page.route(homeRead, async (route) => {
 			asked = true;
 			await gate;
 			// A stopped controller aborts the browser's pending request.
 			await route.continue().catch(() => {});
 		});
-		await t.page.click('.chrome .nav a[href="/app/home"]');
+		await t.page.click(HOME_TAB);
 		await eventually(t, async () => asked, (a) => a === true, 5000);
 		await t.check('Home asked for its readings (held here)', asked);
 		await t.page.click(MENU);
@@ -102,6 +113,11 @@ export const tests = {
 		await t.page.waitForTimeout(1500);
 		await t.check('the session stays ended once the read is released', !(await serverSignedIn(t)));
 		await t.check('the old controller is stopped', await t.page.evaluate(() => { const s = window.aacFrameDashboard?.state?.(); return !s || (s.stopped || !s.started); }));
+		await t.check('sign-out aborted the held read', aborted);
+		await t.app.provokedRequests(
+			[/\/api\/(?:accounts\/dashboard|views\/home)\?.*refresh=false$/],
+			'the held dashboard read cancelled at sign-out'
+		);
 	},
 
 	async 'frame: the first Update apps click reaches the dashboard'(t) {
@@ -112,13 +128,13 @@ export const tests = {
 			await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ job: { state: 'done', results: [] } }) });
 		});
 		// The controller is not loaded yet: this click loads it and must still count.
-		await t.page.click('.chrome .upd-btn');
+		await t.page.click(UPDATE);
 		await t.until('the dashboard signed in', dashboardSignedIn, null, { timeout: 60000, hard: true });
 		const first = await eventually(t, async () => starts, (n) => n >= 1, 5000);
 		await t.page.waitForTimeout(800);
 		await t.check('the first click starts one update job', first === 1 && starts === 1, `starts after the first click: ${starts}`);
 		await t.equal('and the frame is on Accounts & Settings', await t.page.evaluate(() => location.pathname), '/app/accounts');
-		await t.page.click('.chrome .upd-btn');
+		await t.page.click(UPDATE);
 		const second = await eventually(t, async () => starts, (n) => n >= 2, 5000);
 		await t.page.waitForTimeout(800);
 		await t.check('a second click starts one more, never a repeat', second === 2 && starts === 2, `starts after the second click: ${starts}`);
@@ -134,7 +150,7 @@ export const tests = {
 		// The session was last used longer ago than any session lasts; the dashboard is the page that notices.
 		await t.page.evaluate(() => localStorage.setItem('aac-session-seen-at', String(Date.now() - 400 * 24 * 3600 * 1000)));
 		await endOnServer(t);
-		await t.page.click('.chrome button[aria-label="Refresh"]');
+		await t.page.click(REFRESH);
 		const state = await eventually(t, () => frameState(t), (s) => s.form && !!s.banner, 10000);
 		await t.check('the frame says how long sessions last, as the dashboard found', state.form && /^Signed out after /.test(state.banner), JSON.stringify(state));
 		await t.noConsoleErrors('console: only the refused reads', { allow: [/status of 401/] });

@@ -186,10 +186,21 @@ async function scrollAndFocus(t, focusSel) {
 	}, focusSel);
 }
 
+/** The default desktop witness and the same idle checks on a touch viewport. */
+async function idleContext(t) {
+	const width = Number(t.args.width) || 1920;
+	const height = Number(t.args.height) || 1080;
+	const mobile = width < 900;
+	await t.newContext({
+		viewport: { width, height }, deviceScaleFactor: 1, isMobile: mobile, hasTouch: mobile,
+		serviceWorkers: 'block',
+	});
+}
+
 export const tests = {
 	async 'idle desktop home: no flash while readings change'(t) {
 		const seconds = Number(t.args.idleSeconds || 300);
-		await t.newContext({ viewport: { width: 1920, height: 1080 }, deviceScaleFactor: 1 });
+		await idleContext(t);
 		await t.page.addInitScript(instrument);
 		await t.app.signIn();
 		const reads = await stubChanging(t);
@@ -216,7 +227,7 @@ export const tests = {
 		// Home would draw the real empty dashboard (the 2026-11-24 sweep's load flake and
 		// TOOL-ISSUES 77's sequence leak). The worker is not this check's subject; the idle
 		// Home test above isolates the same way. Recording follows t.page.
-		await t.newContext({ viewport: { width: 1920, height: 1080 }, deviceScaleFactor: 1, serviceWorkers: 'block' });
+		await idleContext(t);
 		await t.page.addInitScript(instrument);
 		await t.app.signIn();
 		const reads = await stubChanging(t);
@@ -233,7 +244,7 @@ export const tests = {
 	},
 
 	async 'idle desktop status: no flash while polls arrive'(t) {
-		await t.newContext({ viewport: { width: 1920, height: 1080 }, deviceScaleFactor: 1 });
+		await idleContext(t);
 		await t.page.addInitScript(instrument);
 		await t.app.signIn();
 		let polls = 0;
@@ -254,7 +265,7 @@ export const tests = {
 	},
 
 	async 'idle desktop analytics: no flash while reads arrive'(t) {
-		await t.newContext({ viewport: { width: 1920, height: 1080 }, deviceScaleFactor: 1 });
+		await idleContext(t);
 		await t.page.addInitScript(instrument);
 		await t.app.signIn();
 		const reads = await stubChanging(t);

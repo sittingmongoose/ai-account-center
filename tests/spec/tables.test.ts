@@ -8,7 +8,6 @@
 import { describe, expect, it } from 'bun:test';
 import fs from 'fs';
 import path from 'path';
-import { pathToFileURL } from 'url';
 
 const root = path.resolve(import.meta.dir, '../..');
 const read = (relative: string) => fs.readFileSync(path.join(root, relative), 'utf8');
@@ -50,9 +49,6 @@ function literals(text: string, anchor: string, end: string): string[] {
   const body = text.slice(from, text.indexOf(end, from));
   return [...body.matchAll(/'([^']*)'|"([^"]*)"/g)].map((m) => m[1] ?? m[2]);
 }
-
-const load = (relative: string, base = root) =>
-  import(pathToFileURL(path.join(base, relative)).href);
 
 describe('the tables themselves', () => {
   it('keep JS file order: every id is lowercase words joined by hyphens', () => {

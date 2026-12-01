@@ -15,6 +15,7 @@ const TYPES = { '.jpg': 'image/jpeg', '.png': 'image/png', '.mp4': 'video/mp4', 
 const DUO_SCREEN = { width: 466, height: 678 };
 
 const POSES = [
+	{ name: 'desktop', w: 1920, h: 1080, safe: '0,0,0,0', mobile: false, duo: false },
 	{ name: 'iphone-portrait', w: 402, h: 812, safe: '0,0,34,0', mobile: true, duo: false },
 	{ name: 'iphone-landscape', w: 812, h: 402, safe: '0,62,21,62', mobile: true, duo: false },
 	{ name: 'iphone-landscape-2', w: 874, h: 402, safe: '0,62,21,62', mobile: true, duo: false },
@@ -157,6 +158,16 @@ export const tests = {
 				const pin = await t.page.$('.c2-row');
 				await t.check(`${label}: a pinned thread to open`, !!pin);
 				if (!pin) return;
+				const pane = t.page.locator('.c2-pane .c2-sheet');
+				if (await pane.isVisible()) {
+					const pick = t.page.locator('.c2-row').last();
+					const title = (await pick.locator('.c2-title').textContent()).trim();
+					await pick.click();
+					await t.until(`${p.name}: the pin is selected in the wide pane`, (title) =>
+						document.querySelector('.c2-pane .c2-name')?.textContent.includes(title) &&
+						!document.querySelector('.c2-sheet-host'), title, { timeout: 5000 });
+					return;
+				}
 				await t.page.click('.c2-row');
 				await t.page.waitForSelector('.sheet-host .sheet', { timeout: 5000 });
 				// The grab-bar half of the report: a tall sheet starts at least 28 px from the top (951x669).

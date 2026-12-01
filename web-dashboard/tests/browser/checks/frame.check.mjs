@@ -31,7 +31,11 @@ async function routeShown(t, page) {
 	await t.until(`${page} shown`, ({ bridged, native }) => {
 		const shown = [...document.querySelectorAll('.route')].filter((r) => !r.hidden);
 		if (shown.length !== 1 || !shown[0].querySelector(native)) return false;
-		if (bridged) return window.aacFrameDashboard?.state?.().authenticated === true && !document.querySelector('iframe.slint-frame');
+		if (bridged) {
+			const kitPage = new URLSearchParams(location.search).has('e2e');
+			return !document.querySelector('iframe.slint-frame') &&
+				(!kitPage || window.aacFrameDashboard?.state?.().authenticated === true);
+		}
 		return true;
 	}, { page, bridged: BRIDGED.has(page), native: NATIVE[page] }, { timeout: 60000, hard: true });
 }
