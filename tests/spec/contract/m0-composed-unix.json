@@ -7,13 +7,7 @@
     },
     "response": {
       "body": {
-        "attemptKey": null,
-        "bindingRevision": null,
-        "canonicalAccountKey": null,
-        "grants": [],
-        "history": [],
-        "pendingAttempt": null,
-        "reason": "provider-read-only",
+        "code": "reset-inventory-unavailable",
         "status": "unavailable"
       },
       "headers": {
@@ -22,7 +16,7 @@
         "etag": "<etag>",
         "set-cookie": "connect.sid=<session-cookie>; Path=/; Expires=<http-date>; HttpOnly; SameSite=Strict"
       },
-      "status": 200
+      "status": 503
     }
   },
   "contract/003-bar.json": {
@@ -33,13 +27,7 @@
     },
     "response": {
       "body": {
-        "attemptKey": null,
-        "bindingRevision": null,
-        "canonicalAccountKey": null,
-        "grants": [],
-        "history": [],
-        "pendingAttempt": null,
-        "reason": "provider-read-only",
+        "code": "reset-inventory-unavailable",
         "status": "unavailable"
       },
       "headers": {
@@ -48,7 +36,7 @@
         "etag": "<etag>",
         "set-cookie": "connect.sid=<session-cookie>; Path=/; Expires=<http-date>; HttpOnly; SameSite=Strict"
       },
-      "status": 200
+      "status": 503
     }
   },
   "contract/061-session.json": {

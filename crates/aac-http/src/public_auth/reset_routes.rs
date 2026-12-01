@@ -514,6 +514,7 @@ impl ResetRoutes {
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+    use serde_json::{json, Value};
 
     fn access(origin_present: bool, same_origin: bool) -> DashboardAccess {
         DashboardAccess {
@@ -711,5 +712,56 @@ mod tests {
     #[test]
     fn fable_usage_refusals_keep_their_public_reason() {
         assert_eq!(safe_reason("no-fable-usage"), Some("no-fable-usage"));
+    }
+
+    /// L4: the composed replay fixture records this route's real no-backend answer (503 with
+    /// `reset-inventory-unavailable`), not the retired TypeScript reader's 200/provider-read-only
+    /// shape. The fixture is the one `m6-public-contract` replays against the native binary.
+    #[tokio::test]
+    async fn the_composed_fixture_records_the_native_no_backend_inventory_answer() {
+        let reply = unavailable(Route::Inventory);
+        let status = reply.status().as_u16();
+        let bytes = axum::body::to_bytes(reply.into_body(), 4096)
+            .await
+            .expect("inventory refusal body");
+        let body: Value = serde_json::from_slice(&bytes).expect("inventory refusal json");
+        assert_eq!(status, 503);
+        assert_eq!(
+            body,
+            json!({"status":"unavailable","code":"reset-inventory-unavailable"})
+        );
+        for (name, text) in [
+            (
+                "unix",
+                include_str!("../../../../tests/spec/contract/m0-composed-unix.json"),
+            ),
+            (
+                "windows",
+                include_str!("../../../../tests/spec/contract/m0-composed-windows.json"),
+            ),
+        ] {
+            let rows: Value = serde_json::from_str(text).expect("composed fixture");
+            let rows = rows.as_object().expect("contract rows");
+            let mut seen = 0;
+            for (key, row) in rows {
+                if !key.contains("003-") {
+                    continue;
+                }
+                assert!(
+                    row["request"]["path"]
+                        .as_str()
+                        .is_some_and(|path| path.ends_with("/reset-claims")),
+                    "{name} {key}"
+                );
+                seen += 1;
+                assert_eq!(
+                    row["response"]["status"].as_u64(),
+                    Some(503),
+                    "{name} {key}"
+                );
+                assert_eq!(row["response"]["body"], body, "{name} {key}");
+            }
+            assert_eq!(seen, 2, "{name} records the session and bar rows");
+        }
     }
 }
