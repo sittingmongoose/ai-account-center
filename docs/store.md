@@ -409,6 +409,27 @@ finding per rebuild, because a finding's key is only log, kind and range). It mi
 Consumption rules used by every rollup are in 7.1. Each projector's tables can be dropped and rebuilt from
 its checkpoint at zero; that is the migration path (4.8).
 
+### 3.4 Who may read a table (the one-owner rule)
+
+A table has exactly one owning module inside `crates/aac-store`. No other module in the workspace
+names a `TableDefinition`; a new reader goes through the owning module's typed method, and a second
+consumer that needs a different shape extends that owner instead of opening the table.
+
+| Reader | May read | How |
+|---|---|---|
+| `store::engine` / `store::db` | every table through the open `Engine` | the only code that opens redb; projectors and the recovery/backup paths run through it |
+| `store::usage` | `account`, `window`, `series`, `series_by_provider`, `reading_day`, `latest`, `account_latest`, `period`, `rollup_hours`, `rollup_day` | typed reads (`windows_keyed`, `select_series`, `burn_long`, ...); the usage projector is their only writer |
+| `store::runs` / `store::scoreboard_agg` | `run*`, `rollup_runs_day` | the runs projector; Scoreboard totals come from the aggregate rows |
+| `store::activity` | `act_*`, `session`, `tokens*`, `share`, `account_hour_mix`, `rollup_model_effort_*`, `activity_*`, `model_alias` | the attribution projector |
+| `store::analytics_cache` | `analytics_cache` | the saved-view cache |
+| `store::capture` | `capture_*` | the folder-evidence reader |
+| `aac-http` (store host, Status, Analytics, Scoreboard) | nothing directly | it opens `Engine` once through `aac-store` and calls those typed reads; a produced view or saved answer is passed on, never a table |
+| `aac-status`, `aac-views`, `aac-snapshot`, `native/aac-usage` | nothing | they receive the owners' facts or the published snapshot; they never open the database |
+
+A review of the workspace finds no `redb::TableDefinition` outside `crates/aac-store`, and `aac-http`
+never borrows a read transaction across an `.await`: the store host's blocking pool does one typed
+read per request.
+
 ## 4. Configuration
 
 | Item | Setting | Why |
