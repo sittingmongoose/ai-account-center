@@ -27,22 +27,16 @@ async fn built_agent_hash_handshake_and_health_work_through_local_transport() {
     let binary = std::path::PathBuf::from(env!("CARGO_BIN_EXE_aac-agent"));
     let hash = sha256_hex(std::fs::read(&binary).unwrap());
     let size = std::fs::metadata(&binary).unwrap().len();
-    let loaded = AgentArtifact::load(binary, hash, aac_agent::handshake());
-    if size > artifact_cap() as u64 {
-        // A debug build carries its symbols and can be larger than the shipping cap, so the guard
-        // must refuse it. The handshake itself runs where the binary fits (release), and the
-        // transport case below covers the protocol in every profile.
-        match loaded {
-            Err(failure) => assert_eq!(failure.cause, Cause::AgentMismatch),
-            Ok(_) => panic!(
-                "an artifact over the {}-byte cap was accepted",
-                artifact_cap()
-            ),
-        }
-        eprintln!("over-cap test binary ({size} bytes): the artifact guard refused it as expected");
-        return;
-    }
-    let artifact = loaded.unwrap();
+    // The fixture must exercise the handshake, not take a refusal branch: Cargo.toml's dev and
+    // test profiles build without debug info for exactly this cap (m3-part2-T3). A fixture over it
+    // means the profile regressed; the product cap is not the thing to relax.
+    assert!(
+        size <= artifact_cap() as u64,
+        "the fixture agent is {size} bytes, over the {}-byte shipping cap; keep the dev/test profiles without debug info",
+        artifact_cap()
+    );
+    let artifact = AgentArtifact::load(binary, hash, aac_agent::handshake())
+        .expect("the fixture fits the shipping cap");
     let client = AgentClient::new(computer(), artifact);
     let request = Request {
         protocol: 1,
