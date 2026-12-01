@@ -318,7 +318,7 @@ mod tests {
             .expect("held generation");
         (
             generation.id.clone(),
-            serde_json::from_str(generation.data_text().expect("dashboard text"))
+            serde_json::from_str(&generation.payload_text().expect("dashboard text"))
                 .expect("dashboard"),
         )
     }

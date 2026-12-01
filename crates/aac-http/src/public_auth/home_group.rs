@@ -504,7 +504,12 @@ async fn dashboard_of(
         .latest(&crate::account_usage::source(platform, secure))
         .ok()?;
     let updated = aac_num::ecma::to_iso_string(generation.id.parse::<i64>().ok()? / 1000)?;
-    let prepared = crate::account_usage::prepared(&generation).ok()?;
+    let prepared = crate::account_usage::prepared(
+        &cache.feeds,
+        &crate::account_usage::source(platform, secure),
+        &generation,
+    )
+    .ok()?;
     let now = aac_core::UtcMs::now().ok()?.get() as i64;
     let dashboard = serde_json::from_slice(&prepared.render(&updated, now)).ok()?;
     Some((dashboard, updated))

@@ -6,15 +6,15 @@
 //!
 //! R1: each source holds its latest generation's immutable bounded payload and facts (the request
 //! body is capped at 4 MiB, and at most 16 sources are held). A prepared Home dashboard holds its
-//! raw text and facts, its parsed value and its byte template (the fixed parts once, each flippable
-//! window twice), about eight times the text for a string-heavy dashboard (measured; R1b: the
-//! template keeps no second identity copy), plus its view memos (bounded per generation,
-//! `aac_views::home::memo`). The bound is therefore a small multiple of 4 MiB per dashboard
-//! source, not 4 MiB, and up to four dashboard sources are possible (`mac|windows` x `0|1`):
-//! four 3.69 MiB fixture dashboards retained +118.6 MiB RSS over a 5.8 MiB idle release service
-//! (Nas1, MEASURE-qwen-lane-2-feed-rss.json), so four sources at the cap can retain on the order
-//! of 128 MiB, beside the other sources' own bounded payloads. Home's sources are prepared once,
-//! when their generation arrives (`aac_views::home::fed`): `home-dashboard-<platform>-<0|1>` (the
+//! parsed value and its byte template (the fixed parts once, each flippable window twice), about
+//! eight times the text for a string-heavy dashboard (measured; R1b: the template keeps no second
+//! identity copy), plus its view memos (bounded per generation, `aac_views::home::memo`). D8 (option
+//! A): the store keeps **one** dashboard prepared — the variant last read, or the first one
+//! published (the front door's Mac/plain default) — and every other variant's payload is held
+//! compressed (zstd) until a request needs it, then prepared from those bytes and the previous
+//! variant goes cold. Four 3.69 MiB fixture dashboards retained 70.0 MiB of private memory when all
+//! four were prepared (Nas1, MEASURE-d8.md); one prepared beside the others' compressed payloads
+//! keeps the steady cost at one prepared dashboard. Home's sources are `home-dashboard-<platform>-<0|1>` (the
 //! dashboard answer per platform and secure transport), `home-opens` (the Claude Open progress) and
 //! `home-antigravity` (the composed Antigravity inventory). A source that names a numeric
 //! generation only moves forward: an older one arriving late (two pushes racing) is not taken, and
@@ -49,7 +49,10 @@ pub(crate) const HOME_ANTIGRAVITY: &str = "home-antigravity";
 pub(crate) enum Prepared {
     /// A source no composer reads yet: held as sent.
     Held,
-    Dashboard(Result<fed::Dashboard, Decline>),
+    /// A dashboard generation validated when it arrived (D8 option A): `Some(reason)` is its
+    /// preparation decline; `None` means its prepared dashboard lives in the feed's one warm slot
+    /// ([`Feeds::dashboard`]) and is rebuilt from the compressed payload after it goes cold.
+    Dashboard(Option<Decline>),
     Opens(Result<fed::Opens, Decline>),
     Antigravity(Result<serde_json::Value, Decline>),
     /// R2: a Status source's data object (and, for `status-facts`, its presentation facts).
@@ -69,6 +72,9 @@ pub(crate) struct Generation {
     pub(crate) data: Option<Box<RawValue>>,
     pub(crate) facts: Option<Box<RawValue>>,
     pub(crate) prepared: Prepared,
+    /// A dashboard generation's bytes, compressed while it is cold (D8 option A). `None` for every
+    /// other source (and for a dashboard whose payload was not retained).
+    pub(crate) cold: Option<Cold>,
     /// R1b: SHA-256 of the generation's data and facts, once: what an answer built from it names in its
     /// `ETag` (Home's tag digests its inputs, not its 200 KB of bytes).
     pub(crate) digest: [u8; 32],
@@ -94,6 +100,54 @@ impl Generation {
     pub(crate) fn facts_text(&self) -> Option<&str> {
         self.facts.as_ref().map(|raw| raw.get())
     }
+
+    /// A dashboard's payload, decompressed from its cold copy when it is not held raw. Its bytes
+    /// are the ones the generation arrived with, so a prepare from them is the same prepare.
+    pub(crate) fn payload_text(&self) -> Option<std::borrow::Cow<'_, str>> {
+        if let Some(raw) = &self.data {
+            return Some(std::borrow::Cow::Borrowed(raw.get()));
+        }
+        let cold = self.cold.as_ref()?;
+        let bytes = zstd::bulk::decompress(&cold.data, cold.data_len).ok()?;
+        String::from_utf8(bytes).ok().map(std::borrow::Cow::Owned)
+    }
+
+    pub(crate) fn facts_payload_text(&self) -> Option<std::borrow::Cow<'_, str>> {
+        if let Some(raw) = &self.facts {
+            return Some(std::borrow::Cow::Borrowed(raw.get()));
+        }
+        let cold = self.cold.as_ref()?;
+        let bytes = zstd::bulk::decompress(&cold.facts, cold.facts_len).ok()?;
+        String::from_utf8(bytes).ok().map(std::borrow::Cow::Owned)
+    }
+}
+
+/// A cold dashboard generation's payload: the exact bytes it arrived with, zstd-compressed
+/// (D8 option A). A 3.69 MiB fixture dashboard compresses to kilobytes; a real one to a few
+/// hundred, so the three variants that are not warm cost a fraction of their text.
+#[derive(Debug)]
+pub(crate) struct Cold {
+    data: Vec<u8>,
+    facts: Vec<u8>,
+    data_len: usize,
+    facts_len: usize,
+}
+
+/// The one prepared dashboard this feed keeps warm (D8 option A): the variant last read, or the
+/// first one published when nothing has been read yet (the front door's Mac/plain default).
+#[derive(Debug)]
+struct Warm {
+    source: String,
+    generation: String,
+    dashboard: Arc<fed::Dashboard>,
+}
+
+#[derive(Default)]
+struct WarmState {
+    warm: Option<Warm>,
+    /// D8: every cold-to-warm preparation, so a test can prove concurrent first reads prepare once.
+    #[cfg(test)]
+    preparations: usize,
 }
 
 fn hash_bytes(bytes: &[u8]) -> [u8; 32] {
@@ -142,6 +196,8 @@ struct Put {
 pub(crate) struct Feeds {
     held: Arc<Mutex<HashMap<String, Arc<Generation>>>>,
     scoreboard: Arc<OnceLock<Scratch>>,
+    /// D8 option A: the one prepared dashboard this feed keeps, and its variant.
+    warm: Arc<Mutex<WarmState>>,
     events: broadcast::Sender<Bytes>,
 }
 
@@ -195,6 +251,7 @@ impl Feeds {
         Self {
             held: Arc::new(Mutex::new(HashMap::new())),
             scoreboard: Arc::new(OnceLock::new()),
+            warm: Arc::new(Mutex::new(WarmState::default())),
             events: broadcast::channel(64).0,
         }
     }
@@ -314,27 +371,50 @@ impl Feeds {
             }
         }
         // Prepared outside the lock (a large dashboard takes a moment); the order is checked again.
-        let prepared = prepare(source, &put.data, &put.facts);
-        if require_prepared {
-            match &prepared {
-                Prepared::Dashboard(Ok(_)) => {}
-                Prepared::Dashboard(Err(reason)) => return Err(*reason),
-                _ => return Err(Decline::Shape),
+        // D8 option A: a prepared dashboard is kept only while its variant is the warm one; the
+        // others keep the validated decline only, and their bytes are compressed below.
+        let mut candidate = None;
+        let prepared = match prepare(source, &put.data, &put.facts) {
+            Prepared::Dashboard(Ok(dashboard)) => {
+                candidate = Some(Arc::new(dashboard));
+                Prepared::Dashboard(None)
             }
-        }
+            Prepared::Dashboard(Err(reason)) => {
+                if require_prepared {
+                    return Err(reason);
+                }
+                Prepared::Dashboard(Some(reason))
+            }
+            other => {
+                if require_prepared {
+                    return Err(Decline::Shape);
+                }
+                other
+            }
+        };
         let data_hash = hash_bytes(put.data.get().as_bytes());
         let facts_hash = hash_bytes(put.facts.get().as_bytes());
         let data_len = put.data.get().len();
         let facts_present = put.facts.get().trim() != "null";
         let generation_digest = digest(&put.data, &put.facts);
-        let keep = retain_raw(&prepared);
-        let (data, facts) = if keep {
-            (Some(put.data), Some(put.facts))
+        let (data, facts, cold) = if source.starts_with(HOME_DASHBOARD) {
+            let data_bytes = put.data.get().as_bytes();
+            let facts_bytes = put.facts.get().as_bytes();
+            let cold = Cold {
+                data: zstd::bulk::compress(data_bytes, 3).map_err(|_| Decline::Internal)?,
+                facts: zstd::bulk::compress(facts_bytes, 3).map_err(|_| Decline::Internal)?,
+                data_len: data_bytes.len(),
+                facts_len: facts_bytes.len(),
+            };
+            (None, None, Some(cold))
+        } else if retain_raw(&prepared) {
+            (Some(put.data), Some(put.facts), None)
         } else {
-            (None, None)
+            (None, None, None)
         };
         let mut generation = Generation {
             prepared,
+            cold,
             digest: generation_digest,
             id: put.generation.clone(),
             data,
@@ -365,8 +445,13 @@ impl Feeds {
                     generation.data = None;
                     generation.facts = None;
                 }
-                held.insert(source.to_owned(), Arc::new(generation));
-                json!({"source": source, "generation": id, "facts": facts})
+                let generation = Arc::new(generation);
+                held.insert(source.to_owned(), generation.clone());
+                drop(held);
+                if let Some(dashboard) = candidate {
+                    self.warm_dashboard(source, &generation.id, dashboard);
+                }
+                json!({"source": source, "generation": generation.id, "facts": facts})
             } else {
                 let current = held.get(source).ok_or(Decline::Internal)?;
                 return Ok(
@@ -417,6 +502,10 @@ impl Feeds {
         if let Prepared::Status(Ok(part)) = &mut prepared {
             part.scan = scan;
         }
+        if let Prepared::Dashboard(Ok(_)) = &prepared {
+            // Only the feed's one warm slot keeps a prepared dashboard; this test helper holds raw.
+            prepared = Prepared::Dashboard(None);
+        }
         let data_hash = hash_bytes(put.data.get().as_bytes());
         let facts_hash = hash_bytes(put.facts.get().as_bytes());
         let data_len = put.data.get().len();
@@ -430,6 +519,7 @@ impl Feeds {
         };
         Ok(Arc::new(Generation {
             prepared,
+            cold: None,
             digest: generation_digest,
             id: put.generation,
             data,
@@ -463,6 +553,7 @@ impl Feeds {
             digest: generation_digest,
             data: None,
             facts: None,
+            cold: None,
             prepared,
             data_len,
             facts_present: true,
@@ -494,6 +585,7 @@ impl Feeds {
             digest: generation_digest,
             data: None,
             facts: None,
+            cold: None,
             prepared,
             data_len,
             facts_present: true,
@@ -525,6 +617,7 @@ impl Feeds {
             digest: generation_digest,
             data: None,
             facts: None,
+            cold: None,
             prepared,
             data_len,
             facts_present: true,
@@ -608,6 +701,79 @@ impl Feeds {
         }
     }
 
+    /// The prepared dashboard of the generation a request names (D8 option A). The one prepared
+    /// variant is served from the warm slot; any other variant is prepared here from its compressed
+    /// payload, replacing the warm one, so concurrent first reads prepare it once and every answer
+    /// is its own variant's bytes. A declined generation answers its reason; a payload that no longer
+    /// prepares declines too: never another variant's prepared dashboard.
+    pub(crate) fn dashboard(
+        &self,
+        source: &str,
+        generation: &str,
+    ) -> Result<Arc<fed::Dashboard>, Decline> {
+        let held = self.current(source, generation)?;
+        if let Prepared::Dashboard(Some(reason)) = &held.prepared {
+            return Err(*reason);
+        }
+        if !matches!(held.prepared, Prepared::Dashboard(None)) {
+            return Err(Decline::Internal);
+        }
+        let mut state = self.warm.lock().map_err(|_| Decline::Internal)?;
+        if let Some(warm) = state.warm.as_ref()
+            && warm.source == source
+            && warm.generation == held.id
+        {
+            return Ok(Arc::clone(&warm.dashboard));
+        }
+        // Decompressed and prepared while the slot is held: a second request for this generation
+        // finds it warm instead of preparing again.
+        let data = held.payload_text().ok_or(Decline::Internal)?;
+        let facts = held.facts_payload_text().ok_or(Decline::Internal)?;
+        let dashboard = Arc::new(fed::prepare_dashboard(data.as_bytes(), facts.as_bytes())?);
+        #[cfg(test)]
+        {
+            state.preparations += 1;
+        }
+        state.warm = Some(Warm {
+            source: source.to_owned(),
+            generation: held.id.clone(),
+            dashboard: Arc::clone(&dashboard),
+        });
+        Ok(dashboard)
+    }
+
+    /// Keep a newly published prepared dashboard warm when its variant is the warm one (its next
+    /// generation replaces the previous), or when nothing is warm yet: the first publication is the
+    /// front door's default variant. Another variant's dashboard is dropped, so only one is retained.
+    fn warm_dashboard(&self, source: &str, generation: &str, dashboard: Arc<fed::Dashboard>) {
+        let Ok(mut state) = self.warm.lock() else {
+            return;
+        };
+        if state.warm.as_ref().is_some_and(|warm| warm.source != source) {
+            return;
+        }
+        state.warm = Some(Warm {
+            source: source.to_owned(),
+            generation: generation.to_owned(),
+            dashboard,
+        });
+    }
+
+    /// Which variant is warm, for the D8 retention tests.
+    #[cfg(test)]
+    pub(crate) fn warm_variant(&self) -> Option<(String, String)> {
+        let state = self.warm.lock().ok()?;
+        state
+            .warm
+            .as_ref()
+            .map(|warm| (warm.source.clone(), warm.generation.clone()))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn preparations(&self) -> usize {
+        self.warm.lock().map(|state| state.preparations).unwrap_or(0)
+    }
+
     /// The generation held for a source, or `stale` when none is.
     #[cfg(any(unix, test))]
     pub(crate) fn status(&self, source: &str) -> Result<serde_json::Value, Decline> {
@@ -615,7 +781,7 @@ impl Feeds {
         let feed = held.get(source).ok_or(Decline::Stale)?;
         let declined = match &feed.prepared {
             Prepared::Held => None,
-            Prepared::Dashboard(r) => r.as_ref().err().copied(),
+            Prepared::Dashboard(reason) => *reason,
             Prepared::Opens(r) => r.as_ref().err().copied(),
             Prepared::Antigravity(r) => r.as_ref().err().copied(),
             Prepared::Status(r) => r.as_ref().err().copied(),
@@ -933,5 +1099,127 @@ mod tests {
         );
         assert_eq!(held(&feeds, "s0").as_deref(), Some("1"));
         assert_eq!(feeds.status("extra-a").err(), Some(Decline::Stale));
+    }
+
+    /// One D8 dashboard variant: its push body, and the exact data/facts bytes it carries.
+    fn home_dashboard(
+        generation: &str,
+        account: &str,
+    ) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+        let data = json!({
+            "schemaVersion": 1,
+            "updatedAt": "",
+            "accounts": [{"id": account, "platform": "mac", "windows": []}],
+        });
+        let facts = json!({"order": {}, "epochs": {}});
+        let body = aac_views::js_json::write(&json!({
+            "generation": generation,
+            "data": data,
+            "facts": facts,
+        }));
+        (
+            body,
+            aac_views::js_json::write(&data),
+            aac_views::js_json::write(&facts),
+        )
+    }
+
+    fn publish_four(feeds: &Feeds) -> Vec<(&'static str, Vec<u8>, Vec<u8>)> {
+        let mut held = Vec::new();
+        for (i, rest) in ["mac-0", "mac-1", "windows-0", "windows-1"]
+            .into_iter()
+            .enumerate()
+        {
+            let (body, data, facts) = home_dashboard("1", &format!("account-{i}"));
+            let source = format!("home-dashboard-{rest}");
+            feeds.put_dashboard(&source, &body).expect("dashboard");
+            held.push((rest, data, facts));
+        }
+        held
+    }
+
+    /// D8 option A: publishing every variant keeps exactly one prepared dashboard. The first
+    /// published variant (the front door's Mac/plain default) is warm; the rest hold their bytes
+    /// compressed and no prepared dashboard.
+    #[test]
+    fn only_one_dashboard_variant_is_prepared() {
+        let feeds = Feeds::new();
+        publish_four(&feeds);
+        assert_eq!(
+            feeds.warm_variant().map(|(source, _)| source),
+            Some("home-dashboard-mac-0".to_owned())
+        );
+        assert_eq!(feeds.preparations(), 0, "publishing prepares, a read does not");
+        for rest in ["mac-1", "windows-0", "windows-1"] {
+            let source = format!("home-dashboard-{rest}");
+            let held = feeds.latest(&source).expect("held");
+            assert!(matches!(held.prepared, Prepared::Dashboard(None)));
+            assert!(held.cold.is_some(), "{source} keeps its bytes compressed");
+            assert!(held.data_text().is_none(), "{source} keeps no raw copy");
+            assert!(held.facts_payload_text().is_some());
+        }
+    }
+
+    /// A switch prepares the requested variant from its bytes and answers that variant's own
+    /// answer: the previous warm variant goes cold and never answers for another one.
+    #[test]
+    fn a_switch_prepares_and_answers_the_right_bytes() {
+        let feeds = Feeds::new();
+        let held = publish_four(&feeds);
+        let now = 0;
+        let updated = "2026-01-01T00:00:00.000Z";
+        let expected = |index: usize| {
+            fed::prepare_dashboard(&held[index].1, &held[index].2)
+                .expect("fixture prepares")
+                .render(updated, now)
+        };
+        let first = feeds
+            .dashboard("home-dashboard-mac-0", "1")
+            .expect("warm");
+        assert_eq!(first.render(updated, now), expected(0));
+        // A cold variant prepares from its own bytes; the previous one goes cold.
+        let switched = feeds
+            .dashboard("home-dashboard-windows-1", "1")
+            .expect("cold variant prepares");
+        assert_eq!(switched.render(updated, now), expected(3));
+        assert_ne!(switched.render(updated, now), expected(0));
+        assert_eq!(
+            feeds.warm_variant().map(|(source, _)| source),
+            Some("home-dashboard-windows-1".to_owned())
+        );
+        // Switching back is a second preparation, and still the first variant's bytes.
+        let again = feeds
+            .dashboard("home-dashboard-mac-0", "1")
+            .expect("back");
+        assert_eq!(again.render(updated, now), expected(0));
+        // The first read was warm from publication; the switch and the switch back each prepared.
+        assert_eq!(feeds.preparations(), 2);
+    }
+
+    /// Concurrent first reads of one cold variant prepare it once; every answer is its bytes.
+    #[test]
+    fn concurrent_first_requests_prepare_once() {
+        use std::sync::Barrier;
+        let feeds = Feeds::new();
+        publish_four(&feeds);
+        let barrier = std::sync::Arc::new(Barrier::new(8));
+        let workers: Vec<_> = (0..8)
+            .map(|_| {
+                let feeds = feeds.clone();
+                let barrier = barrier.clone();
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    feeds
+                        .dashboard("home-dashboard-windows-1", "1")
+                        .map(|dashboard| dashboard.render("2026-01-01T00:00:00.000Z", 0))
+                })
+            })
+            .collect();
+        let answers: Vec<_> = workers
+            .into_iter()
+            .map(|worker| worker.join().expect("thread").expect("dashboard"))
+            .collect();
+        assert!(answers.windows(2).all(|pair| pair[0] == pair[1]));
+        assert_eq!(feeds.preparations(), 1);
     }
 }

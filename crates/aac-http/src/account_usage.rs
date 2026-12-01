@@ -11,7 +11,7 @@ mod rows;
 pub mod sampler;
 pub mod sources;
 
-use crate::feed::{Feeds, Generation, HOME_DASHBOARD, Prepared};
+use crate::feed::{Feeds, Generation, HOME_DASHBOARD};
 use aac_views::decline::Decline;
 use serde_json::{Value, json};
 use std::{collections::HashMap, sync::Arc};
@@ -166,8 +166,9 @@ impl AccountUsageCache {
             Err(Decline::Stale) => return Ok(false),
             Err(reason) => return Err(reason),
         };
-        let mut dashboard: Value = serde_json::from_str(held.data_text().ok_or(Decline::Shape)?)
-            .map_err(|_| Decline::Shape)?;
+        let payload = held.payload_text().ok_or(Decline::Shape)?;
+        let mut dashboard: Value =
+            serde_json::from_str(&payload).map_err(|_| Decline::Shape)?;
         let settings = dashboard["settings"].clone();
         let accounts = dashboard["accounts"].as_array_mut().ok_or(Decline::Shape)?;
         let replaced = accounts.iter_mut().find(|row| row["id"] == id);
@@ -226,8 +227,9 @@ impl AccountUsageCache {
             Err(Decline::Stale) => return Ok(false),
             Err(reason) => return Err(reason),
         };
-        let mut dashboard: Value = serde_json::from_str(held.data_text().ok_or(Decline::Shape)?)
-            .map_err(|_| Decline::Shape)?;
+        let payload = held.payload_text().ok_or(Decline::Shape)?;
+        let mut dashboard: Value =
+            serde_json::from_str(&payload).map_err(|_| Decline::Shape)?;
         let accounts = dashboard["accounts"].as_array_mut().ok_or(Decline::Shape)?;
         let Some(row) = accounts.iter_mut().find(|row| row["id"] == id) else {
             return Ok(false);
@@ -299,8 +301,9 @@ impl AccountUsageCache {
         updated_at: &str,
         now: i64,
     ) -> Result<Vec<u8>, Decline> {
-        let generation = self.feeds.latest(&source(desktop.word(), secure))?;
-        Ok(prepared(&generation)?.render(updated_at, now))
+        let source = source(desktop.word(), secure);
+        let generation = self.feeds.latest(&source)?;
+        Ok(prepared(&self.feeds, &source, &generation)?.render(updated_at, now))
     }
 
     /// Cache-only dashboards in Mac then Windows order for the hub. The transport-neutral
@@ -383,13 +386,14 @@ pub(crate) fn source(platform: &str, secure: bool) -> String {
     format!("{HOME_DASHBOARD}{platform}-{}", u8::from(secure))
 }
 
+/// The generation's prepared dashboard (D8 option A): warm if it is the variant last read,
+/// otherwise prepared from its compressed payload by the feed.
 pub(crate) fn prepared(
+    feeds: &Feeds,
+    source: &str,
     generation: &Arc<Generation>,
-) -> Result<&aac_views::home::fed::Dashboard, Decline> {
-    match &generation.prepared {
-        Prepared::Dashboard(dashboard) => dashboard.as_ref().map_err(|reason| *reason),
-        _ => Err(Decline::Internal),
-    }
+) -> Result<Arc<aac_views::home::fed::Dashboard>, Decline> {
+    feeds.dashboard(source, &generation.id)
 }
 
 #[cfg(test)]

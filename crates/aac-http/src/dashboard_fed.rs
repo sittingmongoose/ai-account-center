@@ -35,7 +35,7 @@ pub(crate) fn answer(feeds: &Feeds, header: &str) -> Result<(Vec<u8>, Vec<u8>), 
     }
     let source = source(&request.platform, request.secure);
     let generation = feeds.current(&source, &request.dashboard)?;
-    let dashboard = prepared(&generation)?;
+    let dashboard = prepared(feeds, &source, &generation)?;
     let mut identity = Vec::with_capacity(64 + header.len());
     identity.extend_from_slice(env!("AAC_BUILD_COMMIT").as_bytes());
     identity.extend_from_slice(&generation.digest);
@@ -125,7 +125,8 @@ fn latest_with(
     if refresh {
         cache.request_refresh();
     }
-    let generation = cache.feeds.latest(&source(platform, secure))?;
+    let source = source(platform, secure);
+    let generation = cache.feeds.latest(&source)?;
     let updated = generation
         .id
         .parse::<i64>()
@@ -133,7 +134,7 @@ fn latest_with(
         .and_then(|id| aac_num::ecma::to_iso_string(id / 1000))
         .ok_or(Decline::Date)?;
     let now = aac_core::UtcMs::now().map_err(|_| Decline::Date)?.get() as i64;
-    let dashboard = prepared(&generation)?;
+    let dashboard = prepared(&cache.feeds, &source, &generation)?;
     let bytes = dashboard.render(&updated, now);
     let reload = refresh || crate::compress::has_no_cache(headers);
     let if_none_match = headers

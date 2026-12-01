@@ -176,21 +176,14 @@ pub(crate) fn answer(
         u8::from(header.secure)
     );
     let dashboard_gen = feeds.current(&source, &header.dashboard)?;
+    let dashboard = feeds.dashboard(&source, &header.dashboard)?;
     let opens_gen = feeds.current(HOME_OPENS, &header.opens)?;
     let antigravity_gen = feeds.current(HOME_ANTIGRAVITY, &header.antigravity)?;
-    let (
-        Prepared::Dashboard(dashboard),
-        Prepared::Opens(opens),
-        Prepared::Antigravity(antigravity),
-    ) = (
-        &dashboard_gen.prepared,
-        &opens_gen.prepared,
-        &antigravity_gen.prepared,
-    )
+    let (Prepared::Opens(opens), Prepared::Antigravity(antigravity)) =
+        (&opens_gen.prepared, &antigravity_gen.prepared)
     else {
         return Err(Decline::Internal);
     };
-    let dashboard = dashboard.as_ref().map_err(|d| *d)?;
     let opens = opens.as_ref().map_err(|d| *d)?;
     let antigravity = antigravity.as_ref().map_err(|d| *d)?;
     let context = page
