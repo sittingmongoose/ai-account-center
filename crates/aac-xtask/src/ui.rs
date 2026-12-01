@@ -74,7 +74,13 @@ fn hash_rows(rows: impl IntoIterator<Item = (String, Vec<u8>)>) -> Value {
 }
 /// Fingerprint raw bytes and normalized relative paths, without following links.
 pub fn fingerprint_inputs(root: &Path, inputs: &[String]) -> Result<Value> {
-    let stat = fs::symlink_metadata(root)?;
+    let stat = match fs::symlink_metadata(root) {
+        Ok(stat) => stat,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err("The Leptos build root is missing; the checkout is incomplete.".into());
+        }
+        Err(e) => return Err(e.into()),
+    };
     if stat.is_symlink() || !stat.is_dir() {
         return Err("Leptos build root must be a real folder.".into());
     }
@@ -792,7 +798,11 @@ pub fn build_ui(root: &Path) -> Result<Value> {
 /// Validate source and shell stamps after the release lane's complete bundle verification.
 pub fn validate_stamps(root: &Path) -> Result<Value> {
     crate::sw_route::check(root)?;
-    let manifest = read_json(&root.join("dist/ui/ui-build-manifest.json"))?;
+    let manifest_path = root.join("dist/ui/ui-build-manifest.json");
+    if !manifest_path.is_file() {
+        return Err("The dashboard is not built. Run cargo run -p aac-xtask -- build ui.".into());
+    }
+    let manifest = read_json(&manifest_path)?;
     let source = leptos_fingerprint(root)?;
     if manifest["source"] != source {
         return Err(

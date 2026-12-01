@@ -97,4 +97,4 @@ node --test web-dashboard/tests/*.test.mjs
 matches the current source and shell fingerprints. Helper tests do not
 establish a successful browser render, provider request, or actual account switch.
 See the [dashboard guide](../web-dashboard/README.md),
-[builder](../scripts/build-ui.js), and [validator](../scripts/validate-ui.js).
+[builder](../scripts/build-ui.js), and `crates/aac-xtask/src/ui.rs` (stamps and bundle).

@@ -20,7 +20,6 @@ const {
 } = require('../../../scripts/build-ui.js');
 const { verifyBundle } = require('../../../scripts/verify-bundle.js');
 const { PAGE_ADDRESSES, stampedPrecache } = require('../../../scripts/ui-precache.js');
-const { validateUi } = require('../../../scripts/validate-ui.js');
 const roots: string[] = [];
 const sha256 = (data: Buffer) => crypto.createHash('sha256').update(data).digest('hex');
 const mode = (file: string) => fs.statSync(file).mode & 0o777;
@@ -242,36 +241,6 @@ describe('the Leptos dashboard build', () => {
     expect(verifyBundle(ui).manifest).toEqual(manifest);
   });
 
-  it('asks for a build when dist/ui was never built', () => {
-    const root = fixture();
-    expect(() => validateUi({ repoRoot: root, run: runner([]) })).toThrow(
-      'The dashboard is not built. Run bun run ui:build first.'
-    );
-  });
-
-  it('refuses a source change after the build', () => {
-    const root = fixture();
-    build({ repoRoot: root, run: runner([]) });
-    expect(() => validateUi({ repoRoot: root, run: runner([]) })).not.toThrow();
-    fs.appendFileSync(
-      path.join(root, 'web-dashboard', 'leptos', 'style', 'app.css'),
-      'p{color:red}\n'
-    );
-    expect(() => validateUi({ repoRoot: root, run: runner([]) })).toThrow(
-      'Dashboard source changed after the build'
-    );
-  });
-
-  it('refuses a changed shared computer registry after the build', () => {
-    const root = fixture();
-    const registry = path.join(root, 'web-dashboard', 'public', 'computers.json');
-    fs.writeFileSync(registry, '{}');
-    build({ repoRoot: root, run: runner([]) });
-    expect(() => validateUi({ repoRoot: root, run: runner([]) })).not.toThrow();
-    fs.writeFileSync(registry, '{"future":{}}');
-    expect(() => validateUi({ repoRoot: root, run: runner([]) })).toThrow('source changed');
-  });
-
   it('requires Cargo.lock to resolve the pinned Leptos and wasm-bindgen versions', () => {
     expect(() =>
       assertLockedLeptos({ package: [{ name: 'leptos', version: '0.9.0-rc1' }] })
@@ -402,33 +371,6 @@ describe('the Leptos dashboard build', () => {
       return run(command, args);
     };
     expect(() => build({ repoRoot: root, run: pinnedRun })).not.toThrow();
-    expect(() => validateUi({ repoRoot: root, run: pinnedRun })).not.toThrow();
-  });
-
-  it('invalidates packaged output when Wasm compiler features or the toolchain change', () => {
-    for (const [file, first, next] of [
-      [
-        '.cargo/config.toml',
-        '[target.wasm32-unknown-unknown]\nrustflags = []\n',
-        '[target.wasm32-unknown-unknown]\nrustflags = ["-C", "target-feature=+simd128"]\n',
-      ],
-      [
-        'rust-toolchain.toml',
-        '[toolchain]\nchannel = "1.99.1"\n',
-        '[toolchain]\nchannel = "1.99.2"\n',
-      ],
-    ]) {
-      const root = fixture();
-      const config = path.join(root, 'web-dashboard', 'leptos', file);
-      fs.mkdirSync(path.dirname(config), { recursive: true });
-      fs.writeFileSync(config, first);
-      build({ repoRoot: root, run: runner([]) });
-      expect(() => validateUi({ repoRoot: root, run: runner([]) })).not.toThrow();
-      fs.writeFileSync(config, next);
-      expect(() => validateUi({ repoRoot: root, run: runner([]) })).toThrow(
-        'Dashboard source changed after the build'
-      );
-    }
   });
 
   it('detects a mismatched packaged Wasm binary', () => {
@@ -437,37 +379,6 @@ describe('the Leptos dashboard build', () => {
     const output = path.join(root, 'dist', 'ui');
     fs.appendFileSync(path.join(output, manifest.wasm.path), Buffer.from([1]));
     expect(() => verifyBundle(output)).toThrow('does not match');
-  });
-
-  it('validates current inputs, fixtures and artifacts without rebuilding', () => {
-    const root = fixture();
-    const calls: Array<[string, string[]]> = [];
-    const manifest = build({ repoRoot: root, run: runner(calls) });
-    calls.length = 0;
-    expect(validateUi({ repoRoot: root, run: runner(calls) })).toEqual(manifest.source);
-    expect(calls).toHaveLength(2);
-    expect(calls[0]?.[1]).toEqual([
-      'fmt',
-      '--manifest-path',
-      path.join(root, 'web-dashboard', 'leptos', 'Cargo.toml'),
-      '--check',
-    ]);
-    expect(calls[1]?.[1][0]).toBe('--test');
-    expect(calls[1]?.[1].slice(1).map((file) => path.basename(file))).toEqual([
-      'activation-confirmation.test.mjs',
-      'analytics.test.mjs',
-      'data.test.mjs',
-    ]);
-    expect(calls.some(([command]) => command.includes('wasm-pack'))).toBe(false);
-  });
-
-  it('rejects a stale shell after a public file changes even when the wasm is valid', () => {
-    const root = fixture();
-    build({ repoRoot: root, run: runner([]) });
-    fs.appendFileSync(path.join(root, 'web-dashboard', 'public', 'view-model.mjs'), '\n// changed');
-    expect(() => validateUi({ repoRoot: root, run: runner([]) })).toThrow(
-      'Dashboard shell changed after the build'
-    );
   });
 
   it('puts the wasm-pack output only in pkg/<buildId>/, named after the wasm hash', () => {
@@ -562,8 +473,6 @@ describe('the Leptos dashboard build', () => {
     fs.appendFileSync(path.join(root, 'web-dashboard', 'leptos', 'style', 'app.css'), 'p{}\n');
     const fourth = build({ repoRoot: root, run: runner([]), readCommit: () => null });
     expect(fourth.shellBuildId).not.toBe(third.shellBuildId);
-    // The validator agrees the new output matches the new shell inputs.
-    expect(() => validateUi({ repoRoot: root, run: runner([]) })).not.toThrow();
   });
 
   it('fails the build on a sw.js without the placeholder and keeps the existing output', () => {

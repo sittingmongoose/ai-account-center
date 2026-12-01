@@ -2751,6 +2751,12 @@
       ]
     },
     {
+      "file": "crates/aac-xtask/tests/ui_stamps.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "macos-bar/Sources/CCSBarApp/PanelSelfTest.swift",
       "kind": "internal",
       "evidence": [],
@@ -2970,12 +2976,6 @@
       "evidence": [
         "helper"
       ]
-    },
-    {
-      "file": "tests/unit/scripts/build-status-native.test.ts",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
     },
     {
       "file": "tests/unit/scripts/build-ui.test.ts",
