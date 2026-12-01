@@ -59,7 +59,7 @@ test('ready resolves inside both init() calls and rejects only when the page can
 });
 
 test('no top-level await of ready: the two awaited modules would deadlock', () => {
-  for (const file of ['frame-session.mjs', 'frame-dashboard.mjs', 'frame-analytics.mjs']) {
+  for (const file of ['frame-dashboard.mjs', 'frame-analytics.mjs']) {
     const source = readFileSync(new URL(`../public/${file}`, import.meta.url), 'utf8');
     for (const bad of ['await globalThis.aacWasm.ready', 'await aacWasm.ready']) {
       assert.ok(!source.includes(bad), `${file} must not await the seam at module body (${bad})`);

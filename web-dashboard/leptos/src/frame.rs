@@ -6,7 +6,7 @@
 //!
 //! Details (details.rs) is the frame's own overlay over every tab.
 //!
-//! Sign-in is the frame's (session.rs); until it is done no tab is drawn.
+//! Sign-in is the frame's (session/); until it is done no tab is drawn.
 
 use crate::Page;
 use crate::dash::{self, DashCtx};
@@ -719,7 +719,7 @@ pub fn Frame(initial: Page) -> impl IntoView {
     provide_context(ctx);
     provide_context(ctx.dash);
     push_history(initial.path(), true);
-    let view_signal = session::start();
+    let view_signal = session::start().view;
     Effect::new(move |_| {
         let name = view_signal.with(|v| v.username.clone());
         ctx.username.set(name);
@@ -771,7 +771,7 @@ pub fn Frame(initial: Page) -> impl IntoView {
                 .then(|| view! { <Splash/> })
                 .into_any()
         } else {
-            view! { <session::SignIn view=view_signal/> }.into_any()
+            view! { <session::SignIn/> }.into_any()
         }
     };
     view! {

@@ -1435,11 +1435,47 @@ impl Drop for Deadline {
     }
 }
 
+/// One request's answer, with the headers the sign-in reads (its limiter and its pauses).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct RawReply {
+    pub status: u16,
+    pub text: String,
+    /// The headers the sign-in pages read, when the answer carries them (names lowercased).
+    pub headers: Vec<(String, String)>,
+}
+
+/// The answer headers the sign-in reads: the login limiter and its pause.
+const SIGN_IN_HEADERS: [&str; 4] = [
+    "retry-after",
+    "ratelimit-reset",
+    "ratelimit-remaining",
+    "ratelimit-policy",
+];
+
 pub(crate) async fn send(
     method: &str,
     url: &str,
     body: Option<String>,
 ) -> Result<(u16, String), FetchError> {
+    let reply = send_inner(method, url, body, false).await?;
+    Ok((reply.status, reply.text))
+}
+
+/// `send`, keeping the headers the sign-in reads.
+pub(crate) async fn send_raw(
+    method: &str,
+    url: &str,
+    body: Option<String>,
+) -> Result<RawReply, FetchError> {
+    send_inner(method, url, body, true).await
+}
+
+async fn send_inner(
+    method: &str,
+    url: &str,
+    body: Option<String>,
+    with_headers: bool,
+) -> Result<RawReply, FetchError> {
     let window = web_sys::window().ok_or(FetchError::Offline)?;
     let init = RequestInit::new();
     init.set_method(method);
@@ -1472,12 +1508,24 @@ pub(crate) async fn send(
             .dyn_into()
             .map_err(|_| FetchError::Malformed)?;
         let status = response.status();
+        let mut headers = Vec::new();
+        if with_headers {
+            for name in SIGN_IN_HEADERS {
+                if let Some(value) = response.headers().get(name).ok().flatten() {
+                    headers.push((name.to_string(), value));
+                }
+            }
+        }
         let text = JsFuture::from(response.text().map_err(|_| FetchError::Malformed)?)
             .await
             .map_err(|_| FetchError::Offline)?
             .as_string()
             .unwrap_or_default();
-        Ok((status, text))
+        Ok(RawReply {
+            status,
+            text,
+            headers,
+        })
     }
     .await;
     drop(deadline);

@@ -23,8 +23,6 @@ const FIRST_LOAD_MAX = Object.freeze({
 const FIRST_LOAD_SHELL_MAX = Object.freeze({
   // Linked in the frame head (web-dashboard/leptos/index.html).
   'status-bar.css': 32 * 1024,
-  // Awaited before runtime init (web-dashboard/leptos/index.html).
-  'frame-session.mjs': 64 * 1024,
 });
 const LEPTOS_NAME = 'aac_web';
 const LEPTOS_VERSION = '0.9.0-rc1';

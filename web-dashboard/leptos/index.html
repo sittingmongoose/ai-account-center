@@ -42,8 +42,7 @@
     </div>
     <script type="module">
       // Verify the runtime before loading mutable controllers, so an interrupted upgrade preserves the retained modules.
-      // The app frame signs
-      // in with a real form (public/frame-session.mjs); a page inside today's shell (?embed=1) doesn't load it.
+      // The app frame's sign-in is Rust (leptos/src/session), a page inside today's shell (?embed=1) starts none.
       // Analytics reads the served view (public/frame-analytics.mjs -> GET /api/views/analytics), Home and Accounts the
       // dashboard's (public/frame-dashboard.mjs): each module loads on first use, at once on its own address.
       const startPage = ((path, search) => {
@@ -86,8 +85,6 @@
           // the module; the page that asked installs its controller only if it is still there (analytics/feed.rs)
           window.aacLoadAnalytics = loader('/frame-analytics.mjs', startPage === 'analytics');
           window.aacLoadDashboard = loader('/frame-dashboard.mjs', startPage === 'home' || startPage === 'accounts');
-          const { installFrameSession } = await loadModule('/frame-session.mjs');
-          installFrameSession(window);
         }
       };
       // Historical controllers have relative static imports (including JSON). Resolve that known module graph
@@ -176,7 +173,7 @@
             try {
               const module = await WebAssembly.compile(await wasm.arrayBuffer());
               const modules = cachedModules(cache);
-              for (const address of ['/frame-session.mjs', '/frame-dashboard.mjs', '/frame-analytics.mjs']) await modules.prepare(address);
+              for (const address of ['/frame-dashboard.mjs', '/frame-analytics.mjs']) await modules.prepare(address);
               const runtime = await modules(pkg + '/aac_web.js');
               const { default: init } = runtime;
               glue = runtime;

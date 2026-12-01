@@ -13,14 +13,14 @@ path for a classic page an older service worker cached: it moves that page to th
 ```
 leptos/src/lib.rs           the entry: which tab an address opens (page_from_location), ?embed=1 content-only pages
 leptos/src/frame.rs         the app frame: the five tabs, routing and Back, toasts, the offline copy, new-build notice
-leptos/src/session.rs       the sign-in page (a real HTML form), drawn from public/frame-session.mjs's view
+leptos/src/session/         the sign-in page (a real HTML form) and its Rust session: the launch check, login,
+                            setup, limiter, ended and offline states (words.rs, machine.rs, tested on the host)
 leptos/src/home.rs, details.rs   Home and Details, from the dashboard's views
 leptos/src/accounts/        Accounts & Settings
 leptos/src/analytics/       Analytics (feed.rs talks to public/frame-analytics.mjs)
 leptos/src/status.rs, scoreboard.rs, cards.rs, pins.rs, resets.rs, ...   Status and the Model Scoreboard
 leptos/src/ui/              components, chrome (header, tab bar, Duo rail and band), device tiers, charts, meters, icons
 leptos/style/app.css        every style and the theme tokens (light and dark)
-public/frame-session.mjs    the sign-in session: check, login, setup, limiter, ended and offline states
 public/frame-dashboard.mjs  Home and Accounts' controller: the dashboard reads, timers, accounts controller,
                             Update apps, Claude Open and the Back entries
 public/frame-analytics.mjs  Analytics' controller: its reads, poll cadence and page state
@@ -64,10 +64,11 @@ reading in a page, never add or average across accounts, never turn a missing va
 ## The data seam
 
 - **Views go to the pages as window events**: each controller builds the same versioned JSON the classic app drew
-  and dispatches it: `aac-session` (the sign-in view, `session.rs`), `aac-dash` (`{key, json}`: `dashboard`,
-  `accounts`, `accounts-strength`, `details`, `update`, `busy`, `refresh-interval`, `chrome`;
-  `dash.rs` keeps the latest of each as a signal) and `aac-analytics` (`analytics/feed.rs`). A page draws its
-  loading state until the first view, never zeros.
+  and dispatches it: `aac-dash` (`{key, json}`: `dashboard`, `accounts`, `accounts-strength`, `details`, `update`,
+  `busy`, `refresh-interval`, `chrome`; `dash.rs` keeps the latest of each as a signal) and `aac-analytics`
+  (`analytics/feed.rs`). A page draws its loading state until the first view, never zeros. The sign-in has no event
+  any more: `session/mod.rs` owns its view as a signal (and still installs `window.aacFrameSession` for the controller
+  and the kit).
 - **Live re-reads**: the dashboard controller listens for the server's `accounts-changed` hint on `/ws`
   (`installFrameDashboard`): an account write in any browser triggers one coalesced re-read, so Home redraws
   without a reload; the interval read remains the safety net. Status and the reset channel share the frame's one
@@ -281,12 +282,13 @@ refresh, update, signin, connection, about }`; the page (`leptos/src/accounts/`,
   Ubuntu glyph; "N of `expectedResults` done", 40 when a job names no count; "Waiting for its turn" and a running
   bar while a job runs), Connection (read only) and About (the version and the credits).
 
-### Sign-in (session.rs, frame-session.mjs)
+### Sign-in (leptos/src/session)
 
 The frame's sign-in is a real HTML form (`<form method="post" action="/api/auth/login">`, `autocomplete` names on
-every field), so password managers fill and save it. `public/frame-session.mjs` makes the same calls as the classic
-page did (`GET /api/auth/check` and `/api/auth/setup`, `POST /api/auth/login`, `/api/auth/setup` and
-`/api/auth/logout`) and takes every word from `public/auth-view.mjs`:
+every field), so password managers fill and save it. The session is Rust (`session/mod.rs` makes the calls,
+`session/machine.rs` decides every state and `session/words.rs` every word, ported from `public/frame-session.mjs` and
+`auth-view.mjs`; both test on the host, with no browser). It makes the same calls as the classic page did
+(`GET /api/auth/check` and `/api/auth/setup`, `POST /api/auth/login`, `/api/auth/setup` and `/api/auth/logout`):
 - default, connecting, wrong (under the password, "N tries left before sign-in pauses for 15 minutes" from the
   answer's `triesLeft`, else `RateLimit-Remaining`), limited (from a 429: the time sign-in opens again and a mm:ss
   countdown on the button; the fields are off until it ends), expired (a stored sign-in time says whether the
@@ -299,6 +301,10 @@ page did (`GET /api/auth/check` and `/api/auth/setup`, `POST /api/auth/login`, `
 - The network note follows `/api/auth/check` and is read again at every sign-out and ended session; the page also
   says how long a remembered session lasts and that the trays keep their own device tokens.
 - A sign-in through the form on Home opens the tab this device showed last (`aac-last-page`, DESIGN-MOBILE.md 4.5.4).
+- `window.aacFrameSession` is installed from Rust with the calls the dashboard controller and the browser kit make
+  (`authCheck`, `view`, `recheck`, `signOut`, `ended`, `signedOutElsewhere`, `limitOver`); no sign-in JavaScript is
+  loaded. `auth-view.mjs` remains for the dashboard controller, which still words its own session lines and learns the
+  lifetime from Settings.
 
 ### Addresses
 

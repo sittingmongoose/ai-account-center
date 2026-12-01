@@ -10,6 +10,8 @@ export default (ctx) => {
 	const config = kit(new Proxy(ctx, { get: (target, key) => (key === 'configDir' ? kitDir : target[key]) }));
 	// Refused on purpose here: a wrong password (401), the limiter (429), and the readings of a session that ended (401).
 	config.consoleErrors = { ...config.consoleErrors, allow: [...config.consoleErrors.allow, /status of 401 .*\/api\//, /status of 429 .*\/api\/auth\/login/] };
+	// The same refusals are failed requests by definition, and this check provokes each one on purpose.
+	config.failedRequests = { ...config.failedRequests, allow: [...config.failedRequests.allow, /\/api\/auth\/login$/, /\/api\/status(\?|$)/] };
 	// Sign-in turned on with no password yet, as a fresh install with sign-in on: the first visit gets the setup form.
 	const server = config.server;
 	config.server = (c, s) => {

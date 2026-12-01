@@ -3575,7 +3575,21 @@
       "behaviourTest": "uncovered"
     },
     {
-      "file": "web-dashboard/leptos/src/session.rs",
+      "file": "web-dashboard/leptos/src/session/machine.rs",
+      "kind": "safety",
+      "evidence": [
+        "safety"
+      ]
+    },
+    {
+      "file": "web-dashboard/leptos/src/session/mod.rs",
+      "kind": "safety",
+      "evidence": [
+        "safety"
+      ]
+    },
+    {
+      "file": "web-dashboard/leptos/src/session/words.rs",
       "kind": "safety",
       "evidence": [
         "safety"
@@ -3986,20 +4000,6 @@
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
-    },
-    {
-      "file": "web-dashboard/tests/frame-session-later-session.test.mjs",
-      "kind": "safety",
-      "evidence": [
-        "safety"
-      ]
-    },
-    {
-      "file": "web-dashboard/tests/frame-session.test.mjs",
-      "kind": "safety",
-      "evidence": [
-        "safety"
-      ]
     },
     {
       "file": "web-dashboard/tests/guards.test.mjs",

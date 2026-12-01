@@ -1,8 +1,9 @@
-// The app frame's sign-in (web-dashboard/leptos/src/session.rs, public/frame-session.mjs) on a real test server with
-// a temporary home and test passwords only: first-run setup, sign-out, a wrong password, an ended and an expired
+// The app frame's sign-in (web-dashboard/leptos/src/session) on a real test server with a temporary home and test
+// passwords only: first-run setup, sign-in, sign-out, a second tab, a wrong password, an ended and an expired
 // session, a session another browser revoked, and the limiter with its countdown. The steps run in order on one
 // server; the limiter step comes last, because it closes this server's sign-in for 15 minutes.
 //   browser-check run web-dashboard/tests/browser/frame-signin
+//   browser-check run web-dashboard/tests/browser/frame-signin --set width=402 --set height=874
 const USER = 'labadmin';
 const PASSWORD = 'Lab-Correct-Horse-Battery-9';
 
@@ -71,9 +72,29 @@ async function endOnServer(t) {
 	return t.check('the server ended the session', r === 200 && (await serverSays(t)).authenticated !== true, `logout answered ${r}`);
 }
 
-async function signOutFromMenu(t) {
-	await t.page.click('.chrome .select-btn[aria-label="Account"]');
-	await t.page.locator('.acct-menu .menu-item', { hasText: 'Sign out' }).click();
+/** A reading of the page on screen, by whichever Refresh its chrome has: the desktop header's, or the phone's top bar. */
+async function refreshHere(t) {
+	for (const selector of ['.chrome button[aria-label="Refresh"]', '.topbar .refresh-btn']) {
+		const button = t.page.locator(selector);
+		// The phone layout keeps the header's button in the DOM, hidden: only the shown one is pressed.
+		if ((await button.count()) && (await button.isVisible())) {
+			await button.click();
+			return;
+		}
+	}
+	throw new Error('no Refresh control on this page');
+}
+
+/** Sign out through the frame's own control: the header's Account menu on a desktop, the frame's own Sign out call
+ * on a phone-width page (whose chrome has the tab bar instead). `--set width=402 --set height=874` runs the whole
+ * check at the Duo-sized pose; without them it runs at 1440x900. */
+async function signOutHere(t, page = t.page) {
+	if ((Number(t.args.width) || 1440) >= 1280) {
+		await page.click('.chrome .select-btn[aria-label="Account"]');
+		await page.locator('.acct-menu .menu-item', { hasText: 'Sign out' }).click();
+	} else {
+		await page.evaluate(() => window.aacFrameSession.signOut());
+	}
 }
 
 /** Another browser signs in and signs every other browser out (Settings, Sign out other browsers): the same call. */
@@ -88,7 +109,7 @@ async function revokeFromAnotherBrowser(t) {
 
 export const tests = {
 	async 'frame sign-in: every state on a test server'(t) {
-		await t.newContext({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' });
+		await t.newContext({ viewport: { width: Number(t.args.width) || 1440, height: Number(t.args.height) || 900 }, serviceWorkers: 'block' });
 
 		await t.step('first run: the setup form', async () => {
 			await page(t);
@@ -109,7 +130,7 @@ export const tests = {
 
 		await t.step('sign out (with the dashboard controller started)', async () => {
 			await t.until('Home loaded', () => window.aacFrameDashboard?.state?.().hasData === true, null, { timeout: 60000 });
-			await signOutFromMenu(t);
+			await signOutHere(t);
 			const w = await signInPage(t, 'signed out', (x) => !!x.message);
 			await t.check('the signed-out page says so', w.title === 'Sign in' && /Signed out\./.test(w.message), JSON.stringify(w));
 			await t.check('the server ended the session', (await serverSays(t)).authenticated !== true);
@@ -140,11 +161,41 @@ export const tests = {
 			await page(t, '/app/status');
 			await framed(t, 'status');
 			await t.check('no dashboard controller running yet', await t.page.evaluate(() => { const s = window.aacFrameDashboard?.state?.(); return !s || !s.started || s.stopped; }));
-			await signOutFromMenu(t);
+			await signOutHere(t);
 			const w = await signInPage(t, 'signed out from Status', (x) => !!x.message);
 			await t.check('signed out with the frame\'s own call', /Signed out\./.test(w.message) && (await serverSays(t)).authenticated !== true, JSON.stringify(w));
 			await fill(t, { password: PASSWORD });
 			await framed(t, 'signed in again');
+		});
+
+		await t.step('a second tab shares the session, and signing out there ends this one', async () => {
+			// The session is one server session for every tab of this browser (leptos/src/session): a second tab opens
+			// signed in without asking, and its Sign out ends the first tab's session too.
+			await page(t, '/app/status');
+			await framed(t, 'second tab: the first tab');
+			const second = await t.page.context().newPage();
+			try {
+				await second.goto(`${new URL(t.run.baseURL).origin}/app/home?e2e`, { waitUntil: 'domcontentloaded' });
+				await second.waitForSelector('.shell', { timeout: 30000 });
+				const shared = await second.evaluate(() => ({
+					signedIn: window.aacFrameSession?.view?.().signedIn === true,
+					signInForm: !!document.querySelector('.signin-card'),
+				}));
+				await t.check('the second tab is signed in without asking', shared.signedIn && !shared.signInForm, JSON.stringify(shared));
+				await signOutHere(t, second);
+				await second.waitForSelector('.signin-card', { timeout: 30000 });
+				const ended = await second.evaluate(async () => (await (await fetch('/api/auth/check', { credentials: 'same-origin' })).json()));
+				await t.check('signing out in the second tab ended the server session', ended.authenticated !== true, JSON.stringify(ended));
+			} finally {
+				await second.close();
+			}
+			// The first tab still shows what it read; its next reading finds the session gone and says why.
+			await t.page.bringToFront();
+			await refreshHere(t);
+			const w = await signInPage(t, 'second tab: the first tab follows', (x) => !!x.banner);
+			await t.check('the first tab follows the other tab\'s sign-out', /^Your session ended|^Signed out after/.test(w.banner), w.banner);
+			await fill(t, { password: PASSWORD });
+			await framed(t, 'signed in after the second tab');
 		});
 
 		await t.step('a session that ended early', async () => {
@@ -173,7 +224,7 @@ export const tests = {
 			await page(t, '/app/status');
 			await framed(t, 'status');
 			await endOnServer(t);
-			await t.page.locator('.chrome button[aria-label="Refresh"]').click();
+			await refreshHere(t);
 			const w = await signInPage(t, 'ended under Status', (x) => !!x.banner);
 			await t.check('the next reading brings the sign-in page with the reason', /^Your session ended|^Signed out after /.test(w.banner), w.banner);
 			await fill(t, { password: PASSWORD });

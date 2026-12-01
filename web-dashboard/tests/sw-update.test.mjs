@@ -17,7 +17,7 @@ const ORIGIN = 'http://test';
 const OLD = 'aac-shell-000000000001';
 const NEW_ID = '00000000000a';
 const NEW = `aac-shell-${NEW_ID}`;
-const ASSETS = ['/frame-session.mjs', '/app/app.css?v=0123456789ab', '/pkg/0123456789ab/aac_web.js', '/pkg/0123456789ab/aac_web_bg.wasm', '/bridge.js'];
+const ASSETS = ['/transport.mjs', '/app/app.css?v=0123456789ab', '/pkg/0123456789ab/aac_web.js', '/pkg/0123456789ab/aac_web_bg.wasm', '/bridge.js'];
 const PRECACHE = [...PAGE_ADDRESSES, ...ASSETS];
 
 const absolute = (url) => (url.startsWith('/') ? ORIGIN + url : url);
@@ -229,7 +229,7 @@ test('a page cached where a module belongs is dropped at activation, even while 
 	const storage = fakeCaches();
 	const old = await oldCopy(storage);
 	await old.put('/bridge.js', response(200, 'text/html; charset=utf-8', { body: '<!doctype html>' }));
-	await old.put('/frame-session.mjs', response(200, 'text/html', { body: '<!doctype html>' }));
+	await old.put('/transport.mjs', response(200, 'text/html', { body: '<!doctype html>' }));
 	await old.put('/pkg/000000000001/aac_web.js', response(200, 'text/javascript'));
 	const { handlers } = loadWorker(async (address) => served(address), storage);
 	await lifecycle(handlers, 'install');
@@ -238,7 +238,7 @@ test('a page cached where a module belongs is dropped at activation, even while 
 	await lifecycle(handlers, 'activate');
 	assert.ok(storage.named.has(OLD), 'the older copy stays while the new one is incomplete');
 	assert.equal(await old.match('/bridge.js'), undefined, 'the page under /bridge.js is gone');
-	assert.equal(await old.match('/frame-session.mjs'), undefined, 'the page under a module is gone');
+	assert.equal(await old.match('/transport.mjs'), undefined, 'the page under a module is gone');
 	assert.ok(await old.match('/pkg/000000000001/aac_web.js'), 'a real module is kept');
 });
 
@@ -248,7 +248,7 @@ test('the module sweep reads the HTML kind in any letter case and stays inside t
 	const storage = fakeCaches();
 	const old = await oldCopy(storage);
 	await old.put('/bridge.js', response(200, 'Text/HTML; charset=utf-8', { body: '<!doctype html>' }));
-	await old.put('/frame-session.mjs', response(200, 'text/javascript', { body: 'export const frame = 0;' }));
+	await old.put('/transport.mjs', response(200, 'text/javascript', { body: 'export const frame = 0;' }));
 	const foreign = await storage.open('some-other-app-cache');
 	await foreign.put('/bridge.js', response(200, 'text/html', { body: '<!doctype html>' }));
 	const { handlers } = loadWorker(async (address) => served(address), storage);
@@ -258,7 +258,7 @@ test('the module sweep reads the HTML kind in any letter case and stays inside t
 	await lifecycle(handlers, 'activate');
 	assert.ok(storage.named.has(OLD), 'the older copy stays while the new one is incomplete');
 	assert.equal(await old.match('/bridge.js'), undefined, 'uppercase HTML under a module address goes');
-	assert.ok(await old.match('/frame-session.mjs'), 'a real module is kept');
+	assert.ok(await old.match('/transport.mjs'), 'a real module is kept');
 	assert.ok(await foreign.match('/bridge.js'), 'a cache this worker never wrote is untouched');
 });
 
@@ -286,7 +286,7 @@ test('a different build cannot overwrite a complete installed generation during 
  await lifecycle(old.handlers, 'install');
  const before = new Map(storage.named.get(NEW).store);
  upgrading = true;
- for (const path of ['/', '/analytics', '/frame-session.mjs']) await navigate(old.handlers, path);
+ for (const path of ['/', '/analytics', '/transport.mjs']) await navigate(old.handlers, path);
  assert.match(await (await navigate(old.handlers, '/')).text(), /0123456789ab/, 'the installed entry keeps serving until activation');
  // Fetch waitUntil writes would have completed by here.
  await new Promise(resolve => setTimeout(resolve, 0));
@@ -394,7 +394,7 @@ test('a plain fetch or reload never activates a waiting worker', async () => {
 	await lifecycle(handlers, 'install');
 	// navigations (a reload is one), the frame's no-store build check, and cache-first runtime reads
 	for (const path of ['/', '/app/home', '/app/accounts', '/analytics']) await navigate(handlers, path);
-	for (const [path, cache] of [['/app/home', 'no-store'], ['/pkg/0123456789ab/aac_web.js', undefined], ['/frame-session.mjs', undefined]]) {
+	for (const [path, cache] of [['/app/home', 'no-store'], ['/pkg/0123456789ab/aac_web.js', undefined], ['/transport.mjs', undefined]]) {
 		const event = { request: new FakeRequest(path, { cache }), waitUntil() {}, respondWith(p) { this.promise = p; } };
 		handlers.fetch(event);
 		await event.promise;

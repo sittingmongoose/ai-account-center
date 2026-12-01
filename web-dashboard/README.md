@@ -3,10 +3,10 @@
 The production account dashboard is the app frame: a Leptos 0.9 app (client-side rendered, compiled to WebAssembly
 from `leptos/`) in the Daylight Atlas design, with Instrument Sans, Martian Mono, Lucide icons, the official provider
 marks and the Apex Soft logo. The server answers every page address with it (`/`, `/app/<tab>` and the older
-`/analytics`, `/accounts`, `/status`, `/scoreboard` addresses). Its controllers in `public/` (`frame-session.mjs`,
-`frame-dashboard.mjs`, `frame-analytics.mjs`) own the network, the session, the timers and every
-server call, and build each page's versioned view with the tested pure modules (`view-model.mjs`,
-`accounts-view.mjs`, `analytics-*.mjs` and the rest); the pages draw those views and send their action kinds back.
+`/analytics`, `/accounts`, `/status`, `/scoreboard` addresses). Its sign-in is Rust (`leptos/src/session`). Its controllers in `public/`
+(`frame-dashboard.mjs`, `frame-analytics.mjs`) own the network, the timers and the server calls, and build each page's
+versioned view with the tested pure modules (`view-model.mjs`, `accounts-view.mjs`, `analytics-*.mjs` and the rest);
+the pages draw those views and send their action kinds back.
 [README-ARCHITECTURE.md](README-ARCHITECTURE.md) is the map. Until 2026-11-14 a Slint 1.18.1 canvas app drew Home,
 Analytics and Accounts; it is retired (the git history holds it).
 
@@ -157,7 +157,8 @@ details, the version 3 dashboard view models (sections, Fable, the live login, h
 cost reconciliation, unavailable activity and cost, ranges and local-time buckets, the provider filter, heatmap gaps,
 quota history, focus-chart label placement and the resets agenda), the version 3 Accounts & Settings model, the
 Accounts & Settings controller against a fake server, the frame's controllers (`frame-dashboard.test.mjs`, with
-`frame-dashboard-golden.test.mjs` replaying what bridge.js did; `frame-session.test.mjs`; `frame-analytics.test.mjs`)
+`frame-dashboard-golden.test.mjs` replaying what bridge.js did; `frame-analytics.test.mjs`; the sign-in's own tests run
+in `web-dashboard/leptos` (`cargo test`) because the session is Rust)
 and the sign-in rules (strength hint, first-run checks, tries and pauses, ended and revoked sessions).
 
 Browser checks run with browser-check: see [tests/browser/README.md](tests/browser/README.md).
