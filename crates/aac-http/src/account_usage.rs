@@ -167,8 +167,7 @@ impl AccountUsageCache {
             Err(reason) => return Err(reason),
         };
         let payload = held.payload_text().ok_or(Decline::Shape)?;
-        let mut dashboard: Value =
-            serde_json::from_str(&payload).map_err(|_| Decline::Shape)?;
+        let mut dashboard: Value = serde_json::from_str(&payload).map_err(|_| Decline::Shape)?;
         let settings = dashboard["settings"].clone();
         let accounts = dashboard["accounts"].as_array_mut().ok_or(Decline::Shape)?;
         let replaced = accounts.iter_mut().find(|row| row["id"] == id);
@@ -228,8 +227,7 @@ impl AccountUsageCache {
             Err(reason) => return Err(reason),
         };
         let payload = held.payload_text().ok_or(Decline::Shape)?;
-        let mut dashboard: Value =
-            serde_json::from_str(&payload).map_err(|_| Decline::Shape)?;
+        let mut dashboard: Value = serde_json::from_str(&payload).map_err(|_| Decline::Shape)?;
         let accounts = dashboard["accounts"].as_array_mut().ok_or(Decline::Shape)?;
         let Some(row) = accounts.iter_mut().find(|row| row["id"] == id) else {
             return Ok(false);

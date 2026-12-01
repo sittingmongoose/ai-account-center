@@ -449,7 +449,9 @@ impl Feeds {
                 held.insert(source.to_owned(), generation.clone());
                 drop(held);
                 if let Some(dashboard) = candidate {
-                    self.warm_dashboard(source, &generation.id, dashboard);
+                    // The sampler's batch publication (`put_dashboard`) keeps the variant already
+                    // warm; a request-driven producer push (`put`) is itself the ask, so it warms.
+                    self.warm_dashboard(source, &generation.id, dashboard, !require_prepared);
                 }
                 json!({"source": source, "generation": generation.id, "facts": facts})
             } else {
@@ -743,13 +745,25 @@ impl Feeds {
     }
 
     /// Keep a newly published prepared dashboard warm when its variant is the warm one (its next
-    /// generation replaces the previous), or when nothing is warm yet: the first publication is the
-    /// front door's default variant. Another variant's dashboard is dropped, so only one is retained.
-    fn warm_dashboard(&self, source: &str, generation: &str, dashboard: Arc<fed::Dashboard>) {
+    /// generation replaces the previous), when nothing is warm yet (the first publication is the
+    /// front door's default variant), or when the publication is the request that asked (`replace`).
+    /// Another variant's dashboard is dropped, so only one is retained.
+    fn warm_dashboard(
+        &self,
+        source: &str,
+        generation: &str,
+        dashboard: Arc<fed::Dashboard>,
+        replace: bool,
+    ) {
         let Ok(mut state) = self.warm.lock() else {
             return;
         };
-        if state.warm.as_ref().is_some_and(|warm| warm.source != source) {
+        if !replace
+            && state
+                .warm
+                .as_ref()
+                .is_some_and(|warm| warm.source != source)
+        {
             return;
         }
         state.warm = Some(Warm {
@@ -771,7 +785,10 @@ impl Feeds {
 
     #[cfg(test)]
     pub(crate) fn preparations(&self) -> usize {
-        self.warm.lock().map(|state| state.preparations).unwrap_or(0)
+        self.warm
+            .lock()
+            .map(|state| state.preparations)
+            .unwrap_or(0)
     }
 
     /// The generation held for a source, or `stale` when none is.
@@ -1102,10 +1119,7 @@ mod tests {
     }
 
     /// One D8 dashboard variant: its push body, and the exact data/facts bytes it carries.
-    fn home_dashboard(
-        generation: &str,
-        account: &str,
-    ) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+    fn home_dashboard(generation: &str, account: &str) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
         let data = json!({
             "schemaVersion": 1,
             "updatedAt": "",
@@ -1149,7 +1163,11 @@ mod tests {
             feeds.warm_variant().map(|(source, _)| source),
             Some("home-dashboard-mac-0".to_owned())
         );
-        assert_eq!(feeds.preparations(), 0, "publishing prepares, a read does not");
+        assert_eq!(
+            feeds.preparations(),
+            0,
+            "publishing prepares, a read does not"
+        );
         for rest in ["mac-1", "windows-0", "windows-1"] {
             let source = format!("home-dashboard-{rest}");
             let held = feeds.latest(&source).expect("held");
@@ -1173,9 +1191,7 @@ mod tests {
                 .expect("fixture prepares")
                 .render(updated, now)
         };
-        let first = feeds
-            .dashboard("home-dashboard-mac-0", "1")
-            .expect("warm");
+        let first = feeds.dashboard("home-dashboard-mac-0", "1").expect("warm");
         assert_eq!(first.render(updated, now), expected(0));
         // A cold variant prepares from its own bytes; the previous one goes cold.
         let switched = feeds
@@ -1188,9 +1204,7 @@ mod tests {
             Some("home-dashboard-windows-1".to_owned())
         );
         // Switching back is a second preparation, and still the first variant's bytes.
-        let again = feeds
-            .dashboard("home-dashboard-mac-0", "1")
-            .expect("back");
+        let again = feeds.dashboard("home-dashboard-mac-0", "1").expect("back");
         assert_eq!(again.render(updated, now), expected(0));
         // The first read was warm from publication; the switch and the switch back each prepared.
         assert_eq!(feeds.preparations(), 2);
