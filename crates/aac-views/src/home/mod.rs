@@ -175,7 +175,7 @@ fn plural(n: usize) -> &'static str {
 }
 
 /// view-model.mjs `planLabel` (`provider` only matters for Cursor).
-fn plan_label(plan: &str, provider: Option<&str>) -> R<String> {
+pub(crate) fn plan_label(plan: &str, provider: Option<&str>) -> R<String> {
     if provider == Some("cursor") {
         let x = [
             ("plus", "X Plus"),
@@ -290,7 +290,7 @@ fn claude_sign_in_needed(account: Acc) -> String {
 /// the line under it. A label that only repeats the email or the provider's name is no name; then
 /// the heading stays the email, else the label. `ownerEmail` (typed where the provider reports
 /// none) shows only without a provider email. Returns (heading, email line).
-fn account_name(account: Acc, fallback: &str) -> (String, String) {
+pub(crate) fn account_name(account: Acc, fallback: &str) -> (String, String) {
     let email = match text(account.get("email")) {
         "" => text(account.get("ownerEmail")),
         email => email,

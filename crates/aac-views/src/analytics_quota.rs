@@ -110,20 +110,28 @@ fn summarisable(windows: &[Window]) -> Vec<&Window> {
 /// weekly-scoped window and never an amount, so a scoped weekly is never mistaken for the account weekly.
 /// Antigravity's CLI and app quotas are separate, so Antigravity only uses the canonical window.
 pub fn main_window<'a>(provider: &str, windows: &'a [Window]) -> Option<&'a Window> {
+    main_window_index(provider, windows).map(|index| &windows[index])
+}
+
+/// `mainWindow` as the position in `windows`: the caller finds the account's own window by position, the way the
+/// script finds it by object identity (`w.raw`), so duplicate keys cannot pick the wrong row.
+pub fn main_window_index(provider: &str, windows: &[Window]) -> Option<usize> {
     let list = summarisable(windows);
     let canonical =
-        main_window_key(provider).and_then(|key| list.iter().copied().find(|w| w.key == key));
-    if provider == "antigravity" {
-        return canonical;
-    }
-    canonical
-        .or_else(|| {
-            list.iter()
-                .copied()
-                .find(|w| w.period == "week" && w.used.is_some())
-        })
-        .or_else(|| list.iter().copied().find(|w| w.used.is_some()))
-        .or_else(|| list.first().copied())
+        main_window_key(provider).and_then(|key| list.iter().find(|w| w.key == key).copied());
+    let chosen = if provider == "antigravity" {
+        canonical
+    } else {
+        canonical
+            .or_else(|| {
+                list.iter()
+                    .copied()
+                    .find(|w| w.period == "week" && w.used.is_some())
+            })
+            .or_else(|| list.iter().copied().find(|w| w.used.is_some()))
+            .or_else(|| list.first().copied())
+    }?;
+    windows.iter().position(|w| std::ptr::eq(w, chosen))
 }
 
 /// `bindingWeekly`: the tightest (highest-used) weekly meter among the account-wide window and every

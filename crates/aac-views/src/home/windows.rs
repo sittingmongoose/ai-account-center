@@ -378,13 +378,20 @@ pub fn is_meter(w: &Win) -> bool {
         && !is_true(w.get("unlimited"))
 }
 
-/// view-model.mjs `usedPercent`.
-pub fn used_percent(w: &Win) -> Option<f64> {
-    match (w.num("usedPercent"), w.num("remainingPercent")) {
+/// view-model.mjs `usedPercent` over a bare window-shaped object (an analytics history point is read by the
+/// same rule as a live window).
+pub fn used_percent_map(m: &Map<String, Value>) -> Option<f64> {
+    let num = |k: &str| finite(m.get(k));
+    match (num("usedPercent"), num("remainingPercent")) {
         (Some(u), _) if u >= 0.0 => Some(u),
         (_, Some(r)) if (0.0..=100.0).contains(&r) => Some(100.0 - r),
         _ => None,
     }
+}
+
+/// view-model.mjs `usedPercent`.
+pub fn used_percent(w: &Win) -> Option<f64> {
+    used_percent_map(w.object())
 }
 
 /// `/five.?hour|5.?hour|\b5h\b|5 hours|rolling/i` and the weekly and monthly words, on the window's words.
@@ -574,16 +581,15 @@ pub fn full_window_label(provider: Option<&str>, w: &Win) -> R<String> {
     Ok(or_text(None, label, "Usage"))
 }
 
-/// view-model.mjs `pendingReset`.
-pub fn pending_reset(cx: &Ctx, account: Acc, w: Option<&Win>) -> R<bool> {
-    let Some(w) = w else { return Ok(false) };
+/// view-model.mjs `pendingReset`, at the composer's own clock (the Analytics rows read it without a `Ctx`).
+pub fn pending_reset_at(account: Acc, w: &Win, now: i64) -> R<bool> {
     if !is_meter(w) || is_false(w.get("enabled")) || used_percent(w).is_none() {
         return Ok(false);
     }
     let Some(reset) = valid_date(w.get("resetAt"))? else {
         return Ok(false);
     };
-    if reset > cx.fmt.now {
+    if reset > now {
         return Ok(false);
     }
     let at = match valid_date(w.get("sampledAt"))? {
@@ -591,6 +597,14 @@ pub fn pending_reset(cx: &Ctx, account: Acc, w: Option<&Win>) -> R<bool> {
         None => valid_date(account.get("sampledAt"))?,
     };
     Ok(at.is_none_or(|t| t < reset))
+}
+
+/// view-model.mjs `pendingReset`.
+pub fn pending_reset(cx: &Ctx, account: Acc, w: Option<&Win>) -> R<bool> {
+    match w {
+        Some(w) => pending_reset_at(account, w, cx.fmt.now),
+        None => Ok(false),
+    }
 }
 
 /// view-model.mjs `resetClock`.
