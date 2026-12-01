@@ -309,6 +309,9 @@ export const tests = {
 		});
 		await t.step('every classic address opens its tab at its /app address', async () => {
 			for (const [from, page] of [['/', 'home'], ['/login', 'home'], ['/analytics', 'analytics'], ['/accounts', 'accounts'], ['/accounts/claude', 'accounts'], ['/status', 'status'], ['/scoreboard', 'scoreboard'], ['/?view=scoreboard', 'scoreboard'], ['/?view=accounts&e2e', 'accounts'], ['/?classic=1', 'home'], ['/?content=1', 'home'], ['/home', 'home'], ['/settings', 'accounts']]) {
+				// Let the page this address leaves finish starting (its own reads and modules): the browser cancels whatever
+				// is still in flight when the next document commits, and this test is about the redirect, not that race.
+				await t.page.waitForLoadState('networkidle', { timeout: 5000 }).catch(() => {});
 				await t.goto(from, { settleMs: 200 });
 				await t.until(`${from} opens /app/${page}`, (p) => location.pathname === `/app/${p}` && !/[?&](view|classic|content)=/.test(location.search), page, { timeout: 15000 });
 				await routeShown(t, page);
