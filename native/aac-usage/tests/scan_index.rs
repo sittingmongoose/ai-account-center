@@ -324,3 +324,34 @@ fn a_resumed_index_never_returns_a_checkout_saved_before_the_check() {
         after["found"]["codex"]
     );
 }
+
+/// REVIEW-r17b-2: a resumed index that names a folder whose resolved ancestry holds a checkout
+/// is dropped too, even when the candidate's own folder carries no marker.
+#[test]
+fn a_resumed_index_drops_a_candidate_inside_a_checkout() {
+    use serde_json::json;
+    let home = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let repo = home.path().join("lab/example-repo");
+    fs::create_dir_all(repo.join(".git")).unwrap();
+    fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    let candidate = repo.join("fixtures/codex");
+    fs::create_dir_all(&candidate).unwrap();
+    fs::write(candidate.join("rollout-fixture.jsonl"), "{}\n").unwrap();
+    let saved = json!({
+        "version": 1,
+        "home": home.path(),
+        "pending": [],
+        "listings": {},
+        "used": [home.path()],
+        "found": {"codex": [candidate]},
+        "failed": {},
+    });
+    fs::write(cache.path().join("index.json"), saved.to_string()).unwrap();
+    let answer = discover::experiment_roots_indexed(home.path(), cache.path(), Duration::from_secs(5), 20_000);
+    assert!(
+        answer.found.get("codex").is_none_or(|roots| roots.is_empty()),
+        "the resumed index returned a candidate inside a checkout: {:?}",
+        answer.found
+    );
+}

@@ -467,7 +467,7 @@ fn a_cursor_store_pages_across_scans() {
         "cacheWriteTokens": 0, "totalTokens": 15})
     .to_string();
     let tx = connection.unchecked_transaction().unwrap();
-    for index in 0..4_100 {
+    for index in 0..8_200 {
         tx.execute(
             "INSERT INTO runs VALUES (?1, ?2, 'completed', 'swe-2-max', ?3, ?4, ?4)",
             rusqlite::params![format!("run-{index}"), format!("agent-{index}"), usage, AT],
@@ -476,6 +476,15 @@ fn a_cursor_store_pages_across_scans() {
     }
     tx.commit().unwrap();
     drop(connection);
+    let page = |answer: &Value| {
+        answer["kinds"]["cursor"]["fingerprints"]
+            .as_object()
+            .expect("prints")
+            .values()
+            .next()
+            .cloned()
+            .expect("one print")
+    };
     let first = protocol::scan(&request(&["cursor"], false), h, &env(h));
     assert_eq!(
         first["kinds"]["cursor"]["partial"], true,
@@ -483,9 +492,19 @@ fn a_cursor_store_pages_across_scans() {
         first["kinds"]["cursor"]
     );
     assert_eq!(sums(&first, "cursor")[4], 4_000);
+    assert!(page(&first).get("readFrom").is_none(), "{}", page(&first));
+    assert_eq!(page(&first)["readState"]["afterRow"], 4_000);
     let second = scan_with_prior(h, &["cursor"], &first);
-    assert_eq!(sums(&second, "cursor")[4], 100, "{}", second["kinds"]["cursor"]);
-    assert_ne!(second["kinds"]["cursor"]["partial"], true);
+    assert_eq!(sums(&second, "cursor")[4], 4_000, "{}", second["kinds"]["cursor"]);
+    // REVIEW-r17b-3: a page says where it began, so the dashboard adds it to the earlier pages
+    // instead of replacing them.
+    assert_eq!(page(&second)["readFrom"], 4_000, "{}", page(&second));
+    assert_eq!(page(&second)["readState"]["afterRow"], 8_000);
+    let third = scan_with_prior(h, &["cursor"], &second);
+    assert_eq!(sums(&third, "cursor")[4], 200, "{}", third["kinds"]["cursor"]);
+    assert_eq!(page(&third)["readFrom"], 8_000, "{}", page(&third));
+    assert!(page(&third).get("readState").is_none(), "{}", page(&third));
+    assert_ne!(third["kinds"]["cursor"]["partial"], true);
 }
 
 #[test]
@@ -795,5 +814,49 @@ fn a_checkout_nested_in_an_experiment_folder_never_supplies_rows() {
         sums(&answer, "codex")[0],
         147,
         "the checkout's fixture was read as usage"
+    );
+}
+
+/// REVIEW-r17b-2: a link inside an experiment candidate that resolves in or under a nested
+/// checkout is a fixture, whether it names a file or a folder below the checkout root. The real
+/// log beside it stays the only usage; the aliases never add the checkout's rows.
+#[cfg(unix)]
+#[test]
+fn a_link_into_a_checkout_inside_an_experiment_folder_never_supplies_rows() {
+    use std::os::unix::fs::symlink;
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    let candidate = h.join("lab/codex");
+    fs::create_dir_all(&candidate).unwrap();
+    fs::write(
+        candidate.join("rollout-2026-09-30T15-00-00-eeeeeeee-0000-0000-0000-000000000001.jsonl"),
+        rollout("real-log", 147),
+    )
+    .unwrap();
+    let repo = candidate.join("example-repo");
+    let fixtures = repo.join("fixtures");
+    fs::create_dir_all(fixtures.join(".git")).unwrap();
+    fs::write(fixtures.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    fs::write(
+        fixtures.join("rollout-2026-09-30T16-00-00-eeeeeeee-0000-0000-0000-000000000002.jsonl"),
+        rollout("fixture-log", 900),
+    )
+    .unwrap();
+    symlink(
+        fixtures.join("rollout-2026-09-30T16-00-00-eeeeeeee-0000-0000-0000-000000000002.jsonl"),
+        candidate.join("rollout-2026-09-30T17-00-00-eeeeeeee-0000-0000-0000-000000000003.jsonl"),
+    )
+    .unwrap();
+    symlink(&fixtures, candidate.join("nested-logs")).unwrap();
+    let roots = aac_usage::discover::experiment_roots(h, std::time::Duration::from_secs(5));
+    assert_eq!(
+        roots.found.get("codex").cloned().unwrap_or_default(),
+        vec![candidate.clone()]
+    );
+    let answer = protocol::scan(&request(&["codex"], false), h, &env(h));
+    assert_eq!(
+        sums(&answer, "codex")[0],
+        147,
+        "an alias into the nested checkout was read as usage"
     );
 }

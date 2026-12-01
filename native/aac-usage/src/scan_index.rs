@@ -67,10 +67,24 @@ fn stamp(path: &Path) -> std::io::Result<String> {
 fn excluded(name: &str) -> bool {
     name.starts_with('.') || fsx::skipped(name) || name == "PM-Experiments" || fsx::personal_or_cloud(name)
 }
-/// Whether the candidate folder is itself a checkout root: its log-shaped files are fixtures
-/// (DESIGN 16.5), including when an earlier build's index saved it before this check existed.
-fn is_checkout(path: &Path) -> bool {
-    fsx::exists(&path.join(".git"))
+/// Whether the candidate folder is a checkout root or sits inside one below `home`: its
+/// log-shaped files are fixtures (DESIGN 16.5), including when an earlier build's index saved it
+/// before this check existed, and including a candidate whose own folder is fine but whose
+/// resolved ancestry holds a checkout (REVIEW-r17b-2).
+fn is_checkout(home: &Path, path: &Path) -> bool {
+    let mut cursor = path;
+    loop {
+        if fsx::exists(&cursor.join(".git")) {
+            return true;
+        }
+        if cursor == home {
+            return false;
+        }
+        match cursor.parent() {
+            Some(parent) if parent.starts_with(home) => cursor = parent,
+            _ => return false,
+        }
+    }
 }
 fn within_home(home: &Path, path: &Path) -> bool {
     let Ok(relative) = path.strip_prefix(home) else {
@@ -235,7 +249,7 @@ impl Index {
         };
         for kind in KINDS {
             if let Some(paths) = self.found.get_mut(kind) {
-                paths.retain(|path| within_home(&self.home, path) && !is_checkout(path));
+                paths.retain(|path| within_home(&self.home, path) && !is_checkout(&self.home, path));
             }
             if let Some(paths) = self.found.get(kind) {
                 result.found.insert(

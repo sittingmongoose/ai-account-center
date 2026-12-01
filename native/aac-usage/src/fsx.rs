@@ -460,6 +460,25 @@ pub fn same_or_inside(child: &Path, roots: &[PathBuf]) -> bool {
     })
 }
 
+/// Whether `path` (already resolved) is a git checkout or sits inside one between `start` and
+/// itself. A checkout is a project, never an experiment log folder: its files are fixtures even
+/// when the candidate folder beside it holds a real log (DESIGN 16.5, REVIEW-r17b-2).
+fn in_checkout(path: &Path, start: &Path) -> bool {
+    let mut cursor = path;
+    loop {
+        if fs::symlink_metadata(cursor.join(".git")).is_ok() {
+            return true;
+        }
+        if cursor == start {
+            return false;
+        }
+        match cursor.parent() {
+            Some(parent) if same_or_inside(parent, &[start.to_path_buf()]) => cursor = parent,
+            _ => return false,
+        }
+    }
+}
+
 /// The real path of the link at `path`, or None when its target leaves `start`. The written target
 /// is checked before any stat, so a link to a network mount is never touched.
 pub fn link_inside(path: &Path, start: &Path) -> Option<PathBuf> {
@@ -636,6 +655,14 @@ pub fn walk_t3_files(
                 continue;
             }
             let path = directory.join(&name);
+            // A link whose resolved home lies in or under a checkout is a fixture, even when the
+            // candidate folder beside it holds a real log: the marker is checked on the resolved
+            // ancestors, before anything is read or descended into (REVIEW-r17b-2).
+            if is_link(&path)
+                && link_inside(&path, &start).is_some_and(|real| in_checkout(&real, &start))
+            {
+                continue;
+            }
             if accept(&name) && !same_or_inside(&path, exclude) && collector.skip_settled(kind, &start, &path) {
                 if crate::collector::copy_grouped(kind)
                     && let Some(id) = collector.known_identity(kind, &path)
