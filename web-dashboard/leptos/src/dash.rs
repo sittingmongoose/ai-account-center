@@ -215,6 +215,14 @@ impl DashCtx {
         });
     }
 
+    /// The frame's Back over an open Details: the controller closes it without touching history (the browser took the
+    /// entry already). False when nothing is open or the controller has not started.
+    pub fn back(&self) -> bool {
+        call_on(self.controller.get_untracked(), "back", &[])
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+    }
+
     /// Sign out through the controller (it words a failure). None while it has not started: the frame's session signs
     /// out itself then.
     pub(crate) fn sign_out(&self) -> Option<()> {

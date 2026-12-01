@@ -329,6 +329,11 @@ fn reopen_last_page(ctx: FrameCtx, view: RwSignal<SessionView>) {
 /// The browser's Back and Forward move between tabs.
 fn follow_history(ctx: FrameCtx) {
     let handler = Closure::<dyn Fn()>::new(move || {
+        // A Back press over an open Details closes it (overlay_history); the address does not change.
+        if crate::overlay_history::popped() {
+            ctx.dash.back();
+            return;
+        }
         let location = window().location();
         let page = crate::page_from_location(
             &location.pathname().unwrap_or_default(),
@@ -720,6 +725,7 @@ pub fn Frame(initial: Page) -> impl IntoView {
     provide_context(ctx.dash);
     push_history(initial.path(), true);
     let view_signal = session::start().view;
+    crate::overlay_history::install();
     Effect::new(move |_| {
         let name = view_signal.with(|v| v.username.clone());
         ctx.username.set(name);

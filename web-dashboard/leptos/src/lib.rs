@@ -38,6 +38,7 @@ mod home;
 pub mod host_labels;
 mod live;
 mod media;
+mod overlay_history;
 mod owned;
 pub mod page_actions;
 pub mod page_tables;

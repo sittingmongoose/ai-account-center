@@ -327,88 +327,10 @@ test('the timers bridge.js kept: the interval read, Accounts reads on entry', as
   } finally { ctl.c.stop(); }
 });
 
-test('below 1280 px Details takes one Back entry; Back closes it; desktop takes none', async () => {
-  for (const width of [1920, 900]) {
-    {
-      const { server } = fixtureServer();
-      const listeners = new Map();
-      const historyCalls = [];
-      let state = null;
-      const win = {
-        location: { protocol: 'http:', hostname: '192.0.2.10', host: '192.0.2.10:3000', origin: ORIGIN, search: '', href: '' },
-        navigator: { userAgent: 'Mac fixture' },
-        innerWidth: width,
-        localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
-        fetch: async (path, options = {}) => respond(await server(options.method || 'GET', path, options.body ? JSON.parse(options.body) : null)),
-        CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init.detail; } },
-        dispatchEvent: (event) => { for (const fn of listeners.get(event.type) || []) fn(event); },
-        addEventListener: (name, fn) => listeners.set(name, [...(listeners.get(name) || []), fn]),
-        removeEventListener: (name, fn) => listeners.set(name, (listeners.get(name) || []).filter((f) => f !== fn)),
-        history: {
-          get state() { return state; },
-          pushState: (s2) => { state = s2; historyCalls.push('push'); },
-          back: () => { state = null; historyCalls.push('back'); for (const fn of listeners.get('popstate') || []) fn(); },
-        },
-        matchMedia: () => ({ matches: false }),
-      };
-      const views = [];
-      win.addEventListener('aac-dash', (e) => views.push(e.detail));
-      const ctl = installFrameDashboard(win);
-      try {
-        await ctl.start({ check: (await server('GET', '/api/auth/check')).payload });
-        await flush(16);
-        const pushes = () => historyCalls.filter((c) => c === 'push').length;
-        const backs = () => historyCalls.filter((c) => c === 'back').length;
-        const last = (key) => views.findLast((v) => v.key === key)?.json;
-        ctl.act('details', 'codex:other'); ctl.act('details', 'codex:one'); ctl.act('details', 'codex:other');
-        await flush(16);
-        assert.equal(pushes(), width < 1280 ? 1 : 0, 'retargeting Details does not stack entries');
-        // a Back press over Details closes it
-        if (width < 1280) {
-          state = null;
-          for (const fn of listeners.get('popstate') || []) fn();
-          await flush(16);
-          assert.equal(last('details'), '');
-          assert.equal(backs(), 0, 'Back already took the entry');
-        }
-        ctl.act('details', 'codex:other');
-        await flush(16);
-        assert.equal(pushes(), width < 1280 ? 2 : 0, 'opening Details again gets a new entry');
-      } finally { ctl.stop(); }
-    }
-  }
-});
-
-test('closing Details after a tab change never takes the tab\'s own history entry', async () => {
-  const listeners = new Map();
-  const historyCalls = [];
-  let state = null;
-  const { server } = fixtureServer();
-  const win = {
-    location: { protocol: 'http:', hostname: '192.0.2.10', host: '192.0.2.10:3000', origin: ORIGIN, search: '', href: '' },
-    navigator: { userAgent: 'Mac fixture' }, innerWidth: 900,
-    localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
-    fetch: async (path, options = {}) => respond(await server(options.method || 'GET', path, options.body ? JSON.parse(options.body) : null)),
-    CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init.detail; } },
-    dispatchEvent: () => {},
-    addEventListener: (name, fn) => listeners.set(name, [...(listeners.get(name) || []), fn]),
-    removeEventListener: () => {},
-    history: { get state() { return state; }, pushState: (s2) => { state = s2; historyCalls.push('push'); }, back: () => { historyCalls.push('back'); } },
-    matchMedia: () => ({ matches: false }),
-  };
-  const ctl = installFrameDashboard(win);
-  try {
-    await ctl.start({ check: (await server('GET', '/api/auth/check')).payload });
-    await flush(16);
-    ctl.act('details', 'codex:other');
-    await flush();
-    // the frame pushed a tab's entry over it (frame.rs push_history, state null)
-    state = null;
-    ctl.act('details-closed', '');
-    await flush();
-    assert.deepEqual(historyCalls, ['push'], 'no Back that would undo the tab change');
-  } finally { ctl.stop(); }
-});
+// The Details Back entries are the frame's now (leptos/src/overlay_history.rs, row 39): below 1280 px a Details
+// session takes one entry, Back closes it, closing it takes the entry back but never a tab's, and our own back() is
+// not read as a person's Back. Those cases are that module's tests, by name; the frame and overlay-close kits drive the
+// real address bar.
 
 test('Refresh calls back once its reads have answered, failed, or were not run (the header stops spinning then)', async () => {
   let finishRefresh = null;
@@ -536,9 +458,10 @@ test('each install numbers its controller and stops the one before, so a page dr
   assert.equal(win.aacFrameDashboard, second);
   assert.equal(first.state().stopped, true, 'the earlier controller was stopped');
   assert.equal(first.act('details', 'codex:one'), false);
-  assert.equal((listeners.get('popstate') || []).length, 1, 'only the current one listens');
+  // Back is the frame's own listener now (leptos/src/overlay_history.rs, row 39): the controller registers none, so
+  // two installs cannot both answer a Back press.
+  assert.equal((listeners.get('popstate') || []).length, 0, 'the frame owns popstate');
   second.stop();
-  assert.equal((listeners.get('popstate') || []).length, 0);
 });
 
 // ---------------------------------------------------------------- post-landing fix (Astra max M1)

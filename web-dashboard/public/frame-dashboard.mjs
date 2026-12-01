@@ -29,8 +29,6 @@ const HOME_VIEW_KEY = 'aac.homeServerView';
 function readHomeOffer(storage) {
   try { return storage?.getItem(HOME_VIEW_KEY) === '1'; } catch { return false; }
 }
-/** Below this window width Details takes one Back entry (bridge.js belowD). */
-export const OVERLAY_HISTORY_BELOW = 1280;
 /** The frame's own commands (frame.rs): Refresh, Update apps and Sign out from the header. */
 /** The frame's own commands (Refresh, Update apps), from the runtime (`leptos/src/page_actions.rs`). */
 let frameCommands;
@@ -778,26 +776,9 @@ export function installFrameDashboard(win = globalThis) {
   const send = (key, json) => {
     try { win.dispatchEvent(new win.CustomEvent('aac-dash', { detail: { key, json } })); } catch {}
   };
-  // ---- Back entries (bridge.js pushOverlayEntry, consumeOverlayEntry and its popstate branch)
-  let depth = 0;
-  let consuming = false;
-  const below = () => (Number(win.innerWidth) || 0) < OVERLAY_HISTORY_BELOW;
-  const overlay = {
-    depth: () => depth,
-    push() {
-      if (!below()) return;
-      depth++;
-      try { win.history.pushState({ aac: 'overlay' }, ''); } catch {}
-    },
-    consume() {
-      if (!below() || depth <= 0) return;
-      depth--;
-      // Only our own entry is taken back: after a tab change the entry on top is the frame's, and Back would undo it.
-      if (win.history?.state?.aac !== 'overlay') return;
-      consuming = true;
-      try { win.history.back(); } catch { consuming = false; }
-    },
-  };
+  // ---- Back entries (leptos/src/overlay_history.rs, row 39): below 1280 px a Details session takes one history
+  // entry, Back closes it, and closing it takes the entry back — never a tab's. The frame installs
+  // `window.aacFrameOverlay`; its popstate handler closes Details itself, so this controller only answers `back()`.
   // ---- the Settings "Home screen app" row (bridge.js currentInstallRow and promptInstall). Chromium's install prompt is
   // captured by the page itself before any module loads (leptos/index.html keeps it as `__aacInstallPrompt`).
   const installRow = () => {
@@ -827,23 +808,16 @@ export function installFrameDashboard(win = globalThis) {
     },
     installRow,
     promptInstall,
-    overlay,
+    overlay: win.aacFrameOverlay ?? { depth: () => 0, push() {}, consume() {} },
     onAccounts: e2e ? (vm) => { win.__aacLastAccounts = vm; } : null,
     onToast: e2e ? (t) => { (win.__aacToasts ||= []).push(t); } : null,
   });
-  const onPop = () => {
-    // Our own history.back() consuming a closed overlay's entry: nothing to answer.
-    if (consuming) { consuming = false; return; }
-    // A Back press over an open overlay closes the top-most one (Details closes).
-    if (depth > 0) { depth--; controller.back(); }
-  };
   const onFocus = () => controller.focused();
   const onOnline = () => controller.online(true);
   const onOffline = () => controller.online(false);
   const onInstall = () => controller.installChanged();
   let standaloneQuery = null;
   try { standaloneQuery = win.matchMedia?.('(display-mode: standalone)') ?? null; } catch {}
-  win.addEventListener?.('popstate', onPop);
   win.addEventListener?.('focus', onFocus);
   win.addEventListener?.('online', onOnline);
   win.addEventListener?.('offline', onOffline);
@@ -866,7 +840,6 @@ export function installFrameDashboard(win = globalThis) {
   };
   const stop = controller.stop;
   controller.stop = () => {
-    win.removeEventListener?.('popstate', onPop);
     win.removeEventListener?.('focus', onFocus);
     win.removeEventListener?.('online', onOnline);
     win.removeEventListener?.('offline', onOffline);
