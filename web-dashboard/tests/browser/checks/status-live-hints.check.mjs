@@ -38,7 +38,7 @@ async function answeredStatus(t) {
 	await t.page.route((u) => new URL(u).pathname === '/api/status', async (route) => {
 		state.reads++;
 		if (state.refusing) {
-			return route.fulfill({ status: 403, json: { code: 'signin_required', message: 'These tabs need dashboard sign-in turned on.' } });
+			return route.fulfill({ status: 403, json: { error: 'signin_required', message: 'These tabs need dashboard sign-in turned on.' } });
 		}
 		return route.fulfill({ json: view });
 	});
@@ -54,7 +54,13 @@ const send = (t, text) => t.page.evaluate((value) => window.__hints.send(value),
 const dispatch = (t, event) => t.page.evaluate((name) => window.dispatchEvent(new Event(name)), event);
 
 /** Wait until the read count is `n` (the event's read landed). */
-const readsReach = (t, status, n) => t.until(`${status.reads} reads`, () => status.reads === n, null, { timeout: 5000 });
+async function readsReach(t, status, n) {
+	const deadline = Date.now() + 5000;
+	while (status.reads < n && Date.now() < deadline) {
+		await new Promise((resolve) => setTimeout(resolve, 25));
+	}
+	await t.equal(`the Node fixture counted ${n} reads`, status.reads, n);
+}
 
 export const tests = {
 	async 'status: each hint, shown-again and online reads once; other messages read nothing'(t) {
@@ -138,5 +144,7 @@ export const tests = {
 		await readsReach(t, status, base + 1);
 		await t.equal('after a good read the hint reads again', status.reads, base + 1);
 		await t.check('the recording socket replaced the real one', (await count(t)) > 0);
+		await t.noConsoleErrors('console: only the stubbed refusal', { allow: [/status of 403/] });
+		await t.app.provokedRequests([/\/api\/status$/], 'the stubbed refusal (403)');
 	},
 };
