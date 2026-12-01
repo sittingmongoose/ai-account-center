@@ -55,7 +55,7 @@ test('every root the scan names contributed files', () => {
 
 test('the scan reads the product sources it guards', () => {
   const names = PRODUCT.map(repoPath);
-  for (const expected of ['crates/aac-http/src/cli/antigravity.rs', 'web-dashboard/public/accounts-view.mjs',
+  for (const expected of ['crates/aac-http/src/cli/antigravity.rs', 'web-dashboard/leptos/src/accounts/view/mod.rs',
     'web-dashboard/leptos/src/dash.rs', 'docs/activate-in-place.md', 'crates/aac-http/src/cli.rs'])
     assert.ok(names.includes(expected), expected);
 });

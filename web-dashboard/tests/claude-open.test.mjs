@@ -10,7 +10,6 @@ import {
   FAST_POLL_MS, SLOW_POLL_MS, FAST_FOR_MS, POLL_LIMIT_MS, HOLD_OPENED_MS, claudeOpenWords,
 } from '../public/claude-open.mjs';
 import { dashboardViewModel, detailsViewModel } from '../public/view-model.mjs';
-import { accountsViewModel } from '../public/accounts-view.mjs';
 
 // A fake clock and timer queue: run() fires the earliest timer and advances the clock to it.
 function fakeTimers(start = 1_000_000) {
@@ -230,9 +229,6 @@ test('Home, Details and Accounts & Settings show the progress line on that Claud
   assert.equal(rows.find(r => r.profile === 'party').meta, 'Copying history 3 of 18');
   assert.equal(rows.find(r => r.profile === 'gmail').meta, 'Pro · 1m ago');
   assert.equal(detailsViewModel(data, 'claude:party', { now, openProgress: progress }).note, 'Copying history 3 of 18');
-  const accounts = accountsViewModel(data, { now, openProgress: progress }).colA.find(p => p.id === 'claude').rows;
-  assert.equal(accounts.find(r => r.id === 'claude:party').sampled, 'Copying history 3 of 18');
-  assert.equal(accounts.find(r => r.id === 'claude:gmail').sampled, 'sampled 1m ago');
   // without progress nothing changes
   assert.equal(dashboardViewModel(data, { now }).sections[0].rows[0].meta, 'Pro · 1m ago');
 });

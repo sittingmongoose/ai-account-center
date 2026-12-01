@@ -6,7 +6,6 @@ installWasmSeam();
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { dashboardViewModel, detailsViewModel, planLabel } from '../public/view-model.mjs';
-import { accountsViewModel } from '../public/accounts-view.mjs';
 
 const now = Date.parse('2026-10-14T12:00:00Z');
 const H = 3_600_000;
@@ -63,12 +62,6 @@ test('Cursor plan codes identify X subscriptions and legacy tiers across all acc
     assert.equal(planLabel(code, 'cursor'), label);
     assert.equal(dashboardViewModel(dashboard, { now }).cards[0].plan, label);
     assert.equal(detailsViewModel(dashboard, a.id, { now }).subLead, `Cursor · ${label}`);
-    const management = accountsViewModel(dashboard, { now });
-    assert.equal(
-      [...management.colA, ...management.colB].find((p) => p.id === 'cursor').rows[0].meta,
-      label
-    );
-    // the Analytics page's own rows are the served view's (aac-views, pinned to the recorded cases)
   }
   assert.equal(planLabel('plus', 'codex'), 'Plus', 'other provider labels stay unchanged');
   assert.equal(

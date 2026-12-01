@@ -7,7 +7,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { dashboardViewModel, detailsViewModel } from '../public/view-model.mjs';
 import { antigravityColumns, antigravityMissingWindow } from '../public/antigravity-data.mjs';
-import { accountsViewModel } from '../public/accounts-view.mjs';
 
 const now = Date.parse('2026-11-02T00:00:00Z');
 const window = (key, usedPercent = 25) => ({
@@ -224,10 +223,6 @@ test('Home and Accounts carry no app pool columns; Details still shows both serv
   assert.equal(home.includes('In the Antigravity app'), false);
   assert.equal(home.includes('37.83'), false);
   assert.equal(home.includes('0.09'), false);
-  // The Accounts page carries no app pool either.
-  const accounts = JSON.stringify(accountsViewModel(data([pro]), { now }));
-  assert.equal(accounts.includes('In the Antigravity app'), false);
-  assert.equal(accounts.includes('37.83'), false);
   // Details: both services, each labelled, never summed.
   const details = detailsViewModel(data([pro]), pro.id, { now });
   const meter = (key) => details.meters.find((m) => m.key === `${pro.id}|${key}`);

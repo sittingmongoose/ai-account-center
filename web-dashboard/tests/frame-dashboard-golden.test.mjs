@@ -50,7 +50,7 @@ test('golden: the start reads what bridge.js read', async () => {
   } finally { ctl.c.stop(); }
 });
 
-test('golden: Details, the interval, a Claude Open, Remove and Update apps', async () => {
+test('golden: Details, the interval, a Claude Open and Update apps', async () => {
   const { server } = fixtureServer();
   const ctl = await loadController(server);
   try {
@@ -60,16 +60,3 @@ test('golden: Details, the interval, a Claude Open, Remove and Update apps', asy
   } finally { ctl.c.stop(); }
 });
 
-test('golden: Accounts & Settings, its reads on entry and a Remove that asks first', async () => {
-  const { server } = fixtureServer();
-  const ctl = await loadController(server);
-  try {
-    const entered = await replay(ctl, 'navigate accounts');
-    assert.deepEqual(reads(entered.calls).sort(), golden.accounts.entered.reads, 'entering Accounts reads the same blocks');
-    const accountsViews = entered.out.filter((x) => x[0] === 'view' && x[1] === 'accounts').map((x) => x[2]);
-    sameView(accountsViews.at(-1), golden.accounts.entered.accountsView, 'the same Accounts view');
-    await sameSteps(ctl, golden.accounts.steps);
-    // Remove asked once
-    assert.equal(ctl.calls.filter((c) => c.path === '/api/accounts/codex%3Aother/remove').length, 1);
-  } finally { ctl.c.stop(); }
-});
