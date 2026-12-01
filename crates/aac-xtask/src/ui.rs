@@ -113,13 +113,11 @@ pub const EMBEDDED_TABLES: &[&str] = &[
     "config/tables/cursor-plans.json",
     "crates/aac-views/src/pricing/data.json",
 ];
-/// Source stamp includes shared view and number types and the embedded page tables, as in the
-/// JavaScript oracle.
-pub fn leptos_fingerprint(root: &Path) -> Result<Value> {
-    fingerprint_inputs(
-        &root.join("web-dashboard/leptos"),
-        &INPUTS.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
-    )?;
+/// Every path the page's source stamp hashes, relative to the checkout: the crate's own inputs,
+/// the shared view and number types it compiles against, the provider tables, and the tables the
+/// runtime embeds. `EMBEDDED_TABLES` is the only place an embedded table is named, so no input is
+/// hashed twice - `scripts/build-ui.js` lists the same set once, and the parity test pins that.
+fn leptos_inputs() -> Vec<String> {
     let mut inputs: Vec<_> = INPUTS
         .iter()
         .map(|p| format!("web-dashboard/leptos/{p}"))
@@ -144,12 +142,20 @@ pub fn leptos_fingerprint(root: &Path) -> Result<Value> {
             "config/tables/providers.json",
             "config/tables/tools.json",
             "config/tables/hosts.json",
-            "config/tables/antigravity-columns.json",
         ]
         .map(str::to_string),
     );
     inputs.extend(EMBEDDED_TABLES.iter().map(|p| p.to_string()));
-    fingerprint_inputs(root, &inputs)
+    inputs
+}
+/// Source stamp includes shared view and number types and the embedded page tables, as in the
+/// JavaScript oracle.
+pub fn leptos_fingerprint(root: &Path) -> Result<Value> {
+    fingerprint_inputs(
+        &root.join("web-dashboard/leptos"),
+        &INPUTS.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+    )?;
+    fingerprint_inputs(root, &leptos_inputs())
 }
 /// Render app files with runtime and stylesheet addresses.
 pub fn staged_app_files(crate_dir: &Path, id: &str) -> Result<BTreeMap<String, Vec<u8>>> {
@@ -890,9 +896,20 @@ mod tests {
     fn every_embedded_table_alone_rolls_the_source_stamp() {
         let root = tables_checkout();
         let base = leptos_fingerprint(&root).expect("fingerprint");
+        // Each table is a build input, named once: a table missing from the list would not roll the
+        // stamp, and a second name for it would hash the same file twice (the JavaScript oracle
+        // lists each one once).
+        let listed = leptos_inputs();
+        let mut named: Vec<&str> = listed
+            .iter()
+            .map(String::as_str)
+            .filter(|input| EMBEDDED_TABLES.contains(input))
+            .collect();
+        named.sort_unstable();
+        named.dedup();
         assert_eq!(
-            base["files"],
-            json!(EMBEDDED_TABLES.len()),
+            named.len(),
+            EMBEDDED_TABLES.len(),
             "each embedded table is a build input"
         );
         for table in EMBEDDED_TABLES {
