@@ -197,7 +197,7 @@ export default (ctx) => {
 			/** `--set rustHome=1`: what the kit's Rust service built and refused so far (null with the switch off). */
 			rustHome() { return builder ? structuredClone(builder.stats) : null; },
 			/** The served Analytics view for a made-up answer and the page's context header (null: refused). */
-			rustAnalytics(payload, context) { return builder ? builder.analytics(payload, context) : Promise.resolve(null); },
+			rustAnalytics(_t, payload, context) { return builder ? builder.analytics(payload, context) : Promise.resolve(null); },
 			/** What the kit's Rust service served for Analytics so far (null: no builder). */
 			rustAnalyticsStats() { return builder ? structuredClone(builder.stats) : null; },
 			// Details reads each account's reset inventory (GET /api/accounts/<id>/reset-claims). A server without the

@@ -64,6 +64,9 @@ const PRINCIPAL_HEADER: &str = "x-aac-principal";
 const DECLINE_HEADER: &str = "x-aac-decline";
 /// Request inputs are capped at 4 MiB.
 const INPUT_CAP: usize = 4 * 1024 * 1024;
+/// The Analytics view's fixture read carries a whole answer: two years of hour rows is several megabytes, and the
+/// composer's own answer can be too (`GET /api/views/analytics`'s page context allows the same order). Still bounded.
+const VIEW_INPUT_CAP: usize = 16 * 1024 * 1024;
 
 /// Per-service-boot configuration, delivered through a private stdin pipe, never argv.
 #[derive(Deserialize)]
@@ -1664,7 +1667,7 @@ async fn handle(state: AppState, row: Arc<Row>, req: Request) -> Response {
             if req.uri().query().is_some() {
                 return decline(row.handler, Decline::Shape);
             }
-            let Ok(bytes) = to_bytes(req.into_body(), INPUT_CAP).await else {
+            let Ok(bytes) = to_bytes(req.into_body(), VIEW_INPUT_CAP).await else {
                 return decline(row.handler, Decline::Shape);
             };
             match shared
