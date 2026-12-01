@@ -62,8 +62,7 @@ const ROTATES_SESSION = new Set(['/api/auth/password', '/api/auth/sessions/revok
  * The frame's dashboard controller. Injected: `fetch`, `storage` (localStorage or null), `location` ({protocol,
  * hostname, host, origin}), `now()`, `setTimeout`/`clearTimeout`, `setInterval`/`clearInterval`, `platform` ('mac' or
  * 'windows', as bridge.js picks it), `emit(key, json)`, `copy(text)`, `open(url)`, `installRow()` (the Settings "Home
- * screen app" row), `promptInstall()`, `overlay` ({depth(), push(), consume()}: the Back entries) and `onAccounts(vm)` /
- * `onToast(toast)` (e2e only).
+ * screen app" row), `promptInstall()` and `overlay` ({depth(), push(), consume()}: the Back entries).
  */
 export function createFrameDashboard({
   fetch: fetchImpl,
@@ -81,8 +80,6 @@ export function createFrameDashboard({
   installRow = () => 'hidden',
   promptInstall = async () => {},
   overlay = { depth: () => 0, push() {}, consume() {} },
-  onAccounts = null,
-  onToast = null,
 }) {
   let started = false;
   let stopped = false;
@@ -149,7 +146,6 @@ export function createFrameDashboard({
   function setBusy(value) { busy = value; view('busy', value ? 'true' : 'false'); }
   function toast(kind, title, body = '', ms = 4800) {
     if (gone()) return;
-    if (onToast) onToast({ kind, title, body });
     emit('toast', JSON.stringify({ kind, title, body, ms }));
   }
   function failure(message, title = 'That did not work') { toast('err', title, message, 6400); }
@@ -367,10 +363,7 @@ export function createFrameDashboard({
         origin, transport, sessionHours, signedInAt: signedInAt(storage),
         registry: st.registry, flows: st.flows, lines: st.lines, busyAct: st.busyAct, visPending: st.visPending, check: authCheck, signin: st.signin, prefs: st.prefs,
       }));
-      // the Settings "Home screen app" row state (device.mjs installRow), carried in the context above
       vm.install = ctx.install;
-      // ?e2e only (onAccounts is set by installFrameDashboard): which builder drew this view, for its kit row.
-      if (onAccounts) { vm.builtBy = builtInRuntime ? 'runtime' : 'page'; onAccounts(vm); }
       pushModel('accounts', JSON.stringify(vm));
     } catch (error) { try { console.error('Accounts & Settings could not be drawn.', error); } catch {} }
   }
@@ -763,15 +756,13 @@ let installs = 0;
 /**
  * Starts the frame's dashboard: `window.aacFrameDashboard` holds the calls (a previous one is stopped) and its `id`
  * (numbered from 1, so a page drives and stops only the controller it installed, dash.rs), and every view
- * is sent as an `aac-dash` event whose detail is `{key, json}`. Details takes one Back entry
- * below 1280 px, as bridge.js gave it; a Back press over it closes it. With `?e2e`, `window.__aacLastAccounts` keeps
- * the last Accounts view and `window.__aacToasts` every toast (as bridge.js keeps them for the kit).
+ * is sent as an `aac-dash` event whose detail is `{key, json}`. Details takes one Back entry below 1280 px, as
+ * bridge.js gave it; a Back press over it closes it. The kit's `?e2e` hooks (`window.__aacLastAccounts`,
+ * `window.__aacToasts`) are the frame's now (leptos/src/dash.rs), set from the views and notes it receives.
  */
 export function installFrameDashboard(win = globalThis) {
   win.aacFrameDashboard?.stop?.();
-  const search = String(win.location?.search || '');
   const agent = String(win.navigator?.userAgent || '');
-  const e2e = /[?&]e2e\b/.test(search);
   const storage = (() => { try { return win.localStorage; } catch { return null; } })();
   const send = (key, json) => {
     try { win.dispatchEvent(new win.CustomEvent('aac-dash', { detail: { key, json } })); } catch {}
@@ -809,8 +800,6 @@ export function installFrameDashboard(win = globalThis) {
     installRow,
     promptInstall,
     overlay: win.aacFrameOverlay ?? { depth: () => 0, push() {}, consume() {} },
-    onAccounts: e2e ? (vm) => { win.__aacLastAccounts = vm; } : null,
-    onToast: e2e ? (t) => { (win.__aacToasts ||= []).push(t); } : null,
   });
   const onFocus = () => controller.focused();
   const onOnline = () => controller.online(true);

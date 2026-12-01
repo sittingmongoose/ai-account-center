@@ -318,6 +318,62 @@ pub(crate) fn note(key: &str, json: &str) -> Option<Note> {
     }
 }
 
+/// An `e2e` page (`?e2e`, or after another parameter): the browser kit reads the last Accounts view and every toast
+/// off `window` (tests/browser/README.md, "Pages"). The hooks were the controller's until row 40's e2e half; the frame
+/// sets them now, from the views and notes it already receives.
+fn is_e2e(search: &str) -> bool {
+    search
+        .split(['?', '&'])
+        .any(|part| part == "e2e" || part.starts_with("e2e="))
+}
+
+/// The page's address, as far as the hooks need it (the host builds have no window: an empty one).
+#[cfg(target_arch = "wasm32")]
+fn address() -> String {
+    window().location().search().unwrap_or_default()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn address() -> String {
+    String::new()
+}
+
+/// Whether this page asked for the kit's hooks (read once: the address does not change in place).
+pub(crate) fn e2e() -> bool {
+    static E2E: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *E2E.get_or_init(|| is_e2e(&address()))
+}
+
+/// The last Accounts view, as an object (`window.__aacLastAccounts`).
+#[cfg(target_arch = "wasm32")]
+fn hook_accounts(json: &str) {
+    let Ok(view) = js_sys::JSON::parse(json) else {
+        return;
+    };
+    let _ = js_sys::Reflect::set(&window(), &"__aacLastAccounts".into(), &view);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn hook_accounts(_json: &str) {}
+
+/// One toast the controller raised (`window.__aacToasts`; the kit reads their titles).
+#[cfg(target_arch = "wasm32")]
+fn hook_toast(kind: &str, title: &str, body: &str) {
+    let list = js_sys::Reflect::get(&window(), &"__aacToasts".into())
+        .ok()
+        .and_then(|v| v.dyn_into::<js_sys::Array>().ok())
+        .unwrap_or_default();
+    let item = js_sys::Object::new();
+    for (key, value) in [("kind", kind), ("title", title), ("body", body)] {
+        let _ = js_sys::Reflect::set(&item, &key.into(), &value.into());
+    }
+    list.push(&item);
+    let _ = js_sys::Reflect::set(&window(), &"__aacToasts".into(), &list.into());
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn hook_toast(_kind: &str, _title: &str, _body: &str) {}
+
 /// Where a `dashboard` view goes before Home draws it: Analytics' follower (the L2 contract above).
 pub(crate) const FOLLOW_DASHBOARD: fn(&str) = crate::analytics::feed::dashboard_view;
 
@@ -327,6 +383,9 @@ pub(crate) fn deliver(dash: &DashCtx, key: &str, json: String, follow: fn(&str))
     if key == "dashboard" {
         // an account hidden, shown or removed: Analytics follows while its tab is away
         follow(&json);
+    }
+    if key == "accounts" && e2e() {
+        hook_accounts(&json);
     }
     dash.receive(key, json);
 }
@@ -350,6 +409,11 @@ pub(crate) fn start(dash: DashCtx, route: Signal<Page>, noted: impl Fn(Note) + '
             Some(n) => {
                 if matches!(n, Note::SignedOut(..)) {
                     let _ = dash.live.try_set(false);
+                }
+                if let Note::Toast(kind, title, body, _) = &n
+                    && e2e()
+                {
+                    hook_toast(kind, title, body);
                 }
                 noted(n);
             }
@@ -444,6 +508,23 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_kit_hooks_are_only_for_an_e2e_address() {
+        // the whole parameter, as the kit writes it; the JS regex's `\b` also read `?e2e-ish` as a hook, which nothing
+        // used, and this does not.
+        for (search, e2e) in [
+            ("", false),
+            ("?page=home", false),
+            ("?fleece", false),
+            ("?e2e-ish", false),
+            ("?e2e", true),
+            ("?e2e=1", true),
+            ("?tab=home&e2e", true),
+        ] {
+            assert_eq!(is_e2e(search), e2e, "{search}");
+        }
+    }
 
     #[test]
     fn views_land_in_their_signal_and_a_sign_out_clears_them() {

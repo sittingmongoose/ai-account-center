@@ -265,9 +265,10 @@ refresh, update, signin, connection, about }`; the page (`leptos/src/accounts/`,
   combinations exist. A row hidden from the dashboard stays listed here with its identity dimmed. Both wait on
   `visPending` (`acct-show:` / `acct-tray:`) and redraw the saved state when a save ends, saved or refused. The
   trays follow only `providers[].trayVisible` and `accounts[].trayHidden`.
-- **Test hooks**: with `?e2e` in the address the controllers keep the last Accounts view (`window.__aacLastAccounts`),
-  the last Analytics view (`window.__aacLastAnalytics`) and the toasts (`window.__aacToasts`) for the browser kit;
-  controls carry `data-probe` names. Without `?e2e` nothing is kept.
+- **Test hooks**: with `?e2e` in the address the frame keeps the last Accounts view (`window.__aacLastAccounts`) and
+  the toasts (`window.__aacToasts`) for the browser kit (`dash.rs`, from the views and notes it receives), and the
+  Analytics controller keeps its last view (`window.__aacLastAnalytics`); controls carry `data-probe` names. Without
+  `?e2e` nothing is kept.
 - **Settings controls**: model-backed segments, selects and cleanup use a pending display shadow that re-syncs on model changes and save settlement. Usage-log fields retain their draft across tool changes; a successful add increments `logSources.nonce` to clear the draft. `accessMessage` replaces the Accounts content when dashboard sign-in is off; protected APIs keep their guards.
 - **Settings column**: Sign-in & connection (signed in as, connection, this session and other browsers from
   `GET /api/auth/session` with Sign out other browsers; the trusted local network line and note from
