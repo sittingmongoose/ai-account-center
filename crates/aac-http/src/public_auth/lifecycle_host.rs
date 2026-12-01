@@ -477,6 +477,7 @@ mod unix {
                 body: String::new(),
                 secure: true,
                 plain: false,
+                trusted: false,
                 local: false,
                 origin_present: true,
                 same_origin: true,
