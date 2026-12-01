@@ -1320,3 +1320,340 @@ pub(crate) async fn kill_tree(pid: u32) {
     #[cfg(not(target_os = "linux"))]
     let _ = pid;
 }
+
+#[cfg(test)]
+mod tests {
+    //! `terminate_cli` driven end to end (UPD-5): its two 100 ms poll loops, the survivor count and
+    //! the `restart_failed` timeout, over a scripted process table and over real children.
+    use super::*;
+    use crate::apps::updater::{
+        BoxFuture, CommandSpec, Downloaded, Fingerprint, Shared, System,
+        common::{CommandOutput, Diagnostics},
+    };
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    /// A process table that answers live for its first `live_scans` scans, then empty.
+    struct Scripted {
+        live: Vec<Process>,
+        live_scans: usize,
+        scans: AtomicUsize,
+    }
+
+    impl System for Scripted {
+        fn run<'a>(
+            &'a self,
+            _: &'a CommandSpec,
+            _: &'a Mutex<Diagnostics>,
+        ) -> BoxFuture<'a, Result<CommandOutput, UpdateFailure>> {
+            Box::pin(async { Err(UpdateFailure::failed()) })
+        }
+
+        fn processes(&self, _: Platform) -> BoxFuture<'_, Result<ProcessTable, UpdateFailure>> {
+            let scan = self.scans.fetch_add(1, Ordering::SeqCst) + 1;
+            let live = if scan <= self.live_scans {
+                self.live.clone()
+            } else {
+                Vec::new()
+            };
+            Box::pin(async move { Ok(ProcessTable::new(live)) })
+        }
+
+        fn download<'a>(
+            &'a self,
+            _: &'a str,
+            _: &'a Path,
+            _: u64,
+            _: Duration,
+        ) -> BoxFuture<'a, Result<Downloaded, UpdateFailure>> {
+            Box::pin(async { Err(UpdateFailure::failed()) })
+        }
+
+        fn fetch<'a>(
+            &'a self,
+            _: &'a str,
+            _: &'a str,
+            _: u64,
+            _: Duration,
+        ) -> BoxFuture<'a, Result<Vec<u8>, UpdateFailure>> {
+            Box::pin(async { Err(UpdateFailure::failed()) })
+        }
+
+        fn fingerprint<'a>(
+            &'a self,
+            _: &'a str,
+            _: Duration,
+        ) -> BoxFuture<'a, Option<Fingerprint>> {
+            Box::pin(async { None })
+        }
+    }
+
+    /// The real process table, filtered to the pids a test spawned: the Linux scan on Linux, the
+    /// Mac scan on macOS (the signal path under test is the same unix one on both).
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    struct Live(Vec<u32>);
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    impl System for Live {
+        fn run<'a>(
+            &'a self,
+            spec: &'a CommandSpec,
+            _: &'a Mutex<Diagnostics>,
+        ) -> BoxFuture<'a, Result<CommandOutput, UpdateFailure>> {
+            let argv = spec.argv.clone();
+            Box::pin(async move {
+                let output = tokio::process::Command::new(&argv[0])
+                    .args(&argv[1..])
+                    .output()
+                    .await
+                    .map_err(|_| UpdateFailure::failed())?;
+                Ok(CommandOutput {
+                    stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+                })
+            })
+        }
+
+        fn processes(&self, _: Platform) -> BoxFuture<'_, Result<ProcessTable, UpdateFailure>> {
+            let pids = self.0.clone();
+            Box::pin(async move {
+                #[cfg(target_os = "linux")]
+                let table = linux_processes()?;
+                #[cfg(target_os = "macos")]
+                let table = super::super::os_mac::processes().await?;
+                let items = table
+                    .items
+                    .into_iter()
+                    .filter(|item| pids.contains(&item.pid))
+                    .collect();
+                Ok(ProcessTable::new(items))
+            })
+        }
+
+        fn download<'a>(
+            &'a self,
+            _: &'a str,
+            _: &'a Path,
+            _: u64,
+            _: Duration,
+        ) -> BoxFuture<'a, Result<Downloaded, UpdateFailure>> {
+            Box::pin(async { Err(UpdateFailure::failed()) })
+        }
+
+        fn fetch<'a>(
+            &'a self,
+            _: &'a str,
+            _: &'a str,
+            _: u64,
+            _: Duration,
+        ) -> BoxFuture<'a, Result<Vec<u8>, UpdateFailure>> {
+            Box::pin(async { Err(UpdateFailure::failed()) })
+        }
+
+        fn fingerprint<'a>(
+            &'a self,
+            _: &'a str,
+            _: Duration,
+        ) -> BoxFuture<'a, Option<Fingerprint>> {
+            Box::pin(async { None })
+        }
+    }
+
+    fn context(system: Arc<dyn System>, platform: Platform) -> Context {
+        let host = Arc::new(Host {
+            platform,
+            home: PathBuf::from("/unused/home"),
+            local: PathBuf::from("/unused/local"),
+            roaming: PathBuf::from("/unused/roaming"),
+            program_files: PathBuf::from("/unused/program-files"),
+            path: Vec::new(),
+            path_ext: Vec::new(),
+            powershell: None,
+            npm_prefix: None,
+            arch: "x86_64",
+            system_root: Some(PathBuf::from("/unused/system")),
+        });
+        Context::new(
+            platform,
+            host,
+            system,
+            Arc::new(Shared::default()),
+            tokio::time::Instant::now() + Duration::from_secs(60),
+            PathBuf::from("/unused/stage"),
+            PathBuf::from("/unused/state"),
+            None,
+            || false,
+            |_| {},
+        )
+    }
+
+    fn install(platform: Platform) -> Installed {
+        Installed::new(
+            "t3",
+            platform,
+            PathBuf::from("/unused/t3"),
+            Some("1.0.0".into()),
+            "native",
+        )
+    }
+
+    /// A pid no signal can reach: `safe_signal` only converts ids that fit `i32`, so the scripted
+    /// table exercises the loops and counts without touching a real process.
+    fn unreachable_target() -> Process {
+        Process {
+            pid: u32::MAX,
+            exe: "/unused/t3".into(),
+            identity: "1".into(),
+            ..Process::default()
+        }
+    }
+
+    // safe_signal rescans on unix only; these two counts are the unix sequence.
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    async fn a_survivor_is_counted_and_killed_after_the_grace_window() {
+        let target = unreachable_target();
+        // Live through the kill's identity check: 1 initial, 2 the signal loop, 3 safe_signal's
+        // TERM check, 4 the zero-length grace check, 5 the survivor scan, 6 the KILL check; scan 7
+        // must find it gone.
+        let system = Arc::new(Scripted {
+            live: vec![target.clone()],
+            live_scans: 6,
+            scans: AtomicUsize::new(0),
+        });
+        let cx = context(system.clone(), Platform::Ubuntu);
+        let survivors = terminate_cli(
+            &cx,
+            &install(Platform::Ubuntu),
+            &[target],
+            Duration::ZERO,
+            true,
+        )
+        .await
+        .expect("the kill leaves the table");
+        assert_eq!(
+            survivors, 1,
+            "the target still live after the grace window is counted"
+        );
+        assert_eq!(
+            system.scans.load(Ordering::SeqCst),
+            7,
+            "initial, signal loop, TERM check, grace check, survivor, KILL check, gone"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    async fn a_target_that_never_leaves_the_table_is_restart_failed() {
+        let target = unreachable_target();
+        let system = Arc::new(Scripted {
+            live: vec![target.clone()],
+            live_scans: usize::MAX,
+            scans: AtomicUsize::new(0),
+        });
+        let cx = context(system.clone(), Platform::Ubuntu);
+        let failure = terminate_cli(
+            &cx,
+            &install(Platform::Ubuntu),
+            &[target],
+            Duration::from_millis(500),
+            true,
+        )
+        .await
+        .expect_err("nothing leaves the table");
+        assert_eq!(failure.code, "restart_failed");
+        // 1 initial + 6 grace polls (0, 100, ..., 500 ms) + 1 survivor + ~51 polls over the 5 s
+        // window. The exact count depends on how the paused clock hands out the last tick, so it
+        // is a floor plus a ceiling that still proves both loops ran to their deadlines.
+        let scans = system.scans.load(Ordering::SeqCst);
+        assert!(
+            (55..=65).contains(&scans),
+            "both poll loops run to their deadlines: {scans} scans"
+        );
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn spawned(script: &str) -> std::process::Child {
+        std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(script)
+            .spawn()
+            .expect("spawn the fixture child")
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    async fn target_of(pid: u32) -> Process {
+        // `sh -c 'exec sleep 5'` is the shell for a few microseconds, then sleep. Wait for the
+        // exec so the identity the test captures (exe included) is the one terminate_cli rescans.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            #[cfg(target_os = "linux")]
+            let table = linux_processes().expect("the process table");
+            #[cfg(target_os = "macos")]
+            let table = super::super::os_mac::processes()
+                .await
+                .expect("the process table");
+            if let Some(item) = table
+                .items
+                .into_iter()
+                .find(|item| item.pid == pid && item.exe.ends_with("/sleep"))
+            {
+                return item;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the fixture child {pid} never became sleep"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// A real child that obeys the signal: SIGTERM stops it, nothing is killed.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn a_graceful_child_stops_on_term() {
+        use std::os::unix::process::ExitStatusExt as _;
+        let mut child = spawned("exec sleep 5");
+        let target = target_of(child.id()).await;
+        let system = Arc::new(Live(vec![child.id()]));
+        let cx = context(system, Platform::Ubuntu);
+        let survivors = terminate_cli(
+            &cx,
+            &install(Platform::Ubuntu),
+            &[target],
+            Duration::from_secs(2),
+            true,
+        )
+        .await
+        .expect("the child stops");
+        let status = child.wait().expect("wait");
+        assert_eq!(survivors, 0);
+        assert_eq!(status.signal(), Some(15), "the graceful stop is SIGTERM");
+    }
+
+    /// A child that ignores SIGTERM survives the grace window and is killed; the row counts it
+    /// once. `trap '' TERM; exec` keeps the ignored disposition across the exec, so the process
+    /// the test signals is the one that keeps running.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn a_child_that_ignores_term_is_killed_and_counted_once() {
+        use std::os::unix::process::ExitStatusExt as _;
+        let mut child = spawned("trap '' TERM; exec sleep 5");
+        let target = target_of(child.id()).await;
+        let system = Arc::new(Live(vec![child.id()]));
+        let cx = context(system, Platform::Ubuntu);
+        let survivors = terminate_cli(
+            &cx,
+            &install(Platform::Ubuntu),
+            &[target],
+            Duration::from_millis(300),
+            true,
+        )
+        .await
+        .expect("the kill leaves the table");
+        let status = child.wait().expect("wait");
+        assert_eq!(survivors, 1, "the survivor is counted");
+        assert_eq!(status.signal(), Some(9), "the survivor is SIGKILLed");
+    }
+}

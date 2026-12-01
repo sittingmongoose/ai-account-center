@@ -9,11 +9,7 @@ use crate::apps::updater::{
     processes, shared,
 };
 use serde_json::{Map, Value, json};
-use std::{
-    ffi::OsString,
-    path::Path,
-    time::{Duration, Instant},
-};
+use std::{ffi::OsString, path::Path, time::Duration};
 
 /// The fixed prompt that warms Muse's sign-in in the GUI session.
 pub(crate) const MUSE_WARM_PROMPT: &str = "Reply with the word: ok";
@@ -151,7 +147,7 @@ pub(crate) async fn mac_gui_command(
     action: GuiAction,
     timeout: Duration,
 ) -> Result<(), UpdateFailure> {
-    let deadline = Instant::now() + timeout;
+    let deadline = tokio::time::Instant::now() + timeout;
     let argv = action.argv(&cx.host.home);
     // launchctl calls are plumbing: the row records the app's own command instead.
     let run = async |args: &[&str],
@@ -159,7 +155,7 @@ pub(crate) async fn mac_gui_command(
                      capture: bool,
                      errors: bool|
            -> Result<CommandOutput, UpdateFailure> {
-        let remaining = deadline.saturating_duration_since(Instant::now());
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
         if remaining.is_zero() {
             return Err(UpdateFailure::new("timeout"));
         }
@@ -257,7 +253,7 @@ pub(crate) async fn mac_gui_command(
                 return Err(failure);
             }
             let pause = deadline
-                .saturating_duration_since(Instant::now())
+                .saturating_duration_since(tokio::time::Instant::now())
                 .min(Duration::from_millis(200));
             tokio::time::sleep(pause).await;
         }

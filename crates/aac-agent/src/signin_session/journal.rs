@@ -664,6 +664,9 @@ mod tests {
         assert!(!file.exists());
         let mut remaining = Vec::new();
         files_under(&journal.dir(), &mut remaining);
+        // AGENT-7: an empty list would make "no file kept the pre-fix fields" true without reading
+        // anything, and an unreadable leftover used to read as "". The sweep must leave files to
+        // read, and every one of them must open.
         assert!(
             !remaining.is_empty(),
             "the sweep must have files to read; an empty list proves nothing"

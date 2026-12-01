@@ -2392,10 +2392,19 @@ async fn session_over_real_local_ws_handles_start_once_reconnect_and_watch_settl
                 let _ = stream.write_all(&ws_server_frame(&batch, 1, true));
                 let _ = stream.read(&mut fbuf); // Ack
             } else {
-                // Connection 2 (watch): stay quiet past settle so SettleTimeout fires!
+                // Connection 2 (watch): stay quiet past settle so SettleTimeout fires. Hold the
+                // socket until the client gives up on its own 80 ms settle deadline and closes it
+                // (UPD-9): no wall-clock sleep decides the outcome, and the read timeout only
+                // keeps a panicking client from parking this thread forever.
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
                 let mut fbuf = [0_u8; 4096];
                 let _ = stream.read(&mut fbuf);
-                std::thread::sleep(Duration::from_millis(400));
+                loop {
+                    match stream.read(&mut fbuf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {}
+                    }
+                }
             }
         }
     });

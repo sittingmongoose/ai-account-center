@@ -14,7 +14,10 @@ use serde_json::{Map, Value, json};
 use std::{
     collections::{HashMap, VecDeque},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 use tokio::time::Instant;
 
@@ -1732,7 +1735,7 @@ async fn gui_command_waits_for_the_agent_and_records_the_apps_run() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn gui_command_names_a_failed_exit_a_lost_session_and_a_failed_cleanup() {
     let root = temp();
     let cx = context(
@@ -1785,11 +1788,21 @@ async fn gui_command_names_a_failed_exit_a_lost_session_and_a_failed_cleanup() {
         .await
         .expect_err("fixture");
     assert_eq!(failure.code, "mac_gui_cleanup_failed");
-    let cx = context(
-        root.path(),
-        Platform::Mac,
-        launchd("\tstate = running\n", true, true),
-    );
+    // UPD-10: the timeout is the product's own deadline, not a wall-clock wait. A paused clock
+    // lets the check count the polls: the service is printed at 0, 200 and 400 ms, and the run
+    // started at 600 ms is refused before it spawns.
+    let polls = Arc::new(AtomicUsize::new(0));
+    let counted = polls.clone();
+    let fake = Fake::new(move |argv| match argv.get(1).map(String::as_str) {
+        Some("print") if argv[2].matches('/').count() == 1 => Ok(String::new()),
+        Some("print") => {
+            counted.fetch_add(1, Ordering::SeqCst);
+            Ok("\tstate = running\n".into())
+        }
+        _ => Ok(String::new()),
+    });
+    let cx = context(root.path(), Platform::Mac, fake);
+    let started = Instant::now();
     let failure = gui::mac_gui_command(
         &cx,
         gui::GuiAction::CursorUpdate,
@@ -1798,6 +1811,16 @@ async fn gui_command_names_a_failed_exit_a_lost_session_and_a_failed_cleanup() {
     .await
     .expect_err("fixture");
     assert_eq!(failure.code, "timeout");
+    assert_eq!(
+        polls.load(Ordering::SeqCst),
+        3,
+        "the product polled at 0, 200 and 400 ms, then refused the run past its deadline"
+    );
+    assert_eq!(
+        started.elapsed(),
+        Duration::from_millis(600),
+        "the paused clock says the timeout cost its own budget, not a second more"
+    );
 }
 
 // ------------------------------------------------------------------ the Codex bridge (execute)

@@ -169,14 +169,20 @@ fn this_computer(explicit: Option<&str>, os: &str) -> Option<String> {
         .find_map(|(id, row)| (row["os"] == os && row["legacy"] == true).then(|| id.clone()))
 }
 
-fn configured_placement() -> Placement {
-    match this_computer(
-        std::env::var("AAC_DASHBOARD_COMPUTER").ok().as_deref(),
-        this_os(),
-    ) {
+/// The placement the dashboard's switch names, as a pure answer (`configured_placement` reads the
+/// environment; tests pass a value so an ambient `AAC_DASHBOARD_COMPUTER` cannot skip them).
+fn placement(explicit: Option<&str>, os: &str) -> Placement {
+    match this_computer(explicit, os) {
         Some(id) => Placement::Local(id),
         None => Placement::OffHost,
     }
+}
+
+fn configured_placement() -> Placement {
+    placement(
+        std::env::var("AAC_DASHBOARD_COMPUTER").ok().as_deref(),
+        this_os(),
+    )
 }
 
 /// The computers in the Claude renewal settings (`<ccs>/claude-renew/config.json`), placed
@@ -227,12 +233,12 @@ fn renewal_settings_at(places: &Places, placement: &Placement) -> Result<Renewal
     Ok((hosts, ignore))
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
 type LocalRenewalHosts = (Vec<(String, bool)>, Vec<String>);
 
-#[cfg(all(test, target_os = "linux"))]
-fn renewal_settings(places: &Places) -> Result<LocalRenewalHosts, String> {
-    let (hosts, ignore) = renewal_settings_at(places, &configured_placement())?;
+#[cfg(test)]
+fn renewal_settings(places: &Places, placement: &Placement) -> Result<LocalRenewalHosts, String> {
+    let (hosts, ignore) = renewal_settings_at(places, placement)?;
     Ok((
         hosts.into_iter().map(|h| (h.name, h.here)).collect(),
         ignore,
@@ -2031,16 +2037,25 @@ mod tests {
     #[test]
     fn the_dashboard_computer_is_local_even_with_an_ssh_alias() {
         assert_eq!(this_computer(None, "linux").as_deref(), Some("ubuntu"));
+        // `AAC_DASHBOARD_COMPUTER` names the computer id or its machine id; the registry's ssh
+        // route is neither, and remote-ness never comes from a renewal host's ssh alias.
+        let machine = aac_status::computers::registry()["ubuntu"]["machineId"]
+            .as_str()
+            .expect("the registry row names its machine")
+            .to_owned();
         assert_eq!(
-            this_computer(Some("nas1"), "linux").as_deref(),
-            Some("nas1")
+            placement(Some(&machine), "linux"),
+            Placement::Local("ubuntu".to_owned())
         );
-        assert_eq!(this_computer(Some("none"), "linux"), None);
-        // The VM's registry row carries the packaged alias ubuntu-vm; localness comes from the
-        // placement contract above, not from whether renewal settings carry an ssh alias.
         assert_eq!(
-            aac_status::computers::registry()["ubuntu"]["sshAlias"].as_str(),
-            Some("ubuntu-vm")
+            placement(Some("nas1"), "linux"),
+            Placement::Local("nas1".to_owned())
+        );
+        assert_eq!(placement(Some("none"), "linux"), Placement::OffHost);
+        assert_eq!(
+            placement(None, "linux"),
+            Placement::Local("ubuntu".to_owned()),
+            "the legacy Linux computer is this one when the switch is unset"
         );
     }
 
@@ -2165,15 +2180,14 @@ mod tests {
 
     /// The fixture's settings give ubuntu (this Linux build's dashboard computer) the packaged
     /// alias `ubuntu-vm`, as the VM's real settings do; it is still this computer, the others
-    /// stay remote.
+    /// stay remote. The placement is passed in, so an ambient `AAC_DASHBOARD_COMPUTER` cannot
+    /// skip the test (UPD-4); the off-host answer proves the argument is what decides. Placement is
+    /// OS-independent (this_computer reads the registry), so this runs on every host.
     #[test]
-    #[cfg(target_os = "linux")]
     fn renewal_settings_place_the_aliased_dashboard_computer_here() {
-        if std::env::var("AAC_DASHBOARD_COMPUTER").is_ok_and(|v| !v.trim().is_empty()) {
-            return;
-        }
         let (_dir, places) = fixture();
-        let (hosts, ignore) = renewal_settings(&places).unwrap();
+        let (hosts, ignore) =
+            renewal_settings(&places, &Placement::Local("ubuntu".to_owned())).unwrap();
         assert_eq!(
             hosts,
             vec![
@@ -2183,6 +2197,11 @@ mod tests {
             ]
         );
         assert_eq!(ignore, vec!["retired".to_owned()]);
+        let (hosts, _) = renewal_settings(&places, &Placement::OffHost).unwrap();
+        assert!(
+            hosts.iter().all(|(_, here)| !here),
+            "an off-host dashboard reaches every computer over SSH: {hosts:?}"
+        );
     }
 
     /// Review low 1: a second profile of an account on the renewal computer is named in the dry
