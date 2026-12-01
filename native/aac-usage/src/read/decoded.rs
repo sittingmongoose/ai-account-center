@@ -1,6 +1,7 @@
 //! Private, bounded seekable copies of partially read Codex archives. A zstd frame cannot be
 //! entered at a decoded offset. Preparing the complete file once makes later resumes seekable.
 
+use crate::fsx::decoded_files;
 use crate::{fsx, util};
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -38,7 +39,7 @@ impl Cache {
     pub(crate) fn open(&mut self, source: &mut File, path: &Path, key: &str) -> (Option<Copy>, Duration) {
         let mut spent = Duration::ZERO;
         let copy = (|| {
-            private::directory(&self.root).ok()?;
+            decoded_files::directory(&self.root).ok()?;
             if !valid_key(key) {
                 return None;
             }
@@ -46,14 +47,14 @@ impl Cache {
             let fingerprint = match fingerprint(source, path) {
                 Ok(fingerprint) => fingerprint,
                 Err(_) => {
-                    let _ = fs::remove_file(&saved);
+                    let _ = decoded_files::remove(&saved);
                     return None;
                 }
             };
             if let Ok(copy) = open_copy(&saved, &fingerprint) {
                 return Some(copy);
             }
-            let _ = fs::remove_file(&saved);
+            let _ = decoded_files::remove(&saved);
             if self.remaining.is_zero() {
                 return None;
             }
@@ -90,13 +91,13 @@ impl Cache {
                     .elapsed()
                     .is_ok_and(|age| age > Duration::from_secs(600))
             {
-                let _ = fs::remove_file(path);
+                let _ = decoded_files::remove(path);
             }
         }
         complete.sort_unstable();
         let remove = complete.len().saturating_sub(MAX_ENTRIES - 1);
         for (_, path) in complete.into_iter().take(remove) {
-            match fs::remove_file(path) {
+            match decoded_files::remove(path) {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                 result => result?,
             }
@@ -131,7 +132,7 @@ impl Cache {
             std::process::id(),
             TEMP_ID.fetch_add(1, Ordering::Relaxed)
         ));
-        let mut output = private::create(&temp)?;
+        let mut output = decoded_files::create(&temp)?;
         let result = (|| {
             let mut decoder = zstd::stream::read::Decoder::new(&mut *source)?;
             decoder.window_log_max(28)?;
@@ -168,14 +169,14 @@ impl Cache {
             output.write_all(&decoded.to_le_bytes())?;
             output.sync_data()?;
             output.seek(SeekFrom::Start(HEADER))?;
-            fs::rename(&temp, saved)?;
+            decoded_files::publish(&temp, saved)?;
             Ok(decoded)
         })();
         match result {
             Ok(len) => Ok(Copy { file: output, len }),
             Err(error) => {
                 drop(output);
-                let _ = fs::remove_file(&temp);
+                let _ = decoded_files::remove(&temp);
                 Err(error)
             }
         }
@@ -206,7 +207,7 @@ fn fingerprint(source: &mut File, path: &Path) -> io::Result<String> {
 }
 
 fn open_copy(path: &Path, fingerprint: &str) -> io::Result<Copy> {
-    let mut file = private::open(path)?;
+    let mut file = decoded_files::open(path)?;
     let mut header = [0; HEADER as usize];
     file.read_exact(&mut header)?;
     let len = u64::from_le_bytes(header[72..].try_into().expect("decoded length field"));
@@ -221,242 +222,6 @@ fn open_copy(path: &Path, fingerprint: &str) -> io::Result<Copy> {
         ));
     }
     Ok(Copy { file, len })
-}
-
-#[cfg(unix)]
-mod private {
-    use super::*;
-    use std::fs::{DirBuilder, OpenOptions};
-    use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
-
-    pub(super) fn directory(path: &Path) -> io::Result<()> {
-        match DirBuilder::new().mode(0o700).create(path) {
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-            result => result?,
-        }
-        let meta = fs::symlink_metadata(path)?;
-        // SAFETY: geteuid has no preconditions.
-        if !meta.is_dir() || meta.mode() & 0o777 != 0o700 || meta.uid() != unsafe { libc::geteuid() } {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "decoded cache directory is not private",
-            ));
-        }
-        Ok(())
-    }
-
-    pub(super) fn create(path: &Path) -> io::Result<File> {
-        OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(path)
-    }
-
-    pub(super) fn open(path: &Path) -> io::Result<File> {
-        let file = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(path)?;
-        let meta = file.metadata()?;
-        // SAFETY: geteuid has no preconditions.
-        if !meta.is_file() || meta.mode() & 0o777 != 0o600 || meta.uid() != unsafe { libc::geteuid() } {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "decoded cache file is not private",
-            ));
-        }
-        Ok(file)
-    }
-}
-
-#[cfg(windows)]
-mod private {
-    use super::*;
-    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
-    use std::os::windows::io::{AsRawHandle, FromRawHandle};
-    use std::ptr::{NonNull, null_mut};
-    use windows_sys::Win32::Foundation::{INVALID_HANDLE_VALUE, LocalFree};
-    use windows_sys::Win32::Security::Authorization::{
-        ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
-    };
-    use windows_sys::Win32::Security::{
-        ACL, DACL_SECURITY_INFORMATION, GetFileSecurityW, GetKernelObjectSecurity, GetSecurityDescriptorControl,
-        GetSecurityDescriptorDacl, PSECURITY_DESCRIPTOR, SE_DACL_PROTECTED, SECURITY_ATTRIBUTES,
-    };
-    use windows_sys::Win32::Storage::FileSystem::{
-        CREATE_NEW, CreateDirectoryW, CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT,
-        FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_SHARE_DELETE, FILE_SHARE_READ,
-    };
-
-    struct Descriptor(NonNull<std::ffi::c_void>);
-
-    impl Descriptor {
-        fn owner_only() -> io::Result<Self> {
-            // Protected DACL granting access only to the object's owner (OW). Each file receives
-            // its own explicit descriptor, so a writable ancestor cannot supply inherited grants.
-            let sddl: Vec<u16> = "D:P(A;;FA;;;OW)\0".encode_utf16().collect();
-            let mut descriptor = null_mut();
-            // SAFETY: the string is NUL terminated and the output pointer is valid.
-            if unsafe {
-                ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                    sddl.as_ptr(),
-                    SDDL_REVISION_1,
-                    &mut descriptor,
-                    null_mut(),
-                )
-            } == 0
-            {
-                return Err(io::Error::last_os_error());
-            }
-            NonNull::new(descriptor)
-                .map(Self)
-                .ok_or_else(|| io::Error::other("missing security descriptor"))
-        }
-
-        fn attributes(&self) -> SECURITY_ATTRIBUTES {
-            SECURITY_ATTRIBUTES {
-                nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
-                lpSecurityDescriptor: self.0.as_ptr(),
-                bInheritHandle: 0,
-            }
-        }
-
-        fn matches(&self, actual: PSECURITY_DESCRIPTOR) -> bool {
-            let acl = |descriptor| {
-                let (mut control, mut revision) = (0, 0);
-                let (mut present, mut defaulted) = (0, 0);
-                let mut acl: *mut ACL = null_mut();
-                // SAFETY: both descriptors came from Win32 and the outputs point to locals.
-                unsafe {
-                    if GetSecurityDescriptorControl(descriptor, &mut control, &mut revision) == 0
-                        || control & SE_DACL_PROTECTED == 0
-                        || GetSecurityDescriptorDacl(descriptor, &mut present, &mut acl, &mut defaulted) == 0
-                        || present == 0
-                    {
-                        return None;
-                    }
-                    let acl = NonNull::new(acl)?;
-                    Some(std::slice::from_raw_parts(
-                        acl.as_ptr().cast::<u8>(),
-                        acl.as_ref().AclSize as usize,
-                    ))
-                }
-            };
-            acl(actual).is_some_and(|actual| acl(self.0.as_ptr()) == Some(actual))
-        }
-    }
-
-    impl Drop for Descriptor {
-        fn drop(&mut self) {
-            // SAFETY: the converter allocated this descriptor with LocalAlloc.
-            unsafe {
-                LocalFree(self.0.as_ptr());
-            }
-        }
-    }
-
-    fn wide(path: &Path) -> Vec<u16> {
-        super::super::sqlite::verbatim(&util::path_text(path))
-            .encode_utf16()
-            .chain(Some(0))
-            .collect()
-    }
-
-    fn denied() -> io::Error {
-        io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "decoded cache requires a private Windows ACL",
-        )
-    }
-
-    pub(super) fn directory(path: &Path) -> io::Result<()> {
-        let descriptor = Descriptor::owner_only()?;
-        let name = wide(path);
-        // SAFETY: name and attributes remain valid until the call returns.
-        if unsafe { CreateDirectoryW(name.as_ptr(), &descriptor.attributes()) } == 0 {
-            let error = io::Error::last_os_error();
-            if error.kind() != io::ErrorKind::AlreadyExists {
-                return Err(error);
-            }
-        }
-        let meta = fs::symlink_metadata(path)?;
-        if !meta.is_dir() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return Err(denied());
-        }
-        let mut bytes = [0usize; 64];
-        let mut len = 0;
-        let actual = bytes.as_mut_ptr().cast();
-        // SAFETY: aligned output buffer with the stated byte length.
-        if unsafe {
-            GetFileSecurityW(
-                name.as_ptr(),
-                DACL_SECURITY_INFORMATION,
-                actual,
-                std::mem::size_of_val(&bytes) as u32,
-                &mut len,
-            )
-        } == 0
-            || !descriptor.matches(actual)
-        {
-            return Err(denied());
-        }
-        Ok(())
-    }
-
-    pub(super) fn create(path: &Path) -> io::Result<File> {
-        let descriptor = Descriptor::owner_only()?;
-        let name = wide(path);
-        // SAFETY: name and attributes remain valid. A successful call transfers one owned handle.
-        let handle = unsafe {
-            CreateFileW(
-                name.as_ptr(),
-                FILE_GENERIC_READ | FILE_GENERIC_WRITE,
-                FILE_SHARE_READ | FILE_SHARE_DELETE,
-                &descriptor.attributes(),
-                CREATE_NEW,
-                FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
-                null_mut(),
-            )
-        };
-        if handle == INVALID_HANDLE_VALUE {
-            return Err(io::Error::last_os_error());
-        }
-        // SAFETY: the handle has not been closed or transferred.
-        Ok(unsafe { File::from_raw_handle(handle) })
-    }
-
-    pub(super) fn open(path: &Path) -> io::Result<File> {
-        let descriptor = Descriptor::owner_only()?;
-        let file = fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-            .open(path)?;
-        let meta = file.metadata()?;
-        if !meta.is_file() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return Err(denied());
-        }
-        let mut bytes = [0usize; 64];
-        let mut len = 0;
-        let actual = bytes.as_mut_ptr().cast();
-        // SAFETY: the handle is borrowed from the live file and the buffer is valid.
-        if unsafe {
-            GetKernelObjectSecurity(
-                file.as_raw_handle(),
-                DACL_SECURITY_INFORMATION,
-                actual,
-                std::mem::size_of_val(&bytes) as u32,
-                &mut len,
-            )
-        } == 0
-            || !descriptor.matches(actual)
-        {
-            return Err(denied());
-        }
-        Ok(file)
-    }
 }
 
 #[cfg(test)]

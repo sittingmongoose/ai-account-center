@@ -52,7 +52,9 @@ export const ALLOWLIST = [
     reason:
       "The scanner's walker: one nonblocking open per tool log while it walks very large trees " +
       'under its own depth, count and byte bounds (big-review search bound). Tool logs are not ' +
-      'AAC private files, and the cursor needs the descriptor.',
+      'AAC private files, and the cursor needs the descriptor. The decoded archive ' +
+      'cache also uses this module for owner-only opens and atomic publication. The cache is ' +
+      'private to the scanner and the standalone scanner crate has no aac-files dependency.',
   },
   {
     path: 'native/aac-usage/src/read/omp.rs',
