@@ -41,6 +41,10 @@ export function homeAccounts(now = Date.now()) {
 				quota('five_hour', 'Five-hour usage', 31, 300, 200), quota('seven_day', 'Weekly usage', 58, 10080, 4000),
 				quota('seven_day_fable', 'Fable weekly', 12, 10080, 4000),
 			], { status: 'cached', message: 'Refresh failed; showing the last reading.' }),
+			// D2: a failed reading keeps its number but must say how old it is (sampledAt is 3h20m back).
+			claude('max-e', 'fifth.claude@example.invalid', 'max', [
+				quota('five_hour', 'Five-hour usage', 62, 300, 120),
+			], { status: 'error', message: 'Refresh failed.', sampledAt: at(-200), fetchedAt: at(-200) }),
 			codex('primary', 'codex.primary.workspace@example.invalid', 'pro', [
 				quota('five_hour', '5h', 55, 300, 130), quota('seven_day', 'week', 44, 10080, 2300),
 				{ key: 'credits_balance', label: 'Credits', kind: 'balance', unit: 'credits', remaining: 62500, used: null, limit: null },

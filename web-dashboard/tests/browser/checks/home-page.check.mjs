@@ -511,4 +511,24 @@ export const tests = {
 			});
 		}
 	},
+
+	// D2: a row whose reading is not live keeps its age in the meta line, and the extra words stay inside the
+	// row on a 402 px phone as well as on desktop.
+	async 'D2: a failed row says why and how old its reading is at 402 and desktop'(t) {
+		for (const f of [
+			{ name: 'iPhone 17 Pro', width: 402, height: 874, mobile: true, safe: '0,0,34,0' },
+			{ name: 'desktop', width: 1440, height: 900 },
+		]) {
+			await openHome(t, f);
+			const meta = await t.page.evaluate(() => {
+				const row = document.querySelector('.hrow[data-row="claude:max-e"]');
+				const el = row?.querySelector('.hmeta');
+				const r = el?.getBoundingClientRect();
+				return { text: (el?.textContent || '').trim(), left: Math.round(r?.left || 0), right: Math.round(r?.right || 0), width: Math.round(r?.width || 0), viewport: innerWidth };
+			});
+			await t.check(`${f.name}: the failed row says why and how old`, /Refresh failed · 3h 20m ago$/.test(meta.text), JSON.stringify(meta));
+			await t.check(`${f.name}: the age stays inside the row`, meta.width > 0 && meta.left >= 0 && meta.right <= meta.viewport + 1, JSON.stringify(meta));
+			await t.audit(`home row age ${f.name}`);
+		}
+	},
 };
