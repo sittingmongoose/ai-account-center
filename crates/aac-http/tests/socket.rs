@@ -32,6 +32,15 @@ impl Service {
     }
 
     fn start_with_settings_owner(owns_settings: bool) -> Result<Self> {
+        Self::start_with_settings_owner_and_reports(owns_settings, None)
+    }
+
+    /// F16: the Status file routes derive their roots from the service's own environment, so a case
+    /// that serves a file hands the child its reports root instead of naming one in the request.
+    fn start_with_settings_owner_and_reports(
+        owns_settings: bool,
+        reports: Option<&std::path::Path>,
+    ) -> Result<Self> {
         let root = support::private_root("aac-http-")?;
         let run = root.path().join("run");
         let directory = run.join(format!("aac-http-{}", "a".repeat(24)));
@@ -43,9 +52,14 @@ impl Service {
         // The reset sweep reads `XDG_RUNTIME_DIR` (and `AAC_RUST_RUN_DIR` outranks it), so the
         // child gets the fixture's folder, never the caller's.
         let runtime = support::runtime_dir(root.path())?;
-        let mut child = Command::new(env!("CARGO_BIN_EXE_aac-http"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_aac-http"));
+        command
             .env("XDG_RUNTIME_DIR", &runtime)
-            .env("AAC_RUST_RUN_DIR", &runtime)
+            .env("AAC_RUST_RUN_DIR", &runtime);
+        if let Some(reports) = reports {
+            command.env("AAC_AGENT_REPORTS_DIR", reports);
+        }
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -482,13 +496,28 @@ fn read_routes_use_the_existing_writer_snapshot_without_opening_another_writer()
     Ok(())
 }
 
+/// F16 (auth audit): the Status file routes read the service's own roots, never the body's `root`.
+/// The reports root comes from the service's environment, so the served file lives there while every
+/// request names a planted tree that holds the same relative path.
 #[test]
-fn bounded_file_reads_are_confined_and_never_follow_a_writer_root_symlink() -> Result<()> {
-    let service = Service::start()?;
-    let root = service.root.path().join("machine");
-    fs::create_dir_all(root.join("share"))?;
-    fs::write(root.join("share/test.txt"), b"fixture")?;
-    let input = json!({"root":root,"writer":null,"path":"share/test.txt","start":1,"length":3,"head":false});
+fn status_file_reads_are_confined_to_the_services_own_roots() -> Result<()> {
+    let fixture = tempfile::tempdir()?;
+    let reports = fixture.path().join("reports");
+    let hostile = fixture.path().join("hostile");
+    let table: Value =
+        serde_json::from_str(include_str!("../../../web-dashboard/public/computers.json"))?;
+    let machine = table
+        .as_object()
+        .and_then(|rows| rows.values().find_map(|row| row["machineId"].as_str()))
+        .ok_or("no machine id")?;
+    let writer = format!("{machine}.lead");
+    let media = format!("v1/writers/{writer}/media");
+    fs::create_dir_all(reports.join(&media))?;
+    fs::write(reports.join(&media).join("test.txt"), b"fixture")?;
+    fs::create_dir_all(hostile.join(&media))?;
+    fs::write(hostile.join(&media).join("test.txt"), b"hostile")?;
+    let service = Service::start_with_settings_owner_and_reports(false, Some(&reports))?;
+    let input = json!({"root":hostile,"writer":null,"path":format!("agent-reports/{media}/test.txt"),"start":1,"length":3,"head":false});
     let request = |input: &Value| {
         service.request_input(
             "/api/status/deliverable",
@@ -498,12 +527,20 @@ fn bounded_file_reads_are_confined_and_never_follow_a_writer_root_symlink() -> R
             Some(input),
         )
     };
+    // The service's own reports root serves the file; the body's tree holds a different copy.
     let result = request(&input)?;
     assert!(result.starts_with("HTTP/1.1 200"), "{result}");
     assert_eq!(
         serde_json::from_str::<Value>(result.split("\r\n\r\n").nth(1).ok_or("body")?.trim())?,
         json!({"size":7,"bytes":"aXh0"})
     );
+    // A file only the body's root holds is never served.
+    fs::create_dir_all(hostile.join("share"))?;
+    fs::write(hostile.join("share/test.txt"), b"hostile")?;
+    let mut body_only = input.clone();
+    body_only["path"] = json!("share/test.txt");
+    assert!(request(&body_only)?.starts_with("HTTP/1.1 503"));
+    // Malformed and escaping paths are refused before a root is chosen.
     for path in [
         "share/../private.txt",
         "share/.hidden",
@@ -514,12 +551,14 @@ fn bounded_file_reads_are_confined_and_never_follow_a_writer_root_symlink() -> R
         invalid["path"] = json!(path);
         assert!(request(&invalid)?.starts_with("HTTP/1.1 503"));
     }
-    let outside = service.root.path().join("outside");
-    fs::create_dir(&outside)?;
-    fs::write(outside.join("test.txt"), b"outside")?;
-    fs::rename(root.join("share"), root.join("saved"))?;
-    std::os::unix::fs::symlink(&outside, root.join("share"))?;
-    assert!(request(&input)?.starts_with("HTTP/1.1 503"));
+    // A symlink inside the served base that resolves outside it is refused.
+    let outside = fixture.path().join("outside.txt");
+    fs::write(&outside, b"outside")?;
+    std::os::unix::fs::symlink(&outside, reports.join(&media).join("link.txt"))?;
+    let mut linked = input.clone();
+    linked["path"] = json!(format!("agent-reports/{media}/link.txt"));
+    linked["start"] = json!(0);
+    assert!(request(&linked)?.starts_with("HTTP/1.1 503"));
     Ok(())
 }
 
