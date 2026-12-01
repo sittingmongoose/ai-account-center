@@ -27,7 +27,7 @@ met. Words and their order belong to the table, never to the copy.
 | `view-model.mjs` `shortWindowLabel` map, `CARD_PROVIDERS`, `PROVIDER_REGISTRY`, zone constants | Dashboard page (view model) | Same page-build emission; the zone constants stay pinned against `crates/aac-http/src/zone_facts.rs` while both engines exist |
 | `TrayModel.swift` `antigravityKeys`, `antigravityLabel` | Mac bar | The bar package script generates Swift from the table; until then `CCSBarCheck` and the drift test pin the CLI subset |
 | `MainWindow.xaml.cs` `AntigravityKeys` | Windows bar | The bar build generates C# from the table; until then `Checks.cs` and the drift test pin the CLI subset |
-| Page provider lists (`account-actions.mjs`, `accounts-controller.mjs`, `analytics-usage.mjs`, `analytics-data.mjs`) | Dashboard page | Same page-build emission as the view model |
+| Page provider lists (`account-actions.mjs`, `accounts-controller.mjs`, `accounts-data.mjs`) and the Analytics lists (`crates/aac-views/src/analytics_usage.rs` `PROVIDER_ORDER`, `PROVIDER_LABEL`, `TOOLS`, served by GET /api/views/analytics) | Dashboard page and aac-views | Same page-build emission as the view model (the Rust lists are pinned by `tests/spec/tables.test.ts`) |
 
 ## Zone facts
 
@@ -39,6 +39,10 @@ consumer (`tests/spec/bridge-measure.mjs`) reads the page producer. The window
 constants (`HOME_ZONE_DAYS`, `ZONE_DAY`, `ZONE_STEP`) are pinned equal across
 the two producers by the drift test; behavior parity is the Home spec corpus
 (`crates/aac-views/tests/home_spec.rs`, `web-dashboard/tests/home-view-spec.test.mjs`).
+Analytics reuses the same producer over a wider window (`analyticsZoneFacts`,
+`ANALYTICS_ZONE_DAYS`: ten years back, so its calendar can reach the oldest stored day); the
+composer declines (`analytics_view_unavailable`) rather than write a day word outside the offsets
+it was proven against.
 
 ## Reset predicate
 

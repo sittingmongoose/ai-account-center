@@ -100,6 +100,14 @@ DOM and pixels). The device fixture proxy takes `AAC_FIXTURE_RUST_HOME=<aac-http
 `--set rustHomeFed=1` is an alias for `rustHome=1`. The kit always runs the native shipping
 launcher and the default Home fixtures.
 
+**Analytics served by Rust.** The page draws `GET /api/views/analytics` (the server composes it); the kit's Rust
+service answers that route for made-up data through its private fixture read, `t.app.rustAnalytics(payload, context)`
+(the same process that serves Home; `t.app.rustAnalyticsStats()` counts it). It starts whenever `dist/native/aac-http`
+exists, so `checks/analytics-page.check.mjs`, `live-updates`, `splash`, `overlay-close`, `provider-marks`, the image
+kits and the device fixture proxy (`AAC_FIXTURE_RUST_HOME=<aac-http>`) all draw the view the product's composer
+builds. Without the binary those checks cannot compose a view; the page falls back to the server's own (empty)
+answer.
+
 **Native Status and Scoreboard.** Run `browser-check run web-dashboard/tests/browser/checks --grep status --set rustOwned=1`
 and then the same command with `--grep scoreboard`. The kit starts `dist/native/ai-account-center` with a temporary
 reports share. The end-to-end checks use the public Rust routes, verify the view headers, and

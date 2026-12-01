@@ -66,7 +66,13 @@ export const tests = Object.fromEntries(
 					await t.app.stub('/api/accounts/dashboard', ACCOUNTS);
 					await stubPages(t);
 					// Analytics (drawn by the frame): made-up usage logs and quota history for the same accounts
-					await t.page.route((u) => new URL(u).pathname === '/api/accounts/analytics', (r) => r.fulfill({ json: analyticsFixture({ range: new URL(r.request().url()).searchParams.get('range') || '7d', accounts: ACCOUNTS.accounts }) }));
+					await t.page.route((u) => new URL(u).pathname === '/api/views/analytics', async (r) => {
+						const answer = await t.app.rustAnalytics(
+							analyticsFixture({ range: new URL(r.request().url()).searchParams.get('range') || '7d', accounts: ACCOUNTS.accounts }),
+							r.request().headers()['x-aac-analytics-context']
+						);
+						await r.fulfill(answer ? { json: answer } : { status: 503, headers: { 'retry-after': '1' }, json: { error: 'refused', code: 'analytics_view_unavailable' } });
+					});
 					await t.goto(`/app/${tab}?e2e&safe=${f.safe}`, { settleMs: 300 });
 					await t.until(`${tab} shown`, (tab) => {
 						const shown = [...document.querySelectorAll('.route')].filter((r) => !r.hidden);

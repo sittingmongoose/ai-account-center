@@ -28,7 +28,7 @@ async function analytics(t, width = 669, height = 951, safe = '82,0,34,0', home 
     hasTouch: true,
     serviceWorkers: 'block',
   });
-  await t.page.route((u) => u.pathname === '/api/accounts/analytics', () => {});
+  await t.page.route((u) => u.pathname === '/api/views/analytics', () => {});
   // its side reads (the fixture server has no account routes): synthetic answers, so nothing 404s
   const side = {
     '/api/accounts/dashboard': { schemaVersion: 1, updatedAt: new Date().toISOString(), accounts: [], settings: {} },

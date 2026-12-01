@@ -118,7 +118,13 @@ const DASHBOARD = { schemaVersion: 1, updatedAt: at(-1), accounts: ACCOUNTS, pro
 async function openAnalytics(t, safe) {
 	await t.app.signIn();
 	await t.app.stub('/api/accounts/dashboard', DASHBOARD);
-	await t.page.route((u) => new URL(u).pathname === '/api/accounts/analytics', (r) => r.fulfill({ json: analyticsFixture({ range: new URL(r.request().url()).searchParams.get('range') || '7d', accounts: ACCOUNTS }) }));
+	await t.page.route((u) => new URL(u).pathname === '/api/views/analytics', async (r) => {
+		const answer = await t.app.rustAnalytics(
+			analyticsFixture({ range: new URL(r.request().url()).searchParams.get('range') || '7d', accounts: ACCOUNTS }),
+			r.request().headers()['x-aac-analytics-context']
+		);
+		await r.fulfill(answer ? { json: answer } : { status: 503, headers: { 'retry-after': '1' }, json: { error: 'refused', code: 'analytics_view_unavailable' } });
+	});
 	await t.goto(`/app/analytics?e2e&safe=${safe}`, { settleMs: 300 });
 	await t.until('Analytics drawn', () => document.querySelectorAll('.ax-page .kpi').length === 5, null, { timeout: 60000, hard: true });
 }

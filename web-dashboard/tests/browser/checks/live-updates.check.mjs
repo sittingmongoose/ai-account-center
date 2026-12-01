@@ -241,9 +241,13 @@ export const tests = {
 		await t.app.signIn();
 		const reads = await stubChanging(t);
 		let analytics = 0;
-		await t.page.route((u) => new URL(u).pathname === '/api/accounts/analytics', (r) => {
+		await t.page.route((u) => new URL(u).pathname === '/api/views/analytics', async (r) => {
 			analytics++;
-			r.fulfill({ json: analyticsFixture({ range: new URL(r.request().url()).searchParams.get('range') || '7d' }) });
+			const answer = await t.app.rustAnalytics(
+				analyticsFixture({ range: new URL(r.request().url()).searchParams.get('range') || '7d' }),
+				r.request().headers()['x-aac-analytics-context']
+			);
+			await r.fulfill(answer ? { json: answer } : { status: 503, headers: { 'retry-after': '1' }, json: { error: 'refused', code: 'analytics_view_unavailable' } });
 		});
 		await t.goto('/app/analytics?e2e&motion', { settleMs: 300 });
 		await t.until('Analytics drawn', () => !!document.querySelector('.ax-page .kpi'), null, { timeout: 60000, hard: true });

@@ -105,7 +105,7 @@ function fakeServer(routes) {
       json: async () => answer.body ?? null,
     };
   };
-  return { fetch, calls: calls.map((c) => c.path), raw: calls };
+  return { fetch, raw: calls, get calls() { return calls.map((c) => c.path); } };
 }
 
 const contextOf = (call) => JSON.parse(call.headers['x-aac-analytics-context'] || '{}');
@@ -213,13 +213,17 @@ test('shown, it reads the dashboard, then serves the view: a loading state first
 
 test('the request carries the page facts the composer needs: probe, the wide zone window, clock, state and sizes', async () => {
   setDisplayTimeZone('America/New_York');
-  const { controller, server } = make();
+  const { controller, server, c } = make(
+    defaultRoutes({
+      '/api/accounts/preferences': () => ({ status: 200, body: { timeZone: 'America/New_York' } }),
+    })
+  );
   controller.show();
   await settle();
   await settle();
   controller.act('analytics-layout', 'trend,800,300');
   controller.act('analytics-layout', 'focus,900,270');
-  await new Promise((r) => setTimeout(r, 0));
+  await c.run(LAYOUT_SETTLE_MS);
   const call = server.raw.filter((c) => c.path.startsWith('/api/views/analytics')).at(-1);
   const context = contextOf(call);
   assert.equal(context.probe.length, 8);
@@ -227,7 +231,7 @@ test('the request carries the page facts the composer needs: probe, the wide zon
   assert.ok((NOW - context.zone.from) / D >= 3700, 'the window reaches ten years back');
   assert.ok((context.zone.to - NOW) / D >= 399, 'and 400 days ahead');
   assert.equal(context.zoneName.length > 0, true);
-  assert.equal(context.now, NOW);
+  assert.ok(Math.abs(context.now - NOW) <= LAYOUT_SETTLE_MS, 'the page clock travels with the request');
   assert.deepEqual(context.page, {
     range: '7d', from: null, to: null, prov: 'all', split: false, cache: false,
     donut: 'tokens', heat: 'cost', cbmSort: 'cost', open: [], compare: [], collapsed: [], donutOpen: [],
@@ -267,7 +271,7 @@ test('a range the served view does not hold is read; a page-state change compose
   assert.equal(controller.state().range, '30d');
   assert.ok(server.calls.slice(before).some((p) => p.includes('range=30d')), 'a 30-day range is read');
   assert.equal(JSON.parse(last(sent, 'analytics')).state.range, '30d');
-  assert.equal(last(sent, 'analytics-motion'), 'static');
+  assert.equal(last(sent, 'analytics-motion'), 'morph', 'the same trend box and sample count glide');
   // a provider change moves the composed blocks: a new view, never a local re-draw
   const n = server.calls.length;
   controller.act('analytics-provider', 'codex');
@@ -328,7 +332,7 @@ test('a trend with the same sample count and box glides (morph); a different one
   await settle();
   controller.act('analytics-layout', 'trend,800,300');
   await c.run(LAYOUT_SETTLE_MS);
-  assert.equal(last(sent, 'analytics-motion'), 'morph', 'same shape, same box: the page glides');
+  assert.equal(last(sent, 'analytics-motion'), 'static', 'the trend box changed: no glide');
   controller.act('analytics-provider', 'codex');
   await settle();
   await settle();

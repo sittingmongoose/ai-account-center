@@ -113,7 +113,13 @@ async function pageFirstLoad(t, { tab, api, ready, label, shot, fail = null }) {
 	await t.page.route((u) => new URL(u).pathname === api, async (route) => {
 		await held;
 		if (fail) await route.fulfill(FAILED);
-		else if (api === '/api/accounts/analytics') await route.fulfill({ json: analyticsFixture({ range: new URL(route.request().url()).searchParams.get('range') || '7d' }) });
+		else if (api === '/api/views/analytics') {
+			const answer = await t.app.rustAnalytics(
+				analyticsFixture({ range: new URL(route.request().url()).searchParams.get('range') || '7d' }),
+				route.request().headers()['x-aac-analytics-context']
+			);
+			await route.fulfill(answer ? { json: answer } : { status: 503, headers: { 'retry-after': '1' }, json: { error: 'refused', code: 'analytics_view_unavailable' } });
+		}
 		else await route.continue();
 	});
 	await t.goto('/app/home?e2e', { settleMs: 0 });
@@ -167,7 +173,7 @@ export const tests = {
 	},
 
 	async 'splash analytics first load: page splash, then content'(t) {
-		await pageFirstLoad(t, { tab: 'analytics', api: '/api/accounts/analytics', label: 'analytics', shot: t.args.shots ? 'analytics-page-splash' : '',
+		await pageFirstLoad(t, { tab: 'analytics', api: '/api/views/analytics', label: 'analytics', shot: t.args.shots ? 'analytics-page-splash' : '',
 			ready: () => document.querySelectorAll('.ax-page .kpi').length >= 5 });
 	},
 
@@ -184,7 +190,7 @@ export const tests = {
 	},
 
 	async 'splash analytics failed first read: banner, no splash'(t) {
-		await pageFirstLoad(t, { tab: 'analytics', api: '/api/accounts/analytics', label: 'analytics failed', fail: FAILED.json.error });
+		await pageFirstLoad(t, { tab: 'analytics', api: '/api/views/analytics', label: 'analytics failed', fail: FAILED.json.error });
 		await t.app.provokedRequests([/\/api\/accounts\/analytics\?/], 'the stubbed failed first read (500)');
 	},
 

@@ -132,21 +132,21 @@ export const tests = {
 		await signInBare(t);
 		const reads = [];
 		t.page.on('response', async (res) => {
-			if (new URL(res.url()).pathname !== '/api/accounts/analytics') return;
-			try { const a = (await res.json())?.activity; reads.push({ status: a?.status ?? null, totals: !!a?.totals }); } catch { /* the page moved on */ }
+			if (new URL(res.url()).pathname !== '/api/views/analytics') return;
+			try { const a = (await res.json())?.facts?.activity; reads.push({ status: a?.status ?? null, totals: !!a?.totals }); } catch { /* the page moved on */ }
 		});
 		const r = summarize(await visit(t, 'analytics'));
 		const out = { at: new Date().toISOString(), firstReads: reads, cold: r };
 		fs.writeFileSync(path.join(t.run.dir, 'page-load-cold-server.json'), JSON.stringify(out, null, 2));
 		if (t.args.out) fs.writeFileSync(path.resolve(t.args.out).replace(/\.json$/, '') + '-cold-server.json', JSON.stringify(out, null, 2));
 		await t.check('analytics drawn in full on a server that just started', 'analytics-full' in r.marks, JSON.stringify(r.marks), {
-			note: `first read ${reads[0] ? `${reads[0].status}${reads[0].totals ? ' with totals' : ', no totals'}` : 'not seen'}; full at ${r.marks['analytics-full']} ms; ${r.api.filter((a) => a.path.startsWith('/api/accounts/analytics')).length} analytics reads`,
+			note: `first read ${reads[0] ? `${reads[0].status}${reads[0].totals ? ' with totals' : ', no totals'}` : 'not seen'}; full at ${r.marks['analytics-full']} ms; ${r.api.filter((a) => a.path.startsWith('/api/views/analytics')).length} analytics reads`,
 		});
 	},
 
 	async 'page load: no tab loads or waits on the dashboard bridge, each asks for its own data'(t) {
 		// what each tab reads itself, from the top window
-		const WANT = { home: '/api/accounts/dashboard', accounts: '/api/accounts/registry', analytics: '/api/accounts/analytics', scoreboard: '/api/scoreboard', status: '/api/status' };
+		const WANT = { home: '/api/accounts/dashboard', accounts: '/api/accounts/registry', analytics: '/api/views/analytics', scoreboard: '/api/scoreboard', status: '/api/status' };
 		for (const page of Object.keys(WANT)) {
 			await t.newContext({ viewport: VIEWPORT, serviceWorkers: 'block' });
 			await signInBare(t);

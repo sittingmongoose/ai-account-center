@@ -43,9 +43,13 @@ async function prepare(t, f, theme) {
 	await t.page.addInitScript((mode) => { try { localStorage.setItem('aac-theme', mode); } catch {} }, theme);
 	await t.app.signIn();
 	await t.app.stub('/api/accounts/dashboard', DASHBOARD);
-	await t.page.route((u) => new URL(u).pathname === '/api/accounts/analytics', (r) => {
+	await t.page.route((u) => new URL(u).pathname === '/api/views/analytics', async (r) => {
 		const range = new URL(r.request().url()).searchParams.get('range') || '7d';
-		return r.fulfill({ json: analyticsFixture({ range, accounts: ACCOUNTS }) });
+		const answer = await t.app.rustAnalytics(
+			analyticsFixture({ range, accounts: ACCOUNTS }),
+			r.request().headers()['x-aac-analytics-context']
+		);
+		await r.fulfill(answer ? { json: answer } : { status: 503, headers: { 'retry-after': '1' }, json: { error: 'refused', code: 'analytics_view_unavailable' } });
 	});
 }
 

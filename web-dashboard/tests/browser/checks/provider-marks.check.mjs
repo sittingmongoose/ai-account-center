@@ -48,9 +48,13 @@ const PAGES = {
 	},
 	async analytics(t) {
 		await t.app.stub('/api/accounts/dashboard', AX_DASHBOARD);
-		await t.page.route((u) => new URL(u).pathname === '/api/accounts/analytics', (r) => {
+		await t.page.route((u) => new URL(u).pathname === '/api/views/analytics', async (r) => {
 			const range = new URL(r.request().url()).searchParams.get('range') || '7d';
-			return r.fulfill({ json: analyticsFixture({ range, days: null, accounts: AX_ACCOUNTS, keptDays: 120, gapAll: false }) });
+			const answer = await t.app.rustAnalytics(
+				analyticsFixture({ range, days: null, accounts: AX_ACCOUNTS, keptDays: 120, gapAll: false }),
+				r.request().headers()['x-aac-analytics-context']
+			);
+			await r.fulfill(answer ? { json: answer } : { status: 503, headers: { 'retry-after': '1' }, json: { error: 'refused', code: 'analytics_view_unavailable' } });
 		});
 		await t.goto('/app/analytics', { settleMs: 300 });
 		await t.until('Analytics is drawn', () => document.querySelectorAll('.ax-page .kpi').length === 5 && document.querySelectorAll('.ax-page .qh-group').length > 0, null, { timeout: 60000, hard: true });

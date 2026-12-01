@@ -863,8 +863,8 @@ fn AccountsRoute(ctx: FrameCtx) -> impl IntoView {
     }
 }
 
-/// Analytics, drawn here from its own reads (analytics/feed.rs, public/frame-analytics.mjs): built the first time its
-/// tab is shown, then kept. It never loads the dashboard; its reads and timers run only while its tab is shown.
+/// Analytics, drawn here from the served view (analytics/feed.rs, public/frame-analytics.mjs): built the first time
+/// its tab is shown, then kept. It never loads the dashboard; its reads and timers run only while its tab is shown.
 #[component]
 fn AnalyticsRoute(ctx: FrameCtx) -> impl IntoView {
     let seen = Memo::new(move |prev: Option<&bool>| {

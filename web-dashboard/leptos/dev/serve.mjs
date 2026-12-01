@@ -310,6 +310,20 @@ http.createServer((req, res) => {
   } else if (p === '/api/accounts/analytics' && req.method === 'GET') {
     const answer = emptyAnalytics(url);
     json(res, answer.status, answer.body);
+  } else if (p === '/api/views/analytics' && req.method === 'GET') {
+    // The served view this dev server answers with the committed page fixture (aac-views composes it in the product;
+    // this harness has no Rust). The frame draws it as the product does; a head-only request answers the header alone.
+    const view = fixtureJson('analytics-view.json');
+    const head = view.usage?.head ?? null;
+    const now = Date.now();
+    const facts = {
+      key: '7d', updatedAt: new Date(now - 60_000).toISOString(), asOf: now - 60_000, stale: false, refreshError: null,
+      refreshing: false, activity: { status: 'ok', refreshing: false, totals: true, scanning: false }, refreshingRemote: [],
+      scanning: [], rangeFrom: now - 7 * DAY_MS, resolution: 'hour', availableFrom: now - 30 * DAY_MS,
+      accountIds: [],
+    };
+    const headOnly = /"headOnly":true/.test(String(req.headers['x-aac-analytics-context'] || ''));
+    json(res, 200, headOnly ? { head, facts } : { view, head, facts });
   }
   else if (p === '/api/status' && req.method === 'GET') json(res, 200, liveView());
   else if (p === '/api/status/answers' && req.method === 'POST') {

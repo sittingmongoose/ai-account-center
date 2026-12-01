@@ -522,15 +522,16 @@ export function createFrameAnalytics({
     const view = answer.view;
     if (onView) onView(view);
     const json = JSON.stringify(view);
+    const samples = samplesOf(view.usage?.trend?.paths?.totalLine);
+    const size = `${page.sizes.trend?.w}x${page.sizes.trend?.h}`;
     if (pushed.get('analytics') !== json) {
-      const samples = samplesOf(view.usage?.trend?.paths?.totalLine);
-      const size = `${page.sizes.trend?.w}x${page.sizes.trend?.h}`;
       const morph = mode === 'morph' && !reducedMotion() && lastSamples !== null && lastSize === size && lastSamples === samples;
       push('analytics-motion', morph ? 'morph' : 'static');
       push('analytics', json);
-      lastSamples = samples;
-      lastSize = size;
     }
+    // the answer's shape is what the page now holds, whether or not its bytes moved (the trend box may have)
+    lastSamples = samples;
+    lastSize = size;
     renderFresh();
     schedulePoll();
   }
@@ -551,7 +552,7 @@ export function createFrameAnalytics({
     if (!shown || ms <= 0) return;
     timers.poll = later(() => {
       timers.poll = 0;
-      if (shown) void refresh(false, 'morph', { silent: true });
+      if (shown) void refresh(false, 'morph', { poll: true });
     }, ms);
   }
 
@@ -574,10 +575,12 @@ export function createFrameAnalytics({
    * bridge.js's poll does) and keeps the header as it is; one failed poll keeps the page's words. `side: false` reads
    * the view only (a range change). `announce`: the header says "Refreshing" (the refresh interval, Refresh).
    */
-  async function refresh(force = false, mode = 'static', { silent = false, side = !silent, announce = force } = {}) {
+  async function refresh(force = false, mode = 'static', { silent = false, poll = false, side = !(silent || poll), announce = force } = {}) {
     if (gone()) return;
     clear('retry');
-    const quiet = silent && !force;
+    // `poll`: a background poll keeps the words on a single failure; `silent`: a page-state read shows no loading
+    // state but says when it failed (the user asked for that view).
+    const quiet = (silent || poll) && !force;
     const gen = ++generation;
     if (!quiet) loading(true, '');
     const range = apiRangeFor(page, now());
@@ -635,7 +638,7 @@ export function createFrameAnalytics({
         }
       }, delay);
     }
-    if (!retry && quiet && ++pollFails < 2) {
+    if (!retry && poll && ++pollFails < 2) {
       renderFresh();
       return;
     }

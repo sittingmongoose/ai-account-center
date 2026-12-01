@@ -196,8 +196,8 @@ function zoneFactsOver(timeZone, now, days) {
     const local = Date.UTC(Number(p.year), Number(p.month) - 1, Number(p.day), Number(p.hour) % 24, Number(p.minute), Number(p.second));
     return Math.round((local - Math.floor(ms / 1000) * 1000) / 60_000);
   };
-  const from = day - HOME_ZONE_DAYS.past * ZONE_DAY;
-  const to = day + HOME_ZONE_DAYS.future * ZONE_DAY;
+  const from = day - days.past * ZONE_DAY;
+  const to = day + days.future * ZONE_DAY;
   const offsets = [[from, offset(from)]];
   for (let t = from; t < to; ) {
     const current = offsets[offsets.length - 1][1];

@@ -44,8 +44,8 @@
       // Verify the runtime before loading mutable controllers, so an interrupted upgrade preserves the retained modules.
       // The app frame signs
       // in with a real form (public/frame-session.mjs); a page inside today's shell (?embed=1) doesn't load it.
-      // Analytics reads its own data (public/frame-analytics.mjs), Home and Accounts the dashboard's
-      // (public/frame-dashboard.mjs): each module loads on first use, at once on its own address.
+      // Analytics reads the served view (public/frame-analytics.mjs -> GET /api/views/analytics), Home and Accounts the
+      // dashboard's (public/frame-dashboard.mjs): each module loads on first use, at once on its own address.
       const startPage = ((path, search) => {
         const tab = (id) => /^(home|analytics|accounts|status|scoreboard)$/.test(id);
         const p = path.replace(/\/+$/, '');

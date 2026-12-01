@@ -100,17 +100,17 @@ describe("the page's JS lists equal the table", () => {
     expect(literals(controller, 'const KEY_PROVIDERS = [', ']')).toEqual(
       ids((row) => row.keyStore)
     );
-    const usage = await load('web-dashboard/public/analytics-usage.mjs');
-    expect(usage.PROVIDER_ORDER).toEqual([...analyticsOrder, 'other']);
-    expect(Object.entries(usage.PROVIDER_LABEL)).toEqual([
+    // The Analytics page's own lists are the served view's (aac-views): the Rust constants are the hand list now.
+    const source = read('crates/aac-views/src/analytics_usage.rs');
+    expect(literals(source, 'pub const PROVIDER_ORDER: [&str; 11] = [', '];')).toEqual([...analyticsOrder, 'other']);
+    expect(literals(source, 'pub const PROVIDER_LABEL: [(&str, &str); 11] = [', '];')).toEqual([
       ...analyticsRows.map(([id, row]) => [id, row.analytics!.label]),
       ['other', 'Other'],
-    ]);
-    const source = read('web-dashboard/public/analytics-usage.mjs');
-    expect(literals(source, 'const PROGRESS_TOOLS = [', ']')).toEqual(analyticsTools);
-    expect([...usage.TOOLS].sort()).toEqual([...scannerKinds, 'jsonl'].sort());
-    expect(Object.keys(usage.TOOL_LABEL)).toEqual(usage.TOOLS);
-    for (const id of usage.TOOLS) expect(usage.TOOL_LABEL[id]).toBe(toolLabel(id));
+    ].flat());
+    const toolIds = [...scannerKinds, 'jsonl'];
+    const tools = literals(source, 'pub const TOOLS: [(&str, &str); 10] = [', '];');
+    expect(tools.filter((_, i) => i % 2 === 0).sort()).toEqual([...toolIds].sort());
+    for (let i = 0; i < tools.length; i += 2) expect(tools[i + 1]).toBe(toolLabel(tools[i]));
   });
 
   it('accounts lists: providers by label or long label, usage-log tools in order', async () => {
@@ -121,9 +121,9 @@ describe("the page's JS lists equal the table", () => {
         (row as { label: string }).label,
       ])
     );
-    const analytics = await load('web-dashboard/public/analytics-data.mjs');
+    const data = await load('web-dashboard/public/accounts-data.mjs');
     for (const [list, expected] of [
-      [analytics.ANALYTICS_PROVIDERS, dashboard],
+      [data.PROVIDERS, dashboard.filter((id) => id !== 'claude' && id !== 'codex')],
     ] as Array<[Array<[string, string]>, string[]]>) {
       expect(list.map(([id]) => id).sort()).toEqual([...expected].sort());
       for (const [id, words] of list) {

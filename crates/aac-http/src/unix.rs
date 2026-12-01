@@ -1671,7 +1671,6 @@ async fn handle(state: AppState, row: Arc<Row>, req: Request) -> Response {
                 .limits
                 .blocking(row.pool, move || {
                     crate::public_auth::compose_envelope(&bytes)
-                        .map(|answer| aac_views::js_json::write(&answer))
                 })
                 .await
             {

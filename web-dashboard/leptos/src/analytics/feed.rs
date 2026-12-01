@@ -1,5 +1,5 @@
-//! Analytics' own data: the frame reads `/api/accounts/analytics` itself (`public/frame-analytics.mjs`), as Status reads
-//! `/api/status`, and builds the view with the same builders bridge.js used (`ANALYTICS_VIEW_VERSION` 7).
+//! Analytics' own data: the frame reads the served view (`GET /api/views/analytics` through `public/frame-analytics.mjs`),
+//! as Status reads `/api/status`, and the server composes it (`ANALYTICS_VIEW_VERSION` 7). No block is built here.
 //!
 //! `index.html` installs `window.aacLoadAnalytics()` (a dynamic import, started early when the address opens it); it resolves
 //! to the module, and the page installs its controller (`installFrameAnalytics`, which makes it

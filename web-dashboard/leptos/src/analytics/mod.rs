@@ -1,6 +1,6 @@
-//! Analytics, drawn natively in the app frame (PLAN step 7). The frame reads its data itself: `public/frame-analytics.mjs`
-//! keeps the page state, the reads and the timers and words every number with the same builders bridge.js used
-//! (public/analytics-*.mjs, `ANALYTICS_VIEW_VERSION` 7). It sends the views (`feed.rs`: `analytics`, `analytics-motion`,
+//! Analytics, drawn natively in the app frame (PLAN step 7). The frame asks the dashboard for the served view
+//! (`public/frame-analytics.mjs`, GET /api/views/analytics, composed by aac-views as `ANALYTICS_VIEW_VERSION` 7) and
+//! keeps the page state, the reads and the timers. It sends the views (`feed.rs`: `analytics`, `analytics-motion`,
 //! `analytics-head`, `analytics-loading`) and this page lays them out and sends the page's action kinds back
 //! (`analytics-range`, `analytics-focus` ...). The charts that are laid out in pixels (the trend, daily cost and the
 //! focus chart) report their boxes (`analytics-layout`), as the Slint page did. No Slint dashboard is loaded for it.
@@ -331,7 +331,7 @@ mod tests {
             env!("CARGO_MANIFEST_DIR"),
             "/fixtures/analytics-view.json"
         ))
-        .expect("fixtures/analytics-view.json (node web-dashboard/leptos/dev/analytics-view.mjs)")
+        .expect("fixtures/analytics-view.json (recorded from the served view; the page fixture)")
     }
 
     #[test]

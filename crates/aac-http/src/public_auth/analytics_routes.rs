@@ -911,7 +911,7 @@ fn facts(payload: &Value, data: &aac_views::analytics_usage::ActivityData) -> Va
 /// The private fixture read (the kit's own `aac-http`): `{"payload": <answer>, "context": <the page's context>}`
 /// composes exactly what the public route serves, so a check can draw a view the server under test could not
 /// build from its own empty store. Made-up data only; the service's boot secret and principal admit it.
-pub(crate) fn compose_envelope(bytes: &[u8]) -> Result<Value, aac_views::decline::Decline> {
+pub(crate) fn compose_envelope(bytes: &[u8]) -> Result<Vec<u8>, aac_views::decline::Decline> {
     use aac_views::decline::Decline;
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -927,7 +927,9 @@ pub(crate) fn compose_envelope(bytes: &[u8]) -> Result<Value, aac_views::decline
         .now
         .or_else(|| aac_core::UtcMs::now().ok().map(|t| t.get() as i64))
         .ok_or(Decline::Unsupported)?;
-    compose(&envelope.payload, &context, now).ok_or(Decline::Unsupported)
+    compose(&envelope.payload, &context, now)
+        .map(|answer| aac_views::js_json::write(&answer))
+        .ok_or(Decline::Unsupported)
 }
 
 #[cfg(test)]
@@ -1149,10 +1151,57 @@ mod tests {
             "context": recorded_context(&record, case).to_string(),
         })
         .to_string();
-        let answer = compose_envelope(body.as_bytes()).expect("the fixture composer answers");
+        let bytes = compose_envelope(body.as_bytes()).expect("the fixture composer answers");
+        let answer: Value = serde_json::from_slice(&bytes).expect("the fixture answer parses");
+        first_difference(&answer["view"], &case["views"]["view"]);
         assert_eq!(answer["view"], case["views"]["view"]);
         assert_eq!(answer["head"], case["views"]["head"]);
         assert_eq!(answer["facts"]["key"], "7d");
+    }
+
+    /// Prints the path of the first difference between two JSON documents (a failing comparison's map is unreadable).
+    fn first_difference(left: &Value, right: &Value) {
+        fn walk(left: &Value, right: &Value, path: &str) -> Option<String> {
+            match (left, right) {
+                (Value::Object(a), Value::Object(b)) => {
+                    for (key, value) in a {
+                        let at = format!("{path}/{key}");
+                        match b.get(key) {
+                            None => return Some(format!("{at}: only left")),
+                            Some(other) => {
+                                if let Some(seen) = walk(value, other, &at) {
+                                    return Some(seen);
+                                }
+                            }
+                        }
+                    }
+                    for key in b.keys() {
+                        if !a.contains_key(key) {
+                            return Some(format!("{path}/{key}: only right"));
+                        }
+                    }
+                    None
+                }
+                (Value::Array(a), Value::Array(b)) => {
+                    if a.len() != b.len() {
+                        return Some(format!("{path}: {} vs {} items", a.len(), b.len()));
+                    }
+                    a.iter()
+                        .zip(b)
+                        .enumerate()
+                        .find_map(|(i, (x, y))| walk(x, y, &format!("{path}/{i}")))
+                }
+                (a, b) if a == b => None,
+                (a, b) => Some(format!(
+                    "{path}: {} vs {}",
+                    &a.to_string().chars().take(160).collect::<String>(),
+                    &b.to_string().chars().take(160).collect::<String>()
+                )),
+            }
+        }
+        if let Some(path) = walk(left, right, "") {
+            panic!("the fixture read's view differs at {path}");
+        }
     }
 
     #[test]
@@ -1183,7 +1232,8 @@ mod tests {
         context["headOnly"] = json!(true);
         let body = json!({ "payload": case["payload"].clone(), "context": context.to_string() })
             .to_string();
-        let answer = compose_envelope(body.as_bytes()).expect("the header composer answers");
+        let bytes = compose_envelope(body.as_bytes()).expect("the header composer answers");
+        let answer: Value = serde_json::from_slice(&bytes).expect("the header answer parses");
         assert!(answer.get("view").is_none(), "no block is laid out");
         assert_eq!(answer["head"], case["views"]["head"]);
         assert_eq!(answer["facts"]["key"], "7d");
