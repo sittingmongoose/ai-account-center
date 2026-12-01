@@ -69,7 +69,7 @@ pub fn now_ms() -> i64 {
 pub fn scrub(text: &str) -> String {
     static SECRETISH: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(
-            r"[A-Za-z0-9._+-]*@[A-Za-z0-9._+-]*\.[A-Za-z0-9._+-]+|https?://\S+|[A-Za-z0-9_-]{20,}#[A-Za-z0-9_-]{20,}|sk-ant\S*|[A-Za-z0-9_+/=-]{32,}",
+            r"[A-Za-z0-9._%+'-]*@[A-Za-z0-9._+@-]*|https?://\S+|[A-Za-z0-9_-]{20,}#[A-Za-z0-9_-]{20,}|sk-ant\S*|[A-Za-z0-9_+/=-]{32,}",
         )
         .expect("static regex")
     });
