@@ -417,7 +417,9 @@ async fn a_same_executable_child_on_another_home_is_never_signalled() {
     // Another instance's Codex child runs the same installed executable under its own home.
     let mut other = process(22, &["codex", "app-server", "--listen", "unix://"]);
     other.ppid = 20;
-    other.env.insert("CODEX_HOME".into(), "/other/.codex".into());
+    other
+        .env
+        .insert("CODEX_HOME".into(), "/other/.codex".into());
     let mut server = process(21, &["codex", "app-server"]);
     server.ppid = 20;
     let mut r = runtime(vec![desktop(20), server, other]);
@@ -444,7 +446,9 @@ fn owned_targets_need_the_update_home_and_the_instance_role() {
     helper.args = vec!["ChatGPT --type=renderer".into()];
     let mut other_home = process(22, &["codex", "app-server"]);
     other_home.ppid = 20;
-    other_home.env.insert("CODEX_HOME".into(), "/other/.codex".into());
+    other_home
+        .env
+        .insert("CODEX_HOME".into(), "/other/.codex".into());
     let mut renderer_other_home = desktop(24);
     renderer_other_home.ppid = 20;
     renderer_other_home.args = vec!["ChatGPT --type=renderer".into()];

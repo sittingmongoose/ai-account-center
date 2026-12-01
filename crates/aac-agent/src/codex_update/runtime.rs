@@ -399,8 +399,7 @@ pub(crate) fn owned_targets(home: &Path, roots: &[Process], all: &[Process]) -> 
         let exe = root.exe.trim_end_matches(" (deleted)");
         for p in descendants(root, all) {
             let ours = p.same(root)
-                || (p.on_home(home)
-                    && (p.codex() || p.exe.trim_end_matches(" (deleted)") == exe));
+                || (p.on_home(home) && (p.codex() || p.exe.trim_end_matches(" (deleted)") == exe));
             if ours && !targets.iter().any(|t| t.same(&p)) {
                 targets.push(p);
             }

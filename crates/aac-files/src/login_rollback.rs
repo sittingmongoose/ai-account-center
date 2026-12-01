@@ -576,7 +576,14 @@ fn publish_back(places: &Places, m: &Moved, from: &Path) -> bool {
     let Some(parent) = from.parent() else {
         return false;
     };
-    move_back_below(places.root(m.kind), parent, &moved_path(places, &m.id), from, false).is_ok()
+    move_back_below(
+        places.root(m.kind),
+        parent,
+        &moved_path(places, &m.id),
+        from,
+        false,
+    )
+    .is_ok()
 }
 
 /// Move `source` to `dest` without replacement. On Linux the destination parent chain is pinned
@@ -1263,7 +1270,10 @@ mod tests {
             Some(&arriving)
         ));
         assert_eq!(std::fs::read(&back).unwrap(), b"renewed-login");
-        assert_eq!(std::fs::read(moved_path(&places, &moved.id)).unwrap(), b"data");
+        assert_eq!(
+            std::fs::read(moved_path(&places, &moved.id)).unwrap(),
+            b"data"
+        );
         let kept = read_manifest(&places.ccs).unwrap().expect("record stays");
         assert_eq!(kept.moved.len(), 1);
     }

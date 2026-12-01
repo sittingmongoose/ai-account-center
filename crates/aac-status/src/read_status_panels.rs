@@ -171,11 +171,10 @@ pub(super) fn usage(i: &Inputs, source: &V) -> Option<V> {
             let sampled = if failed {
                 None
             } else {
-                i.at(
-                    w.get("sampledAt")
-                        .filter(|v| !v.is_null())
-                        .unwrap_or(&account["sampledAt"]),
-                )
+                i.at(w
+                    .get("sampledAt")
+                    .filter(|v| !v.is_null())
+                    .unwrap_or(&account["sampledAt"]))
             };
             let reset_passed =
                 w["resetPassed"] == true || reset.is_some_and(|r| i.due(r) && sampled.is_none_or(|t| t < r));

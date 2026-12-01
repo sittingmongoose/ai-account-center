@@ -2580,11 +2580,10 @@ fn usage(i: &Inputs, source: &V) -> Option<V> {
             let sampled = if failed {
                 None
             } else {
-                i.at(
-                    w.get("sampledAt")
-                        .filter(|v| !v.is_null())
-                        .unwrap_or(&account["sampledAt"]),
-                )
+                i.at(w
+                    .get("sampledAt")
+                    .filter(|v| !v.is_null())
+                    .unwrap_or(&account["sampledAt"]))
             };
             let reset_passed = w["resetPassed"] == true
                 || reset.is_some_and(|r| i.due(r) && sampled.is_none_or(|t| t < r));
@@ -3643,9 +3642,15 @@ mod tests {
                 .unwrap_or_else(|| panic!("no {label} row: {view}"))
         };
         let failed = row("Antigravity pool");
-        assert!(failed["asOf"].is_null(), "no age for a failed pool: {failed}");
+        assert!(
+            failed["asOf"].is_null(),
+            "no age for a failed pool: {failed}"
+        );
         assert!(failed["ageSeconds"].is_null(), "{failed}");
-        assert_eq!(failed["stale"], true, "a failed pool is never fresh: {failed}");
+        assert_eq!(
+            failed["stale"], true,
+            "a failed pool is never fresh: {failed}"
+        );
         let fresh = row("Gemini");
         assert_eq!(fresh["stale"], false, "{fresh}");
         assert_eq!(fresh["ageSeconds"], 0.0, "{fresh}");

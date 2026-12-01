@@ -363,8 +363,17 @@ mod tests {
         // The bad print's fields stay as text; the number reader answers no value.
         let odd = prints["odd"].fields();
         assert_eq!(odd.size.map(|f| f.get()), Some("\"1\""));
-        assert_eq!(prints["good"].fields().size.and_then(|f| f.get().parse::<u64>().ok()), Some(1));
-        assert_eq!(kinds["claude"].fingerprints.as_ref().expect("prints").len(), 1);
+        assert_eq!(
+            prints["good"]
+                .fields()
+                .size
+                .and_then(|f| f.get().parse::<u64>().ok()),
+            Some(1)
+        );
+        assert_eq!(
+            kinds["claude"].fingerprints.as_ref().expect("prints").len(),
+            1
+        );
         assert_eq!(answer.read("muse"), &json!(7));
         let cost: u64 = answer.rows.iter().map(|r| r.tokens[0] as u64).sum();
         assert_eq!(cost, 12, "the good rows of both tools stay");

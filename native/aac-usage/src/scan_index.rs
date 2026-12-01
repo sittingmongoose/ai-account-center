@@ -240,11 +240,7 @@ impl Index {
             if let Some(paths) = self.found.get(kind) {
                 result.found.insert(
                     kind,
-                    paths
-                        .iter()
-                        .take(discover::EXPERIMENT_MAX_ROOTS)
-                        .cloned()
-                        .collect(),
+                    paths.iter().take(discover::EXPERIMENT_MAX_ROOTS).cloned().collect(),
                 );
                 if paths.len() > discover::EXPERIMENT_MAX_ROOTS {
                     result

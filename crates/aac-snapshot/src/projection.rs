@@ -661,13 +661,23 @@ mod tests {
             {"key": "pool", "label": "Antigravity pool", "status": "unavailable"}
         ]);
         let answer = project_agent_usage(&[account], 1_792_065_600_000, None, false);
-        let windows: Vec<Value> = answer[0].windows.iter().map(ProjectedWindow::value).collect();
-        let fresh = windows.iter().find(|w| w["key"] == "gemini").expect("fresh");
+        let windows: Vec<Value> = answer[0]
+            .windows
+            .iter()
+            .map(ProjectedWindow::value)
+            .collect();
+        let fresh = windows
+            .iter()
+            .find(|w| w["key"] == "gemini")
+            .expect("fresh");
         assert_eq!(
             fresh["sampledAt"], "2026-10-15T12:00:00.000Z",
             "a fresh window is read at the account's sample"
         );
-        assert!(fresh.get("status").is_none(), "a healthy window keeps the shape: {fresh}");
+        assert!(
+            fresh.get("status").is_none(),
+            "a healthy window keeps the shape: {fresh}"
+        );
         let failed = windows.iter().find(|w| w["key"] == "pool").expect("failed");
         assert_eq!(failed["status"], "unavailable", "{failed}");
         assert!(failed["sampledAt"].is_null(), "no reading time: {failed}");

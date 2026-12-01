@@ -311,15 +311,13 @@ fn a_resumed_index_never_returns_a_checkout_saved_before_the_check() {
         "failed": {},
     });
     fs::write(cache.path().join("index.json"), saved.to_string()).unwrap();
-    let answer =
-        discover::experiment_roots_indexed(home.path(), cache.path(), Duration::from_secs(5), 20_000);
+    let answer = discover::experiment_roots_indexed(home.path(), cache.path(), Duration::from_secs(5), 20_000);
     assert!(
         answer.found.get("codex").is_none_or(|roots| roots.is_empty()),
         "the resumed index returned a checkout: {:?}",
         answer.found
     );
-    let after: serde_json::Value =
-        serde_json::from_slice(&fs::read(cache.path().join("index.json")).unwrap()).unwrap();
+    let after: serde_json::Value = serde_json::from_slice(&fs::read(cache.path().join("index.json")).unwrap()).unwrap();
     assert!(
         after["found"]["codex"].as_array().is_none_or(|roots| roots.is_empty()),
         "the checkout stayed in the saved index: {}",
