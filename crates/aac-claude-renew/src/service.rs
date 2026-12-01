@@ -123,24 +123,28 @@ pub fn run(ccs_dir: &Path, publish_default: Option<PathBuf>, options: RunOptions
         .config
         .clone()
         .unwrap_or_else(|| dir.join("config.json"));
-    if !cfg_path.exists() {
+    let has_config = cfg_path.exists();
+    if !has_config && !dir.join("renew.log").exists() {
+        return Ran::NotSetUp;
+    }
+    let Some(lock) = Lock::take(&dir) else {
+        return Ran::Busy;
+    };
+    let log = logger(&dir, options.echo);
+    if !has_config {
         return Ran::NotSetUp;
     }
     let mut cfg = match Config::load(&cfg_path) {
         Ok(cfg) => cfg,
         Err(e) => return Ran::BadSettings(e.to_string()),
     };
-    cfg.step3 = crate::step3::read(ccs_dir);
-    let left_out = cfg.place(&options.here);
     if options.scheduled && !cfg.enabled {
         return Ran::Off;
     }
-    let Some(lock) = Lock::take(&dir) else {
-        return Ran::Busy;
-    };
+    cfg.step3 = crate::step3::read(ccs_dir);
+    let left_out = cfg.place(&options.here);
     let state_path = dir.join("state.json");
     let remote = SshRemote::plain();
-    let log = logger(&dir, options.echo);
     for name in &left_out {
         log(&format!(
             "{name}: left out, no ssh target and this server is not that computer"

@@ -472,6 +472,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "crates/aac-claude-renew/tests/scheduled_log.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "crates/aac-config/tests/config.rs",
       "kind": "internal",
       "evidence": [],

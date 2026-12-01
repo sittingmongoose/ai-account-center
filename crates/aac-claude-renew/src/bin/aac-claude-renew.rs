@@ -72,7 +72,7 @@ fn main() {
     let cfg_path = config_file
         .clone()
         .unwrap_or_else(|| dir.join("config.json"));
-    let cfg = match Config::load(&cfg_path) {
+    let load_config = || match Config::load(&cfg_path) {
         Ok(cfg) => cfg,
         Err(e) => {
             eprintln!("aac-claude-renew: {e} ({})", cfg_path.display());
@@ -82,6 +82,7 @@ fn main() {
     let flag = |name: &str| args.iter().any(|a| a == name);
     match command.as_str() {
         "status" => {
+            let cfg = load_config();
             let _ = std::fs::create_dir_all(&dir);
             let remote = SshRemote::plain();
             let log = service::logger(&dir, true);
@@ -145,10 +146,21 @@ fn main() {
                     eprintln!("aac-claude-renew: another run is in progress");
                     std::process::exit(3);
                 }
-                Ran::NotSetUp | Ran::BadSettings(_) => usage(),
+                Ran::NotSetUp => {
+                    eprintln!(
+                        "aac-claude-renew: settings file is missing ({})",
+                        cfg_path.display()
+                    );
+                    std::process::exit(2);
+                }
+                Ran::BadSettings(reason) => {
+                    eprintln!("aac-claude-renew: {reason} ({})", cfg_path.display());
+                    std::process::exit(2);
+                }
             }
         }
         "signin-profile" => {
+            let cfg = load_config();
             let Some(email) = option(&args, "--email").filter(|e| config::safe_email(e)) else {
                 usage()
             };
