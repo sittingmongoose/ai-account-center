@@ -8,6 +8,10 @@
 
 mod flows;
 mod panels;
+
+/// The usage-log tables the Settings form's own check reads (`accounts/controller/settings.rs`):
+/// `LOG_SOURCE_HOSTS`, `logSourceHostId`, `LOG_SOURCE_PATH_HINT` and `LOG_SOURCE_TOOL_LABEL`.
+pub use panels::{hosts_for_tool, log_source_hint, log_source_host_id, log_source_tool_label};
 mod results;
 mod rows;
 

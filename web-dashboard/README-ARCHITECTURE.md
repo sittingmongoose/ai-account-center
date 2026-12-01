@@ -28,7 +28,10 @@ public/frame-seam.mjs       PAGE_ACTIONS, the action kinds a page may run
 public/view-model.mjs       DTO -> view model v2 for Home, Details, header, Update apps (pure, tested)
 public/analytics-*.mjs, model-rates.mjs   the Analytics page's numbers and chart geometry (pure, tested)
 public/accounts-view.mjs    DTO -> Accounts & Settings view model v3 (pure, tested)
-public/accounts-controller.mjs  the Accounts & Settings state machine with injected I/O (tested with a fake server)
+leptos/src/accounts/controller/  the Accounts & Settings state machine, in Rust: the frame runs its effects
+                            (requests, toasts, redraws, timers) and hands the answers back (wave 3)
+public/accounts-controller.mjs  the same state machine in JavaScript: the fallback for a runtime that predates
+                            `accountsCommand`, and the Node page tests' controller (tested with a fake server)
 public/account-actions.mjs  each action's request and each error code's words (pure, tested)
 public/auth-view.mjs, transport.mjs   the sign-in page's words and rules: strength, setup checks, limiter headers
 public/claude-open.mjs      Claude Open progress: the 202 poller (injected I/O) and the row's progress line
@@ -78,9 +81,9 @@ reading in a page, never add or average across accounts, never turn a missing va
 - **Intent comes back through the controller**: a page calls `aacFrameDashboard.act(kind, value)` or
   `aacFrameAnalytics.act(kind, value)` (through `dash.rs` and `feed.rs`, with the controller's id, so a page only
   drives the controller it installed). Only the kinds in `PAGE_ACTIONS` (`public/frame-seam.mjs`) run: Details and
-  rows (`details`, `details-closed`, `launch`), the Accounts & Settings kinds of
-  accounts-controller.mjs, Settings (`refresh-interval`, `update-cancel`, `install-app`) and the Analytics
-  controls. The header's Refresh and Update apps are the controller's own commands (`command`); sign-in, theme and
+  rows (`details`, `details-closed`, `launch`), the Accounts & Settings kinds (the controller in the runtime,
+  `accounts/controller/`, and its JS fallback in `accounts-controller.mjs`), Settings (`refresh-interval`,
+  `update-cancel`, `install-app`) and the Analytics controls. The header's Refresh and Update apps are the controller's own commands (`command`); sign-in, theme and
   Sign out are the frame's. Add new kinds; never repurpose one.
 - **Versioned JSON**: `VIEW_MODEL_VERSION = 3` (view-model.mjs, `leptos/src/home.rs`), `ANALYTICS_VIEW_VERSION = 7`
   (analytics-data.mjs, `leptos/src/analytics/view.rs`) and `ACCOUNTS_VIEW_VERSION = 4` (accounts-view.mjs,

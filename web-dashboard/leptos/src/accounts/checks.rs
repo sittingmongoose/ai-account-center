@@ -328,6 +328,68 @@ fn cookie_named(value: &str, names: &[&str]) -> bool {
     false
 }
 
+/// `auth-view.mjs` `strength`: the change-password strength hint, one keystroke's worth.
+pub fn strength(password: &str) -> serde_json::Value {
+    use serde_json::json;
+    let pw = password;
+    if pw.is_empty() {
+        return json!({ "lv": 0, "pct": 0, "word": "",
+                       "hint": "At least 8 characters. Longer is stronger." });
+    }
+    let length = pw.chars().count();
+    let kinds = [
+        pw.chars().any(|c| c.is_ascii_lowercase()),
+        pw.chars().any(|c| c.is_ascii_uppercase()),
+        pw.chars().any(|c| c.is_ascii_digit()),
+        pw.chars().any(|c| !c.is_ascii_alphanumeric()),
+    ]
+    .iter()
+    .filter(|kind| **kind)
+    .count();
+    let plain = {
+        let mut chars = pw.chars();
+        let repeated = chars.next().is_some_and(|first| chars.all(|c| c == first));
+        let lower = pw.to_lowercase();
+        repeated
+            || ["password", "12345678", "qwerty", "letmein", "admin"]
+                .iter()
+                .any(|word| lower.starts_with(word))
+    };
+    if length < 8 {
+        let short = 8 - length;
+        return json!({ "lv": 1, "pct": 14 + length * 2, "word": "Too short",
+                       "hint": format!("{short} more character{} needed", if short == 1 { "" } else { "s" }) });
+    }
+    if pw.len() > 72 {
+        return json!({ "lv": 1, "pct": 100, "word": "Too long", "hint": "Keep it within 72 bytes" });
+    }
+    if plain {
+        return json!({ "lv": 2, "pct": 30, "word": "Weak", "hint": "Easy to guess; avoid common words" });
+    }
+    let score = (if length >= 20 {
+        3.0
+    } else if length >= 14 {
+        2.0
+    } else if length >= 10 {
+        1.0
+    } else {
+        0.0
+    }) + if kinds >= 3 { 1.0 } else { 0.0 }
+        + if kinds >= 2 { 0.5 } else { 0.0 };
+    if score >= 3.0 {
+        return json!({ "lv": 5, "pct": 100, "word": "Strong",
+                       "hint": format!("{length} characters, {kinds} kind{}", if kinds == 1 { "" } else { "s" }) });
+    }
+    if score >= 2.0 {
+        return json!({ "lv": 4, "pct": 80, "word": "Good",
+                       "hint": format!("{length} characters; 14 or more is stronger") });
+    }
+    if score >= 1.0 {
+        return json!({ "lv": 3, "pct": 58, "word": "Fair", "hint": "Add length: a few words with dashes works well" });
+    }
+    json!({ "lv": 2, "pct": 36, "word": "Weak", "hint": "Add length or mix letters, digits and symbols" })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

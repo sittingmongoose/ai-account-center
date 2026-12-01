@@ -215,35 +215,158 @@ export function createFrameDashboard({
     if (next && authenticated && data) renderChrome(false);
   }
 
-  // Accounts & Settings: every sign-in and sign-out control (accounts-controller.mjs), wired as bridge.js wires it.
-  const accounts = createAccountsController({
-    call,
-    changed: () => renderAccounts(),
-    toast: (kind, title, body, ms) => toast(kind, title, body, ms),
-    refresh: () => refresh(true),
-    data: () => serverData,
-    // A save's answer is newer than any dashboard read already in flight: drop that read and start a fresh one.
-    setData: (next) => {
-      const reading = !!refreshing;
-      refreshGeneration++;
-      serverData = next; data = next; render();
-      if (reading) void refresh(false, true);
+  // ---------------------------------------------------------------- Accounts & Settings (the controller in the runtime)
+  // The controller moved into the runtime (`leptos/src/accounts/controller/`): it owns the page state, and every effect
+  // it returns is run here — the requests through `call`, the toasts, the redraws, the timers, the clipboard, the
+  // storage, the saved time zone and the trusted network's follow-up. Answers go straight back in, in order.
+  let accountsQueue = Promise.resolve();
+  let loggingOut = false;
+  const accountsTimers = new Map();
+  const accountsExports = () => globalThis.aacWasm?.exports;
+  /** The page state the view reads (`accountsState`), or nothing while the runtime is not bound yet. */
+  function accountsStateObject() {
+    try { return JSON.parse(accountsExports()?.accountsState?.() || '{}'); } catch { return {}; }
+  }
+  /** Whether the controller runs this action kind (the frame's own commands are not its own). */
+  function accountsHandles(action) {
+    try { return JSON.parse(accountsExports()?.accountsActions?.() || '[]').includes(action); } catch { return false; }
+  }
+  /** Push the dashboard response the controller reads (after every read, and after a save's own answer). */
+  function pushAccountsDashboard(next) {
+    try { accountsExports()?.accountsDashboard?.(JSON.stringify(next ?? null)); } catch {}
+  }
+  /** One command: its effects, or nothing. */
+  function accountsCommand(name, arg = {}) {
+    try {
+      const json = accountsExports()?.accountsCommand?.(name, JSON.stringify({ ...arg, now: now(), zone: getDisplayTimeZone() })) || '[]';
+      return JSON.parse(json);
+    } catch (error) {
+      try { console.error('Accounts & Settings could not run a command.', name, error); } catch {}
+      return [];
+    }
+  }
+  function disarmAccountsTimer(provider) {
+    const id = accountsTimers.get(provider);
+    if (id) { cancelLater(id); accountsTimers.delete(provider); }
+  }
+  function armAccountsTimer(provider, ms) {
+    disarmAccountsTimer(provider);
+    accountsTimers.set(provider, schedule(() => { accountsTimers.delete(provider); void accountsRun('timer', { provider }); }, ms));
+  }
+  /** A save's own answer is newer than any dashboard read already in flight: drop that read and start a fresh one. */
+  function applyAccountsData(next) {
+    const reading = !!refreshing;
+    refreshGeneration++;
+    serverData = next; data = next; render();
+    if (reading) void refresh(false, true);
+  }
+  /** Run one command's effects; an answer is fed back before the effect after it runs. */
+  async function accountsEffects(fx) {
+    for (const f of fx) {
+      if (!f) continue;
+      if (f.type === 'call') {
+        let answer;
+        try {
+          const r = await call({ method: f.method, path: f.path, ...(f.hasBody ? { body: f.body } : {}) });
+          answer = { id: f.id, ok: true, status: r?.status ?? 200, payload: r?.payload ?? null };
+        } catch (error) {
+          answer = { id: f.id, ok: false, status: error?.status ?? 0, payload: error?.payload ?? null, ...(error?.network ? { network: true } : {}) };
+        }
+        await accountsEffects(accountsCommand('answer', answer));
+      } else if (f.type === 'toast') toast(f.kind, f.title, f.body, f.ms);
+      else if (f.type === 'changed') renderAccounts();
+      else if (f.type === 'setData') applyAccountsData(f.data);
+      else if (f.type === 'strength') view('accounts-strength', JSON.stringify(f.view));
+      else if (f.type === 'copy') {
+        let ok = false;
+        try { ok = await copy(f.text); } catch {}
+        await accountsEffects(accountsCommand('copied', { ok }));
+      } else if (f.type === 'open') { try { open(f.url); } catch {} }
+      else if (f.type === 'refresh') { await refresh(true); }
+      else if (f.type === 'reload') { await refresh(true); await accountsEffects(accountsCommand('loadRegistry')); }
+      else if (f.type === 'schedule') armAccountsTimer(f.provider, f.ms);
+      else if (f.type === 'cancel') disarmAccountsTimer(f.provider);
+      else if (f.type === 'networkChanged') {
+        try { await accountsNetworkChanged(f.network); } catch {}
+        await accountsEffects(accountsCommand('networked'));
+      } else if (f.type === 'storageRemove') { try { storage?.removeItem(f.key); } catch {} }
+      else if (f.type === 'setZone') { try { setDisplayTimeZone(f.zone); } catch {} }
+      else if (f.type === 'later') { schedule(() => void accountsRun('later', { kind: f.kind }), f.ms); }
+    }
+  }
+  /** One command, queued behind the one before it: the controller's state has one owner, so two never interleave. */
+  function accountsRun(name, arg = {}) {
+    // one command at a time; a failure never leaves the queue broken or the caller with a rejection
+    const run = accountsQueue.then(() => accountsEffects(accountsCommand(name, arg))).catch((error) => {
+      try { console.error('Accounts & Settings could not finish', name, error); } catch {}
+    });
+    accountsQueue = run;
+    return run;
+  }
+  // The JS controller stays as the fallback for a runtime that predates the controller export (and for the Node page
+  // tests, which have no runtime): exactly one of the two owns the state, chosen by whether the export exists.
+  let pageAccounts = null;
+  const runtimeAccounts = () => typeof accountsExports()?.accountsCommand === 'function';
+  function fallbackAccounts() {
+    if (!pageAccounts) {
+      pageAccounts = createAccountsController({
+        call,
+        changed: () => renderAccounts(),
+        toast: (kind, title, body, ms) => toast(kind, title, body, ms),
+        refresh: () => refresh(true),
+        data: () => serverData,
+        setData: (next) => { applyAccountsData(next); pushAccountsDashboard(next); },
+        strength: (v) => view('accounts-strength', JSON.stringify(v)),
+        copy: (value) => copy(value),
+        open: (url) => { try { open(url); } catch {} },
+        storage,
+        schedule,
+        cancel: cancelLater,
+        now,
+        networkChanged: (net) => accountsNetworkChanged(net),
+      });
+    }
+    return pageAccounts;
+  }
+  /** The page's Sign-in block busy word ("logout"), in whichever controller owns the state. */
+  function setSigninBusy(busy) {
+    if (runtimeAccounts()) { void accountsRun('signinBusy', { busy }).then(renderAccounts); return; }
+    fallbackAccounts().state.signin.busy = busy;
+    renderAccounts();
+  }
+  const accounts = {
+    /** The page state, as the view's context reads it. */
+    get state() { return runtimeAccounts() ? accountsStateObject() : fallbackAccounts().state; },
+    /** True when the controller ran the action (the frame's own commands fall through). */
+    handle(action, value) {
+      if (!runtimeAccounts()) return fallbackAccounts().handle(action, value);
+      if (!accountsHandles(action)) return Promise.resolve(false);
+      return accountsRun('handle', { action, value }).then(() => true, () => true);
     },
-    strength: (v) => view('accounts-strength', JSON.stringify(v)),
-    copy: (value) => copy(value),
-    open: (url) => { try { open(url); } catch {} },
-    storage,
-    schedule,
-    cancel: cancelLater,
-    now,
-    // Turn off (or on): the saved check follows at once, then is read again (secureTransport moves with it)
-    networkChanged: async (net) => {
-      if (authCheck && net && typeof net.trustLocalNetwork === 'boolean') {
-        authCheck = { ...authCheck, trustedLocalNetwork: net.trustLocalNetwork, ...(net.connection && typeof net.connection === 'object' ? { connection: net.connection } : {}) };
-      }
-      await refreshAuthCheck();
+    loadRegistry: () => (runtimeAccounts() ? accountsRun('loadRegistry') : fallbackAccounts().loadRegistry()),
+    loadSignin: () => (runtimeAccounts() ? accountsRun('loadSignin') : fallbackAccounts().loadSignin()),
+    loadPrefs: () => (runtimeAccounts() ? accountsRun('loadPrefs') : fallbackAccounts().loadPrefs()),
+    loadAll: () => (runtimeAccounts() ? accountsRun('loadAll') : fallbackAccounts().loadAll()),
+    /** The one-time move of an older build's local "Show on dashboard" list: the frame reads its storage. */
+    migrateLocalHidden() {
+      if (!runtimeAccounts()) return fallbackAccounts().migrateLocalHidden();
+      let arg = {};
+      try { if (storage) arg = { storage: storage.getItem('aac-hidden-providers') }; } catch {}
+      return accountsRun('migrate', arg);
     },
-  });
+    reset() {
+      if (pageAccounts) pageAccounts.reset();
+      for (const provider of [...accountsTimers.keys()]) disarmAccountsTimer(provider);
+      void accountsRun('reset');
+    },
+  };
+  /** Turn off (or on) the trusted local network: the saved check follows at once, then is read again. */
+  async function accountsNetworkChanged(net) {
+    if (authCheck && net && typeof net.trustLocalNetwork === 'boolean') {
+      authCheck = { ...authCheck, trustedLocalNetwork: net.trustLocalNetwork, ...(net.connection && typeof net.connection === 'object' ? { connection: net.connection } : {}) };
+    }
+    await refreshAuthCheck();
+  }
 
   // Claude "Open" progress (claude-open.mjs), as bridge.js runs it.
   const claudeOpen = createClaudeOpen({
@@ -440,6 +563,7 @@ export function createFrameDashboard({
         serverHome = reply?.view && typeof reply.view === 'object' && !Array.isArray(reply.view) ? { data: next, json: JSON.stringify(reply.view), context: sent } : null;
         serverData = next;
         data = next;
+        pushAccountsDashboard(next);
         // The server accepted the session just now: a later sign-out within the lifetime ended early.
         rememberSeen(storage, now());
         if (Number.isInteger(next.settings?.refreshIntervalSeconds)) applyRefreshInterval(next.settings.refreshIntervalSeconds);
@@ -533,7 +657,7 @@ export function createFrameDashboard({
     lifetime?.abort();
     authenticated = false;
     refreshGeneration++; openDetailsId = ''; pushed.clear();
-    data = null; serverData = null; profiles = []; antigravityInventory = null;
+    data = null; serverData = null; pushAccountsDashboard(null); profiles = []; antigravityInventory = null;
     claudeOpen.reset();
     accounts.reset();
   }
@@ -550,17 +674,20 @@ export function createFrameDashboard({
    */
   async function signOut() {
     if (!authenticated) return { ok: false };
-    if (accounts.state.signin.busy === 'logout') return { ok: false };
-    accounts.state.signin.busy = 'logout'; renderAccounts();
+    if (loggingOut) return { ok: false };
+    loggingOut = true;
+    setSigninBusy('logout');
     try { await mutation('/api/auth/logout', {}); }
     catch (error) {
-      accounts.state.signin.busy = ''; renderAccounts();
+      loggingOut = false;
+      setSigninBusy('');
       // a session another browser already signed out is signed out here too
       if (error?.payload?.code !== 'session_revoked') {
         if (authenticated) { const t = signOutFailureText(error); failure(t.body, t.title); }
         return { ok: false };
       }
     }
+    loggingOut = false;
     if (!authenticated) return { ok: true };
     forgetSignIn(storage);
     forgetSession();

@@ -3261,6 +3261,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "web-dashboard/leptos/src/accounts/controller/tests.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "web-dashboard/leptos/src/accounts/flow.rs",
       "kind": "internal",
       "evidence": [],

@@ -11,6 +11,9 @@ mod accounts;
 /// The local checks the Accounts page runs before it sends anything (`accounts/checks.rs`): the server's rules in
 /// the page's words, used by the controller steps that replace `account-actions.mjs`'s checks.
 pub use accounts::checks as account_checks;
+/// The Accounts & Settings controller (`accounts/controller/`): the state behind every control, as effects the frame
+/// runs (`accounts-controller.mjs`, moved).
+pub use accounts::controller as account_controller;
 /// Whether a provider-level control is live, coming or off, and why (`accounts/gates.rs`): the page's own
 /// decision from the server's capabilities, before any control is drawn.
 pub use accounts::gates as account_gates;

@@ -553,7 +553,7 @@ pub const HOST_IDS: &[&str] = &[
 ];
 
 /// The path each tool's extra location is (`LOG_SOURCE_PATH_HINT`).
-const LOG_SOURCE_HINTS: &[(&str, &str)] = &[
+pub const LOG_SOURCE_HINTS: &[(&str, &str)] = &[
     ("omp", "an OMP session-root folder"),
     ("muse", "a Muse sessions folder"),
     ("zcode", "a zcode database file"),
@@ -561,6 +561,40 @@ const LOG_SOURCE_HINTS: &[(&str, &str)] = &[
     ("codex", "a Codex home folder (holding sessions)"),
     ("jsonl", "a folder of .jsonl files"),
 ];
+
+/// The tool's name (`LOG_SOURCE_TOOL_LABEL`).
+pub fn log_source_tool_label(tool: &str) -> String {
+    tool_label(tool)
+}
+
+/// The path hint the form shows for a tool (`LOG_SOURCE_PATH_HINT`).
+pub fn log_source_hint(tool: &str) -> String {
+    LOG_SOURCE_HINTS
+        .iter()
+        .find(|(id, _)| *id == tool)
+        .map(|(_, hint)| (*hint).to_string())
+        .unwrap_or_default()
+}
+
+/// The computers a tool's usage may be scanned on; empty for a tool the page does not offer.
+pub fn hosts_for_tool(tool: &str) -> Vec<String> {
+    if !LOG_SOURCE_TOOLS.iter().any(|(id, _)| *id == tool) {
+        return Vec::new();
+    }
+    hosts_for(tool)
+}
+
+/// A host the select names by label ("Nas1") or id ("nas1") as its id; '' when it is neither (`logSourceHostId`).
+pub fn log_source_host_id(tool: &str, host: &str) -> String {
+    let hosts = hosts_for_tool(tool);
+    if hosts.iter().any(|id| id == host) {
+        return host.to_string();
+    }
+    hosts
+        .into_iter()
+        .find(|id| crate::words::platform_label(id) == host)
+        .unwrap_or_default()
+}
 
 fn tool_label(tool: &str) -> String {
     LOG_SOURCE_TOOLS

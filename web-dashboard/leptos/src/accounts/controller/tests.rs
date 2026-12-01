@@ -1,0 +1,808 @@
+//! Host tests for the Accounts controller: each one drives the controller the way the frame does — effects out, the
+//! answer back in — against a fake server, so every action's requests, toasts, lines, flows and state are checkable
+//! without a browser. The cases are the page's own (`tests/accounts-controller.test.mjs`), one per concern.
+
+use super::flows;
+use super::settings::log_source_problem;
+use super::*;
+use crate::accounts::checks;
+use serde_json::{Value, json};
+use std::collections::{HashMap, VecDeque};
+
+/// A stand-in clock: the page's `Date.parse` and `Intl` answers, fixed.
+fn clock() -> crate::accounts::view::Clock {
+    crate::accounts::view::Clock {
+        now: 1_764_043_200_000.0,
+        zone: "America/New_York".into(),
+        format: |ms: f64, _options: &[(&'static str, &'static str)], _zone: &str| {
+            let days = ((ms - 1_764_043_200_000.0) / 86_400_000.0).round() as i64;
+            format!("Nov {}", 14 + days)
+        },
+        parse: |value: &str| match value {
+            "" => None,
+            "2026-11-20T05:00:00Z" => Some(1_764_043_200_000.0 + 5.0 * 86_400_000.0),
+            _ => None,
+        },
+    }
+}
+
+/// One canned answer: an object, or a refusal.
+#[derive(Clone, Debug)]
+enum Answer {
+    Ok(Value),
+    Refused { status: u16, payload: Value },
+}
+
+struct Server {
+    routes: HashMap<String, VecDeque<Answer>>,
+    pub calls: Vec<(String, String, Value)>,
+    pub toasts: Vec<(String, String, String)>,
+}
+
+impl Server {
+    fn new(routes: Vec<(&str, Vec<Answer>)>) -> Self {
+        let mut map = HashMap::new();
+        for (key, answers) in routes {
+            map.insert(key.to_string(), answers.into_iter().collect());
+        }
+        Server {
+            routes: map,
+            calls: Vec::new(),
+            toasts: Vec::new(),
+        }
+    }
+
+    fn answer(&mut self, key: &str) -> Answer {
+        let Some(queue) = self.routes.get_mut(key) else {
+            return Answer::Refused {
+                status: 404,
+                payload: json!({ "code": "not_found" }),
+            };
+        };
+        queue.pop_front().unwrap_or(Answer::Refused {
+            status: 404,
+            payload: json!({ "code": "not_found" }),
+        })
+    }
+
+    /// Run one batch of effects to quiescence; the frame's own work (fetch, toasts, setData, reload) is here.
+    fn run(&mut self, ctl: &mut Controller, fx: Vec<Effect>) {
+        let mut queue: VecDeque<Effect> = fx.into();
+        let mut steps = 0;
+        while let Some(effect) = queue.pop_front() {
+            steps += 1;
+            assert!(steps < 400, "the effects did not settle");
+            match effect {
+                Effect::Call { id, request } => {
+                    let key = format!("{} {}", request.method, request.path);
+                    let answer = self.answer(&key);
+                    self.calls.push((
+                        request.method.to_string(),
+                        request.path.clone(),
+                        request.body.clone().unwrap_or(Value::Null),
+                    ));
+                    let arg = match answer {
+                        Answer::Ok(payload) => {
+                            json!({ "id": id, "ok": true, "status": 200, "payload": payload })
+                        }
+                        Answer::Refused { status, payload } => {
+                            json!({ "id": id, "ok": false, "status": status, "payload": payload })
+                        }
+                    };
+                    let more = ctl.command("answer", &arg);
+                    queue.extend(more);
+                }
+                Effect::Changed => {}
+                Effect::Toast {
+                    kind, title, body, ..
+                } => {
+                    self.toasts.push((kind.to_string(), title, body));
+                }
+                Effect::SetData(data) => {
+                    // the frame replaces its dashboard response and pushes it back
+                    let more = ctl.command("dashboard", &json!({ "data": data }));
+                    queue.extend(more);
+                }
+                Effect::Reload => {
+                    let more = ctl.command("loadRegistry", &json!({ "now": 0 }));
+                    queue.extend(more);
+                }
+                Effect::Copy { .. }
+                | Effect::Strength(_)
+                | Effect::Open(_)
+                | Effect::Schedule { .. }
+                | Effect::Cancel { .. }
+                | Effect::NetworkChanged(_)
+                | Effect::StorageRemove
+                | Effect::SetZone(_)
+                | Effect::Later { .. } => {}
+            }
+        }
+    }
+
+    fn last_toast(&self) -> &(String, String, String) {
+        self.toasts.last().expect("a toast")
+    }
+}
+
+fn dashboard(accounts: Value, settings: Value) -> Value {
+    json!({ "schemaVersion": 1, "accounts": accounts, "providers": [], "settings": settings })
+}
+
+fn controller(dash: Value) -> Controller {
+    let mut ctl = Controller::new(clock());
+    ctl.command("dashboard", &json!({ "data": dash }));
+    ctl
+}
+
+fn act(ctl: &mut Controller, server: &mut Server, action: &str, value: &str) {
+    let fx = ctl.command(
+        "handle",
+        &json!({ "action": action, "value": value, "now": 1_764_043_200_000.0, "zone": "America/New_York" }),
+    );
+    server.run(ctl, fx);
+}
+
+#[test]
+fn show_on_dashboard_and_in_the_tray_save_only_their_own_list() {
+    let mut server = Server::new(vec![(
+        "PATCH /api/accounts/visibility",
+        vec![Answer::Ok(
+            json!({ "hiddenProviders": ["zai", "kimi-code"], "hiddenAccountIds": ["codex:x"], "trayHiddenProviders": [] }),
+        )],
+    )]);
+    let mut ctl = controller(dashboard(
+        json!([{ "id": "kimi-code:usage", "provider": "kimi-code" }]),
+        json!({ "hiddenProviders": ["zai"], "hiddenAccountIds": ["codex:x"], "trayHiddenProviders": [] }),
+    ));
+    act(&mut ctl, &mut server, "accounts-show", "kimi-code:hide");
+    // only hiddenProviders is sent: another browser's hidden account ids are never overwritten
+    assert_eq!(
+        server.calls[0].2,
+        json!({ "hiddenProviders": { "hide": ["kimi-code"], "show": [] } })
+    );
+    let settings = ctl.dashboard()["settings"].clone();
+    assert_eq!(settings["hiddenAccountIds"], json!(["codex:x"]));
+    assert_eq!(settings["hiddenProviders"], json!(["zai", "kimi-code"]));
+    assert_eq!(ctl.dashboard()["accounts"][0]["hidden"], json!(true));
+    assert_eq!(server.last_toast().1, "Kimi Code hidden from the dashboard");
+    // the pending key is released, so the switch is live again
+    assert!(ctl.state.vis_pending.is_empty());
+    // a refusal keeps the server's own lists
+    let mut refused = Server::new(vec![(
+        "PATCH /api/accounts/visibility",
+        vec![Answer::Refused {
+            status: 500,
+            payload: json!({ "code": "visibility_write_failed" }),
+        }],
+    )]);
+    let mut ctl = controller(dashboard(json!([]), json!({ "hiddenProviders": [] })));
+    act(&mut ctl, &mut refused, "accounts-show", "zai:hide");
+    assert_eq!(ctl.dashboard()["settings"]["hiddenProviders"], json!([]));
+    assert!(!refused.toasts.is_empty());
+    // without the tray field the server has no tray route: nothing is sent
+    let mut old = Server::new(vec![]);
+    let mut ctl = controller(dashboard(json!([]), json!({ "hiddenProviders": [] })));
+    act(&mut ctl, &mut old, "accounts-tray", "zai:hide");
+    assert!(old.calls.is_empty());
+}
+
+#[test]
+fn one_accounts_dashboard_and_tray_switches_are_independent() {
+    let id = "codex:party";
+    let mut server = Server::new(vec![(
+        "PATCH /api/accounts/visibility",
+        vec![
+            Answer::Ok(json!({ "hiddenAccountIds": [id], "trayHiddenAccountIds": [] })),
+            Answer::Ok(json!({ "hiddenAccountIds": [id], "trayHiddenAccountIds": [id] })),
+        ],
+    )]);
+    let mut ctl = controller(dashboard(
+        json!([{ "id": id, "provider": "codex", "email": "party@example.test", "hidden": false, "trayHidden": false }]),
+        json!({ "hiddenAccountIds": [], "trayHiddenAccountIds": [] }),
+    ));
+    act(&mut ctl, &mut server, "account-show", "codex:party|hide");
+    assert_eq!(
+        server.calls[0].2,
+        json!({ "hiddenAccountIds": { "hide": [id], "show": [] } })
+    );
+    assert_eq!(
+        ctl.dashboard()["settings"]["trayHiddenAccountIds"],
+        json!([])
+    );
+    act(&mut ctl, &mut server, "account-tray", "codex:party|hide");
+    assert_eq!(
+        server.calls[1].2,
+        json!({ "trayHiddenAccountIds": { "hide": [id], "show": [] } })
+    );
+    // an id the server would not accept in a list is never sent
+    let mut bad = Server::new(vec![]);
+    act(&mut ctl, &mut bad, "account-show", "Codex:Party|hide");
+    assert!(bad.calls.is_empty());
+}
+
+#[test]
+fn a_rename_patches_the_row_and_sends_the_display_email_only_when_the_field_is_there() {
+    let mut server = Server::new(vec![
+        (
+            "PATCH /api/accounts/codex%3Aparty",
+            vec![Answer::Ok(
+                json!({ "account": { "id": "codex:party", "label": "Work", "ownerEmail": "me@example.test" } }),
+            )],
+        ),
+        (
+            "GET /api/accounts/registry",
+            vec![Answer::Ok(json!({ "accounts": [] }))],
+        ),
+    ]);
+    let mut ctl = controller(dashboard(
+        json!([{ "id": "codex:party", "provider": "codex", "label": "Party" }]),
+        json!({}),
+    ));
+    act(
+        &mut ctl,
+        &mut server,
+        "account-rename",
+        "codex:party\nWork\nme@example.test",
+    );
+    assert_eq!(
+        server.calls[0].2,
+        json!({ "label": "Work", "email": "me@example.test" })
+    );
+    assert_eq!(ctl.dashboard()["accounts"][0]["label"], json!("Work"));
+    assert_eq!(
+        ctl.dashboard()["accounts"][0]["ownerEmail"],
+        json!("me@example.test")
+    );
+    assert_eq!(server.last_toast().1, "Renamed to Work");
+    // a bad name is refused before anything is sent, in a line under the row
+    let mut quiet = Server::new(vec![]);
+    act(&mut ctl, &mut quiet, "account-rename", "codex:party\n\n");
+    assert!(quiet.calls.is_empty());
+    assert!(ctl.state.lines.contains_key("codex:party"));
+}
+
+#[test]
+fn remove_asks_then_commits_with_the_servers_token_and_a_refusal_opens_a_line() {
+    let mut server = Server::new(vec![
+        (
+            "POST /api/accounts/codex%3Aother/remove",
+            vec![
+                Answer::Ok(json!({ "confirmation": { "token": "t-1", "effects": ["data"] } })),
+                Answer::Ok(json!({ "trashId": "trash-9", "purgeAfter": "2026-11-20T05:00:00Z" })),
+            ],
+        ),
+        (
+            "GET /api/accounts/registry",
+            vec![Answer::Ok(json!({ "accounts": [] }))],
+        ),
+    ]);
+    let mut ctl = controller(dashboard(
+        json!([{ "id": "codex:other", "provider": "codex", "label": "Other" }]),
+        json!({}),
+    ));
+    act(&mut ctl, &mut server, "remove", "codex:other");
+    assert_eq!(ctl.state.lines["codex:other"]["kind"], json!("confirm"));
+    assert_eq!(ctl.state.lines["codex:other"]["token"], json!("t-1"));
+    // the typed commit sends the ask's token; a second commit without the line does nothing
+    act(&mut ctl, &mut server, "remove-commit", "codex:other");
+    assert_eq!(server.calls[1].2, json!({ "confirmationToken": "t-1" }));
+    assert!(ctl.state.lines.get("codex:other").is_none());
+    assert_eq!(server.last_toast().1, "Removed Other");
+    assert!(
+        server.last_toast().2.contains("until Nov 19"),
+        "{:?}",
+        server.last_toast()
+    );
+    assert!(server.last_toast().2.contains("Restore brings it back"));
+    let before = server.calls.len();
+    act(&mut ctl, &mut server, "remove-commit", "codex:other");
+    assert_eq!(
+        server.calls.len(),
+        before,
+        "a commit without its token sends nothing"
+    );
+    // a refusal the server names opens the line, never a toast
+    let mut refused = Server::new(vec![(
+        "POST /api/accounts/claude%3Awork/remove",
+        vec![Answer::Refused {
+            status: 409,
+            payload: json!({ "code": "account_protected" }),
+        }],
+    )]);
+    act(&mut ctl, &mut refused, "remove", "claude:work");
+    assert_eq!(ctl.state.lines["claude:work"]["kind"], json!("refused"));
+    assert_eq!(
+        ctl.state.lines["claude:work"]["code"],
+        json!("account_protected")
+    );
+    assert!(refused.toasts.is_empty());
+}
+
+#[test]
+fn a_default_claude_profile_removes_only_after_its_email_is_typed() {
+    let mut server = Server::new(vec![(
+        "POST /api/accounts/claude%3Awork/remove",
+        vec![
+            Answer::Ok(json!({ "confirmation": { "token": "t-2", "expectsTyped": "email" } })),
+            Answer::Refused {
+                status: 400,
+                payload: json!({ "code": "invalid_body" }),
+            },
+            Answer::Ok(json!({ "trashId": "trash-3" })),
+        ],
+    )]);
+    let mut ctl = controller(dashboard(
+        json!([{ "id": "claude:work", "provider": "claude", "email": "work@example.test" }]),
+        json!({}),
+    ));
+    act(&mut ctl, &mut server, "remove", "claude:work");
+    let flow = &ctl.state.flows["claude"];
+    assert_eq!(flow["type"], json!("remove-email"));
+    assert_eq!(flow["step"], json!("type"));
+    assert_eq!(flow["token"], json!("t-2"));
+    assert!(ctl.state.lines.get("claude:work").is_none());
+    // the wrong email: the server's refusal in the page's words, the flow stays open
+    act(
+        &mut ctl,
+        &mut server,
+        "flow-submit",
+        "claude\nnope@example.test\n",
+    );
+    assert_eq!(
+        server.calls[1].2,
+        json!({ "confirmationToken": "t-2", "confirm": "nope@example.test" })
+    );
+    assert_eq!(
+        ctl.state.flows["claude"]["error"]["title"],
+        json!("That email does not match this account.")
+    );
+    act(
+        &mut ctl,
+        &mut server,
+        "flow-submit",
+        "claude\nwork@example.test\n",
+    );
+    assert!(ctl.state.flows.get("claude").is_none());
+    assert_eq!(server.last_toast().1, "Removed work@example.test");
+}
+
+#[test]
+fn restore_and_purge_keep_their_approvals() {
+    let mut server = Server::new(vec![
+        (
+            "POST /api/accounts/trash/trash-9/restore",
+            vec![
+                Answer::Ok(json!({ "confirmation": { "token": "r-1" } })),
+                Answer::Ok(json!({ "restored": true })),
+            ],
+        ),
+        (
+            "GET /api/accounts/registry",
+            vec![Answer::Ok(json!({ "trash": [], "accounts": [] }))],
+        ),
+    ]);
+    let mut ctl = controller(dashboard(json!([]), json!({})));
+    ctl.state.registry =
+        json!({ "trash": [{ "trashId": "trash-9", "label": "work" }], "accounts": [] });
+    act(&mut ctl, &mut server, "restore", "trash-9");
+    assert_eq!(ctl.state.lines["trash:trash-9"]["kind"], json!("confirm"));
+    act(&mut ctl, &mut server, "restore-commit", "trash-9");
+    assert_eq!(server.calls[1].2, json!({ "confirmationToken": "r-1" }));
+    assert_eq!(server.last_toast().1, "Restored work");
+    // a permanent delete asks for the typed DELETE, and the wrong word is only an answer
+    let mut purge = Server::new(vec![
+        (
+            "POST /api/accounts/trash/trash-9/purge",
+            vec![
+                Answer::Ok(json!({ "confirmation": { "token": "p-1" } })),
+                Answer::Refused {
+                    status: 400,
+                    payload: json!({ "code": "invalid_body" }),
+                },
+                Answer::Ok(json!({ "purged": true })),
+            ],
+        ),
+        (
+            "GET /api/accounts/registry",
+            vec![Answer::Ok(json!({ "trash": [], "accounts": [] }))],
+        ),
+    ]);
+    act(&mut ctl, &mut purge, "purge", "trash-9");
+    assert_eq!(ctl.state.flows["claude"]["step"], json!("type"));
+    act(&mut ctl, &mut purge, "flow-submit", "claude\nDELET\n");
+    assert_eq!(
+        purge.calls[1].2,
+        json!({ "confirmationToken": "p-1", "confirm": "DELET" })
+    );
+    assert_eq!(
+        ctl.state.flows["claude"]["error"]["title"],
+        json!("Type DELETE exactly as shown.")
+    );
+    act(&mut ctl, &mut purge, "flow-submit", "claude\nDELETE\n");
+    assert_eq!(ctl.state.flows["claude"]["step"], json!("done"));
+    assert_eq!(purge.last_toast().1, "Deleted this profile for good");
+}
+
+#[test]
+fn the_session_block_saves_the_lifetime_and_the_trusted_network() {
+    let mut server = Server::new(vec![
+        (
+            "PUT /api/auth/session-lifetime",
+            vec![Answer::Ok(json!({ "hours": 168, "days": 7 }))],
+        ),
+        (
+            "PUT /api/auth/network",
+            vec![Answer::Ok(json!({ "trustLocalNetwork": true }))],
+        ),
+        (
+            "GET /api/auth/session",
+            vec![Answer::Ok(json!({ "sessionTimeoutHours": 168 }))],
+        ),
+        (
+            "GET /api/auth/devices",
+            vec![Answer::Ok(json!({ "devices": [] }))],
+        ),
+        (
+            "GET /api/auth/network",
+            vec![Answer::Ok(json!({ "trustLocalNetwork": true }))],
+        ),
+    ]);
+    let mut ctl = controller(dashboard(json!([]), json!({})));
+    ctl.state.signin = json!({
+        "session": { "sessionLifetimeDays": 30, "sessionTimeoutHours": 720 },
+        "devices": [], "devicesError": false, "network": { "trustLocalNetwork": false },
+        "pw": blank_password(), "busy": ""
+    });
+    act(&mut ctl, &mut server, "session-lifetime", "7");
+    assert_eq!(ctl.state.signin["session"]["sessionLifetimeDays"], json!(7));
+    assert_eq!(server.last_toast().1, "Sessions now last 7 days");
+    // the same lifetime again is no request at all
+    let before = server.calls.len();
+    act(&mut ctl, &mut server, "session-lifetime", "7");
+    assert_eq!(server.calls.len(), before);
+    act(&mut ctl, &mut server, "network-on", "on");
+    assert_eq!(
+        ctl.state.signin["network"]["trustLocalNetwork"],
+        json!(true)
+    );
+    assert_eq!(server.last_toast().1, "Local network trusted");
+    assert!(ctl.state.signin["busy"].as_str() == Some(""));
+}
+
+#[test]
+fn the_password_form_refuses_before_sending_and_maps_the_servers_codes_to_fields() {
+    assert_eq!(
+        checks::strength("").get("lv").and_then(Value::as_u64),
+        Some(0)
+    );
+    assert_eq!(
+        checks::strength("short")
+            .get("word")
+            .and_then(Value::as_str),
+        Some("Too short")
+    );
+    assert_eq!(
+        checks::strength("correct horse battery staple!")
+            .get("word")
+            .and_then(Value::as_str),
+        Some("Strong")
+    );
+    let mut server = Server::new(vec![(
+        "POST /api/auth/password",
+        vec![
+            Answer::Refused {
+                status: 403,
+                payload: json!({ "code": "wrong_password" }),
+            },
+            Answer::Ok(json!({ "signedOutBrowsers": 1, "pairedDevices": 1 })),
+        ],
+    )]);
+    let mut ctl = controller(dashboard(json!([]), json!({})));
+    ctl.state.signin["pw"] = json!({ "open": true, "busy": false, "done": false, "field": "", "error": "", "nonce": 0, "strength": Value::Null });
+    ctl.state.signin["devices"] = json!([{ "id": "d1", "name": "Mac tray" }]);
+    // the form's own checks first
+    let before = server.calls.len();
+    act(&mut ctl, &mut server, "pw-submit", "\n\n\n");
+    assert_eq!(server.calls.len(), before);
+    assert_eq!(ctl.state.signin["pw"]["field"], json!("cur"));
+    // wrong_password is the current field, not the whole form
+    act(
+        &mut ctl,
+        &mut server,
+        "pw-submit",
+        "old-password\nnew-password-9\nnew-password-9\n1",
+    );
+    assert_eq!(ctl.state.signin["pw"]["field"], json!("cur"));
+    act(
+        &mut ctl,
+        &mut server,
+        "pw-submit",
+        "old-password\nnew-password-9\nnew-password-9\n1",
+    );
+    assert_eq!(ctl.state.signin["pw"]["done"], json!(true));
+    assert_eq!(
+        server.last_toast().1,
+        "Password changed. Mac tray stays signed in."
+    );
+}
+
+#[test]
+fn a_pasted_session_holds_its_cookie_while_a_workspace_is_chosen() {
+    let mut server = Server::new(vec![(
+        "PUT /api/accounts/web-session/qwen",
+        vec![
+            Answer::Refused {
+                status: 409,
+                payload: json!({ "code": "choose_workspace", "workspaces": [{ "id": "w1" }, { "id": "w2" }] }),
+            },
+            Answer::Ok(json!({ "check": "ok", "session": { "account": "me" } })),
+        ],
+    )]);
+    let mut ctl = controller(dashboard(json!([]), json!({})));
+    act(&mut ctl, &mut server, "paste-session", "qwen");
+    assert_eq!(ctl.state.flows["qwen"]["step"], json!("paste"));
+    act(
+        &mut ctl,
+        &mut server,
+        "flow-submit",
+        "qwen\nname=value; other=1\n",
+    );
+    assert_eq!(ctl.state.flows["qwen"]["step"], json!("choose"));
+    // the cookie is not in the state the view reads
+    assert!(
+        !serde_json::to_string(&ctl.state.json())
+            .unwrap()
+            .contains("name=value")
+    );
+    act(&mut ctl, &mut server, "web-session-pick", "qwen:w2");
+    assert_eq!(server.calls[1].2["workspaceId"], json!("w2"));
+    assert_eq!(ctl.state.flows["qwen"]["step"], json!("done"));
+    assert_eq!(server.last_toast().1, "Qwen Token Plan session saved");
+}
+
+#[test]
+fn a_supervised_sign_in_polls_its_job_and_asks_for_the_code_it_needs() {
+    let mut server = Server::new(vec![
+        (
+            "POST /api/accounts/add",
+            vec![Answer::Ok(
+                json!({ "job": { "id": "j1", "state": "awaiting_code", "provider": "muse",
+                                             "verification": { "url": "https://example.test/device", "userCode": "ABCD-1234" } } }),
+            )],
+        ),
+        (
+            "POST /api/accounts/signin-jobs/j1/code",
+            vec![Answer::Ok(
+                json!({ "id": "j1", "state": "verifying", "provider": "muse" }),
+            )],
+        ),
+        (
+            "GET /api/accounts/signin-jobs/j1",
+            vec![Answer::Ok(
+                json!({ "id": "j1", "state": "succeeded", "provider": "muse",
+                                     "profileName": "work", "result": { "email": "work@example.test" } }),
+            )],
+        ),
+        (
+            "GET /api/accounts/registry",
+            vec![Answer::Ok(json!({ "accounts": [] }))],
+        ),
+    ]);
+    let mut ctl = controller(dashboard(json!([]), json!({})));
+    act(&mut ctl, &mut server, "add", "muse");
+    assert_eq!(ctl.state.flows["muse"]["type"], json!("job-add"));
+    act(&mut ctl, &mut server, "flow-submit", "muse\nwork\n");
+    assert_eq!(
+        server.calls[0].2,
+        json!({ "provider": "muse", "profileName": "work" })
+    );
+    assert_eq!(ctl.state.flows["muse"]["step"], json!("job"));
+    assert_eq!(
+        ctl.state.flows["muse"]["job"]["verification"]["userCode"],
+        json!("ABCD-1234")
+    );
+    // the code, then the poll the frame's timer drives
+    act(&mut ctl, &mut server, "flow-submit", "muse\nABCD-1234\n");
+    assert_eq!(server.calls[1].2, json!({ "code": "ABCD-1234" }));
+    let fx = ctl.command("timer", &json!({ "provider": "muse" }));
+    server.run(&mut ctl, fx);
+    assert_eq!(ctl.state.flows["muse"]["job"]["state"], json!("succeeded"));
+    assert_eq!(server.last_toast().1, "work added");
+    assert_eq!(server.last_toast().2, "Signed in as work@example.test.");
+}
+
+#[test]
+fn a_registry_read_adopts_a_running_job_and_never_revives_a_dismissed_one() {
+    let mut server = Server::new(vec![(
+        "GET /api/accounts/registry",
+        vec![Answer::Ok(
+            json!({ "accounts": [], "jobs": [{ "id": "j7", "provider": "codex", "state": "awaiting_code", "mode": "signin-again", "accountId": "codex:work" }] }),
+        )],
+    )]);
+    let mut ctl = controller(dashboard(
+        json!([{ "id": "codex:work", "provider": "codex", "email": "work@example.test" }]),
+        json!({}),
+    ));
+    let fx = ctl.command("loadRegistry", &json!({}));
+    server.run(&mut ctl, fx);
+    assert_eq!(ctl.state.flows["codex"]["job"]["id"], json!("j7"));
+    assert_eq!(
+        ctl.state.flows["codex"]["email"],
+        json!("work@example.test")
+    );
+    // closing it remembers the job
+    let fx = ctl.command(
+        "handle",
+        &json!({ "action": "flow-cancel", "value": "codex" }),
+    );
+    server.run(&mut ctl, fx);
+    assert!(ctl.state.flows.get("codex").is_none());
+    let fx = ctl.command("loadRegistry", &json!({}));
+    server.run(&mut ctl, fx);
+    assert!(
+        ctl.state.flows.get("codex").is_none(),
+        "a dismissed job is not opened again"
+    );
+}
+
+#[test]
+fn the_action_seam_is_the_pages_own_vocabulary() {
+    let page = crate::page_actions::PAGE_ACTIONS;
+    // every kind the controller answers is one the page may send, so no row control is dropped by the allowlist
+    for kind in HANDLED_ACTIONS {
+        assert!(page.contains(kind), "{kind} is a page action");
+    }
+    for kind in MUTATING_ACTIONS {
+        assert!(handles(kind), "{kind} is answered");
+        assert!(page.contains(kind), "{kind} is a page action");
+    }
+    for kind in [
+        "accounts-show",
+        "remove",
+        "remove-commit",
+        "restore",
+        "purge",
+        "pw-submit",
+        "device-revoke",
+    ] {
+        assert!(handles(kind), "{kind} is answered");
+    }
+    // the frame's own commands are not the controller's
+    for kind in ["refresh", "update-apps", "navigate", "theme", "logout"] {
+        assert!(!handles(kind), "{kind} is not a page action");
+    }
+    assert_eq!(MUTATING_ACTIONS.len(), 33);
+    assert!(!is_mutating("flow-cancel"));
+    assert!(is_mutating("remove-commit"));
+}
+
+#[test]
+fn the_log_source_form_refuses_what_the_server_would() {
+    assert_eq!(
+        log_source_problem("nope", "ubuntu", "/x", None).as_str(),
+        "Pick a tool for the extra location."
+    );
+    assert_eq!(
+        log_source_problem("jsonl", "mac", "/x", None).as_str(),
+        "Generic JSONL usage is only scanned on Ubuntu."
+    );
+    assert!(
+        log_source_problem("jsonl", "ubuntu", "relative", None).contains("Enter the absolute path")
+    );
+    assert!(log_source_problem("jsonl", "ubuntu", "/a/../b", None).contains("with no \"..\""));
+    assert!(
+        log_source_problem("omp", "ubuntu", "/ok", Some(&json!({}))).contains("Only generic JSONL")
+    );
+    assert_eq!(
+        log_source_problem(
+            "jsonl",
+            "ubuntu",
+            "/ok",
+            Some(&json!({ "timestamp": "ts", "model": "m" }))
+        ),
+        String::new()
+    );
+    assert!(
+        log_source_problem("jsonl", "ubuntu", "/ok", Some(&json!({ "model": "m" })))
+            .contains("timestamp")
+    );
+    assert!(
+        log_source_problem(
+            "jsonl",
+            "ubuntu",
+            "/ok",
+            Some(&json!({ "timestamp": "ts" }))
+        )
+        .contains("model")
+    );
+    assert!(
+        log_source_problem(
+            "jsonl",
+            "ubuntu",
+            "/ok",
+            Some(&json!({ "timestamp": "a b", "model": "m" }))
+        )
+        .contains("not a dot path")
+    );
+    assert!(
+        log_source_problem(
+            "jsonl",
+            "ubuntu",
+            "/ok",
+            Some(&json!({ "timestamp": "ts", "model": "m", "extra": "x" }))
+        )
+        .contains("no \"extra\"")
+    );
+}
+
+#[test]
+fn a_saved_log_source_bumps_the_form_and_a_duplicate_is_refused() {
+    let prefs = json!({ "usageLogSources": [], "timeZone": "America/New_York" });
+    let mut server = Server::new(vec![(
+        "PATCH /api/accounts/preferences",
+        vec![Answer::Ok(
+            json!({ "usageLogSources": [{ "id": "log-1", "tool": "omp", "host": "ubuntu", "path": "/srv/a" }] }),
+        )],
+    )]);
+    let mut ctl = controller(dashboard(json!([]), json!({})));
+    ctl.state.prefs = json!({ "data": prefs, "busy": "", "cleanupBusy": false, "cleanupNote": "", "logSourcesError": "", "logSourcesNonce": 0 });
+    act(
+        &mut ctl,
+        &mut server,
+        "logsource-add",
+        "omp\nNas1\n/srv/a\n".trim_end(),
+    );
+    assert_eq!(ctl.state.prefs["logSourcesNonce"], json!(1));
+    assert_eq!(server.calls[0].2["addUsageLogSource"]["tool"], json!("omp"));
+}
+
+#[test]
+fn reset_empties_every_owned_field() {
+    let mut ctl = controller(dashboard(json!([]), json!({})));
+    ctl.state.registry = json!({ "accounts": [{ "id": "a" }] });
+    ctl.state
+        .flows
+        .insert("muse".into(), json!({ "kind": "job-add" }));
+    ctl.state
+        .lines
+        .insert("a".into(), json!({ "kind": "asking" }));
+    ctl.state.busy_act = "x".into();
+    ctl.state.vis_pending = vec!["show:zai".into()];
+    let fx = ctl.command("reset", &json!({}));
+    assert!(
+        fx.iter()
+            .any(|effect| matches!(effect, Effect::Cancel { .. }))
+    );
+    assert!(ctl.state.registry.is_null());
+    assert!(ctl.state.flows.is_empty());
+    assert!(ctl.state.lines.is_empty());
+    assert!(ctl.state.vis_pending.is_empty());
+    assert_eq!(ctl.state.signin, blank_signin());
+}
+
+#[test]
+fn the_inventorys_verified_at_matches_a_bare_profile_name() {
+    let inventory = json!({ "profiles": [{ "id": "work", "verifiedAt": "2026-11-14T10:00:00Z" }] });
+    assert_eq!(
+        flows::terminal_verified_at(&inventory, "antigravity:profile:work"),
+        Some("2026-11-14T10:00:00Z".into())
+    );
+    assert_eq!(
+        flows::terminal_verified_at(&inventory, "antigravity:profile:other"),
+        None
+    );
+}
+
+#[test]
+fn account_ids_follow_the_servers_list_rule() {
+    assert!(account_id_ok("codex:party"));
+    assert!(account_id_ok("plan-opencode-go-console-mac-0123456789ab"));
+    assert!(!account_id_ok("plan-opencode-go-console-mac-0123456789AB"));
+    assert!(!account_id_ok("Codex:party"));
+    assert!(!account_id_ok("codex"));
+    assert!(!account_id_ok("codex:a:b:c"));
+    assert!(field_path_ok("usage.input_tokens"));
+    assert!(!field_path_ok("usage..input"));
+    assert!(!field_path_ok("usage."));
+}

@@ -11,6 +11,7 @@
 
 mod actions;
 pub mod checks;
+pub mod controller;
 mod flow;
 pub mod gates;
 pub mod kinds;

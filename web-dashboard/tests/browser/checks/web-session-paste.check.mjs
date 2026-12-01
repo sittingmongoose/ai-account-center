@@ -464,9 +464,13 @@ export const tests = {
 		await t.page.fill(`${rowSel} [data-probe="rename-email:${id}"]`, 'studio@example.invalid');
 		await t.page.keyboard.press('Enter');
 		await t.until('discovered key rename toast appears', () => [...document.querySelectorAll('.toast')].some((el) => /Renamed to Studio Key/.test(el.textContent)), null, { timeout: 10000, hard: true });
+		// The body as a value, keys sorted: the controller builds its JSON in Rust now and a JSON object has no order.
+		const sortedBody = (body) => (body && typeof body === 'object' && !Array.isArray(body))
+			? Object.fromEntries(Object.keys(body).sort().map((key) => [key, sortedBody(body[key])]))
+			: Array.isArray(body) ? body.map(sortedBody) : body;
 		await t.equal('PATCH body carries name and email for discovered key',
-			JSON.stringify(calls.find((c) => c.method === 'PATCH')?.body),
-			JSON.stringify({ label: 'Studio Key', email: 'studio@example.invalid' }));
+			JSON.stringify(sortedBody(calls.find((c) => c.method === 'PATCH')?.body)),
+			JSON.stringify(sortedBody({ label: 'Studio Key', email: 'studio@example.invalid' })));
 
 		// Replace key opens key flow on discovered row
 		await t.page.click(`${rowSel} [data-probe="replace-key:${id}"]`);

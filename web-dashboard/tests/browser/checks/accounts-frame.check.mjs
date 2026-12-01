@@ -18,6 +18,12 @@ async function open(t, server, { width = 1440, height = 900, phone = false, duo 
 
 const row = (id) => `.acc-item[data-row="${id}"]`;
 
+/** A request body as a value with its keys sorted: the controller builds its JSON in Rust now, and a JSON object has
+ * no key order (the page's own body wrote provider first, serde's map writes it last; the same object either way). */
+const sortedBody = (body) => (body && typeof body === 'object' && !Array.isArray(body))
+	? Object.fromEntries(Object.keys(body).sort().map((key) => [key, sortedBody(body[key])]))
+	: Array.isArray(body) ? body.map(sortedBody) : body;
+
 // What the Update apps table shows, as a reader sees it: every text that is drawn (not the 1 px words kept for screen
 // readers), each word's line boxes and the column it must stay inside (its cell, computer head or app name). Each
 // head's visible name, title and state; each cell's drawn words, its column's width, the visible name and title of the
@@ -325,7 +331,7 @@ export const tests = {
 		await t.until('Copy code says what happened', () => [...document.querySelectorAll('.toast')].some((el) => /Code copied|Copy the code by hand/.test(el.textContent)), null, { timeout: 5000 });
 		await t.until('the sign-in finishes', () => /is signed in as new\.codex@example\.invalid/.test(document.querySelector('.prov[data-provider="codex"] .flow-done')?.textContent || ''), null, { timeout: 15000 });
 		const adds = changes(server).filter((r) => r.path === '/api/accounts/add');
-		await t.equal('one add request with the typed profile name', JSON.stringify(adds.map((r) => r.body)), JSON.stringify([{ provider: 'codex', profileName: 'codex-3' }]));
+		await t.equal('one add request with the typed profile name', JSON.stringify(adds.map((r) => sortedBody(r.body))), JSON.stringify([sortedBody({ provider: 'codex', profileName: 'codex-3' })]));
 		await t.page.click('.prov[data-provider="codex"] [data-probe="flow-done:codex"]');
 		await t.until('Done closes the panel', () => !document.querySelector('.prov[data-provider="codex"] .flow'));
 	},
@@ -342,7 +348,7 @@ export const tests = {
 		await t.equal('the field is empty right after the submit', await t.page.evaluate((sel) => document.querySelector(sel)?.value ?? '', key), '');
 		await t.until('the key is stored', () => /Key stored, ending in 7c2e/.test(document.querySelector('.prov[data-provider="kimi-code"] .flow-done')?.textContent || ''), null, { timeout: 15000 });
 		const adds = changes(server).filter((r) => r.path === '/api/accounts/add');
-		await t.equal('one add request with the key and its label', JSON.stringify(adds.map((r) => r.body)), JSON.stringify([{ provider: 'kimi-code', key: 'sk-test-not-a-real-key-7c2e', label: 'Work' }]));
+		await t.equal('one add request with the key and its label', JSON.stringify(adds.map((r) => sortedBody(r.body))), JSON.stringify([sortedBody({ provider: 'kimi-code', key: 'sk-test-not-a-real-key-7c2e', label: 'Work' })]));
 		await t.check('the key is nowhere on the page', await t.page.evaluate(() => !document.body.innerHTML.includes('sk-test-not-a-real-key')));
 	},
 
@@ -609,7 +615,7 @@ export const tests = {
 		await t.page.fill(sel.email, 'go.key@example.invalid');
 		await t.page.keyboard.press('Enter');
 		await t.until('the email toast', () => [...document.querySelectorAll('.toast')].some((el) => /Email saved for Account 2/.test(el.textContent)), null, { timeout: 10000 });
-		await t.equal('one PATCH with the name and the email', JSON.stringify(changes(server).map((r) => [r.method, r.path, r.body])), JSON.stringify([['PATCH', '/api/accounts/opencode-go%3Aacct%3A0123abcd', { label: 'Account 2', email: 'go.key@example.invalid' }]]));
+		await t.equal('one PATCH with the name and the email', JSON.stringify(changes(server).map((r) => [r.method, r.path, sortedBody(r.body)])), JSON.stringify([['PATCH', '/api/accounts/opencode-go%3Aacct%3A0123abcd', sortedBody({ label: 'Account 2', email: 'go.key@example.invalid' })]]));
 		await t.until('the email shows under the name', (s) => document.querySelector(s.sub)?.textContent === 'go.key@example.invalid', sel, { timeout: 15000 });
 		const lines = await t.page.evaluate((s) => [s.heading, s.sub].map((q) => {
 			const el = document.querySelector(q);
