@@ -1189,7 +1189,7 @@ impl Collector {
         self.rows.shrink_to_fit();
         self.srows.clear();
         self.srows.shrink_to_fit();
-        if kind == "claude" {
+        if matches!(kind, "claude" | "cursor") {
             self.replaced_files.clear();
         }
         if kind == "codex" {

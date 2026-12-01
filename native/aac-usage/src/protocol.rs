@@ -822,7 +822,11 @@ fn finalize_kind_clocks(collector: &mut Collector, kind: &str) {
         } else {
             util::same_prior_print(prior, print)
         };
-        let retained = (unchanged || print.progress.is_some())
+        let continued = print
+            .progress
+            .as_ref()
+            .is_some_and(|progress| kind != "cursor" || progress.from.is_some());
+        let retained = (unchanged || continued)
             .then(|| prior.and_then(PriorPrint::newest_usage_ms))
             .flatten();
         print.newest_usage_ms = newest.into_iter().chain(retained).max();
@@ -856,7 +860,7 @@ fn finalize_kind(
         partial = true;
         f.len()
     });
-    let replaced_files = (kind == "claude" && !collector.replaced_files.is_empty())
+    let replaced_files = (matches!(kind, "claude" | "cursor") && !collector.replaced_files.is_empty())
         .then(|| collector.replaced_files.iter().cloned().collect::<Vec<_>>());
     let compressed_unread = (kind == "codex" && !collector.codex_compressed_unread.is_empty()).then(|| {
         partial = true;

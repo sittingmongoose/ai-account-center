@@ -394,6 +394,27 @@ pub fn fingerprint(path: &Path) -> Option<Print> {
     Some(Print::plain(size, mtime_ms(&meta), head, tail))
 }
 
+/// Fingerprint the edges of the already-open file. Both readers need a fixed amount of
+/// evidence without hashing the full database or re-reading a whole compressed archive.
+pub(crate) fn hash_file_edges(
+    file: &mut fs::File,
+    size: u64,
+    sample_bytes: usize,
+) -> std::io::Result<(String, String)> {
+    let mut buffer = vec![0; size.min(sample_bytes as u64) as usize];
+    file.seek(SeekFrom::Start(0))?;
+    file.read_exact(&mut buffer)?;
+    let head = sha256_hex(&buffer);
+    let tail = if size > buffer.len() as u64 {
+        file.seek(SeekFrom::Start(size - buffer.len() as u64))?;
+        file.read_exact(&mut buffer)?;
+        sha256_hex(&buffer)
+    } else {
+        head.clone()
+    };
+    Ok((head, tail))
+}
+
 fn read_up_to(handle: &mut fs::File, buffer: &mut [u8]) -> std::io::Result<usize> {
     let mut total = 0;
     while total < buffer.len() {

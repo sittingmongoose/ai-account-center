@@ -550,13 +550,25 @@ pub fn metadata_identity(_path: &Path, _metadata: &fs::Metadata) -> Option<(u64,
     }
 }
 
+/// Identify the open handle itself, independently of any replacement at its former path.
+pub(crate) fn opened_identity(_file: &fs::File, _metadata: &fs::Metadata) -> Option<(u64, u64)> {
+    #[cfg(unix)]
+    {
+        metadata_identity(Path::new(""), _metadata)
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        windows_handle_identity(_file.as_raw_handle())
+    }
+}
+
 #[cfg(windows)]
 fn windows_identity(path: &Path) -> Option<(u64, u64)> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::Storage::FileSystem::{
-        BY_HANDLE_FILE_INFORMATION, CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_DELETE, FILE_SHARE_READ,
-        FILE_SHARE_WRITE, GetFileInformationByHandle, OPEN_EXISTING,
+        CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
     };
     // Past 260 characters CreateFileW needs the verbatim prefix (Rust's std adds it for its own
     // calls; this one is direct). Claude Code writes project folders longer than that.
@@ -588,17 +600,24 @@ fn windows_identity(path: &Path) -> Option<(u64, u64)> {
         if handle == INVALID_HANDLE_VALUE {
             return None;
         }
-        let mut info: BY_HANDLE_FILE_INFORMATION = std::mem::zeroed();
-        let ok = GetFileInformationByHandle(handle, &mut info);
+        let result = windows_handle_identity(handle);
         CloseHandle(handle);
-        if ok == 0 {
-            return None;
-        }
-        Some((
-            info.dwVolumeSerialNumber as u64,
-            ((info.nFileIndexHigh as u64) << 32) | info.nFileIndexLow as u64,
-        ))
+        result
     }
+}
+
+#[cfg(windows)]
+pub(crate) fn windows_handle_identity(handle: windows_sys::Win32::Foundation::HANDLE) -> Option<(u64, u64)> {
+    use windows_sys::Win32::Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle};
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: the output is a valid writable struct. Invalid handles fail the OS call.
+    if unsafe { GetFileInformationByHandle(handle, &mut info) } == 0 {
+        return None;
+    }
+    Some((
+        info.dwVolumeSerialNumber as u64,
+        ((info.nFileIndexHigh as u64) << 32) | info.nFileIndexLow as u64,
+    ))
 }
 
 /// Python's `_iter_t3_files`: wanted files under one non-default root. Links are followed, but only
