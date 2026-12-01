@@ -37,6 +37,26 @@ fn normalize(ip: IpAddr) -> IpAddr {
     ip.to_canonical()
 }
 
+/// Whether an address is a private LAN address: IPv4 `10/8`, `172.16/12` and `192.168/16`, IPv6
+/// `fc00::/7` and `fe80::/10`, and their IPv4-mapped forms (canonical here already).
+///
+/// `trusted_networks` is operator input and [`parse_range`] accepts public CIDRs, so range
+/// membership alone says only that the operator listed the range, never that the peer is on the
+/// owner's own network. A destructive change asks this fact too (REVIEW-r15a B1): a listed public
+/// range must not let a signed-in peer delete, purge, spend or save over plain HTTP.
+fn private_lan(ip: IpAddr) -> bool {
+    match normalize(ip) {
+        IpAddr::V4(ip) => {
+            let [a, b, ..] = ip.octets();
+            a == 10 || (a == 172 && (16..=31).contains(&b)) || (a == 192 && b == 168)
+        }
+        IpAddr::V6(ip) => {
+            let [a, b, ..] = ip.octets();
+            a & 0xfe == 0xfc || (a == 0xfe && b & 0xc0 == 0x80)
+        }
+    }
+}
+
 fn host(headers: &HeaderMap) -> Option<Url> {
     Url::parse(&format!("http://{}", unique(headers, "host")?)).ok()
 }
@@ -292,6 +312,13 @@ pub(super) struct Connection {
 }
 
 impl Connection {
+    /// The peer's standing for a destructive change (AU-1): inside `trusted_networks` with
+    /// `trust_local_network` on, and itself a private LAN address. Membership alone is not
+    /// enough, because the operator's range list may name a public CIDR (REVIEW-r15a B1).
+    pub(super) fn destructive_trust(&self) -> bool {
+        self.trusted && private_lan(self.peer)
+    }
+
     pub(super) fn description(&self) -> Value {
         if self.lan_proxy {
             return json!({"peer": self.client.map_or_else(|| "unknown".into(), |ip| ip.to_string()),
@@ -472,6 +499,82 @@ mod tests {
         }
         // A body on a device route is still not a read.
         assert!(!device_scope(&Method::POST, "/api/usage/history"));
+    }
+
+    /// REVIEW-r15a B1: the operator's `trusted_networks` accepts public CIDRs, and membership alone
+    /// used to make a peer `trusted` — which the destructive predicate then accepted. The socket
+    /// policy decides: membership *and* a private LAN address, or no destructive trust. Public and
+    /// CGNAT ranges never qualify however they were listed; a private peer outside the ranges does
+    /// not either.
+    #[test]
+    fn a_listed_public_range_never_confers_destructive_trust() {
+        let mut headers = HeaderMap::new();
+        headers.insert("host", "aac.test".parse().unwrap());
+        let listed = |ranges: Value| {
+            Network::from_config(
+                &json!({"trust_local_network": true, "trusted_networks": ranges}),
+                &Value::Null,
+            )
+        };
+        // a public IPv4 range, a public IPv6 range and CGNAT, all listed by the operator
+        let public = listed(json!(["203.0.113.0/24", "2001:db8::/48", "100.64.0.0/10"]));
+        for peer in ["203.0.113.7", "2001:db8::7", "100.64.0.7"] {
+            let connection = public.connection(&headers, peer.parse().unwrap(), false);
+            assert!(
+                connection.trusted,
+                "{peer} is inside the listed range, so the credential rules still see it as secure"
+            );
+            assert!(
+                !connection.destructive_trust(),
+                "{peer} is not a private LAN address, so it carries no destructive change"
+            );
+        }
+        // the owner's networks: the default list, and the IPv4-mapped spellings of a peer
+        let default_networks = Network::from_config(&json!({"trust_local_network": true}), &Value::Null);
+        for peer in [
+            "10.1.2.3",
+            "172.16.0.9",
+            "172.31.255.254",
+            "192.168.1.50",
+            "fd00::1",
+            "::ffff:192.168.1.50",
+            "::ffff:10.1.2.3",
+        ] {
+            let connection = default_networks.connection(&headers, peer.parse().unwrap(), false);
+            assert!(
+                connection.destructive_trust(),
+                "{peer} is a private LAN address inside the trusted networks"
+            );
+        }
+        // link-local IPv6 is private LAN for the rule, but `parse_range` refuses a link-local range,
+        // so a listed fe80::/10 never becomes a trust range at all
+        assert!(private_lan("fe80::1".parse().unwrap()));
+        let link_local = listed(json!(["fe80::/10"]));
+        let connection = link_local.connection(&headers, "fe80::1".parse().unwrap(), false);
+        assert!(!connection.trusted && !connection.destructive_trust());
+        // the rule's own list, whatever the operator configured
+        for peer in ["10.0.0.0", "172.16.0.0", "192.168.0.0", "fc00::", "fdff::1"] {
+            assert!(private_lan(peer.parse().unwrap()), "{peer} is private LAN");
+        }
+        for peer in ["11.0.0.1", "172.32.0.1", "192.169.0.1", "100.64.0.1", "2001:db8::1"] {
+            assert!(!private_lan(peer.parse().unwrap()), "{peer} is not private LAN");
+        }
+        // a private-looking neighbour of a listed public range is not private LAN either
+        for peer in ["172.32.0.9", "192.169.1.50", "11.0.0.1"] {
+            let neighbour = listed(json!(["172.32.0.0/16", "192.169.0.0/16", "11.0.0.0/8"]));
+            let connection = neighbour.connection(&headers, peer.parse().unwrap(), false);
+            assert!(connection.trusted, "{peer} is inside the listed range");
+            assert!(
+                !connection.destructive_trust(),
+                "{peer} is outside 10/8, 172.16/12 and 192.168/16"
+            );
+        }
+        // trust off: a private peer has nothing to carry a destructive change on
+        let off = Network::from_config(&json!({"trust_local_network": false}), &Value::Null);
+        assert!(
+            !off.connection(&headers, "192.168.1.50".parse().unwrap(), false)
+                .destructive_trust()
+        );
     }
 
     #[test]
