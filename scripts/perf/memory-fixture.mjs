@@ -12,17 +12,19 @@
  *   - usage-logs/                          3 providers x 19 accounts x 60 days (quota + activity)
  *   - home/.ccs/models-dev-registry-cache.json  fresh synthetic pricing cache (no live HTTP)
  *   - home/.ccs/status/                    deterministic signed answer history
- *   - home/.ccs/store/                     native redb store migrated from logs and runs
+ *   - home/.ccs/store/                     created by the native perf tool's migration, not here
  *   - fixture-manifest.json                deterministic generation summary
  *
  * Usage:
  *   node scripts/perf/memory-fixture.mjs <out-dir> [--seed 20261125] [--now <epochMs>]
  *     [--runs 7500] [--writers 2000] [--registry 4500] [--days 60] [--accounts 19]
- *     [--skip-store] [--store-module <path>]
+ *
+ * This file is the retained Node oracle of `aac-xtask perf memory-fixture`; the shipped
+ * memory budget and the store migration are the Rust tool's (`--skip-store` and
+ * `--store-module` are no longer options: nothing here loads a NAPI module).
  */
 import { createHash, createPrivateKey, createPublicKey, sign } from 'node:crypto';
 import fs from 'node:fs';
-import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { writeScoreboardFixture } from '../scoreboard-fixture.mjs';
@@ -59,8 +61,6 @@ export const DEFAULT_OPTIONS = Object.freeze({
   activitySessions: 1800,
   pricingProviders: 200,
   pricingModelsPerProvider: 40,
-  skipStore: false,
-  storeModule: null,
   now: null,
 });
 
@@ -809,11 +809,6 @@ function generateModelsDevCache(ccsDir, rng, now, providerCount, modelsPerProvid
   };
 }
 
-function windowIdentity(win) {
-  const parts = [win.key, win.kind ?? null, win.unit ?? null];
-  return JSON.stringify(parts);
-}
-
 /** Build quota windows for one synthetic account at timestamp ms. */
 function syntheticAccountWindows(account, tMs, startMs, rng) {
   const minute = Math.floor((tMs - startMs) / MIN);
@@ -1161,303 +1156,7 @@ function generateAnalyticsUsageLogs(usageLogsDir, accounts, rng, now, days, quot
   };
 }
 
-/** Resolve the compiled native aac-store NAPI binding. */
-export function resolveNativeStoreModule(explicitPath = null) {
-  if (explicitPath) return path.resolve(explicitPath);
-  const name = `aac-store.${process.platform}-${process.arch}.node`;
-  const candidates = [
-    path.join(REPO_ROOT, 'dist', 'native', name),
-    path.join(REPO_ROOT, 'crates', 'aac-store', 'prebuilt', name),
-  ];
-  for (const candidate of candidates) {
-    if (fs.existsSync(candidate)) return candidate;
-  }
-  throw new Error(
-    `Missing native store module (${name}). Run "bun run store:build" on a Rust build host first.`
-  );
-}
-
-/** Migrate the generated quota logs, activity logs, and run files into <ccsDir>/store. */
-async function migrateStoreFromFixture({
-  ccsDir,
-  reportsDir,
-  quotaFiles,
-  activityFiles,
-  now,
-  days,
-  storeModule,
-}) {
-  const require = createRequire(import.meta.url);
-  const modulePath = resolveNativeStoreModule(storeModule);
-  const native = require(modulePath);
-  const storeDir = path.join(ccsDir, 'store');
-  fs.mkdirSync(storeDir, { recursive: true, mode: 0o700 });
-
-  const handle = new native.NativeStore();
-  const call = async (method, payload) =>
-    JSON.parse(await handle.call(method, JSON.stringify(payload)));
-
-  await call('open', { dir: storeDir, retentionDays: 0 });
-  const stats = {
-    quotaSampled: 0,
-    quotaSeen: 0,
-    quotaRejected: 0,
-    activityReports: 0,
-    activityCellsPut: 0,
-    runsRecorded: 0,
-    runsRefused: 0,
-    runsPasses: 0,
-  };
-
-  try {
-    // 1. Migrate quota observations from the generated daily quota logs.
-    let batch = [];
-    const flushQuota = async () => {
-      if (!batch.length) return;
-      const res = await call('record', { observations: batch });
-      stats.quotaSampled += res.sampled ?? 0;
-      stats.quotaSeen += res.seen ?? 0;
-      stats.quotaRejected += res.rejected ?? 0;
-      if ((res.rejected ?? 0) > 0) {
-        throw new Error(`Store rejected ${res.rejected} synthetic quota observations`);
-      }
-      batch = [];
-    };
-
-    for (const file of quotaFiles) {
-      const doc = JSON.parse(fs.readFileSync(file, 'utf8'));
-      const label = path.basename(file);
-      let maxDayMs = 0;
-      for (let idx = 0; idx < doc.records.length; idx += 1) {
-        const rec = doc.records[idx];
-        const sampledMs = Date.parse(rec.sampledAt);
-        const observedMs = Date.parse(rec.observedAt);
-        if (sampledMs > maxDayMs) maxDayMs = sampledMs;
-        batch.push({
-          account: {
-            identity: rec.identity,
-            provider: rec.provider,
-            account_id: rec.accountId,
-            plan: rec.plan ?? null,
-            platform: rec.platform,
-            source: rec.source,
-            status: rec.status,
-            is_active: rec.isActive === true,
-          },
-          sampled_at_ms: sampledMs,
-          observed_at_ms: observedMs,
-          windows: rec.windows.map((w) => ({
-            identity: windowIdentity(w),
-            key: w.key,
-            label: w.label,
-            kind: w.kind ?? null,
-            unit: w.unit ?? null,
-            used_pct: w.usedPercent ?? null,
-            remaining_pct: w.remainingPercent ?? null,
-            used: w.used ?? null,
-            limit: w.limit ?? null,
-            remaining: w.remaining ?? null,
-            reset_at_ms: w.resetAt ? Date.parse(w.resetAt) : null,
-            expires_at_ms: null,
-            window_minutes: w.windowMinutes ?? null,
-            unlimited: null,
-            enabled: null,
-            cached_sampled_at_ms: null,
-            pool_id: null,
-            pool_id_source: null,
-            pool_label: null,
-            model_ids: null,
-          })),
-          import_ref: `${label}#${idx}`,
-        });
-        if (batch.length >= 2000) await flushQuota();
-      }
-      await flushQuota();
-      if (maxDayMs > 0) {
-        // Close each day incrementally as live daily maintenance does (avoids single-event frame cap).
-        await call('maintain', { nowMs: Math.min(now, maxDayMs + 3 * HOUR) });
-      }
-    }
-
-    // 2. Migrate hourly activity & sessions from the generated activity-*.jsonl usage logs.
-    const coverFrom = isoSec(now - days * DAY);
-    const readAt = isoSec(now);
-    for (const file of activityFiles) {
-      const raw = fs.readFileSync(file, 'utf8').trim();
-      if (!raw) continue;
-      // Group into (computer, tool) reports as aac.usage-report.v1 requires.
-      const byHostTool = new Map();
-      for (const line of raw.split('\n')) {
-        if (!line) continue;
-        const ev = JSON.parse(line);
-        const key = `${ev.host}|${ev.tool}`;
-        if (!byHostTool.has(key)) {
-          byHostTool.set(key, {
-            computer: ev.host,
-            tool: ev.tool,
-            cells: new Map(),
-            sessions: new Map(),
-          });
-        }
-        const bucket = byHostTool.get(key);
-        const cellKey = `${ev.hour}|${ev.sessionKey ?? ''}|${ev.route}|${ev.modelRaw}|${ev.accountKey ?? ''}`;
-        let cell = bucket.cells.get(cellKey);
-        if (!cell) {
-          cell = {
-            hour: ev.hour,
-            sessionKey: ev.sessionKey ?? null,
-            sessionHash: ev.sessionHash ?? null,
-            route: ev.route,
-            modelRaw: ev.modelRaw,
-            accountKey: ev.accountKey ?? null,
-            accountSource: ev.accountKey ? 'fixture' : null,
-            inputTokens: 0,
-            outputTokens: 0,
-            cacheCreationTokens: 0,
-            cacheReadTokens: 0,
-            costUsd: 0,
-            fallbackCostUsd: 0,
-            events: 0,
-          };
-          bucket.cells.set(cellKey, cell);
-        }
-        cell.inputTokens += ev.inputTokens;
-        cell.outputTokens += ev.outputTokens;
-        cell.cacheCreationTokens += ev.cacheCreationTokens;
-        cell.cacheReadTokens += ev.cacheReadTokens;
-        cell.costUsd = +(cell.costUsd + ev.costUsd).toFixed(6);
-        cell.events += ev.events;
-
-        if (ev.sessionKey) {
-          let sess = bucket.sessions.get(ev.sessionKey);
-          if (!sess) {
-            sess = {
-              sessionKey: ev.sessionKey,
-              sessionHash: ev.sessionHash ?? null,
-              first: ev.hour,
-              last: ev.hour,
-              parts: new Map(),
-              target: null,
-              cwd: ev.cwdKey && ev.cwdPath ? { key: ev.cwdKey, path: ev.cwdPath } : null,
-            };
-            bucket.sessions.set(ev.sessionKey, sess);
-          }
-          if (ev.hour < sess.first) sess.first = ev.hour;
-          if (ev.hour > sess.last) sess.last = ev.hour;
-          const partKey = `${ev.route}|${ev.modelRaw}`;
-          let part = sess.parts.get(partKey);
-          if (!part) {
-            part = {
-              route: ev.route,
-              modelRaw: ev.modelRaw,
-              inputTokens: 0,
-              outputTokens: 0,
-              cacheCreationTokens: 0,
-              cacheReadTokens: 0,
-              costUsd: 0,
-              fallbackCostUsd: 0,
-            };
-            sess.parts.set(partKey, part);
-          }
-          part.inputTokens += ev.inputTokens;
-          part.outputTokens += ev.outputTokens;
-          part.cacheCreationTokens += ev.cacheCreationTokens;
-          part.cacheReadTokens += ev.cacheReadTokens;
-          part.costUsd = +(part.costUsd + ev.costUsd).toFixed(6);
-        }
-      }
-
-      const reports = [];
-      for (const bucket of byHostTool.values()) {
-        reports.push({
-          schema: 'aac.usage-report.v1',
-          computer: bucket.computer,
-          tool: bucket.tool,
-          readAt,
-          state: 'ok',
-          complete: true,
-          coverFrom,
-          kind: 'import',
-          cells: [...bucket.cells.values()],
-          sessions: [...bucket.sessions.values()].map((s) => ({
-            ...s,
-            parts: [...s.parts.values()].slice(0, 32),
-          })),
-        });
-      }
-
-      for (const report of reports) {
-        const res = await call('activityIngest', { reports: [report] });
-        if (res.refused?.length) {
-          throw new Error(
-            `Store refused synthetic activity report (${report.computer}/${report.tool}): ${JSON.stringify(res.refused)}`
-          );
-        }
-        stats.activityReports += 1;
-        stats.activityCellsPut += res.put ?? 0;
-      }
-    }
-
-    // 3. Migrate agent-report runs into the store via runsScan + runsRecord until complete.
-    let more = true;
-    let firstPass = true;
-    while (more) {
-      const scan = await call('runsScan', { root: reportsDir, full: firstPass });
-      firstPass = false;
-      const files = [];
-      const refused = [...(scan.refused ?? [])];
-      for (const item of scan.files ?? []) {
-        const text = typeof item.text === 'string' ? item.text : '';
-        if (text.includes('\0')) {
-          refused.push({
-            path: item.path,
-            size: item.size,
-            mtimeMs: item.mtimeMs,
-            reason: 'file contains NUL bytes',
-            sha256: sha256Hex(text),
-          });
-          continue;
-        }
-        try {
-          JSON.parse(text);
-          files.push(item);
-        } catch {
-          refused.push({
-            path: item.path,
-            size: item.size,
-            mtimeMs: item.mtimeMs,
-            reason: 'not valid JSON',
-            sha256: sha256Hex(text),
-          });
-        }
-      }
-      const recRes = await call('runsRecord', {
-        files,
-        refused,
-        threads: scan.threads ?? {},
-        catalog: {
-          models: scan.catalog?.models ?? null,
-          aliases: scan.catalog?.aliases ?? null,
-        },
-        nowMs: now,
-      });
-      stats.runsPasses += 1;
-      stats.runsRecorded += files.length;
-      stats.runsRefused += refused.length;
-      more = Boolean(scan.more) && (files.length > 0 || refused.length > 0);
-      if (!recRes || stats.runsPasses > 20) break;
-    }
-
-    await call('maintain', { nowMs: now, compact: true });
-    const status = await call('status', {});
-    stats.redbBytes = status.redbBytes ?? 0;
-    stats.runsStatus = await call('runsStatus', {});
-  } finally {
-    await call('close', {});
-  }
-
-  return stats;
-}
+/** Generate the full synthetic fixture without a store (the native tool migrates one). */
 
 /** Generate the full synthetic fixture and optionally migrate its store. */
 export async function generateMemoryFixture(outDir, userOptions = {}) {
@@ -1533,19 +1232,6 @@ export async function generateMemoryFixture(outDir, userOptions = {}) {
     options.activitySessions
   );
 
-  let storeStats = null;
-  if (!options.skipStore) {
-    storeStats = await migrateStoreFromFixture({
-      ccsDir,
-      reportsDir,
-      quotaFiles: analyticsResult.quotaFiles,
-      activityFiles: analyticsResult.activityFiles,
-      now,
-      days: options.days,
-      storeModule: options.storeModule,
-    });
-  }
-
   const manifest = {
     schemaVersion: 1,
     seed: options.seed,
@@ -1572,7 +1258,9 @@ export async function generateMemoryFixture(outDir, userOptions = {}) {
       pricingProviders: pricingResult.providers,
       pricingModels: pricingResult.models,
     },
-    store: storeStats,
+    // No store: this oracle writes fixture files only. `aac-xtask perf memory-fixture`
+    // migrates them into redb natively (the Rust budget requires that manifest's stats).
+    store: null,
     generationMs: Date.now() - started,
   };
   writeJsonCompact(path.join(root, 'fixture-manifest.json'), manifest);
@@ -1600,8 +1288,6 @@ function parseCli(argv) {
     else if (arg === '--accounts') options.accounts = Number(next());
     else if (arg === '--quota-per-day') options.quotaSamplesPerDay = Number(next());
     else if (arg === '--sessions') options.activitySessions = Number(next());
-    else if (arg === '--skip-store') options.skipStore = true;
-    else if (arg === '--store-module') options.storeModule = next();
     else if (arg === '-h' || arg === '--help') return { help: true };
     else if (!arg.startsWith('-') && !outDir) outDir = arg;
     else throw new Error(`Unknown argument: ${arg}`);
@@ -1613,7 +1299,7 @@ async function main(argv) {
   const parsed = parseCli(argv);
   if (parsed.help || !parsed.outDir) {
     process.stderr.write(
-      'Usage: node scripts/perf/memory-fixture.mjs <out-dir> [--seed 20261125] [--now <epochMs>] [--runs 7500] [--writers 2000] [--registry 4500] [--days 60] [--accounts 19] [--skip-store]\n'
+      'Usage: node scripts/perf/memory-fixture.mjs <out-dir> [--seed 20261125] [--now <epochMs>] [--runs 7500] [--writers 2000] [--registry 4500] [--days 60] [--accounts 19]\n'
     );
     return parsed.help ? 0 : 2;
   }
@@ -1623,11 +1309,7 @@ async function main(argv) {
       `     writers=${manifest.counts.writers} runs=${manifest.counts.runs} registry=${manifest.counts.registryEntries} ` +
       `providers=${manifest.counts.providers} accounts=${manifest.counts.accounts} days=${manifest.counts.days} ` +
       `quotaObs=${manifest.counts.quotaObservations} activityEvents=${manifest.counts.activityEvents}\n` +
-      (manifest.store
-        ? `     store: redb=${(manifest.store.redbBytes / 1048576).toFixed(1)} MiB, ` +
-          `quotaSampled=${manifest.store.quotaSampled}, activityCells=${manifest.store.activityCellsPut}, ` +
-          `runsRecorded=${manifest.store.runsRecorded}\n`
-        : '     store: skipped (--skip-store)\n')
+      '     store: not migrated (run `cargo run -p aac-xtask -- perf memory-fixture` for a store)\n'
   );
   return 0;
 }

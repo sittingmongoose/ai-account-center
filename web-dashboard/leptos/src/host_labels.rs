@@ -1,7 +1,7 @@
 //! The computer registry's display labels, read from the one copy the repository keeps.
 //!
 //! `web-dashboard/public/computers.json` is canonical (`crates/aac-status/src/computers.rs` embeds the same bytes and
-//! `scripts/build-ui.js`, `build-native.js`, `build-status-native.js` and `build-agent.js` fingerprint it), so the page
+//! `scripts/build-ui.js` and `scripts/build-agent.js` fingerprint it), so the page
 //! asks the runtime for its labels through the `globalThis.aacWasm` seam instead of carrying a second copy of the
 //! table. Rows come back sorted by id: the order is stable for the pages and for the test below, while the JS
 //! `computers.mjs` keeps the file's own order for the rows that need it.

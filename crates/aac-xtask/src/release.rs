@@ -199,6 +199,8 @@ fn copy_inside(
             return Ok(());
         }
     }
+    // A checkout that still carries an old NAPI addon must never stage it: the bindings are gone
+    // and the image refuses any `.node` file.
     if rel.starts_with("dist/native/aac-store.") || rel.starts_with("dist/native/aac-status.") {
         return Ok(());
     }

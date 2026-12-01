@@ -16,8 +16,6 @@ fn commit_word(text: &str) -> bool {
 }
 
 fn main() {
-    #[cfg(feature = "node")]
-    napi_build::setup();
     println!("cargo:rerun-if-env-changed=AAC_BUILD_COMMIT");
     // Rebuild when the checkout's HEAD or its branch ref moves.
     for path in [

@@ -6,16 +6,6 @@ function resolvePath(relativePath: string) {
   return path.resolve(import.meta.dir, relativePath);
 }
 
-/** One job's source, so an order asserted below is order inside that job, not anywhere in the file. */
-function jobBlock(workflow: string, name: string) {
-  const jobs = workflow.slice(workflow.indexOf('\njobs:\n') + '\njobs:\n'.length);
-  const match = jobs.match(
-    new RegExp(`^ {2}${name}:\\s*\\n([\\s\\S]*?)(?=^ {2}[\\w-]+:\\s*\\n|$(?![\\s\\S]))`, 'm')
-  );
-  expect(match, `${name} job`).not.toBeNull();
-  return (match as RegExpMatchArray)[1];
-}
-
 describe('pr ci workflow', () => {
   test('keeps full coverage on pull requests', () => {
     const workflowPath = resolvePath('../../../../.github/workflows/ci.yml');
@@ -67,21 +57,17 @@ describe('pr ci workflow', () => {
     expect(workflow).not.toContain('test:e2e');
   });
 
-  test('ships the Linux history store and status readers once, before the dist upload', () => {
+  test('ships no native modules: the dashboard binary links the store and readers', () => {
     const workflow = fs.readFileSync(resolvePath('../../../../.github/workflows/ci.yml'), 'utf8');
-    // Cut to the job: three `indexOf` calls over the whole file prove textual order anywhere, so a step
-    // moved to another job that happens to sit between them would still read as ordered.
-    const buildJob = jobBlock(workflow, 'build');
-    const build = buildJob.indexOf('run: bun run build:all');
-    const natives = buildJob.indexOf('bun run store:build\n          bun run status:build');
-    const upload = buildJob.indexOf('name: Upload dist artifact');
-    // tests/spec/read-http-parity.ts refuses a stub store; the modules must be in dist/ before upload.
+    const build = workflow.indexOf('run: bun run build:all');
+    const upload = workflow.indexOf('name: Upload dist artifact');
     expect(build).toBeGreaterThan(-1);
-    expect(natives).toBeGreaterThan(build);
-    expect(upload).toBeGreaterThan(natives);
-    // Once, and in that job: a second copy elsewhere would leave the artifact to a job nobody ordered.
-    expect(workflow.match(/bun run store:build/g)?.length).toBe(1);
-    expect(buildJob.match(/bun run store:build/g)?.length).toBe(1);
+    expect(upload).toBeGreaterThan(build);
+    // The NAPI bindings are gone; only the crate's own checks remain, and nothing copies a .node.
+    expect(workflow).toContain('run: bun run store:check');
+    expect(workflow).not.toContain('bun run store:build');
+    expect(workflow).not.toContain('bun run status:build');
+    expect(workflow).not.toContain('*.node');
   });
 
   test('keeps the in-checkout Bun cache out of every git-listed scan', () => {

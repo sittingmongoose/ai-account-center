@@ -1087,22 +1087,15 @@ function checkBuiltArtifacts(repoRoot) {
     process.platform === 'win32' ? 'ai-account-center.exe' : 'ai-account-center'
   );
   const uiEntry = path.join(repoRoot, 'dist', 'ui', 'app', 'index.html');
-  const storeMod = path.join(
-    repoRoot,
-    'dist',
-    'native',
-    `aac-store.${process.platform}-${process.arch}.node`
-  );
   const missing = [];
   if (!fs.existsSync(launcher)) missing.push(path.relative(repoRoot, launcher));
   if (!fs.existsSync(uiEntry)) missing.push(path.relative(repoRoot, uiEntry));
-  if (!fs.existsSync(storeMod)) missing.push(path.relative(repoRoot, storeMod));
   if (missing.length) {
     throw new Error(
-      `Missing built artifacts (${missing.join(', ')}). Run "bun run build && bun run store:build && bun run status:build" on a Rust build host first.`
+      `Missing built artifacts (${missing.join(', ')}). Run "bun run build" on a Rust build host first. This Node runner writes fixture files only; for a store-backed run use "cargo run -p aac-xtask -- perf memory-budget".`
     );
   }
-  return { launcher, storeMod };
+  return { launcher };
 }
 
 export function parseCli(argv) {
@@ -1236,7 +1229,6 @@ export async function runMemoryBudget(opts) {
     } else {
       fixture = await generateMemoryFixture(path.join(runRoot, 'fixture'), {
         seed: opts.seed,
-        storeModule: artifacts.storeMod,
       });
       // The generator requires a new directory; verify it stays inside runRoot.
       assertResolvedInside(runRoot, fixture.root);

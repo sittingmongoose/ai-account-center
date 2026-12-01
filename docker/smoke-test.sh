@@ -277,7 +277,7 @@ for interpreter in node bun python3 jq; do
   fi
 done
 if docker exec "$CONTAINER" sh -c 'ls /app/dist/native/*.node >/dev/null 2>&1'; then
-  echo "[X] Runtime unexpectedly contains obsolete .node NAPI addons" >&2
+  echo "[X] Runtime unexpectedly contains NAPI addons" >&2
   exit 1
 fi
 

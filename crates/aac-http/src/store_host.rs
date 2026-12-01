@@ -1,13 +1,11 @@
-//! R3: the store host. With `rustService.store: on` the service opens the history store's
-//! Engine itself (the boot's `store` config, resolved by TS) and serves
-//! `POST /internal/store/<method>` with the same JSON method contract as the NAPI module's
-//! `NativeStore.call` (`aac_store::ops::dispatch`): one method name and a JSON argument in,
-//! the JSON answer text or `<code>: <message>` out. TS's `AacStore` keeps its API and swaps
-//! only its handle. The kernel lock (`store.lock`) stays the single-writer proof: this
-//! process holds it, so a NAPI open elsewhere is refused, and a crash releases it for the
-//! restart (or, once the restart budget is used up, TS's in-process fallback on the same
-//! files). Maintenance, the daily backup with its share copy and the weekly verify,
-//! compaction and redb snapshot run here with TS's intervals and `last_*` meta keys.
+//! The store host. The service opens the history store's Engine itself (the boot's
+//! `store` config) and serves `POST /internal/store/<method>` with one JSON method
+//! contract (`aac_store::ops::dispatch`): one method name and a JSON argument in, the
+//! JSON answer text or `<code>: <message>` out. The kernel lock (`store.lock`) stays the
+//! single-writer proof: this process holds it, so another open elsewhere is refused, and
+//! a crash releases it for the restart. Maintenance, the daily backup with its share
+//! copy and the weekly verify, compaction and redb snapshot run here with their intervals
+//! and `last_*` meta keys.
 use aac_store::engine::Engine;
 use aac_store::ops::{self, Slot};
 use aac_views::decline::Decline;
@@ -1092,7 +1090,7 @@ mod tests {
     }
 
     #[test]
-    fn the_host_opens_once_and_answers_the_napi_contract() -> Result<(), String> {
+    fn the_host_opens_once_and_answers_the_method_contract() -> Result<(), String> {
         let root = tempfile::tempdir().map_err(|e| e.to_string())?;
         let dir = root.path().join("store");
         let host = StoreHost::new(boot(dir.clone()));

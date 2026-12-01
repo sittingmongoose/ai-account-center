@@ -14,7 +14,7 @@ describe('release-packaged dashboard Docker lifecycle', () => {
     expect(dockerfile).toContain('tar --no-same-owner -xzf');
     expect(dockerfile).toContain('test -s /stage/dist/ui/ui-build-manifest.json');
     expect(dockerfile).toContain('test -s /stage/dist/build-info.json');
-    expect(dockerfile).toContain('rm -f /stage/dist/native/aac-store.*.node');
+    expect(dockerfile).not.toContain('.node');
     expect(dockerfile).toContain('CMD ["curl"');
     expect(dockerfile).not.toMatch(/\bpython3\b/);
     expect(dockerfile).not.toContain('dist/ui/pkg/ccs_account_dashboard_bg.wasm');

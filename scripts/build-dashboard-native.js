@@ -11,7 +11,7 @@ const root = path.resolve(__dirname, '..');
 // the agent's source fingerprint, so any Cargo.toml edit (even a comment) moves the approved agent
 // pins and the release staging then refuses the package. Thin LTO keeps cross-crate inlining and
 // is parallel (fat LTO single-threaded the whole-program link); sixteen units parallelise the
-// pre-LTO codegen. build-native.js and build-status-native.js carry the same two values.
+// pre-LTO codegen.
 const releaseProfile = {
   CARGO_PROFILE_RELEASE_LTO: 'thin',
   CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16',

@@ -1,5 +1,5 @@
-//! AI Account Center status readers, as a native module like crates/aac-store (owner rule
-//! 2026-11-08: every new server piece is Rust; the TypeScript server stays as it is).
+//! AI Account Center status readers, an in-process library of the Rust dashboard
+//! (owner rule 2026-11-08: every new server piece is Rust).
 //!
 //! Status readers: T3's pinned threads from its state database, opened read-only, the
 //! `agent-reports/status@1` documents agents write on the share, and (R4, DESIGN-M3-COMPLETE
@@ -10,10 +10,9 @@
 //! coordination and the profile-bound Codex transport also live here; only their route and
 //! collector adapters are TypeScript.
 //!
-//! There is exactly one secret policy (`src/shared/secret-policy.json`), compiled into both
-//! the TypeScript readers and this crate (`secret_policy`, shared with aac-store). The R4
-//! owned readers apply it themselves, as `jsonFromBytes` does; the NAPI `parseStatus` path
-//! still receives only reports TypeScript accepted, and the check is idempotent there.
+//! There is exactly one secret policy (`src/shared/secret-policy.json`), compiled into this
+//! crate (`secret_policy`, shared with aac-store). The R4 owned readers apply it themselves,
+//! as `jsonFromBytes` did, and the check is idempotent on an accepted report.
 
 pub mod answer_delivery;
 pub mod answer_signing;
@@ -48,9 +47,6 @@ pub mod ssh_policy;
 pub mod status_doc;
 pub mod validate;
 pub mod writer_lock;
-
-#[cfg(feature = "node")]
-mod node;
 
 #[path = "../../../native/shared/run_corrections.rs"]
 pub mod run_corrections;

@@ -70,8 +70,6 @@ RUN --mount=type=bind,from=release,target=/mnt/release \
   tar --no-same-owner -xzf "$tgz" --strip-components=1 -C /stage; \
   find /stage/dist/ui -type d -exec chmod 0755 {} +; \
   find /stage/dist/ui -type f -exec chmod 0644 {} +; \
-  rm -f /stage/dist/native/aac-store.*.node /stage/dist/native/aac-store.*.node.json \
-        /stage/dist/native/aac-status.*.node /stage/dist/native/aac-status.*.node.json; \
   for alias in ccs ccs-codex ccs-droid ccsd ccsx ccsxp; do \
     if [[ -f "/stage/dist/native/${alias}" ]] && cmp -s /stage/dist/native/ai-account-center "/stage/dist/native/${alias}"; then \
       ln -sf ai-account-center "/stage/dist/native/${alias}"; \

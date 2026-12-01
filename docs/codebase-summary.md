@@ -44,9 +44,9 @@ the table is a field there too: `providers.json`'s `additionalProviders`,
 `tools.json`'s `genericUsageLogTool`, `activitySources`, `cliTargets`,
 `toolProviders`, `appInventory` and `legacyRebuildThrough`. To add a provider or
 tool, edit the JSON. `tests/spec/tables.test.ts` and `cargo test -p aac-providers` then name each hand
-list (Python helpers, page JS, Leptos, native modules) that still needs the new row.
+list (Python helpers, page JS, Leptos, native readers) that still needs the new row.
 
-The service build stages the native commands, modules and agents in `dist/native/`
+The service build stages the native commands and agents in `dist/native/`
 and records the build lineage; Antigravity sign-in and the Codex stop/start runtime
 are native Rust (the TypeScript server was deleted on 2026-11-27). The
 [UI builder](../crates/aac-xtask/src/ui.rs) fingerprints the Leptos crate's manifest/lock,

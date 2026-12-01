@@ -15,7 +15,7 @@ describe('package scripts', () => {
       ['store', 'aac-store'],
       ['status', 'aac-status'],
     ]) {
-      const suites = `cargo test -p ${crate} --release --locked --no-default-features`;
+      const suites = `cargo test -p ${crate} --release --locked`;
       expect(scripts[`${name}:test`]).toBe(`cd crates/${crate} && ${suites}`);
       expect(scripts[`${name}:check`]).toBe(
         `cd crates/${crate} && cargo fmt -p ${crate} --check && ` +

@@ -77,25 +77,23 @@ echo "[i] Running CI-parity local checks..."
 bun run build:all
 bun run ui:validate
 # The history store's Rust crate (docs/store.md 9.4): format, lints, the crash-cut and
-# corruption suites, then this computer's module into dist/native. AAC_STORE_RUST=off skips it
-# on a machine that may not run Rust builds; the dashboard then builds without the module.
+# corruption suites. The dashboard links it as a library, so there is no module to build.
+# AAC_STORE_RUST=off skips it on a machine that may not run Rust builds.
 if [[ "${AAC_STORE_RUST:-on}" == "off" ]]; then
   echo "[!] AAC_STORE_RUST=off: skipping the history store's Rust checks."
 elif command -v cargo >/dev/null 2>&1; then
   bun run store:check
-  bun run store:build
 else
   echo "[!] cargo is not installed: skipping the history store's Rust checks."
 fi
 
-# The status readers' Rust crate (crates/aac-status): format, lints, the reader suites,
-# then this computer's module into dist/native. AAC_STATUS_RUST=off skips it on a machine
-# that may not run Rust builds; the dashboard then builds without the module.
+# The status readers' Rust crate (crates/aac-status): format, lints and the reader suites.
+# The dashboard links it as a library, so there is no module to build. AAC_STATUS_RUST=off
+# skips it on a machine that may not run Rust builds.
 if [[ "${AAC_STATUS_RUST:-on}" == "off" ]]; then
   echo "[!] AAC_STATUS_RUST=off: skipping the status readers' Rust checks."
 elif command -v cargo >/dev/null 2>&1; then
   bun run status:check
-  bun run status:build
 else
   echo "[!] cargo is not installed: skipping the status readers' Rust checks."
 fi

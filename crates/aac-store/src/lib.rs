@@ -40,10 +40,7 @@ pub mod secret;
 pub mod storage_health;
 pub mod usage;
 
-#[cfg(feature = "node")]
-mod node;
-
-/// Binding contract version, shared by the service and the Node module.
+/// The store's handle contract version, checked by every in-process host.
 pub const BINDING_VERSION: u32 = 2;
 
 /// R3 handoff guard. Both store handles must carry this exact compiled identity.

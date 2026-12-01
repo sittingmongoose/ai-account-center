@@ -4,7 +4,6 @@
  * rebuilt trees, and the runtime ships no Node or Python interpreter.
  */
 import { readFileSync } from 'fs';
-import path from 'path';
 import { describe, expect, it } from 'bun:test';
 
 const dockerfile = readFileSync('docker/Dockerfile', 'utf8');
@@ -213,12 +212,11 @@ describe('the build context carries every file the native build reads', () => {
     expect(ignoredByContext('README.md')).toBe(false);
   });
 
-  it('keeps every status-module build input in the build context', () => {
-    const { sourceFiles } = require('../../../scripts/build-status-native.js');
-    const inputs = (sourceFiles() as string[]).map((rel) =>
-      path.posix.normalize(path.posix.join('crates/aac-status', rel))
-    );
-    expect(inputs).toContain('tests/spec/wire-words.json');
-    expect(inputs.filter(ignoredByContext)).toEqual([]);
+  it('unpacks a release that carries no store or status addons', () => {
+    // The dashboard links both crates; the image neither strips nor expects a .node file.
+    const unpack = dockerfile.match(/^FROM .* AS unpack$[\s\S]*?(?=^FROM .* AS runtime$)/m)?.[0] ?? '';
+    expect(unpack).toContain('test -x /stage/dist/native/aac-http');
+    expect(unpack).not.toContain('aac-store');
+    expect(unpack).not.toContain('aac-status');
   });
 });

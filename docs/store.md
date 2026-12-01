@@ -84,8 +84,9 @@ observation neither reads file contents nor changes/deletes files; links are exc
 scan reports only the observed lower bound with a warning. Stop every writer using that CCS_HOME
 before offline removal of confirmed orphan files.
 
-The policy is packaged as a build input and emitted with the TS reader. Native build fingerprints
-include it, so policy changes require rebuilding the module. Native parse limits fail closed.
+The policy is packaged as a build input and compiled into the crates that read it. Build
+fingerprints include it, so a policy change requires rebuilding the dashboard. Native parse
+limits fail closed.
 
 ## 1. Scope
 
@@ -444,8 +445,8 @@ read per request.
 | Restore | `ai-account-center dashboard store restore <backup-dir>` with the dashboard stopped: validate the whole manifest first (an id and file names of `[A-Za-z0-9._-]`, file paths only `pool/<log>/<name>` or `sets/<id>/<name>`, the folder `<root>/sets/<id>`, every restored file listed with its SHA-256, a regular file inside the backup root and not a link), verify every hash, stage under a new `tmp/restore-<random>` (never a name from the manifest), check each staged copy's hash again, move current files to `quarantine/`, promote, then replay from the snapshot's checkpoints. An interrupted restore finishes or rolls back from its intent, which may name only this store's `tmp/restore-*` and `quarantine/*` folders | a backup manifest is input: nothing it names may reach outside the store and its backup root |
 | 4.8 Versions and migrations | The first merged store is release 1: `store/release` holds `1`, written when a store is created, and backups record `storeRelease: 1`; a store or backup without it is refused (2.6). `store_schema_version` 1 in `meta`; the usage projector is version 3; frame version 2 (Puppet Master's `SeglogFrameV2` profile) and header version 1; each event type has its own `schema_version`; each projector has a version in its checkpoint. A projector change bumps its version and rebuilds its tables from the logs. An event change adds a reader for the new version; old events are read by their own reader, never rewritten. Newer than the code: `newer_store` | redb tables are all derived, so there are no in-place data migrations |
 | 4.9 Compaction | readings: whole-segment expiry (section 5). redb: janitor every 6 hours deletes expired rows in batches of at most 10,000 keys per transaction (PM's numbers), then a weekly `compact()` only when the file is over twice its used pages: a trimmed file has no free pages, and below one 4 GiB region redb doubles the file at the next commit | |
-| 4.10 No native module | the loader catches the failed `require`, and the dashboard keeps the JSON history file path it had before the store; `/api/usage/*` answers 503 `store_unavailable` and `/api/store/status` says why | a machine without the module (the VM until its Linux build) keeps its history |
-| 4.11 Bounded memory | redb cache 32 MiB; one open group at most 1 MiB; projector batches at most 4,096 events; query responses at most 20,000 points per page; import caps: a run 32 KB, a quota report 512 KB, a quota ledger file 4 MiB. The 32 MB history file is no longer parsed or rewritten whole on each sample | target: under 64 MiB resident for the module (phase 1 check) |
+| 4.10 Store unavailable | the store is linked into the dashboard, so there is no module to be missing; when it cannot open, `/api/usage/*` answers 503 `store_unavailable` and `/api/store/status` names the reason | honest unavailability, never invented history |
+| 4.11 Bounded memory | redb cache 32 MiB; one open group at most 1 MiB; projector batches at most 4,096 events; query responses at most 20,000 points per page; import caps: a run 32 KB, a quota report 512 KB, a quota ledger file 4 MiB. The 32 MB history file is no longer parsed or rewritten whole on each sample | target: under 64 MiB resident for the dashboard (phase 1 check) |
 | Kill switch | `AAC_STORE=off` disables the store: the dashboard behaves as 4.10 | rollback during phase 1 (section 10) |
 
 ## 5. Retention
@@ -613,7 +614,7 @@ errors `{error, code}` with fixed sentences.
 
 | Route | Returns |
 |---|---|
-| `GET /api/store/status` | open state, versions, file sizes, each log's watermark and segments, projector checkpoints and lag, last integrity check and backup, gaps, whether the native module loaded. The read never opens a write transaction: redb page statistics and the capture tables' stored bytes walk the whole file, so they come from the last measurement (`redbStats.measuredAt`, `capture.bytesMeasuredAt`; null before the first), kept in `meta` as `redb_stats_v1` across restarts. A read finding them missing or over 6 hours old starts one measurement on its own thread. While the boot open runs, the read answers busy after at most 2 s |
+| `GET /api/store/status` | open state, versions, file sizes, each log's watermark and segments, projector checkpoints and lag, last integrity check and backup, gaps, and the storage-health findings. The read never opens a write transaction: redb page statistics and the capture tables' stored bytes walk the whole file, so they come from the last measurement (`redbStats.measuredAt`, `capture.bytesMeasuredAt`; null before the first), kept in `meta` as `redb_stats_v1` across restarts. A read finding them missing or over 6 hours old starts one measurement on its own thread. While the boot open runs, the read answers busy after at most 2 s |
 | `GET /api/usage/history?account&window&from&to&resolution=raw\|hour\|day` | points or rollups for series, paged |
 | `GET /api/usage/at?t=` | every series' reading at time T (or "no reading") |
 | `GET /api/usage/burn?account&window&span=1h\|6h\|24h\|7d\|30d\|90d&from&to` | burn rate, coverage, state (`measured`, `watched` = fresh readings with no change, or `unknown`), reset periods in the span. While the boot open runs, history, at and burn wait at most 2 s, then answer a retryable 503 store_failed, never store_unavailable |
@@ -647,15 +648,20 @@ whole and atomically:
 | `aac-usage history --days N [--resolution hour\|day]` | up to 7 days `history.json`, up to 90 `history-hourly.json`, beyond that `history-daily.json`; prints consumed points, burn rate and coverage per series |
 | `aac-usage cost --model <id or label> [--effort high] [--task-type build] [--json]` | `cost.json`; prints quota per million tokens per meter and plan, tokens and quota per task, n, measured or estimate, and the model's other efforts for comparison |
 
-## 9. Native module
+## 9. The store library
+
+`crates/aac-store` is a Rust library (rlib) of the workspace: the dashboard's Rust listener
+(`crates/aac-http`), `aac-xtask` and `aac-snapshot` call it in process. There is no Node module:
+the Node binding (`src/node.rs`, the `napi`/`napi-build` build) and the loader that chose a
+`.node` file by platform were deleted with the TypeScript server on 2026-11-27.
 
 ### 9.1 Crate
 
 ```
 crates/aac-store/
-  Cargo.toml (a workspace member since R3: the root Cargo.lock pins it), rust-toolchain.toml (1.99.1, the web dashboard's pin), build.rs (napi-build)
+  Cargo.toml (workspace member: the root Cargo.lock pins it), rust-toolchain.toml (1.99.1, the web dashboard's pin)
   registry.json             value registry (2.7)
-  src/lib.rs                napi exports only
+  src/lib.rs                public modules and BINDING_VERSION (the handle contract in-process hosts check)
   src/log/                  frame, canonical msgpack, segment, manifest, writer, reader, recovery, compress
   src/db/                   keys, dict, tables, values
   src/project/              usage, attribution, runs, answers, ops, rollup
@@ -663,23 +669,21 @@ crates/aac-store/
   src/maint/                retention, backup, restore, integrity, compaction, lock
   src/import/               quota_history_v1, runs, quota_ledger, answers_jsonl, activity
   tests/                    integration, crash cuts, replay determinism
-src/store/                  (TypeScript) native-loader.ts, store-service.ts, types.ts
 ```
 
-Dependencies, exact pins in `Cargo.lock`: `redb = "=4.5.0"`, `napi` and `napi-derive` 3, `zstd`,
+Dependencies, exact pins in `Cargo.lock`: `redb = "=4.5.0"`, `zstd`,
 `crc32fast` (ISO-HDLC), a small in-crate canonical MessagePack encoder and strict decoder, `sha2`, `ulid`.
-The OS lock uses `std::fs::File::try_lock`. `zstd` builds C code: the VM and the Windows build machine
-need a C compiler (checked in phase 0; the pure-Rust `ruzstd` is the fallback).
+The OS lock uses `std::fs::File::try_lock`. `zstd` builds C code: a build host needs a C compiler
+(the pure-Rust `ruzstd` is the fallback).
+
+The Status readers (`crates/aac-status`) are the same shape: an rlib the dashboard and the views call.
 
 ### 9.2 Build
 
-| Step | Detail |
-|---|---|
-| `scripts/build-native.js` | `cargo build --release --locked` for the host target; copies the result to `dist/native/aac-store.<platform>-<arch>.node`; records its SHA-256 for `deployed-build.json`. Runs inside `bun run build` and `build:all` |
-| Platforms | `linux-x64` first and required on the dashboard VM (built there at deploy, as the WebAssembly UI is). Then `win32-x64` (through the Windows build recipe) and `darwin-arm64`, optional: missing means 4.10 |
-| `verify-bundle.js` | fails the build when the host's `.node` is missing or its hash does not match |
-| Package | `files` adds `crates/aac-store/` sources (as `web-dashboard/` sources are listed) so an install can rebuild |
-| Loader | `src/store/native-loader.ts` picks the file by `process.platform` and `process.arch`, checks the export version, and returns `null` on any failure (4.10). Works under Node and Bun (both load N-API modules) |
+Nothing is built or copied for the store: `cargo build -p aac-http` (the
+`aac-xtask build dashboard` step of `bun run build`) links `aac-store` and `aac-status` into the
+dashboard binary. A machine that runs the dashboard therefore needs no store artifact and cannot
+have a stale one.
 
 ### 9.3 Tests
 
@@ -691,23 +695,22 @@ need a C compiler (checked in phase 0; the pure-Rust `ruzstd` is the fallback).
 | Replay | build redb from the logs twice and from a mid-way checkpoint; table dumps are identical |
 | Indexes | each index answers the same as a full scan of the primary table on random data (property tests); day values answer ranges, "at time T" and limits as a filter of every span |
 | Cost | fixed fixtures with known solo and shared hours; `k`, shares and per-task values equal hand-computed results; minimums suppress values |
-| TypeScript | loader fallback with the module absent; route auth and fixed errors; `/api/accounts/analytics` equal before and after on fixtures; burn rates equal today's `burnRate` on the same readings |
-| Budgets | a 90-day synthetic replay (16 accounts, 59 windows): bytes per reading below today's, module resident memory under 64 MiB |
+| Routes | route auth and fixed errors; `/api/accounts/analytics` equal before and after on fixtures; burn rates equal today's `burnRate` on the same readings |
+| Budgets | a 90-day synthetic replay (16 accounts, 59 windows): bytes per reading below today's, dashboard resident memory under 64 MiB |
 
 All tests use a temporary `CCS_HOME`, never the real home.
 
 ### 9.4 CI parity and the build lane
 
-`scripts/ci-parity-gate.sh` and `.github/workflows/ci.yml` gain `cargo fmt --check`, `cargo clippy
---locked -D warnings` and `cargo test --locked` for `crates/aac-store`, and the build gains the `.node`.
-The Rust toolchain is already installed for the WebAssembly UI. Expect a first cold build of about two
-minutes (redb, zstd) and seconds after that with `target/` cached; the pre-push gate grows by that much.
+`scripts/ci-parity-gate.sh` and `.github/workflows/ci.yml` run `cargo fmt --check`, `cargo clippy
+--locked -D warnings` and `cargo test --locked` for `crates/aac-store` (`bun run store:check`); the
+workspace job also covers `crates/aac-status`. There is no module build and no artifact to carry.
 
 ## 10. Phases
 
 | Phase | Scope | Acceptance |
 |---|---|---|
-| 0 | crate, both logs, redb core tables, loader, build and CI | frame, crash-cut and corruption suites pass; CI parity green; `.node` built on the VM; the dashboard runs with the module absent and with `AAC_STORE=off` |
+| 0 | crate, both logs, redb core tables, build and CI | frame, crash-cut and corruption suites pass; CI parity green; the dashboard links the store and runs with `AAC_STORE=off` |
 | 1 | usage readings: sampler writes `usage.*`; usage projector; rollups and periods; analytics route, burn rates and share export read the store; backfill; retention; backups | backfill count and analytics output match on the fixture; burn rates match today's for spans under 24 h; 7-day and 30-day burn shown with coverage; bytes per reading below today's; resident memory under 64 MiB over a 90-day replay; kill -9 during sampling loses no acknowledged reading; restore from backup reproduces the same tables |
 | 2 | quota-watch ledger import (needs 7.5), activity hours, attribution tables, cost model, `cost.json`, `aac-usage cost` | imports idempotent (re-running adds nothing); cost fixture values exact; estimates labelled; activity rows still served after their source logs are removed |
 | 3 | runs import, reviews, `run_cost`, Scoreboard cost column, `aac-usage history --days` | every valid share run imported once; Scoreboard cells match a direct computation; cells under `minRuns` are blank with n |
@@ -741,13 +744,13 @@ Phases 0 and 1 are built on branch `t3/aac-store`. Phases 2 to 5 remain design.
 | Filtered queries (3.2) | `seriesPoints`, `seriesList` and `historyRecords` choose their series through the indexes: identities through `dict_rev` and the account prefix, a provider through `series_by_provider`, a window key through the window table and then the keys of `series_by_provider`; they read only the selected series' `latest` rows, and the account state open at the range start by one reverse seek. Only an `account_ids` filter reads account rows (few, and `account_id` is not interned) | no metadata row of an unrelated series is read |
 | zstd (2.4) | level 9 | 50.7x on real segments against 54x at level 19, at 1/75 of the time and far less memory |
 | redb integrity (4.6) | `set_check_integrity_on_open` below 512 MiB (every page checksum at open); a read-only version probe first, guarded against redb panics on damaged pages | redb may panic on a damaged file opened without the check |
-| No module (4.10) | the JSON history file path keeps running (as before the store) | a machine without the module, such as the VM until its Linux build, keeps its history |
+| No module (4.10) | the store is a workspace library the dashboard links; there is no module that can be missing (the Node binding was deleted with the TypeScript server) | an artifact per platform was replaced by one binary |
 | Backfill (6) | the JSON file and every readable file under `account-analytics/archive/` (JSON object, array, JSON lines, `.gz`, nested folders); unreadable files and records are counted and skipped; sources are left untouched; each imported file is marked by its SHA-256 | the rollback path reads the JSON file; the archive's format is not fixed |
 | Backups (4.7) | `<root>/pool/<log>/<segment>` plus `<root>/sets/<id>/backup.json`; local root `store/backups/`; share root `share/ai-account-center/store-backups/<instance>` (or `AAC_STORE_SHARE_BACKUP_DIR`), used only when `share/ai-account-center` exists beside the usage snapshot folder | an unmounted share never grows a local folder |
 | CLI (8.2) | `ai-account-center dashboard store status|check|backup|restore <dir>` | it follows `dashboard usage-snapshot`; status uses `AAC_DASHBOARD_URL` and `AAC_DEVICE_TOKEN` while the dashboard runs |
 | Analytics (8.1) | `/api/accounts/analytics` keeps its 31-day range; the 90 days are served by `/api/usage/*` | no Slint range change in this phase |
-| Build (9.2) | `bun run store:build` compiles into `crates/aac-store/prebuilt/` (gitignored, with a `.json` note of its sources) and copies into `dist/native/`; every `build` copies an existing prebuilt module; `verify-bundle` warns when it is absent | `build:all` and `prepack` delete `dist/`; the Linux module cannot be built yet |
-| CI gate (9.4) | `bun run store:check` and `store:build` in the parity gate and GitHub CI; `AAC_STORE_RUST=off` skips them | machines that may not run Rust builds |
+| Build (9.2) | nothing is built or copied: `aac-xtask build dashboard` links `aac-store` into the dashboard binary | no per-platform artifact, no stale copy |
+| CI gate (9.4) | `bun run store:check` in the parity gate and GitHub CI; `AAC_STORE_RUST=off` skips it | machines that may not run Rust builds |
 | MessagePack | the decoder caps nesting at 64 (PM: iterative, no cap) | AAC payloads are shallow |
 | Folder fsync | Unix fsyncs folders; Windows cannot, and relies on NTFS metadata journaling | |
 
@@ -790,10 +793,10 @@ Phases 0 and 1 are built on branch `t3/aac-store`. Phases 2 to 5 remain design.
 | Burn finds every series past the 20,000-point cap (11 series, 90 days hourly) | pass (`tests/unit/store/store-usage.test.ts`) |
 | Analytics route from the store equals the JSON history: every account, window and point, by analytics bucket, over 28 hours with resets, an error hour, a cached window, a 40-minute gap and a credit balance, for the 24-hour and 7-day ranges | pass (`tests/unit/store/store-usage.test.ts`) |
 | Open with the checkpoint check | 309 ms on the 30-day busy store (32 ms before the check; most of it reading and hashing the sealed segments) |
-| Dashboard without the module, and with `AAC_STORE=off` | pass (JSON path) |
+| Dashboard with `AAC_STORE=off` | pass (honest `unavailable/disabled`, no JSON fallback) |
 | Memory: a store-only process over 10 days (16 accounts, minute samples, daily maintenance) | 36 MiB peak working set: pass |
 | Bytes per reading below today's, on the 30-day busy run | **pass: 216 B against 277 B** (176 B with a one-day raw tail); also with the snapshot's 5/32 fractional mix, 65 B against 279 B, whose 31.81 MB total is the planned every-change history (section 5): see 11.4 |
-| `.node` built on the dashboard VM | not done: Rust builds are not allowed on the VM now; see 11.5 |
+| `.node` built on the dashboard VM | not applicable: the store is linked into the dashboard binary (11.5) |
 
 ### 11.4 Measured size and query cost (Windows, synthetic busy workload)
 
@@ -928,21 +931,10 @@ kept hours the close had not listed. The close now replaces the day's whole hour
 
 ### 11.5 Linux
 
-The dashboard runs on Linux and needs `aac-store.linux-x64.node`. One command, on the VM or on Nas1 (same
-or older glibc than the VM):
-
-```bash
-bun run store:build
-```
-
-It needs cargo with rustup (the crate's `rust-toolchain.toml` pins 1.99.1 and installs it), a C
-compiler for zstd (`build-essential`), and glibc no newer than the VM's. No napi CLI is needed: cargo
-builds the cdylib and the script copies it as `.node`. Copy `crates/aac-store/prebuilt/` to the VM's
-checkout when built elsewhere; the next `bun run build` puts it in `dist/native/`. Until then the VM's
-dashboard keeps its JSON history.
-
-Not yet run on Linux: the Rust suites, the kill test, folder fsync, and the first backfill of the VM's
-real history and archive.
+The dashboard runs on Linux from one binary: `aac-xtask build dashboard` (part of `bun run build`)
+links `aac-store` and `aac-status` into it. There is no store module to build, copy or verify, and no
+`prebuilt/` folder to carry between machines; the only platform requirement is a C compiler for zstd
+on the build host. `bun run store:check` runs the crate's Rust suites on Linux.
 
 ## 12. Analytics usage history (built)
 
@@ -1121,46 +1113,21 @@ Unreadable segments classify rebuild status as degraded with their sequence loss
 Repeated integrity checks include known loss findings, so a later CLI check cannot print an
 all-clear for previously detected corruption.
 
-## 15. Optional Rust store host (R3)
+## 15. Rust store host (final state)
 
-The default remains the in-process NAPI writer. With `rustService.mode: on` and
-`rustService.store: on` in `config.yaml`, `aac-http` owns the same store files.
-`AAC_RUST_STORE=on|off` overrides that store setting; `shadow` never hosts a store.
-`AAC_STORE=off` still disables the store. Restart the dashboard after changing a setting.
+`crates/aac-http` owns the history store: it opens one Engine per home, serves
+`POST /internal/store/<method>` for its own hosted-store requests (the JSON method
+contract of `aac_store::ops::dispatch`), and holds `store.lock` as the single-writer
+proof. The R3 migration that ran this host beside the TypeScript `AacStore` and its
+NAPI writer is over: the TypeScript server and the Node binding were deleted on
+2026-11-27, so there is no fallback path, no shadow mode and no second artifact to
+keep at the same commit.
 
-The cut dashboard uses the Rust store. `AAC_STORE=off`, `AAC_RUST_STORE=off` or
-`rustService.store: off` disables its history store and reports `unavailable/disabled`
-from `/api/store/status`. Status, Scoreboard and the answer journal remain available.
+`AAC_STORE=off`, `AAC_RUST_STORE=off` or `rustService.store: off` disables the
+store; `/api/store/status` answers `unavailable/disabled` and Status, Scoreboard and
+the answer journal remain available.
 
-`AacStore` keeps its API and uses `SocketStoreHandle` for the JSON method contract at
-`POST /internal/store/<method>`. Only the boot-secret-authenticated front door with
-its service principal may call this internal route. Store requests queue on four
-blocking permits, have 16 MiB request / 64 MiB reply caps, and are never retried
-across a transport failure: an unanswered write may have committed. While the
-service restarts, calls report `service_down`; no NAPI writer is opened alongside it.
-In a legacy boot, the fifth crash within the restart budget hands the files back to NAPI, logs
-`store.host_fallback`, and resumes TypeScript maintenance. The kernel store lock
-refuses any competing writer, including a service restarting while NAPI holds it.
-
-The boot compares the NAPI module's compiled commit, store schema and binding
-version against the service's store library before opening or migrating files.
-The socket handle checks them again against the service health identity before
-its first open on each boot, and before a fallback. Build both artifacts from the
-same commit. A legacy module without this identity still works with hosting off.
-
-Rust runs the first maintenance pass after three minutes, then every 15 minutes,
-with the existing daily backup, share copy and weekly verify/compaction/redb
-snapshot cadence and meta keys. `/api/store/status` reads this Engine directly.
-Shutdown stops TS producers, drains admitted socket calls, awaits the idempotent
-store close, then stops the service. Setting `store: off` and restarting restores
-the NAPI path. Rollback across a schema migration still needs its rollback copy.
-
-The fixture gate is `node tests/spec/store-host.mjs`, after `build:server` and
-Nas1-built native modules and `aac-http --features parity-fixtures`. It runs the
-existing store suites through both handles, four in-flight SIGKILL drills, the
-five-crash fallback, backup restore and restart-race exclusion. The pause files
-exist only in fixture-feature binaries; release builds have no drill hooks.
-`--drills-only` skips the suite replay. `--measure --out=/absolute/path.json`
-measures five alternating off/on rounds under Node with a release binary.
-A seven-day install soak, including weekly maintenance and the share backup,
-remains a separate turn-on gate; R3 leaves the switch off.
+The first maintenance pass runs three minutes after start, then every 15 minutes,
+with the daily backup, share copy and weekly verify/compaction/redb snapshot cadence
+and `last_*` meta keys. Shutdown drains admitted calls and awaits the idempotent
+close.

@@ -10,16 +10,10 @@ are retired.
 
 - `bun run build:all` builds the locked Leptos 0.9 WASM dashboard (`ui:build`) and the
   server side of `dist/`: the native dashboard binary, the usage scan, the agent and the
-  Cursor account helper, then records the build lineage. It does **not** compile the two
-  native addons. `build:server` calls `scripts/build-native.js --copy-only` and
-  `scripts/build-status-native.js --copy-only`, which copy this platform's module out of
-  `crates/aac-store/prebuilt/` and `crates/aac-status/prebuilt/` when it is already there
-  and otherwise print that the dashboard runs without stored history (or without Status
-  readers) and return without one. `bun run build:all` still exits zero in that case.
-- Release packages do not carry the Store and Status addons: the native dashboard links the
-  Store and Status code directly, and staging leaves any addon binaries and receipts out.
-  `bun run store:build` and `bun run status:build` remain optional producers of local
-  addon artifacts for the legacy scripts that still load them. For a package, run
+  Cursor account helper, then records the build lineage. The dashboard binary links the
+  Store and Status readers, so the build stages no separate addon for them.
+- Release packages carry no Store or Status addon: the native dashboard links both crates
+  directly, and staging leaves any stray addon binaries out. For a package, run
   `bun run build:all`, stage into a new directory with
   `cargo run --locked -p aac-xtask -- release stage <stage>`, then pack from that
   directory with `npm pack --ignore-scripts`. Plain staging checks the native build commit

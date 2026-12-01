@@ -95,13 +95,13 @@ bun run ui:validate
 
 The UI gate verifies the Leptos and wasm-bindgen pins, Rust formatting, the
 dashboard's node tests, the source and shell fingerprints and the packaged WASM. `build:server` stages the
-native binaries and modules into `dist/native/` and records the build lineage; it does
+native binaries into `dist/native/` and records the build lineage; it does
 not refresh dashboard assets.
 
 The shipped native binaries build with thin LTO and 16 codegen units, applied
 as `CARGO_PROFILE_RELEASE_*` overrides that each native build script sets
-(`build-dashboard-native.js`, `build-native.js`, `build-status-native.js`,
-and `aac-xtask build` in `crates/aac-xtask/src/build.rs`, which `build:server`
+(`build-dashboard-native.js` and `aac-xtask build` in
+`crates/aac-xtask/src/build.rs`, which `build:server`
 now runs). The root `Cargo.toml` keeps its pinned profile:
 `scripts/build-agent.js` and `crates/aac-xtask/src/build.rs` hash that file
 into the agent source fingerprint with identical inputs, so a profile edit

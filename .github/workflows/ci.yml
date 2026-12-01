@@ -112,11 +112,9 @@ jobs:
       - name: Validate Leptos dashboard
         run: bun run ui:validate
 
-      # The native-module tests (tests/unit/store, tests/unit/web-server/status) need the real
-      # history store and status reader modules, as the landing gate builds them
-      # (scripts/ci-parity-gate.sh). Build both Linux modules here and ship them to the test job
-      # in dist/native.
-      - name: Restore native module build cache
+      # The history store's Rust crate has its own toolchain and target folder (crates/aac-store),
+      # so its check keeps its own cache; the readers are covered by the workspace rust-tests job.
+      - name: Restore history store crate cache
         uses: actions/cache@v4
         with:
           path: |
@@ -124,13 +122,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             crates/aac-store/target
-            crates/aac-status/target
-          key: ${{ runner.os }}-native-cargo-v2-${{ hashFiles('Cargo.lock', 'crates/aac-store/rust-toolchain.toml', 'crates/aac-status/rust-toolchain.toml') }}
-
-      - name: Build native history store and status readers
-        run: |
-          bun run store:build
-          bun run status:build
+          key: ${{ runner.os }}-store-cargo-v3-${{ hashFiles('Cargo.lock', 'crates/aac-store/rust-toolchain.toml') }}
 
       - name: History store crate (format, lints, crash-cut and corruption suites)
         run: bun run store:check
@@ -183,7 +175,7 @@ jobs:
 
       # upload/download-artifact drop the executable bit; restore it on the shipped binaries.
       - name: Restore executable bits on native binaries
-        run: find dist/native dist/agent -type f ! -name '*.node' ! -name '*.json' ! -name '*.md' ! -name '*.txt' -exec chmod +x {} + 2>/dev/null || true
+        run: find dist/native dist/agent -type f ! -name '*.json' ! -name '*.md' ! -name '*.txt' -exec chmod +x {} + 2>/dev/null || true
 
       - name: Test
         run: bun run test:all

@@ -344,7 +344,7 @@ fn observation(t: u64) -> String {
 }
 
 #[test]
-fn the_hosted_store_answers_the_napi_contract_and_the_status_route() -> Result<()> {
+fn the_hosted_store_answers_the_method_contract_and_the_status_route() -> Result<()> {
     let service = Service::start(true)?;
     let dir = service.store_dir();
     // TS's open over the socket: the boot already opened the engine; its status answers.
