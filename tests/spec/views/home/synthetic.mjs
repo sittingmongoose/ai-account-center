@@ -11,7 +11,7 @@
 //   neither, so these cases' expected views are Node's view restyled (`restyle`: exactly the differences the probe
 //   proves); their inputs carry no clock text of their own. The device pass checks Safari on a real Safari.
 
-import { homeZoneFacts } from '../../../../web-dashboard/public/view-model.mjs';
+import { homeZoneFacts } from '../../../../web-dashboard/public/time-format.mjs';
 
 const ZONES = ['UTC', 'Asia/Kolkata', 'Australia/Lord_Howe', 'Pacific/Chatham', 'America/Los_Angeles', 'Asia/Kathmandu'];
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{3})?)?Z$/;
@@ -40,7 +40,7 @@ function shifted(value, delta) {
   return value;
 }
 
-/** view-model.mjs `homeFormatProbe` written by another locale's formatters. */
+/** time-format.mjs `homeFormatProbe` written by another locale's formatters. */
 function probeIn(locale) {
   const utc = (options) => new Intl.DateTimeFormat(locale, { ...options, timeZone: 'UTC' });
   const first = Date.UTC(2026, 0, 5, 0, 7);

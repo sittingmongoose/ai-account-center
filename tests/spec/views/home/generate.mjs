@@ -10,7 +10,7 @@
 // run through the real view-model.mjs here: `expected` is the exact JSON.stringify of the JS view, `presentation`
 // the M3 envelope facts the retired TS front door computed for it (frozen in cases.json since src/ was deleted),
 // `ctx.formatProbe` this engine's formatter outputs (or a synthetic case's other
-// proven style) and `ctx.zone` this engine's display-zone offsets (view-model.mjs `homeZoneFacts`). The Rust test (crates/aac-views/tests/home_spec.rs) builds every case and must give
+// proven style) and `ctx.zone` this engine's display-zone offsets (time-format.mjs `homeZoneFacts`). The Rust test (crates/aac-views/tests/home_spec.rs) builds every case and must give
 // the same bytes, or decline exactly where declines.json says. web-dashboard/tests/home-view-spec.test.mjs keeps the
 // table current with the JS.
 import { spawnSync } from 'node:child_process';
@@ -81,8 +81,8 @@ export async function build(recorded) {
   // seam throws for every case whose view touches one, and `expected` would be null. Serve the canonical files.
   const { installWasmSeam } = await import('../../../../web-dashboard/tests/wasm-seam-stub.mjs');
   installWasmSeam();
-  const { dashboardViewModel, homeFormatProbe, homeZoneFacts } = await import('../../../../web-dashboard/public/view-model.mjs');
-  const { setDisplayTimeZone } = await import('../../../../web-dashboard/public/time-format.mjs');
+  const { dashboardViewModel } = await import('../../../../web-dashboard/public/view-model.mjs');
+  const { setDisplayTimeZone, homeFormatProbe, homeZoneFacts } = await import('../../../../web-dashboard/public/time-format.mjs');
   const locale = new Intl.NumberFormat().resolvedOptions().locale;
   if (locale !== 'en-US') throw new Error(`The spec is recorded in en-US; this Node reads ${locale}.`);
   const seen = new Set();

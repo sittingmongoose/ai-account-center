@@ -1,5 +1,5 @@
 // Home drawn natively in the app frame (PLAN step 5, G5): the frame's dashboard controller (public/frame-dashboard.mjs)
-// reads the dashboard and builds view model v3 with view-model.mjs; the page draws it and sends the dashboard's own
+// reads the dashboard and Home draws the served view (GET /api/views/home, frame-7); the page sends the dashboard's own
 // action kinds back (dash.rs). No Slint dashboard is loaded. Real test server and sign-in (the kit's temporary home); the
 // dashboard's readings and every Open request are answered in the page (made-up data, home-fixture.mjs), so nothing
 // real is opened. Account switching was removed (2026-11-14) and the live-login mark was removed (2026-11-25).

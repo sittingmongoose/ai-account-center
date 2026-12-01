@@ -16,8 +16,7 @@
 // beside the facts it was drawn with, so the next visit draws them at once, said to be older ("Updating · showing data
 // from 2 min ago"), while the read for current numbers runs. With nothing kept, nothing is sent until the first
 // answer but `analytics-loading`: the page shows its loading state, never zeros.
-import { homeFormatProbe, analyticsZoneFacts } from './view-model.mjs';
-import { displayZoneName, getDisplayTimeZone, setDisplayTimeZone, zonedAddDays, zonedDayStart, zonedMonthStart, zonedParts } from './time-format.mjs';
+import { displayZoneName, getDisplayTimeZone, setDisplayTimeZone, zonedAddDays, zonedDayStart, zonedMonthStart, zonedParts, homeFormatProbe, analyticsZoneFacts } from './time-format.mjs';
 import { rememberSeen, ANALYTICS_SAVED_KEY } from './auth-view.mjs';
 import { HOST_IDS, HOST_LABELS } from './computers.mjs';
 

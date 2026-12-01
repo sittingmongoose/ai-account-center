@@ -25,6 +25,8 @@ public/frame-dashboard.mjs  Home and Accounts' controller: the dashboard reads, 
                             Update apps, Claude Open and the Back entries
 public/frame-analytics.mjs  Analytics' controller: its reads, poll cadence and page state
 public/frame-seam.mjs       PAGE_ACTIONS, the action kinds a page may run
+public/time-format.mjs      the display zone and the browser's own Intl facts: the served views' format probe and
+                            zone offsets (the proof the server builds Home and Analytics with)
 public/view-model.mjs       DTO -> view model v2 for Home, Details, header, Update apps (pure, tested)
 public/analytics-*.mjs, model-rates.mjs   the Analytics page's numbers and chart geometry (pure, tested)
 leptos/src/accounts/view/   DTO -> Accounts & Settings view model v4, and the action words, in Rust (wave 3)

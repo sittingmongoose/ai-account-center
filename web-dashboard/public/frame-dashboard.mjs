@@ -14,13 +14,13 @@
 // ms}), `chrome` ({statusLead, statusStrong, statusMore}) and `signed-out` ({state: 'expired'|'default', reason}).
 // Until the first answer nothing is sent for Home but the chrome's "Refreshing": the page shows its loading state,
 // never zeros. Home composes nothing here: the served view is its one source.
-import { detailsViewModel, intervalLabel, parseIntervalLabel, isCatalogPending, homeFormatProbe, homeZoneFacts } from './view-model.mjs';
+import { detailsViewModel, intervalLabel, parseIntervalLabel, isCatalogPending } from './view-model.mjs';
 import { needToasts } from './claude-signins.mjs';
 import { transportOf } from './transport.mjs';
 import { pageTable } from './page-tables.mjs';
 import { rememberSessionHours, rememberedSessionHours, forgetSignIn, signedInAt, rememberSeen, lastSeenAt, endedReason } from './auth-view.mjs';
 import { createClaudeOpen, openProgress } from './claude-open.mjs';
-import { setDisplayTimeZone, getDisplayTimeZone } from './time-format.mjs';
+import { setDisplayTimeZone, getDisplayTimeZone, homeFormatProbe, homeZoneFacts } from './time-format.mjs';
 import { installRow as installRowFor, isAppleMobile } from './device.mjs';
 
 /** D7: this browser last read a dashboard answer that offered the server's Home view (GET /api/views/home). */
@@ -403,7 +403,7 @@ export function createFrameDashboard({
   function context(extra = {}) {
     return { profiles, platform, antigravityInventory, refreshing: !!refreshing && extra.refreshing !== false, intervalSeconds: refreshIntervalSeconds, username, host, openProgress: openProgress(claudeOpen.views(), profiles), ...extra };
   }
-  /** What only this page knows for the server's Home view (aac-api `HomeContext`). */
+  /** What only this page knows for the served views (aac-api `HomeContext`): its clock, zone, interval, user and host. */
   function homeContext() {
     const at = now();
     const timeZone = getDisplayTimeZone();

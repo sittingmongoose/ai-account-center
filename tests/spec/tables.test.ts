@@ -190,7 +190,7 @@ describe('the Antigravity column table owns every copy', () => {
   });
 
   it('the zone window constants match the Rust producer', () => {
-    const view = read('web-dashboard/public/view-model.mjs');
+    const view = read('web-dashboard/public/time-format.mjs');
     const rust = read('crates/aac-http/src/zone_facts.rs');
     const days = view.match(/export const HOME_ZONE_DAYS = \{ past: (\d+), future: (\d+) \}/);
     expect(days?.[1]).toBe(rust.match(/const PAST_DAYS: i64 = (\d+);/)?.[1]);

@@ -24,14 +24,14 @@ met. Words and their order belong to the table, never to the copy.
 | Carried list | Owner | Retirement criterion |
 | --- | --- | --- |
 | `antigravity-data.mjs` `ANTIGRAVITY_LABELS` and plan-reason subsets | Dashboard page (Antigravity view) | The page build (`scripts/build-ui.js`) emits a table module the page imports; the literals are then generated, not carried |
-| `view-model.mjs` `shortWindowLabel` map, `CARD_PROVIDERS`, `PROVIDER_REGISTRY`, zone constants | Dashboard page (view model) | Same page-build emission; the zone constants stay pinned against `crates/aac-http/src/zone_facts.rs` while both engines exist |
+| `view-model.mjs` `shortWindowLabel` map, `CARD_PROVIDERS`, `PROVIDER_REGISTRY`; `time-format.mjs` zone constants | Dashboard page (view model) | Same page-build emission; the zone constants stay pinned against `crates/aac-http/src/zone_facts.rs` while both engines exist |
 | `TrayModel.swift` `antigravityKeys`, `antigravityLabel` | Mac bar | The bar package script generates Swift from the table; until then `CCSBarCheck` and the drift test pin the CLI subset |
 | `MainWindow.xaml.cs` `AntigravityKeys` | Windows bar | The bar build generates C# from the table; until then `Checks.cs` and the drift test pin the CLI subset |
 | Page provider lists (the Rust accounts controller/view in `leptos/src/accounts/` and the Analytics lists in `crates/aac-views/src/analytics_usage.rs` `PROVIDER_ORDER`, `PROVIDER_LABEL`, `TOOLS`, served by GET /api/views/analytics) | Dashboard runtime and aac-views | Same page-build emission as the view model (the Rust lists are pinned by `tests/spec/tables.test.ts`) |
 
 ## Zone facts
 
-`view-model.mjs` `homeZoneFacts` is the JS producer (the page's own `Intl`; the
+`time-format.mjs` `homeZoneFacts` is the JS producer (the page's own `Intl`; the
 server checks every Home word against it). `crates/aac-http/src/zone_facts.rs`
 is the Rust producer for the native routes (chrono-tz IANA rules). The former
 TS server copy (`src/web-server/views/home-zone.ts`) is deleted; its only

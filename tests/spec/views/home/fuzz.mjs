@@ -37,8 +37,8 @@ const { cases } = JSON.parse(readFileSync(path.join(here, 'cases.json'), 'utf8')
 process.removeAllListeners('warning');
 const { presentations } = await import('./generate.mjs');
 const { restyle } = await import('./synthetic.mjs');
-const { dashboardViewModel, homeZoneFacts } = await import('../../../../web-dashboard/public/view-model.mjs');
-const { setDisplayTimeZone } = await import('../../../../web-dashboard/public/time-format.mjs');
+const { dashboardViewModel } = await import('../../../../web-dashboard/public/view-model.mjs');
+const { setDisplayTimeZone, homeZoneFacts } = await import('../../../../web-dashboard/public/time-format.mjs');
 
 const ACCOUNT_FIELDS = ['id', 'provider', 'providerLabel', 'plan', 'email', 'platform', 'status', 'fetchedAt', 'sampledAt', 'windows', 'antigravityPlan', 'capabilities', 'label', 'source', 'message', 'isActive', 'hidden', 'signInNeeded', 'host'];
 const WINDOW_FIELDS = ['key', 'label', 'kind', 'usedPercent', 'remainingPercent', 'windowMinutes', 'resetAt', 'status', 'cached', 'used', 'limit', 'remaining', 'unit', 'clears', 'expiresAt', 'enabled', 'sampledAt'];

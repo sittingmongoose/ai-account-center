@@ -12,7 +12,8 @@ process.env.TZ = 'UTC';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { dashboardViewModel, homeFormatProbe } from '../public/view-model.mjs';
+import { dashboardViewModel } from '../public/view-model.mjs';
+import { homeFormatProbe } from '../public/time-format.mjs';
 import { setDisplayTimeZone, getDisplayTimeZone } from '../public/time-format.mjs';
 import { restyle } from '../../tests/spec/views/home/synthetic.mjs';
 

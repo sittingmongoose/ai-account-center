@@ -68,8 +68,8 @@ if (rustHome) {
 }
 // D7 device spec (with AAC_FIXTURE_RUST_HOME): /__d7/home-spec runs every case of tests/spec/views/home/cases.json
 // (and AAC_FIXTURE_HOME_FUZZ, a fuzz.mjs table, when set) through this browser's own view-model.mjs, and the proxy
-// builds each with Rust for this browser's format probe: equal bytes, a decline, or a named difference. Test harness
-// only (loopback, made-up data); the dashboard has no such route.
+// builds each with Rust for this browser's format probe (time-format.mjs): equal bytes, a decline, or a named
+// difference. Test harness only (loopback, made-up data); the dashboard has no such route.
 const SPEC_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../../tests/spec/views/home');
 function specCases() {
 	const tables = [path.join(SPEC_DIR, 'cases.json'), ...(process.env.AAC_FIXTURE_HOME_FUZZ ? [process.env.AAC_FIXTURE_HOME_FUZZ] : [])];
@@ -90,7 +90,7 @@ try {
       return { name: c.name, json: JSON.stringify(vm.dashboardViewModel(c.dashboard, { now: c.ctx.now, profiles: c.profiles, platform: c.ctx.platform, antigravityInventory: c.antigravity, intervalSeconds: c.ctx.intervalSeconds, username: c.ctx.username, host: c.ctx.host })) };
     } catch { return { name: c.name, json: null }; }
   });
-  const answer = await (await fetch('/__d7/home-check', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ probe: vm.homeFormatProbe(), engine: navigator.userAgent, results }) })).json();
+  const answer = await (await fetch('/__d7/home-check', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ probe: tf.homeFormatProbe(), engine: navigator.userAgent, results }) })).json();
   out.textContent = JSON.stringify(answer, null, 1);
   document.title = answer.differ.length ? 'D7 spec: DIFFERENT' : 'D7 spec: EQUAL';
 } catch (e) { out.textContent = 'error: ' + e; }
