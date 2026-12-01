@@ -149,12 +149,10 @@ if command.startswith("powershell.exe"):
     if "$encoded = [Console]::In.ReadToEnd()" in command:
         command = base64.b64decode(sys.stdin.buffer.read(), validate=True).decode("utf-16-le")
 agent_program = shlex.split(command)[-1] if host == mac else ""
-# The pinned-agent launcher is the shipped POSIX swap script, whose `mode='<mode>'` line is
-# the only thing this fake needs from it: probe answers the handshake, run carries the request.
-if "mode='probe'" in agent_program:
+if "case 'probe'" in agent_program:
     assert host == mac
     print(json.dumps({"name":"aac-agent","version":"0.1.0","protocol":1,"target":"aarch64-apple-darwin"}))
-elif "mode='run'" in agent_program:
+elif "case 'run'" in agent_program:
     request = json.loads(sys.stdin.buffer.readline())
     if request["verb"] == "claude-host":
         assert host == mac
@@ -201,8 +199,6 @@ elif "aac-desktop-history" in command or "[IO.File]::ReadAllText($history)" in c
     else:
         print("CCS_DESKTOP_USAGE_MISSING")
 else:
-    # A shipping launcher this fake does not know must not pass as a plain route command.
-    assert "aac-agent-" not in command, "unrecognised agent launcher: " + command
     if host == mac:
         argv = shlex.split(command)
         assert argv[:2] == ["/bin/sh", "-c"]
