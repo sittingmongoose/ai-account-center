@@ -365,17 +365,36 @@ pub struct Rollup {
     /// Fresh (non-cached, percent-bearing) sightings that found the percentage unchanged. Coverage alone cannot
     /// tell this from a cached reading's: an hour with this and no `first_used` was watched and did not move.
     pub fresh_rows: u32,
+    /// A fresh percentage changed or a reset was observed, even when neither added consumption.
+    pub changed: bool,
     pub resets: u32,
     pub late_rows: u32,
     pub last_reset_ms: Option<i64>,
 }
 
+// A rollup covers at most one day. Reserve the top bit of the fresh-sighting count for
+// movement, keeping both the packed value and the day-close ledger readable by older builds.
+const ROLLUP_CHANGED: u32 = 1 << 31;
+
 impl Rollup {
+    fn reading_flags(&self) -> u32 {
+        self.fresh_rows.min(ROLLUP_CHANGED - 1) | if self.changed { ROLLUP_CHANGED } else { 0 }
+    }
+
+    fn has_movement(&self) -> bool {
+        self.changed
+            || self.consumed > 0.0
+            || self.resets > 0
+            // Differing extrema also prove a change in older archives without the flag.
+            || self.min_used.zip(self.max_used).is_some_and(|(low, high)| low < high)
+    }
+
     /// A presence mask, then only the present fields. Percentages keep f32 precision
     /// (rollups are summaries shown to two decimals), whole ones in a byte or two; credits keep
     /// f64 precision. Self-delimiting, so a day's hours follow each other in one value.
     pub fn encode_into(&self, out: &mut Vec<u8>) {
         let mut mask = 0u64;
+        let reading_flags = self.reading_flags();
         let bits = [
             self.consumed != 0.0,
             self.credits_spent != 0.0,
@@ -386,7 +405,7 @@ impl Rollup {
             self.resets != 0,
             self.late_rows != 0,
             self.last_reset_ms.is_some(),
-            self.fresh_rows != 0,
+            reading_flags != 0,
         ];
         for (i, on) in bits.iter().enumerate() {
             if *on {
@@ -420,7 +439,7 @@ impl Rollup {
             pack::put_svarint(out, t);
         }
         if bits[9] {
-            pack::put_varint(out, self.fresh_rows as u64);
+            pack::put_varint(out, u64::from(reading_flags));
         }
     }
 
@@ -468,7 +487,9 @@ impl Rollup {
             r.last_reset_ms = Some(c.svarint()?);
         }
         if on(9) {
-            r.fresh_rows = count(c)?;
+            let flags = count(c)?;
+            r.fresh_rows = flags & !ROLLUP_CHANGED;
+            r.changed = flags & ROLLUP_CHANGED != 0;
         }
         Ok(r)
     }
@@ -838,7 +859,7 @@ fn is_reset_with_shift(prev_t: i64, prev: &Vals, t: i64, now: &Vals, allow_expir
 pub struct UsageProjector;
 
 /// Bump when projection rules change: the usage tables are then rebuilt from the logs.
-pub const USAGE_PROJECTOR_VERSION: u32 = 3;
+pub const USAGE_PROJECTOR_VERSION: u32 = 4;
 
 impl Projector for UsageProjector {
     fn name(&self) -> &'static str {
@@ -1336,6 +1357,7 @@ fn project_sampled(txn: &WriteTransaction, s: &Sampled) -> Result<()> {
                             if !closed {
                                 with_rollups(txn, a, w, t, |r| {
                                     r.consumed += added;
+                                    r.changed |= reset || u != up;
                                     if reset {
                                         r.resets += 1;
                                         r.last_reset_ms = Some(t as i64);
@@ -1515,7 +1537,8 @@ fn project_seen(txn: &WriteTransaction, seen: &Seen) -> Result<()> {
 
 /// A rollup in `usage.day_closed`: a positional array (consumed, credits spent, credits added,
 /// first used, last used, lowest used, highest used, covered ms, rows, resets, late rows, last
-/// reset), so a day of hourly rows stays small in the ledger kept for good.
+/// reset, fresh sightings with the movement flag), so a day of hourly rows stays small in the
+/// ledger kept for good.
 fn rollup_to_json(r: &Rollup) -> Json {
     json!([
         r.consumed,
@@ -1530,7 +1553,7 @@ fn rollup_to_json(r: &Rollup) -> Json {
         r.resets,
         r.late_rows,
         r.last_reset_ms,
-        r.fresh_rows
+        r.reading_flags()
     ])
 }
 
@@ -1542,6 +1565,7 @@ fn rollup_from_json(v: &Json) -> Result<Rollup> {
     };
     let f = |i: usize| a[i].as_f64().unwrap_or(0.0);
     let o = |i: usize| a[i].as_f64();
+    let flags = a.get(12).and_then(Json::as_u64).unwrap_or(0) as u32;
     Ok(Rollup {
         consumed: f(0),
         credits_spent: f(1),
@@ -1555,7 +1579,8 @@ fn rollup_from_json(v: &Json) -> Result<Rollup> {
         resets: a[9].as_u64().unwrap_or(0) as u32,
         late_rows: a[10].as_u64().unwrap_or(0) as u32,
         last_reset_ms: a[11].as_i64(),
-        fresh_rows: a.get(12).and_then(Json::as_u64).unwrap_or(0) as u32,
+        fresh_rows: flags & !ROLLUP_CHANGED,
+        changed: flags & ROLLUP_CHANGED != 0,
     })
 }
 
@@ -1564,7 +1589,7 @@ fn rollup_from_json(v: &Json) -> Result<Rollup> {
 /// (`unknown`). Credit movement is measured independently in its own fields and never turns the
 /// percentage series into a measurement or a zero (REVIEW-r15b M4).
 fn rollup_state(r: &Rollup) -> &'static str {
-    if r.consumed > 0.0 {
+    if r.has_movement() {
         "measured"
     } else if r.first_used.is_some() || r.fresh_rows > 0 {
         "watched"
@@ -1579,6 +1604,7 @@ fn same_rollup_input(saved: &Rollup, rebuilt: &Rollup) -> bool {
     rebuilt.consumed >= saved.consumed
         && rebuilt.resets >= saved.resets
         && rebuilt.last_reset_ms >= saved.last_reset_ms
+        && (!saved.changed || rebuilt.changed)
         && *saved
             == Rollup {
                 consumed: saved.consumed,
@@ -1587,6 +1613,9 @@ fn same_rollup_input(saved: &Rollup, rebuilt: &Rollup) -> bool {
                 // `fresh_rows` is a summary this build adds; a day closed before it keeps its saved value (read as 0,
                 // "unknown") instead of replaying every old day on the first open.
                 fresh_rows: saved.fresh_rows,
+                // The archived format may predate movement evidence. Retained readings can
+                // add that evidence just as they can prove a reset.
+                changed: saved.changed,
                 ..rebuilt.clone()
             }
 }
@@ -3366,15 +3395,16 @@ pub fn burn_long(engine: &Engine, series: &[SeriesRef], spans_ms: &[u64], now: u
                     continue;
                 };
                 let from = now.saturating_sub(span);
-                let (mut consumed, mut covered, mut any, mut watched) = (0.0, 0u64, false, false);
+                let (mut consumed, mut covered) = (0.0, 0u64);
+                let (mut observed, mut changed) = (false, false);
                 let interior_start = from / HOUR_MS + 1;
                 let interior_end = now.saturating_sub(1) / HOUR_MS;
                 if interior_start < interior_end {
                     visit_hours(&hours, (a, w), (interior_start, interior_end - 1), |_, r| {
                         consumed += r.consumed;
                         covered += r.covered_ms;
-                        any |= r.first_used.is_some();
-                        watched |= r.fresh_rows > 0;
+                        observed |= r.first_used.is_some() || r.fresh_rows > 0;
+                        changed |= r.has_movement();
                         Ok(true)
                     })?;
                 }
@@ -3424,7 +3454,7 @@ pub fn burn_long(engine: &Engine, series: &[SeriesRef], spans_ms: &[u64], now: u
                     for (t, row) in rows {
                         let end = row.last_seen.min(hi);
                         if t <= last && !row.vals.cached && row.vals.used_pct.is_some() && end >= lo {
-                            any = true;
+                            observed = true;
                             covered += end.saturating_sub(t.max(lo));
                         }
                         if let Some((_, prev)) = &previous {
@@ -3439,15 +3469,14 @@ pub fn burn_long(engine: &Engine, series: &[SeriesRef], spans_ms: &[u64], now: u
                                 && !row.vals.cached
                                 && let (Some(up), Some(u)) = (prev.vals.used_pct, row.vals.used_pct)
                             {
-                                let added = if is_reset(pt as i64, &prev.vals, t as i64, &row.vals) {
-                                    u.max(0.0)
-                                } else {
-                                    (u - up).max(0.0)
-                                };
-                                if pt < from && added > 0.0 {
+                                let reset = is_reset(pt as i64, &prev.vals, t as i64, &row.vals);
+                                let added = if reset { u.max(0.0) } else { (u - up).max(0.0) };
+                                let moved = reset || u != up;
+                                if pt < from && moved {
                                     uncertain = true;
                                 } else if t <= last {
                                     consumed += added;
+                                    changed |= moved;
                                 }
                             }
                         }
@@ -3455,17 +3484,15 @@ pub fn burn_long(engine: &Engine, series: &[SeriesRef], spans_ms: &[u64], now: u
                     }
                 }
                 let coverage = (covered as f64 / span.max(1) as f64).min(1.0);
-                // Without a reading in the span, consumption is unknown, not zero (7.2). A span whose fresh
-                // readings never moved was watched, no change (D3 = C): neither zero nor unknown. The
-                // decision is the exact delta, never its two-decimal display: a measured 0.003pp is a
-                // move even though it displays as 0.00 (REVIEW-r15b M4).
-                let (consumed, rate, state) = if any && !uncertain && consumed > 0.0 {
+                // A correction or reset can move the quota without adding any consumed points.
+                // Classify the exact change before formatting the consumption and rate.
+                let (consumed, rate, state) = if !uncertain && changed {
                     (
                         Some(measured_number(consumed)),
                         Some(measured_number(consumed / (span as f64 / HOUR_MS as f64))),
                         "measured",
                     )
-                } else if !uncertain && (any || watched) {
+                } else if !uncertain && observed {
                     (None, None, "watched")
                 } else {
                     (None, None, "unknown")
@@ -3789,5 +3816,19 @@ mod rollup_compat_tests {
         let new = rollup_to_json(&r);
         assert_eq!(new.as_array().map(Vec::len), Some(13));
         assert_eq!(rollup_from_json(&new).expect("new rollup decodes"), r);
+    }
+
+    #[test]
+    fn movement_round_trips_in_the_existing_rollup_shape() {
+        let rollup = Rollup {
+            changed: true,
+            fresh_rows: 2,
+            ..Rollup::default()
+        };
+        assert_eq!(Rollup::decode(&rollup.encode()).expect("packed rollup"), rollup);
+        let json = rollup_to_json(&rollup);
+        assert_eq!(json.as_array().map(Vec::len), Some(13));
+        assert!(json[12].as_u64().is_some_and(|n| u32::try_from(n).is_ok()));
+        assert_eq!(rollup_from_json(&json).expect("archived rollup"), rollup);
     }
 }

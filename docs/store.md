@@ -309,8 +309,9 @@ and a zigzag varint distance from its previous value. Every field round-trips bi
 
 `Rollup` value (v2): varint presence mask, then only the present fields: `consumed`, `credits_spent`,
 `credits_added`, the four used percentages (`first`, `last`, `min`, `max`), `covered_ms`, `rows`, `resets`,
-`late_rows`, `last_reset_ms`. Percentages and `consumed` keep f32 precision (one varint when whole), credits
-keep f64 precision, counts are varints. `rollup_hours` value (v1): `u8 version`, a 24-bit mask of the hours
+`late_rows`, `last_reset_ms`, and fresh sightings. The high bit of the sighting count records a percentage change
+or reset even when it adds no consumption. The same count is the last element of an archived day-close rollup.
+Percentages and `consumed` keep f32 precision (one varint when whole), credits keep f64 precision, counts are varints. `rollup_hours` value (v1): `u8 version`, a 24-bit mask of the hours
 present, then their rollups in order.
 
 ### 3.2 Tables
@@ -513,7 +514,7 @@ Every import is idempotent (its keys hit `idem`), resumable, and records `store.
 | Points | percentage points of one usage window on one account (a meter). Credit meters use credits instead | `reading_day` |
 | Consumed points `P(meter, [t0, t1])` | sum over consecutive readings in the same reset period of `max(0, used_b - used_a)`; across a detected reset (the rules of `agent-usage-history.ts`) add the first reading's `used` (use since the reset). Credits: sum of decreases, rises counted as added | `reading_day`, `period`, `rollup_hours` |
 | Coverage | minutes of the interval covered by readings no more than 10 minutes apart, over the interval's minutes | `Rollup.covered_min` |
-| Burn rate `B(meter, span)` | `P / hours`, for any span: today's 5 m to 24 h within the period, plus 7 d, 30 d, 90 d (raw) and any span (hourly rollups); reported with coverage. With no reading in the span (unknown or lost history), `P` and the rate are null; a series that was read and did not move is 0 | `rollup_hours`, `rollup_day` |
+| Burn rate `B(meter, span)` | `P / hours`, for any span: today's 5 m to 24 h within the period, plus 7 d, 30 d, 90 d (raw) and any span (hourly rollups); reported with coverage. An unknown span or one watched without movement has null consumption and rate, with its own state. A measured correction or reset can have zero consumption when it adds no points | `rollup_hours`, `rollup_day` |
 | Per-period use | consumed points per reset period, time to 100%, how early it hit the limit | `period` |
 | List-price weight `W` | `sum over class c of tokens_c * price_c(model) / 1e6`, classes input, cache read, cache write, output (reasoning is inside output); prices from the models.dev registry AAC already caches | `tokens.list_usd` |
 | Solo account-hour | an account-hour whose tokens all come from one (model, effort), with every machine scanned and coverage at least 0.9 | `account_hour_mix` |

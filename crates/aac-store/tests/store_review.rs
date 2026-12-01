@@ -2202,3 +2202,82 @@ fn an_exact_sub_display_move_is_measured_and_credits_alone_never_measure_zero_pe
     drop(engine);
     fs::remove_dir_all(dir).unwrap();
 }
+
+/// A reading can move without adding consumption. Exercise complete and partial buckets,
+/// including a correction too small for the persisted f32 percentage extrema to distinguish.
+#[test]
+fn zero_consumption_can_come_from_changed_readings() {
+    let dir = temp_dir("zero-consumption-movement");
+    let engine = open(&dir);
+    let before = T0 + HOUR - 5 * MIN;
+    let after = T0 + HOUR + 5 * MIN;
+    let reset_at = T0 + HOUR;
+    let cases = [
+        (1, 39.0, false, "measured", Some(0.0)),
+        (2, 0.0, true, "measured", Some(0.0)),
+        (3, 40.0, false, "watched", None),
+        (4, 41.0, false, "measured", Some(1.0)),
+        (5, 40.0 - 1e-8, false, "measured", Some(0.0)),
+    ];
+    for (id, used, reset, _, _) in cases {
+        let reading = |at, used, reset_at| {
+            obs_with(at, used, |o| {
+                o["account"]["identity"] = json!(format!("{id:064x}"));
+                o["account"]["account_id"] = json!(format!("claude:a{id}"));
+                o["windows"][0]["reset_at_ms"] = json!(reset_at);
+            })
+        };
+        let upcoming = T0 + 6 * HOUR;
+        record(
+            &engine,
+            vec![
+                reading(before, 40.0, if reset { reset_at } else { upcoming }),
+                reading(after, used, upcoming),
+            ],
+        );
+    }
+    let verify = |engine: &Engine, phase: &str| {
+        let mut mismatches = Vec::new();
+        for (id, _, reset, state, consumed) in cases {
+            let identity = format!("{id:064x}");
+            for resolution in ["hour", "day"] {
+                let points = call(
+                    engine,
+                    "seriesPoints",
+                    json!({"identities": [&identity], "fromMs": T0 + HOUR, "toMs": after,
+                           "resolution": resolution}),
+                );
+                let point = &points["series"][0]["points"][0];
+                if point[9] != state || point[1] != json!(consumed) || point[6] != u32::from(reset) {
+                    mismatches.push(format!("series {id}, {resolution}: {point}"));
+                }
+            }
+            for now in [after, T0 + 3 * HOUR] {
+                let reply = call(
+                    engine,
+                    "burnLong",
+                    json!({
+                        "series": [{"identity": &identity, "window": "[\"five_hour\",\"rate_limit\",null]"}],
+                        "spansMs": [now - before], "nowMs": now
+                    }),
+                );
+                let span = &reply[0]["spans"][0];
+                if span["state"] != state || span["consumed"] != json!(consumed) {
+                    mismatches.push(format!("series {id}, burn ending at {now}: {span}"));
+                }
+            }
+        }
+        assert!(mismatches.is_empty(), "{phase}: {}", mismatches.join("\n"));
+    };
+    verify(&engine, "open day");
+    let close_at = T0 - T0 % DAY + DAY + 3 * HOUR;
+    aac_store::usage::close_days(&engine, close_at as u64).expect("archive the fixture day");
+    engine.close().unwrap();
+    drop(engine);
+    fs::remove_file(dir.join("aac.redb")).unwrap();
+    let engine = open(&dir);
+    verify(&engine, "rebuilt from the logs");
+    engine.close().unwrap();
+    drop(engine);
+    fs::remove_dir_all(dir).unwrap();
+}

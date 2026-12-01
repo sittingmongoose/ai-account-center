@@ -216,3 +216,94 @@ fn typed_store_history_matches_the_json_answer_on_the_sampler_vectors() {
     let later = now + 5 * MINUTE;
     assert_same(&engine, named, later, &RecentReadings::new());
 }
+
+#[test]
+fn share_marks_only_the_flat_pool_as_watched_with_no_change() {
+    let (_dir, engine) = temp_engine("zero-consumption-share");
+    let mut recent = RecentReadings::new();
+    let first = NOW - 5 * MINUTE;
+    let readings = |at: i64, before: bool| {
+        [
+            ("Correction", 39.0, NOW + HOUR),
+            ("Reset to zero", 0.0, NOW - MINUTE),
+            ("Flat", 40.0, NOW + HOUR),
+        ]
+        .into_iter()
+        .map(|(label, used, reset)| {
+            json!({
+                "id": format!("claude:{label}"), "provider": "claude", "providerLabel": "Claude",
+                "label": label, "status": "ok", "source": "cli", "host": "ubuntu",
+                "platform": "ubuntu", "isActive": true, "sampledAt": iso(at), "fetchedAt": iso(at),
+                "windows": [{
+                    "key": "five_hour", "label": "5-hour", "kind": "rate_limit",
+                    "usedPercent": if before { 40.0 } else { used },
+                    "resetAt": iso(if before { reset } else { NOW + HOUR }), "windowMinutes": 300,
+                }]
+            })
+        })
+        .collect::<Vec<_>>()
+    };
+    let accounts = readings(NOW, false);
+    for (at, sample) in [(first, readings(first, true)), (NOW, accounts.clone())] {
+        sampler::record_sample(&engine, &sample, at).expect("record sample");
+        recent.add(&sample, at);
+    }
+    let projected = aac_snapshot::projection::project_agent_usage(&accounts, NOW, None, true);
+    let mut exports = Vec::new();
+    aac_snapshot::exports::write_rollup_exports(&engine, &accounts, &projected, NOW, |_, text| {
+        exports.push(serde_json::from_str::<Value>(text).expect("published rollup JSON"));
+        Ok(())
+    })
+    .expect("publish the hourly and daily exports");
+    let long_burn =
+        aac_snapshot::exports::long_burn_for(&engine, &accounts, NOW).expect("long burn");
+    let event = SampleEvent {
+        accounts,
+        history: Some(QuotaHistory::from_store(&engine, &query(NOW)).expect("history")),
+        sampled_at: NOW,
+        long_burn: Some(long_burn),
+    };
+    let (snapshot, _) = build_snapshot_files(&event, 60.0, Some(&recent), &[], None);
+    let markdown = aac_snapshot::markdown::render_snapshot_markdown(&snapshot, NOW);
+    let accounts = snapshot["accounts"].as_array().expect("published accounts");
+    let mut watched = Vec::new();
+    for account in accounts {
+        let label = account["label"].as_str().expect("published label");
+        let burn = &account["windows"][0]["burn"];
+        assert!(burn.is_object(), "{label} must publish a burn entry");
+        if burn["last7DaysState"] == "watched" {
+            watched.push(label);
+        }
+    }
+    assert_eq!(watched, ["Flat"], "{markdown}");
+    assert_eq!(
+        markdown
+            .matches("watched over the last 7 days, no change")
+            .count(),
+        1,
+        "{markdown}"
+    );
+    assert_eq!(exports.len(), 2);
+    for export in exports {
+        let series = export["series"].as_array().expect("published series");
+        assert_eq!(series.len(), 3);
+        for series in series {
+            let point = series["points"]
+                .as_array()
+                .expect("points")
+                .last()
+                .expect("latest rollup");
+            let flat = series["label"] == "Flat";
+            assert_eq!(
+                point[9],
+                if flat { "watched" } else { "measured" },
+                "{series}"
+            );
+            assert_eq!(
+                point[1],
+                if flat { Value::Null } else { json!(0) },
+                "{series}"
+            );
+        }
+    }
+}
