@@ -3,6 +3,10 @@
 // the page state, the read scheduling, the saved answers, the header tick, the freshness strip and the session.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+// The frame header's line is the runtime's (`dash.rs` `chromeView`): the seam stands in for wasm in Node.
+import { installWasmSeam } from './wasm-seam-stub.mjs';
+
+installWasmSeam();
 import {
   createFrameAnalytics,
   installFrameAnalytics,

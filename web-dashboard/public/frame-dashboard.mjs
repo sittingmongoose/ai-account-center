@@ -14,7 +14,7 @@
 // ms}), `chrome` ({statusLead, statusStrong, statusMore}) and `signed-out` ({state: 'expired'|'default', reason}).
 // Until the first answer nothing is sent for Home but the chrome's "Refreshing": the page shows its loading state,
 // never zeros. Home composes nothing here: the served view is its one source.
-import { detailsViewModel, chromeView, intervalLabel, parseIntervalLabel, isCatalogPending, homeFormatProbe, homeZoneFacts } from './view-model.mjs';
+import { detailsViewModel, intervalLabel, parseIntervalLabel, isCatalogPending, homeFormatProbe, homeZoneFacts } from './view-model.mjs';
 import { needToasts } from './claude-signins.mjs';
 import { transportOf } from './transport.mjs';
 import { pageTable } from './page-tables.mjs';
@@ -506,9 +506,21 @@ export function createFrameDashboard({
       pushModel('accounts', JSON.stringify(vm));
     } catch (error) { try { console.error('Accounts & Settings could not be drawn.', error); } catch {} }
   }
+  /**
+   * The header's line is the runtime's (`dash.rs` `chromeView`, `aac-views::home::chrome_view`): the served Home view's
+   * own `chrome` words, plus "Refreshing". It reads no formatter facts, so it is drawn for every page context.
+   */
+  function chromeLine(isRefreshing) {
+    try {
+      const json = globalThis.aacWasm?.exports?.chromeView?.(
+        JSON.stringify(data ?? null), JSON.stringify({ now: now(), username, host }), isRefreshing === true);
+      return json ? JSON.parse(json) : null;
+    } catch { return null; }
+  }
   function renderChrome(isRefreshing = false) {
     if (stopped || !(data || isRefreshing)) return;
-    const chrome = chromeView(data, { now: now(), refreshing: isRefreshing, intervalSeconds: refreshIntervalSeconds, username, host });
+    const chrome = chromeLine(isRefreshing);
+    if (!chrome) return;
     // the connection dropped; the readings stay on screen and the status line says so
     if (!onlineState && !isRefreshing && chrome.statusLead === 'Updated') chrome.statusLead = 'Offline';
     pushModel('chrome', JSON.stringify({ statusLead: chrome.statusLead, statusStrong: chrome.statusStrong, statusMore: chrome.statusMore }));

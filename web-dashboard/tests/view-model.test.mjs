@@ -9,7 +9,7 @@ import {
   VIEW_MODEL_VERSION,
   dashboardViewModel,
   detailsViewModel,
-  chromeView,
+  updateViewModel,
   providerRegistry,
   meterView,
   amountView,
@@ -655,23 +655,6 @@ test('Codex banked totals do not report a partial count when a group is unknown'
     'codex'
   ).rows[0];
   assert.equal(row.amountsLine, '');
-});
-
-test('the header status line is derived from the data and never claims live for cached readings', () => {
-  assert.deepEqual(
-    chromeView(data([account({ status: 'cached' })]), { now, intervalSeconds: 60 }).statusMore,
-    'cached readings'
-  );
-  const live = chromeView(data([account()]), { now: Date.parse(at(0)) + 3_000 });
-  assert.equal(live.statusLead, 'Updated');
-  assert.equal(live.statusStrong, 'just now');
-  assert.equal(live.statusMore, 'live');
-  assert.equal(
-    chromeView(data([account()]), { now: Date.parse(at(0)) + 125_000 }).statusStrong,
-    '2m ago'
-  );
-  assert.equal(chromeView(data([account()]), { now, refreshing: true }).refreshing, true);
-  assert.equal(chromeView(null, { now }).statusLead, 'Account data unavailable');
 });
 
 test('Details list every visible window, the amounts and the provenance of one account', () => {
@@ -1320,12 +1303,6 @@ test('Antigravity short labels abbreviate only canonical quota keys', () => {
   }
   assert.equal(shortWindowLabel('antigravity', { key: 'future-weekly', label: 'Future weekly' }), 'Future weekly');
   assert.equal(shortWindowLabel('antigravity', { key: 'gemini-new-5h', label: 'New Gemini quota' }), 'New Gemini quota');
-});
-
-test('refreshing chrome omits an unknown count but retains a real zero and hidden accounts', () => {
-  for (const dto of [null, {}, { accounts: null }]) assert.equal(chromeView(dto, { refreshing: true }).statusStrong, '');
-  assert.equal(chromeView({ accounts: [] }, { refreshing: true }).statusStrong, '0 accounts');
-  assert.equal(chromeView({ accounts: [account({ hidden: true })] }, { refreshing: true }).statusStrong, '1 accounts');
 });
 
 test('the entitlement class decides the Max gate before the display name', () => {

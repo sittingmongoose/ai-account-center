@@ -41,6 +41,34 @@ export function installWasmSeam(extra = {}) {
           .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
       );
     },
+    // The frame header's line (`dash.rs` `chromeView` -> `aac-views::home::chrome_view`). Node has no wasm: this
+    // mirrors the runtime's contract for the controller tests, whose subject is what the controller does with the line
+    // (push it, say Offline). The words themselves are pinned by the Rust tests of `chrome_view`.
+    chromeView: (dataJson, ctxJson, refreshing) => {
+      const data = JSON.parse(dataJson || 'null');
+      let ctx = {};
+      try { ctx = JSON.parse(ctxJson || '{}'); } catch {}
+      const accounts = Array.isArray(data?.accounts) ? data.accounts : null;
+      if (refreshing === true) {
+        return JSON.stringify({ statusLead: 'Refreshing', statusStrong: accounts ? `${accounts.length} accounts` : '',
+          statusMore: '', statusTip: 'Asking every provider for fresh readings', refreshing: true,
+          username: ctx.username ?? '', host: ctx.host ?? '' });
+      }
+      const cached = (accounts ?? []).some((a) => a?.status === 'cached');
+      const updated = typeof data?.updatedAt === 'string' && Number.isFinite(Date.parse(data.updatedAt)) ? Date.parse(data.updatedAt) : null;
+      const base = { refreshing: false, username: ctx.username ?? '', host: ctx.host ?? '' };
+      if (updated === null) return JSON.stringify({ statusLead: 'Account data unavailable', statusStrong: '', statusMore: '', statusTip: '', ...base });
+      const ms = Math.max(0, (ctx.now ?? Date.now()) - updated);
+      const m = Math.floor(ms / 60000), h = Math.floor(m / 60), d = Math.floor(h / 24);
+      const ago = d >= 1 ? `${d}d ${h % 24}h` : h >= 1 ? `${h}h ${m % 60}m` : `${Math.max(1, m)}m`;
+      const strong = ms < 10_000 ? 'just now' : `${ago} ago`;
+      const more = cached ? 'cached readings' : 'live';
+      const seconds = ctx.intervalSeconds ?? 60;
+      const every = seconds < 60 ? `${seconds} s` : seconds % 60 === 0 ? `${seconds / 60} min` : `${Math.floor(seconds / 60)} min ${seconds % 60} s`;
+      const when = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).format(new Date(updated));
+      return JSON.stringify({ statusLead: 'Updated', statusStrong: strong, statusMore: more,
+        statusTip: `Last refresh ${when} · ${more} · every ${every}`, ...base });
+    },
     // `fmt::label_at` (`labelAt`): the same words `Intl` gives in the display zone, as the runtime formats them.
     labelAt: (value, prefix, zone) => {
       if (typeof value !== 'string' || !value) return '';

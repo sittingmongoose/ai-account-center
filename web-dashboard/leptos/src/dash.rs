@@ -359,6 +359,31 @@ pub fn e2e_page() -> bool {
     e2e()
 }
 
+/// The frame header's line (`view-model.mjs chromeView`), built in Rust (`aac-views::home::chrome_view`) from the
+/// dashboard answer and the page's own context (`X-AAC-Home-Context`'s shape, `homeContext()`), plus whether a refresh
+/// runs. Empty when the page's locale or zone facts are not ones this build proves: the caller keeps its last line.
+///
+/// Called from a function, never at a module body: page modules are evaluated before the instance is bound.
+#[allow(dead_code)] // exported to the page through the seam; the browser calls it, Rust does not
+#[wasm_bindgen::prelude::wasm_bindgen(js_name = chromeView)]
+pub fn chrome_view(data_json: &str, ctx_json: &str, refreshing: bool) -> String {
+    #[derive(Default, serde::Deserialize)]
+    #[serde(rename_all = "camelCase", default)]
+    struct Ctx {
+        now: i64,
+        username: String,
+        host: String,
+    }
+    let Ok(data) = serde_json::from_str::<serde_json::Value>(data_json) else {
+        return String::new();
+    };
+    let Ok(ctx) = serde_json::from_str::<Ctx>(ctx_json) else {
+        return String::new();
+    };
+    let line = aac_views::home::chrome_view(ctx.now, &ctx.username, &ctx.host, &data, refreshing);
+    serde_json::to_string(&line).unwrap_or_default()
+}
+
 /// The last Accounts view, as an object (`window.__aacLastAccounts`).
 #[cfg(target_arch = "wasm32")]
 fn hook_accounts(json: &str) {

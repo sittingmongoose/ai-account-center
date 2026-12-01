@@ -1143,6 +1143,67 @@ fn chrome(cx: &Ctx, data: &Value, every: &[Value], ctx: &HomeContext) -> R<Chrom
     })
 }
 
+/// The frame header's line over Home and Accounts (`view-model.mjs chromeView`): the words the served Home view's
+/// `chrome` carries, plus the one state a held generation never has, "Refreshing". Built from the page's own clock and
+/// interval, so the page draws it without a second composer.
+///
+/// It reads no formatter facts: the three fields the frame draws are an age word ("just now", "2m ago"), `live` or
+/// `cached readings`, and a count — none of them the zone or locale words `chrome`'s tooltip writes, which the frame
+/// never shows (the JS line's `statusTip` had no reader). So unlike the served view's `chrome` it cannot decline.
+pub fn chrome_view(
+    now: i64,
+    username: &str,
+    host: &str,
+    data: &Value,
+    refreshing: bool,
+) -> ChromeView {
+    let accounts = data.get("accounts").and_then(Value::as_array);
+    let base = ChromeView {
+        username: username.into(),
+        host: host.into(),
+        ..ChromeView::default()
+    };
+    if refreshing {
+        return ChromeView {
+            status_lead: "Refreshing".into(),
+            status_strong: accounts
+                .map(|accounts| format!("{} accounts", accounts.len()))
+                .unwrap_or_default(),
+            status_more: String::new(),
+            status_tip: "Asking every provider for fresh readings".into(),
+            refreshing: true,
+            ..base
+        };
+    }
+    let Some(updated) = valid_date(data.get("updatedAt")).ok().flatten() else {
+        return ChromeView {
+            status_lead: "Account data unavailable".into(),
+            ..base
+        };
+    };
+    let delta = now - updated;
+    let strong = if delta < 10_000 {
+        "just now".to_string()
+    } else {
+        format!("{} ago", duration(delta))
+    };
+    let cached = accounts.is_some_and(|accounts| {
+        accounts
+            .iter()
+            .any(|a| is_str(get(Some(a), "status"), "cached"))
+    });
+    let more = if cached { "cached readings" } else { "live" };
+    ChromeView {
+        status_lead: "Updated".into(),
+        status_strong: strong,
+        status_more: more.into(),
+        // The frame shows no tooltip on this line (the JS `statusTip` had no reader), and the time word in it would
+        // need the page's zone facts for nothing: empty rather than a sentence without its instant.
+        status_tip: String::new(),
+        ..base
+    }
+}
+
 #[cfg(test)]
 mod page_words_tests {
     use super::*;
@@ -1165,5 +1226,66 @@ mod page_words_tests {
             "Jan 1, 12:00 AM"
         );
         assert!(fmt.valid(), "no clock word went missing");
+    }
+
+    fn dashboard(updated: &str, status: &str) -> Value {
+        serde_json::json!({
+            "schemaVersion": 1,
+            "updatedAt": updated,
+            "accounts": [{ "id": "claude:a", "provider": "claude", "status": status }],
+        })
+    }
+
+    #[test]
+    fn the_header_line_is_the_served_views_words() {
+        let at = 1_767_225_600_000;
+        let updated = "2026-01-01T00:00:00.000Z";
+        let live = chrome_view(
+            at + 3_000,
+            "labadmin",
+            "fixture",
+            &dashboard(updated, "ok"),
+            false,
+        );
+        assert_eq!(live.status_lead, "Updated");
+        assert_eq!(live.status_strong, "just now");
+        assert_eq!(live.status_more, "live");
+        assert_eq!(
+            live.status_tip, "",
+            "the frame shows no tooltip on this line"
+        );
+        assert_eq!(live.username, "labadmin");
+        assert_eq!(live.host, "fixture");
+
+        let cached = chrome_view(at + 125_000, "", "", &dashboard(updated, "cached"), false);
+        assert_eq!(cached.status_strong, "2m ago");
+        assert_eq!(cached.status_more, "cached readings");
+        assert!(!cached.refreshing);
+
+        let missing = chrome_view(at, "", "", &serde_json::json!({}), false);
+        assert_eq!(missing.status_lead, "Account data unavailable");
+        assert_eq!(missing.status_strong, "");
+    }
+
+    #[test]
+    fn a_refreshing_line_counts_only_a_real_accounts_answer() {
+        let at = 1_767_225_600_000;
+        for (data, count) in [
+            (Value::Null, ""),
+            (serde_json::json!({}), ""),
+            (serde_json::json!({ "accounts": null }), ""),
+            (serde_json::json!({ "accounts": [] }), "0 accounts"),
+            (
+                serde_json::json!({ "accounts": [{ "id": "a", "hidden": true }] }),
+                "1 accounts",
+            ),
+        ] {
+            let line = chrome_view(at, "", "", &data, true);
+            assert!(line.refreshing);
+            assert_eq!(line.status_lead, "Refreshing");
+            assert_eq!(line.status_strong, count, "{data}");
+            assert_eq!(line.status_more, "");
+            assert_eq!(line.status_tip, "Asking every provider for fresh readings");
+        }
     }
 }

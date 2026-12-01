@@ -1085,8 +1085,11 @@ function providerCards(accounts, hidden, now) {
     });
 }
 
-/** Header status line: "Updated 1m ago · cached readings". */
-export function chromeView(
+/**
+ * The composer's own header line, for `dashboardViewModel` only (Details still reads its rows). The frame draws the
+ * runtime's line (`dash.rs` `chromeView`, `aac-views::home::chrome_view`) and no module imports this one.
+ */
+function chromeView(
   data,
   { now = Date.now(), refreshing = false, intervalSeconds = 60, username = '', host = '' } = {}
 ) {
