@@ -188,6 +188,22 @@ pub fn usage_view(
     style: intl::Style,
     sizes: &Sizes,
 ) -> R<(Value, TrendPaths)> {
+    usage_view_with_data(payload, state, now, zone_name, zone, style, sizes)
+        .map(|(view, paths, _)| (view, paths))
+}
+
+/// `usageView` and the activity it validated, so a caller that needs the frame's facts does not walk the answer
+/// twice.
+#[allow(clippy::too_many_arguments)]
+pub fn usage_view_with_data(
+    payload: &Value,
+    state: &PageState,
+    now: i64,
+    zone_name: &str,
+    zone: &Zone,
+    style: intl::Style,
+    sizes: &Sizes,
+) -> R<(Value, TrendPaths, ActivityData)> {
     let data = activity_data(payload, now)?;
     let range = page_range(state, &data, now, zone)?;
     let shown = models_shown(&data, state);
@@ -312,7 +328,7 @@ pub fn usage_view(
         "calendar": calendar,
         "range": range_json,
     });
-    Ok((view, paths))
+    Ok((view, paths, data))
 }
 
 /// `analyticsSlintModel`: the version-7 view the page draws, from the usage view, the quota block, the agenda and the

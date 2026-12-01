@@ -3,6 +3,9 @@
 // so the guard can return a response without a second allocation.
 #![allow(clippy::result_large_err)]
 mod analytics_routes;
+
+/// The Analytics view's composer, for the private fixture read (`Handler::AnalyticsView`).
+pub(crate) use analytics_routes::compose_envelope;
 mod app_updates_owner;
 mod compose;
 mod dashboard_events;

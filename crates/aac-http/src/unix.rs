@@ -1658,6 +1658,34 @@ async fn handle(state: AppState, row: Arc<Row>, req: Request) -> Response {
                 Err(reason) => decline(row.handler, reason),
             }
         }
+        // The Analytics view from a composed envelope (the kit's fixture read and the parity table): the page's own
+        // answer and context in, the version-7 view out, through the public route's composer.
+        Handler::AnalyticsView => {
+            if req.uri().query().is_some() {
+                return decline(row.handler, Decline::Shape);
+            }
+            let Ok(bytes) = to_bytes(req.into_body(), INPUT_CAP).await else {
+                return decline(row.handler, Decline::Shape);
+            };
+            match shared
+                .limits
+                .blocking(row.pool, move || {
+                    crate::public_auth::compose_envelope(&bytes)
+                        .map(|answer| aac_views::js_json::write(&answer))
+                })
+                .await
+            {
+                Ok(bytes) => {
+                    let mut response = Response::new(axum::body::Body::from(bytes));
+                    response.headers_mut().insert(
+                        axum::http::header::CONTENT_TYPE,
+                        HeaderValue::from_static("application/json"),
+                    );
+                    response
+                }
+                Err(reason) => decline(row.handler, reason),
+            }
+        }
         read => {
             let path = req.uri().path().to_owned();
             let query = req.uri().query().is_some();

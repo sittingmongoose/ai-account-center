@@ -62,6 +62,9 @@ pub(crate) enum Handler {
     UsageSample,
     /// R5/A2: the native Analytics read (store history, activity, pricing, display zone).
     Analytics,
+    /// `GET /api/views/analytics` from a composed envelope (the kit's fixture read): the page's answer and context in,
+    /// the version-7 view out, through the same composer the public route uses.
+    AnalyticsView,
     ClaudeOpen,
     ClaudeHistoryCleanup,
 }
@@ -114,6 +117,7 @@ impl Handler {
             "store" => Handler::Store,
             "usage-sample" => Handler::UsageSample,
             "analytics" => Handler::Analytics,
+            "analytics-view" => Handler::AnalyticsView,
             "claude-open" => Handler::ClaudeOpen,
             "claude-history-cleanup" => Handler::ClaudeHistoryCleanup,
             _ => return None,

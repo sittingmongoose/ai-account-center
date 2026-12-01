@@ -650,6 +650,19 @@ struct ViewContext {
     sizes: ViewSizes,
     #[serde(default)]
     dashboard: Option<Value>,
+    /// The 15-second tick asks for the header words only: the whole view lays out every block.
+    #[serde(default)]
+    head_only: bool,
+}
+
+/// The answer's shape, for both the public route and the private fixture read: the version-7 view (unless only the
+/// header was asked for), the header words the 15-second tick rewrites, and the facts the frame decides freshness,
+/// coverage and polling from.
+fn envelope(view: Option<Value>, head: Value, facts: Value) -> Value {
+    match view {
+        Some(view) => json!({ "view": view, "head": head, "facts": facts }),
+        None => json!({ "head": head, "facts": facts }),
+    }
 }
 
 fn view_unavailable() -> Reply {
@@ -738,90 +751,183 @@ pub(super) async fn analytics_view(
     let Some(now) = context.now.or(server_now) else {
         return super::service_error();
     };
+    let composed = tokio::task::spawn_blocking(move || compose(&payload, &context, now)).await;
+    let Some(Some(answer)) = composed.ok() else {
+        return view_unavailable();
+    };
+    let mut out = no_store(super::json_bytes(
+        200,
+        aac_views::js_json::write(&answer),
+    ));
+    if head {
+        *out.body_mut() = axum::body::Body::empty();
+    }
+    out
+}
+
+/// The page state the composition runs on.
+fn page_state(context: &ViewContext) -> aac_views::analytics_usage::PageState {
+    aac_views::analytics_usage::PageState {
+        range: context.page.range.clone(),
+        from: context.page.from,
+        to: context.page.to,
+        prov: context.page.prov.clone(),
+        heat: if context.page.heat.is_empty() { "cost".into() } else { context.page.heat.clone() },
+        donut: if context.page.donut.is_empty() { "tokens".into() } else { context.page.donut.clone() },
+        cbm_sort: if context.page.cbm_sort.is_empty() { "cost".into() } else { context.page.cbm_sort.clone() },
+        donut_open: context.page.donut_open.clone(),
+        split: context.page.split,
+        cache: context.page.cache,
+    }
+}
+
+fn sizes(context: &ViewContext) -> aac_views::analytics_usage_view::Sizes {
+    aac_views::analytics_usage_view::Sizes {
+        trend: context.sizes.trend.as_ref().map(|b| (b.w, b.h)),
+        daily: context.sizes.daily.as_ref().map(|b| (b.w, b.h)),
+        heat: context.sizes.heat.as_ref().map(|h| (h.w, h.h, h.cell_w)),
+    }
+}
+
+/// `compose`: the version-7 view (or only the header, for the tick) and the frame's facts, from one answer and the
+/// page's own facts. A locale or zone the layer cannot prove is `None`, never an invented view.
+fn compose(payload: &Value, context: &ViewContext, now: i64) -> Option<Value> {
+    let style = aac_num::intl::proven_style(&context.probe)?;
+    let zone =
+        aac_num::intl::Zone::proven(context.zone.from, context.zone.to, &context.zone.offsets)?;
+    let page = page_state(context);
     let minute = now.div_euclid(60_000) * 60_000;
-    let composed = tokio::task::spawn_blocking(move || -> Option<Vec<u8>> {
-        let style = aac_num::intl::proven_style(&context.probe)?;
-        let zone = aac_num::intl::Zone::proven(
-            context.zone.from,
-            context.zone.to,
-            &context.zone.offsets,
-        )?;
-        let page = aac_views::analytics_usage::PageState {
-            range: context.page.range,
-            from: context.page.from,
-            to: context.page.to,
-            prov: context.page.prov,
-            heat: if context.page.heat.is_empty() { "cost".into() } else { context.page.heat },
-            donut: if context.page.donut.is_empty() { "tokens".into() } else { context.page.donut },
-            cbm_sort: if context.page.cbm_sort.is_empty() { "cost".into() } else { context.page.cbm_sort },
-            donut_open: context.page.donut_open,
-            split: context.page.split,
-            cache: context.page.cache,
-        };
-        let sizes = aac_views::analytics_usage_view::Sizes {
-            trend: context.sizes.trend.as_ref().map(|b| (b.w, b.h)),
-            daily: context.sizes.daily.as_ref().map(|b| (b.w, b.h)),
-            heat: context
-                .sizes
-                .heat
-                .as_ref()
-                .map(|h| (h.w, h.h, h.cell_w)),
-        };
-        let dashboard = context.dashboard.as_ref();
-        let hidden = dashboard
-            .map(|d| aac_views::analytics_accounts::hidden_providers(Some(d)))
-            .unwrap_or_default();
-        let (usage, paths) = aac_views::analytics_usage_view::usage_view(
-            &payload,
+    let dashboard = context.dashboard.as_ref();
+    if context.head_only {
+        let (head, data) = aac_views::analytics_usage_head::usage_head_with_data(
+            payload,
             &page,
             now,
             &context.zone_name,
             &zone,
             style,
-            &sizes,
         )
         .ok()?;
-        let open: std::collections::HashSet<String> = context.page.open.into_iter().collect();
-        let compare: std::collections::HashSet<String> = context.page.compare.into_iter().collect();
-        let collapsed: std::collections::HashSet<String> = context.page.collapsed.into_iter().collect();
-        let quota_ctx = aac_views::analytics_quota_view::Ctx {
-            now: minute,
-            dashboard,
-            hidden: Some(&hidden),
-            open: &open,
-            collapsed: &collapsed,
-            focus_width: context.sizes.focus.as_ref().map(|b| b.w),
-            focus_height: context.sizes.focus.as_ref().map(|b| b.h),
-            compare: &compare,
-        };
-        let quota = aac_views::analytics_quota_view::quota_view(&payload, &quota_ctx, &zone, style).ok()?;
-        let accounts = aac_views::analytics_accounts::accounts(
-            &payload,
-            dashboard,
-            Some(&hidden),
-            minute,
-        )
-        .ok()?;
-        let agenda =
-            aac_views::analytics_accounts::agenda_view(&accounts, minute, &zone, style).ok()?;
-        let view = aac_views::analytics_usage_view::analytics_slint_model(
-            &page,
-            &usage,
-            &quota,
-            &aac_views::analytics_accounts::agenda_json(&agenda),
-            &paths,
-        );
-        Some(aac_views::js_json::write(&view))
-    })
-    .await;
-    let Some(Some(bytes)) = composed.ok() else {
-        return view_unavailable();
-    };
-    let mut out = no_store(super::json_bytes(200, bytes));
-    if head {
-        *out.body_mut() = axum::body::Body::empty();
+        return Some(envelope(None, head, facts(payload, &data)));
     }
-    out
+    let (usage, paths, data) = aac_views::analytics_usage_view::usage_view_with_data(
+        payload,
+        &page,
+        now,
+        &context.zone_name,
+        &zone,
+        style,
+        &sizes(context),
+    )
+    .ok()?;
+    let head = usage.get("head")?.clone();
+    let hidden = dashboard
+        .map(|d| aac_views::analytics_accounts::hidden_providers(Some(d)))
+        .unwrap_or_default();
+    let open: std::collections::HashSet<String> = context.page.open.iter().cloned().collect();
+    let compare: std::collections::HashSet<String> = context.page.compare.iter().cloned().collect();
+    let collapsed: std::collections::HashSet<String> = context.page.collapsed.iter().cloned().collect();
+    let quota_ctx = aac_views::analytics_quota_view::Ctx {
+        now: minute,
+        dashboard,
+        hidden: Some(&hidden),
+        open: &open,
+        collapsed: &collapsed,
+        focus_width: context.sizes.focus.as_ref().map(|b| b.w),
+        focus_height: context.sizes.focus.as_ref().map(|b| b.h),
+        compare: &compare,
+    };
+    let quota = aac_views::analytics_quota_view::quota_view(payload, &quota_ctx, &zone, style).ok()?;
+    let accounts = aac_views::analytics_accounts::accounts(payload, dashboard, Some(&hidden), minute)
+        .ok()?;
+    let agenda = aac_views::analytics_accounts::agenda_view(&accounts, minute, &zone, style).ok()?;
+    let view = aac_views::analytics_usage_view::analytics_slint_model(
+        &page,
+        &usage,
+        &quota,
+        &aac_views::analytics_accounts::agenda_json(&agenda),
+        &paths,
+    );
+    Some(envelope(Some(view), head, facts(payload, &data)))
+}
+
+/// The facts the frame decides freshness, coverage, polling and check-in from, in the shape its page rules read.
+fn facts(payload: &Value, data: &aac_views::analytics_usage::ActivityData) -> Value {
+    let parse = |text: Option<&Value>| {
+        text.and_then(Value::as_str)
+            .and_then(aac_num::ecma::parse_instant)
+    };
+    let as_of = match payload.get("asOf") {
+        Some(value) => parse(Some(value)),
+        None => parse(payload.get("updatedAt")),
+    }
+    .or(data.fetched);
+    let activity = payload.get("activity").cloned().unwrap_or(Value::Null);
+    let scanning = activity
+        .get("sources")
+        .and_then(Value::as_array)
+        .is_some_and(|sources| {
+            sources
+                .iter()
+                .any(|source| source.get("state").and_then(Value::as_str) == Some("scanning"))
+        });
+    let totals = match activity.get("totals") {
+        Some(Value::Null) | None => false,
+        Some(Value::Bool(false)) => false,
+        Some(_) => true,
+    };
+    let scanning_tools: Vec<Value> = aac_views::analytics_usage_head::host_progress(payload)
+        .into_iter()
+        .filter(|progress| progress.scanning > 0)
+        .map(|progress| json!({ "done": progress.done, "total": progress.total }))
+        .collect();
+    let account_ids: Vec<&str> = payload
+        .get("accounts")
+        .and_then(Value::as_array)
+        .map(|accounts| {
+            accounts
+                .iter()
+                .filter_map(|account| account.get("id").and_then(Value::as_str))
+                .collect()
+        })
+        .unwrap_or_default();
+    json!({
+        "key": data.api_key.clone(),
+        "updatedAt": payload.get("updatedAt").cloned().unwrap_or(Value::Null),
+        "asOf": as_of,
+        "stale": payload.get("stale").and_then(Value::as_bool).unwrap_or(false),
+        "refreshError": payload.get("refreshError").cloned().unwrap_or(Value::Null),
+        "refreshing": payload.get("refreshing").and_then(Value::as_bool).unwrap_or(false) || data.refreshing,
+        "activity": { "status": data.status.clone(), "refreshing": data.refreshing, "totals": totals, "scanning": scanning },
+        "refreshingRemote": data.refreshing_remote.clone(),
+        "scanning": scanning_tools,
+        "rangeFrom": data.api_from,
+        "resolution": data.resolution,
+        "availableFrom": data.available_from,
+        "accountIds": account_ids,
+    })
+}
+
+/// The private fixture read (the kit's own `aac-http`): `{"payload": <answer>, "context": <the page's context>}`
+/// composes exactly what the public route serves, so a check can draw a view the server under test could not
+/// build from its own empty store. Made-up data only; the service's boot secret and principal admit it.
+pub(crate) fn compose_envelope(bytes: &[u8]) -> Result<Value, aac_views::decline::Decline> {
+    use aac_views::decline::Decline;
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Envelope {
+        payload: Value,
+        context: String,
+    }
+    let envelope: Envelope = crate::json_object::from_slice(bytes, &["payload", "context"])
+        .map_err(|_| Decline::Shape)?;
+    let context: ViewContext =
+        serde_json::from_str(&envelope.context).map_err(|_| Decline::Shape)?;
+    let now = context
+        .now
+        .or_else(|| aac_core::UtcMs::now().ok().map(|t| t.get() as i64))
+        .ok_or(Decline::Unsupported)?;
+    compose(&envelope.payload, &context, now).ok_or(Decline::Unsupported)
 }
 
 #[cfg(test)]
@@ -966,8 +1072,121 @@ mod tests {
         let bytes = axum::body::to_bytes(reply.into_body(), 4 * 1024 * 1024)
             .await
             .expect("the view body");
-        let view: Value = serde_json::from_slice(&bytes).expect("the view parses");
-        assert_eq!(view, case["views"]["view"], "the served view is the recorded one");
+        let answer: Value = serde_json::from_slice(&bytes).expect("the answer parses");
+        assert_eq!(
+            answer["view"], case["views"]["view"],
+            "the served view is the recorded one"
+        );
+        assert_eq!(
+            answer["head"], case["views"]["head"],
+            "the header words are the recorded ones"
+        );
+        assert_eq!(answer["facts"]["key"], "7d");
+        assert_eq!(answer["facts"]["resolution"], "hour");
+        assert_eq!(
+            answer["facts"]["accountIds"],
+            json!([
+                "claude-1",
+                "claude-2",
+                "codex-1",
+                "codex-2",
+                "zai-1",
+                "muse-1",
+                "qwen-1",
+                "kimi-1",
+                "opencode-1",
+                "mistral-1",
+                "antigravity-1",
+                "claude-3",
+                "cursor-1"
+            ])
+        );
+        assert!(
+            answer["facts"]["asOf"].as_i64().is_some(),
+            "the answer's own instant"
+        );
+        assert_eq!(answer["facts"]["refreshing"], false);
+        assert_eq!(answer["facts"]["stale"], false);
+    }
+
+    /// The page's recorded context, in the header's shape.
+    fn recorded_context(case: &Value) -> Value {
+        let page = &case["page"];
+        json!({
+            "probe": case["probe"].clone(),
+            "zone": case["zone"].clone(),
+            "zoneName": case["zoneName"].clone(),
+            "now": case["now"].clone(),
+            "page": {
+                "range": page["range"].clone(),
+                "from": page["from"].clone(),
+                "to": page["to"].clone(),
+                "prov": page["prov"].clone(),
+                "split": page["split"].clone(),
+                "cache": page["cache"].clone(),
+                "donut": page["donut"].clone(),
+                "heat": page["heat"].clone(),
+                "cbmSort": page["cbmSort"].clone(),
+                "open": page["open"].clone(),
+                "compare": page["compare"].clone(),
+                "collapsed": page["collapsed"].clone(),
+                "donutOpen": page["donutOpen"].clone(),
+            },
+            "sizes": page["sizes"].clone(),
+            "dashboard": case["dashboard"].clone(),
+        })
+    }
+
+    #[test]
+    fn the_fixture_read_composes_the_recorded_page_view() {
+        let record: Value = serde_json::from_str(include_str!(
+            "../../../../tests/spec/views/analytics/cases.json"
+        ))
+        .expect("the recorded cases parse");
+        let case = &record["cases"][1];
+        let body = json!({
+            "payload": case["payload"].clone(),
+            "context": recorded_context(case).to_string(),
+        })
+        .to_string();
+        let answer = compose_envelope(body.as_bytes()).expect("the fixture composer answers");
+        assert_eq!(answer["view"], case["views"]["view"]);
+        assert_eq!(answer["head"], case["views"]["head"]);
+        assert_eq!(answer["facts"]["key"], "7d");
+    }
+
+    #[test]
+    fn the_fixture_read_refuses_a_body_that_is_not_the_envelope() {
+        for body in [
+            br#"{}"#.as_slice(),
+            br#"{"payload":{}}"#,
+            br#"{"context":"{}"}"#,
+            br#"{"payload":{},"context":"{}"}"#,
+            br#"{"payload":{},"context":"{}","extra":1}"#,
+        ] {
+            assert!(
+                compose_envelope(body).is_err(),
+                "{}",
+                String::from_utf8_lossy(body)
+            );
+        }
+    }
+
+    #[test]
+    fn the_head_only_read_leaves_the_view_out() {
+        let record: Value = serde_json::from_str(include_str!(
+            "../../../../tests/spec/views/analytics/cases.json"
+        ))
+        .expect("the recorded cases parse");
+        let case = &record["cases"][0];
+        let mut context = recorded_context(case);
+        context["headOnly"] = json!(true);
+        let body = json!({ "payload": case["payload"].clone(), "context": context.to_string() })
+            .to_string();
+        let answer = compose_envelope(body.as_bytes()).expect("the header composer answers");
+        assert!(answer.get("view").is_none(), "no block is laid out");
+        assert_eq!(answer["head"], case["views"]["head"]);
+        assert_eq!(answer["facts"]["key"], "7d");
     }
 
     #[tokio::test]

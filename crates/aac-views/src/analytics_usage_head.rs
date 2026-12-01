@@ -162,6 +162,19 @@ pub fn usage_head(
     zone: &Zone,
     style: intl::Style,
 ) -> R<Value> {
+    usage_head_with_data(payload, state, now, zone_name, zone, style).map(|(head, _)| head)
+}
+
+/// `usageHead` and the activity it validated, so a caller that needs the frame's facts does not walk the answer
+/// twice.
+pub fn usage_head_with_data(
+    payload: &Value,
+    state: &PageState,
+    now: i64,
+    zone_name: &str,
+    zone: &Zone,
+    style: intl::Style,
+) -> R<(Value, ActivityData)> {
     let data = activity_data(payload, now)?;
     let range = page_range(state, &data, now, zone)?;
     let progress = host_progress(payload);
@@ -223,7 +236,7 @@ pub fn usage_head(
             ""
         }
     );
-    Ok(json!({
+    Ok((json!({
         "scope": format!("CLI usage logs · local time{zone_part}{history_note} · read "),
         "read": read,
         "updating": updating,
@@ -233,7 +246,7 @@ pub fn usage_head(
         "custom": state.range == "custom",
         "range": if state.range.is_empty() { "7d" } else { state.range.as_str() },
         "prov": if state.prov.is_empty() { "all" } else { state.prov.as_str() },
-    }))
+    }), data))
 }
 
 /// `rowsIn`: the hourly rows the page range and the provider filter keep.

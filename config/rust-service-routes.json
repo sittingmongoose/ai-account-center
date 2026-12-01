@@ -35,6 +35,7 @@
   { "method": "POST", "path": "/api/app-updates/retry", "owner": "rust", "group": "app-updates", "roles": ["admin"], "budgetMs": 400, "handler": "app-updates" },
   { "method": "POST", "path": "/api/app-updates/cancel", "owner": "rust", "group": "app-updates", "roles": ["admin"], "budgetMs": 400, "handler": "app-updates" },
   { "method": "GET", "path": "/api/views/home", "owner": "rust", "group": "home", "roles": ["admin"], "budgetMs": 400, "handler": "home" },
+  { "method": "GET", "path": "/api/views/analytics", "owner": "rust", "group": "analytics", "roles": ["admin"], "budgetMs": 8000, "handler": "analytics-view" },
   { "method": "PUT", "path": "/internal/feed/{source}", "owner": "rust", "group": "internal", "roles": ["service"], "budgetMs": 400, "handler": "feed" },
   { "method": "GET", "path": "/internal/feed/{source}", "owner": "rust", "group": "internal", "roles": ["service"], "budgetMs": 400, "handler": "feed-status" },
   { "method": "PUT", "path": "/internal/home-inputs", "owner": "rust", "group": "internal", "roles": ["service"], "budgetMs": 400, "handler": "home-inputs" },
