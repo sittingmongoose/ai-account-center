@@ -169,7 +169,7 @@ const zoneFacts = new Map();
  * the one these offsets give (aac-views `Zone`): the probe proves the punctuation, this proves the zone's rules,
  * which another engine's time zone data can set differently (Africa/Casablanca from 2026-09-20). Cached per zone and day.
  */
-export function homeZoneFacts(timeZone, now, pastDays = HOME_ZONE_DAYS.past, futureDays = HOME_ZONE_DAYS.future) {
+export function homeZoneFacts(timeZone, now) {
   const day = Math.floor(now / ZONE_DAY) * ZONE_DAY;
   const key = `${timeZone}|${day}`;
   const known = zoneFacts.get(key);
@@ -182,8 +182,8 @@ export function homeZoneFacts(timeZone, now, pastDays = HOME_ZONE_DAYS.past, fut
     const local = Date.UTC(Number(p.year), Number(p.month) - 1, Number(p.day), Number(p.hour) % 24, Number(p.minute), Number(p.second));
     return Math.round((local - Math.floor(ms / 1000) * 1000) / 60_000);
   };
-  const from = day - pastDays * ZONE_DAY;
-  const to = day + futureDays * ZONE_DAY;
+  const from = day - HOME_ZONE_DAYS.past * ZONE_DAY;
+  const to = day + HOME_ZONE_DAYS.future * ZONE_DAY;
   const offsets = [[from, offset(from)]];
   for (let t = from; t < to; ) {
     const current = offsets[offsets.length - 1][1];

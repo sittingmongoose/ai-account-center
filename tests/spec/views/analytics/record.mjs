@@ -18,7 +18,7 @@ import {
 import { usageView, usageHead, trendPaths, activityData, pageRange, zoneName } from '../../../../web-dashboard/public/analytics-usage.mjs';
 import { quotaView, agendaView } from '../../../../web-dashboard/public/analytics-quota.mjs';
 import { analyticsSlintModel } from '../../../../web-dashboard/public/analytics-data.mjs';
-import { homeFormatProbe, homeZoneFacts } from '../../../../web-dashboard/public/view-model.mjs';
+import { homeFormatProbe } from '../../../../web-dashboard/public/view-model.mjs';
 
 // A fixed instant, so every "read 2m ago", sample point and seeded fixture row is the same on every run.
 // 2026-12-01T00:00:00Z is a Tuesday, 19:00 Monday evening in the default display zone (America/New_York).
@@ -150,11 +150,40 @@ const cases = PAGE_STATES.map((state) => {
 
 // The seam carries facts, not formatters (PORT-SEAM-DESIGN §2.1): the page's own format probe and its zone offsets
 // over a window that covers every instant these cases write. A Rust composer proves both before it writes a word.
+// The offsets are computed here (the calendar can reach the oldest stored day, ten years back), not by the page's
+// homeZoneFacts, whose 120-day window is Home's: a published file is not widened for a test.
+const DAY = 86_400_000;
+const STEP = 6 * 3_600_000;
+function wideZoneFacts(timeZone, now, pastDays, futureDays) {
+	const day = Math.floor(now / DAY) * DAY;
+	const parts = new Intl.DateTimeFormat('en-US', {
+		timeZone, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric',
+	});
+	const offset = (ms) => {
+		const p = Object.fromEntries(parts.formatToParts(ms).map(({ type, value }) => [type, value]));
+		const local = Date.UTC(Number(p.year), Number(p.month) - 1, Number(p.day), Number(p.hour) % 24, Number(p.minute), Number(p.second));
+		return Math.round((local - Math.floor(ms / 1000) * 1000) / 60_000);
+	};
+	const from = day - pastDays * DAY, to = day + futureDays * DAY;
+	const offsets = [[from, offset(from)]];
+	for (let t = from; t < to; ) {
+		const current = offsets[offsets.length - 1][1];
+		const next = Math.min(t + STEP, to);
+		if (offset(next) === current) { t = next; continue; }
+		let lo = t / 1000, hi = next / 1000;
+		while (hi - lo > 1) {
+			const mid = Math.floor((lo + hi) / 2);
+			if (offset(mid * 1000) === current) lo = mid; else hi = mid;
+		}
+		offsets.push([hi * 1000, offset(hi * 1000)]);
+		t = hi * 1000;
+	}
+	return { from, to, offsets };
+}
 const record = {
 	version: 1, now: NOW, timeZone: 'America/New_York', zoneName: zoneName(NOW),
 	probe: homeFormatProbe(),
-	// the calendar can reach the oldest stored day (ten years back): the facts must cover what the view writes
-	zone: homeZoneFacts('America/New_York', NOW, 3700, 400),
+	zone: wideZoneFacts('America/New_York', NOW, 3700, 400),
 	cases,
 };
 const text = `${JSON.stringify(record)}\n`;
