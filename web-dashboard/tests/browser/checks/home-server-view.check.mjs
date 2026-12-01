@@ -12,11 +12,11 @@ import { homeAccounts, homeProfiles } from '../home-fixture.mjs';
 const NOW = Math.floor(Date.now() / 60_000) * 60_000;
 
 /** The config derives rustHome from rustHomeFed; the checks read the same implication, not the raw arg. */
-const rustHomeOn = (t) => [t.args.rustHome, t.args.rustHomeFed, t.args.cut].some((value) => !!value && value !== '0');
+const rustHomeOn = (t) => [t.args.rustHome, t.args.rustHomeFed].some((value) => !!value && value !== '0');
 /**
- * Whether the server under test offers Home. Every run boots the native launcher (`cut = true` in
- * browser-check.config.mjs since b30b40a19 deleted the JS front door), and that launcher offers Home
- * unless the config is told otherwise: `--set homeView=off` is the one boot that does not.
+ * Whether the server under test offers Home. Every run boots the native launcher (the kit's config
+ * always uses the shipped binary), and that launcher offers Home unless the config is told
+ * otherwise: `--set homeView=off` is the one boot that does not.
  */
 const homeOffered = (t) => t.args.homeView !== 'off';
 const fixtureBuilderOn = (t) => [t.args.rustHome, t.args.rustHomeFed].some((value) => !!value && value !== '0');
@@ -92,9 +92,9 @@ export const tests = {
 	},
 
 	async 'home server view: real wiring'(t) {
-		// No assertion when the mode is off: a check that passes whatever the app does would report the wiring as
-		// verified. A run that wants this test asks for it (`--set rustHome=1` or `rustHomeFed=1`); without it the test
-		// records nothing.
+		// No flag, no check: the wiring is only exercised by --set rustHome=1 or rustHomeFed=1, and an
+		// absent flag used to record a green check for it (TEST-AUDIT B-1). A run without the flag
+		// now says nothing about this path instead of claiming it passed.
 		if (!rustHomeOn(t)) return;
 		await t.app.open({ page: 'home' });
 		// the first load learned the offer; a reload's first read asks the real front door, which asks the real Rust service
@@ -113,8 +113,8 @@ export const tests = {
 	},
 
 	async 'home server view: fixture, desktop and phone'(t) {
-		// `--set rustHome=1` names the fixture builder; without it there is nothing to compare, and a placeholder pass
-		// would claim the comparison ran.
+		// The fixture builder only runs with --set rustHome=1; without it this test records nothing
+		// rather than a green check for a path it did not take (TEST-AUDIT B-1).
 		if (!fixtureBuilderOn(t)) return;
 		for (const [label, size] of [['desktop 1440', { width: 1440, height: 900, mobile: false }], ['phone 390', { width: 390, height: 844, mobile: true }]]) {
 			const r = await homeIn(t, { ...size, offer: true });

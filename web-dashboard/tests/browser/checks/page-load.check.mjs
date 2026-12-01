@@ -8,7 +8,8 @@
 //
 // Real server, no stubs: route() turns the HTTP cache off, so a stubbed run can't time a warm load. For numbers worth
 // comparing, give it a prepared home with real-sized synthetic data (usage logs, a full runs folder). The timings are
-// written to <run folder>/page-load.json (and to --set out=<file>); they are recorded, not judged.
+// written to <run folder>/page-load.json (and to --set out=<file>); the `load timing: home, accounts...` test judges
+// them (first before full, every full draw within --set budgetMs=, 8 s by default).
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -210,6 +211,20 @@ export const tests = {
 		fs.writeFileSync(file, JSON.stringify(out, null, 2));
 		if (t.args.out) fs.writeFileSync(path.resolve(t.args.out), JSON.stringify(out, null, 2));
 		const line = (r) => `${r.page} cold first ${r.cold.marks[`${r.page}-first`]} full ${r.cold.marks[`${r.page}-full`]} · warm first ${r.warm.marks[`${r.page}-first`]} full ${r.warm.marks[`${r.page}-full`]} ms`;
-		await t.check('timings written', true, '', { note: out.runs.map(line).join('; ') });
+		// B-4: the marks are judged, not just written. First comes before full, and every full draw
+		// is inside a ceiling (8 s by default, so a gross regression no longer reports green);
+		// `--set budgetMs=<n>` tightens it for a release run on a known host.
+		const budget = Number(t.args.budgetMs) > 0 ? Number(t.args.budgetMs) : 8000;
+		const problems = [];
+		for (const r of out.runs) {
+			for (const kind of ['cold', 'warm']) {
+				const marks = r[kind].marks;
+				const first = marks[`${r.page}-first`];
+				const full = marks[`${r.page}-full`];
+				if (!(first > 0 && full >= first)) problems.push(`${r.page} ${kind}: first ${first} ms, full ${full} ms`);
+				if (!(full <= budget)) problems.push(`${r.page} ${kind}: full ${full} ms over ${budget} ms`);
+			}
+		}
+		await t.check(`timings: first before full, every full draw within ${budget} ms`, problems.length === 0, problems.join('; '), { note: out.runs.map(line).join('; ') });
 	},
 };

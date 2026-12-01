@@ -84,7 +84,19 @@ export const tests = {
 		fs.writeFileSync(path.join(t.run.dir, 'browser-memory.json'), JSON.stringify(out, null, 2));
 		if (t.args.out) fs.writeFileSync(path.resolve(t.args.out), JSON.stringify(out, null, 2));
 		const line = (r) => `${r.label}: heap ${r.jsHeapUsedMB} MB, wasm ${r.wasmMB} MB, renderer ${r.rendererPssMB} MB, chrome ${r.chromeTotalPssMB} MB`;
-		await t.check('memory recorded', rows.length === PAGES.length + 1, '', { note: rows.map(line).join('; ') });
+		// B-5: the idle Home is judged against the first Home sample, not only a row count that the
+		// loop guarantees. A page whose heap or DOM doubles while it sits open fails with both numbers.
+		const home = rows.find((r) => r.label === 'home');
+		const idle = rows[rows.length - 1];
+		const problems = [];
+		for (const r of rows) {
+			if (!(r.jsHeapUsedMB > 0 && r.domNodes > 0)) problems.push(`${r.label}: measured nothing (heap ${r.jsHeapUsedMB} MB, ${r.domNodes} nodes)`);
+		}
+		if (home && idle) {
+			if (idle.jsHeapUsedMB > home.jsHeapUsedMB * 2 + 50) problems.push(`idle Home heap ${idle.jsHeapUsedMB} MB against ${home.jsHeapUsedMB} MB at first draw`);
+			if (idle.domNodes > home.domNodes * 2 + 2000) problems.push(`idle Home DOM ${idle.domNodes} nodes against ${home.domNodes} at first draw`);
+		}
+		await t.check('memory: every page measured, and the idle Home does not grow without bound', problems.length === 0, problems.join('; '), { note: rows.map(line).join('; ') });
 		// Recorded by default; --set limitMB=<n> judges the idle Home renderer total PSS against n MB.
 		if (t.args.limitMB !== undefined) {
 			const limit = Number(t.args.limitMB);

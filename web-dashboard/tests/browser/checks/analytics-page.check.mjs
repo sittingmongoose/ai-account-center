@@ -105,7 +105,7 @@ const SLOW_FIRST_LOAD = `(() => {
 		set: (load) => {
 			wrapped = () => {
 				const loaded = load();
-				return calls++ === 0 ? new Promise((done) => setTimeout(() => done(loaded), 4000)) : loaded;
+				return calls++ === 0 ? new Promise((done) => setTimeout(() => { window.__aacSlowLoadsLanded = (window.__aacSlowLoadsLanded || 0) + 1; done(loaded); }, 4000)) : loaded;
 			};
 		},
 	});
@@ -175,8 +175,9 @@ const freshness = () => {
 };
 
 export const tests = {
-	async 'analytics: the signed-in browser can read the native endpoint in a cut boot'(t) {
-		if (String(t.args.cut) !== '1') return;
+	async 'analytics: the signed-in browser can read the native endpoint'(t) {
+		// The kit always boots the native launcher, so this runs every time (B-3: it used to wait for
+		// a --set cut=1 that the config read nowhere, so it never ran).
 		await t.app.open({ page: 'analytics' });
 		const reply = await t.page.evaluate(async () => {
 			const response = await fetch('/api/accounts/analytics?platform=mac&range=7d&tz=UTC');
@@ -336,18 +337,22 @@ export const tests = {
 		await stubData(t);
 		await t.goto('/app/analytics?e2e', { settleMs: 0 });
 		await t.until('the first session opens Analytics (its load held)', () => !!document.querySelector('.ax-page'), null, { timeout: 30000, hard: true });
-		const started = Date.now();
 		await t.page.evaluate(() => window.aacFrameSession.signOut());
 		await t.until('signed out', () => !!document.querySelector('.signin-page'), null, { timeout: 15000, hard: true });
 		await t.app.signIn();
 		await t.page.evaluate(() => window.aacFrameSession.recheck());
 		await t.until('the next session draws Analytics', () => document.querySelectorAll('.ax-page .kpi').length === 5, null, { timeout: 30000, hard: true });
-		// the held load lands now
-		await t.page.waitForTimeout(Math.max(0, 4800 - (Date.now() - started)));
+		// the held load lands now; wait for the load's own marker, not a wall-clock nap
+		await t.until('the first session\'s held load lands', () => (window.__aacSlowLoadsLanded || 0) >= 1, null, { timeout: 15000, hard: true });
 		const state = await t.page.evaluate(() => window.aacFrameAnalytics?.state?.() ?? null);
 		await t.check('the next session\'s controller still runs, shown', !!state && state.stopped === false && state.shown === true, JSON.stringify(state));
 		await t.page.click('.ax-tools-row .seg button:has-text("30D")');
-		await t.until('and the page still answers its controls', () => window.__aacLastAnalytics?.state?.range === '30d', null, { timeout: 10000 });
+		// B-10: the drawn control decides, not the controller's own snapshot: a page that stops
+		// reflecting the range (or loses the 30D button) fails here.
+		await t.until('the drawn range says 30D', () => {
+			const on = document.querySelector('.ax-tools-row .seg button.on');
+			return !!on && /30D/.test(on.textContent.trim()) && document.querySelectorAll('.ax-page .kpi').length === 5;
+		}, null, { timeout: 10000, hard: true });
 	},
 
 	async 'analytics: every block is drawn from the view, and the controls come back drawn'(t) {

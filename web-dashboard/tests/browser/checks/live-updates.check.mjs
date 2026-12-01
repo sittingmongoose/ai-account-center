@@ -205,9 +205,13 @@ export const tests = {
 		await t.goto('/app/home?e2e&motion', { settleMs: 300 });
 		await t.until('Home drawn', () => document.querySelectorAll('.home .hrow').length >= 8, null, { timeout: 60000, hard: true });
 		await t.page.waitForTimeout(3000);
+		// B-9: arm the same scroll and focus the idle test arms, and judge them from the film's own
+		// result. The old overwrite (`scrollResets: [], sameFocus: true`) made the film report both
+		// as kept without ever having armed them.
+		await scrollAndFocus(t, '.hrow');
 		const before = reads.dashboard;
 		const r = await idle(t, Number(t.args.filmSeconds || 95), 'film');
-		await judge(t, 'film', { ...r, scrollResets: [], sameFocus: true }, { updates: reads.dashboard - before });
+		await judge(t, 'film', r, { updates: reads.dashboard - before });
 	},
 
 	async 'idle desktop status: no flash while polls arrive'(t) {

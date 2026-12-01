@@ -193,8 +193,19 @@ export const tests = {
     try {
       await typeInto(t.page);
       await resume(t.page);
-      await t.page.waitForTimeout(36000); // frame.rs INSTALL_WAIT_MS is 30 s
-      await t.check('no notice for a build whose worker did not install', !(await t.page.$('.new-build')));
+      // B-6: watch the whole window (frame.rs INSTALL_WAIT_MS is 30 s) instead of sleeping 36 s and
+      // looking once. A notice that appears at any point fails, and the worker is never allowed to
+      // stay in `waiting`; the final verdict is read from state, not from a single delayed sample.
+      const deadline = Date.now() + 36000;
+      const seen = { notice: false, waiting: false };
+      while (Date.now() < deadline) {
+        seen.notice ||= !!(await t.page.$('.new-build'));
+        const state = await workerState(t.page);
+        seen.waiting ||= !!state.waiting;
+        await t.page.waitForTimeout(500);
+      }
+      await t.check('no notice for a build whose worker did not install', !seen.notice);
+      await t.check('the refused worker never stayed waiting', !seen.waiting);
       await t.equal('no unexpected reload when install fails', loads, 0);
       const state = await workerState(t.page);
       await t.check(

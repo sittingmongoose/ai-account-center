@@ -74,8 +74,14 @@ async function stubMedia(t) {
     (u) => new URL(u).pathname.startsWith('/api/status/files/'),
     async (r) => {
       let name = path.basename(new URL(r.request().url()).pathname);
-      if (!fs.existsSync(path.join(LEPTOS, 'fixtures', 'media', name)))
+      if (!fs.existsSync(path.join(LEPTOS, 'fixtures', 'media', name))) {
+        // B-11: the deck's own media must exist. Only the server view's writer images (which the
+        // fixture folder does not hold) may take a stand-in; a missing option-a/b file is a broken
+        // media folder, and a stand-in would hide it.
+        if (/^option-[ab](-poster)?\.(jpe?g|png|webp|mp4|webm)$/i.test(name))
+          throw new Error(`the deck's media ${name} is missing from web-dashboard/leptos/fixtures/media`);
         name = /\.(mp4|webm)$/i.test(name) ? 'option-b.mp4' : 'option-a.jpg';
+      }
       const file = path.join(LEPTOS, 'fixtures', 'media', name);
       const body = fs.readFileSync(file);
       const type = TYPES[path.extname(name)] || 'application/octet-stream';

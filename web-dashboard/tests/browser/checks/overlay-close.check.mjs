@@ -69,7 +69,13 @@ async function assertClose(t, label, closeSel, goneSel, safe, closeClick = 'clic
 async function stubMedia(t) {
 	await t.page.route((u) => new URL(u).pathname.startsWith('/api/status/files/'), async (r) => {
 		let name = path.basename(new URL(r.request().url()).pathname);
-		if (!fs.existsSync(path.join(LEPTOS, 'fixtures', 'media', name))) name = /\.(mp4|webm)$/i.test(name) ? 'option-b.mp4' : 'option-a.jpg';
+		if (!fs.existsSync(path.join(LEPTOS, 'fixtures', 'media', name))) {
+			// B-11: the deck's own media must exist; only the server view's writer images may take a
+			// stand-in, and a missing option-a/b file fails the check instead of passing on a copy.
+			if (/^option-[ab](-poster)?\.(jpe?g|png|webp|mp4|webm)$/i.test(name))
+				throw new Error(`the deck's media ${name} is missing from web-dashboard/leptos/fixtures/media`);
+			name = /\.(mp4|webm)$/i.test(name) ? 'option-b.mp4' : 'option-a.jpg';
+		}
 		const body = fs.readFileSync(path.join(LEPTOS, 'fixtures', 'media', name));
 		const type = TYPES[path.extname(name)] || 'application/octet-stream';
 		const range = /bytes=(\d+)-(\d*)/.exec(r.request().headers().range || '');

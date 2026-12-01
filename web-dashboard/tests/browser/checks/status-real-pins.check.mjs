@@ -62,7 +62,8 @@ function readSheet(t, sheet) {
 export const tests = {
   async 'status real pins: every row and sheet'(t) {
     if (!t.args.realPins) {
-      await t.record('real pins', true, 'skipped: pass --set realPins=1 --set reports=<copy> to read the real pins');
+      // Opt-in: no flag, no check. This used to record a passing "skipped" row, which read as a
+      // green check for the real pins (TEST-AUDIT B-1).
       return;
     }
     for (const format of FORMATS) {

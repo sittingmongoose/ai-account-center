@@ -44,7 +44,7 @@ cached classic page (`upgrade/fixtures/previous`, never edited), delaying classi
 | `checks/accounts-clicks.check.mjs` | Every account row's click (Details) and the provider header switches keep the page on screen at ten widths and on a phone. |
 | `checks/claude-signins.check.mjs` | Claude sign-in renewal: the notice once, the header and rows, and Details from the Accounts rows. |
 | `checks/frame.check.mjs` | The frame's tabs, address and Back, the Duo rail and band, the new-build notice, `/` serving the frame and every classic address landing on its tab, and the offline start. |
-| `checks/page-load.check.mjs` | No tab loads or waits on the retired Slint dashboard; `load timing:` records each tab's cold and warm load. |
+| `checks/page-load.check.mjs` | No tab loads or waits on the retired Slint dashboard; `load timing:` records each tab's cold and warm load and judges the marks (first before full, a full draw within `--set budgetMs=`, 8 s by default). |
 | `checks/refresh-button.check.mjs` | The header's Refresh on desktop (mouse) and phone (touch): `.pressed` from the pointer's down to its up; while its refresh runs the icon turns, aria-busy, "Refreshing", one read for two presses; it stops when Status' read or the dashboard controller's answers (at least ~600 ms); reduced motion pulses; light and dark crops. |
 
 The other files cover Home, Accounts & Settings, Analytics, Status, the Scoreboard, sign-in, overlays, reset claims and the pages together; each says what it asserts at its top.
@@ -62,11 +62,12 @@ blank frames and scroll or focus resets; its `film` test is the one to record (`
 
 ```sh
 browser-check run web-dashboard/tests/browser/checks --grep 'status real pins' \
-  --set realPins=1 --set reports=<copy of the reports share> --set registry=<copy of the pm-mail registry> [--set shoot=<title>]
+  --set realPins=1 --set t3db=<copy of the T3 state database> --set ssh=<copy of the ssh folder> \
+  --set reports=<copy of the reports share> --set registry=<copy of the pm-mail registry> [--set shoot=<title>]
 ```
 
 - **The reports.** `reports=` and `registry=` are copied into the run's temporary home, because the server writes reader receipts beside the reports. Pass a copy, never the share itself.
-- **The pins.** `realPins=1` reads this machine's T3 pins read-only (`AAC_T3_STATE_DB`). It links the real `~/.ssh` into the temporary home, so ssh's `Include ~/...` lines resolve for the other machines' pins. Teardown unlinks it before removing the home.
+- **The pins.** `realPins=1` reads a copy of this machine's T3 pins: `--set t3db=` names a copy of `~/.t3/userdata/statev2.sqlite` (required; the live database is never opened) and the config copies it into the home as `t3-state.sqlite`. `--set ssh=` names a copy of the ssh folder the other machines' pins use (config and keys; without it those pins have no route). The run links and reads nothing of the real home, and the copies are removed with the home.
 - **Nothing else is real.** HOME and every other home-like variable stay temporary, the doorbell is off, and nothing is answered.
 
 `checks/status-page.check.mjs` and `checks/scoreboard-page.check.mjs` cover the Status and Scoreboard pages: deck flows, the layout in each format (with `?safe=t,r,b,l` giving the measured Duo insets), the `?embed=1` page drawing no chrome, and honest words when `spendByStream` or `byModel` are missing. `frames/` (its own config) shoots whole-page images for review: `browser-check run web-dashboard/tests/browser/frames --set out=<folder>`, needing only `web-dashboard/leptos/pkg` built.
@@ -96,7 +97,7 @@ switch, the real front-door wiring, and the fixture Home drawn from Rust against
 DOM and pixels). The device fixture proxy takes `AAC_FIXTURE_RUST_HOME=<aac-http>` for the same, and then serves
 `/__d7/home-spec`, which runs the Home spec in the device's own browser.
 
-`--set rustHomeFed=1` is an alias for `rustHome=1`. Use `--set cut=1` for the native shipping
+`--set rustHomeFed=1` is an alias for `rustHome=1`. The kit always runs the native shipping
 launcher and the default Home fixtures.
 
 **Native Status and Scoreboard.** Run `browser-check run web-dashboard/tests/browser/checks --grep status --set rustOwned=1`

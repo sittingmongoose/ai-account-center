@@ -103,7 +103,8 @@ for (const [version, setting] of [
 ]) {
   tests[`cross-version ${version}: failed update, navigation, close last client, offline launch`] = async (t) => {
     if (!t.args[setting]) {
-      await t.check('cross-version fixture is opt in', true);
+      // Opt-in only: an absent fixture records no check instead of a green "is opt in" pass
+      // (TEST-AUDIT B-1; this branch zeroed four of this file's five tests).
       return;
     }
     const previous = readBuild(String(t.args[setting]));

@@ -4,6 +4,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 const PAGES = ['status', 'scoreboard'];
+// What the page's own picture is made of: at least one drawn member of this box exists on a
+// rendered page, so its boxes prove the shot is a page and not a blank frame (TEST-AUDIT B-2).
+const CONTENT = { status: '.c2-row', scoreboard: '.picks' };
 // The poses an installed app really gets (REAL-DEVICE-INFO.md, the 2026-11-11 review's U7): no top inset on the
 // iPhone or the open Duo (iOS keeps its status bar or band outside the page), and the folded Duo turned either way
 // with its strip on the right or the left. The Duo poses report the Duo's screen (466x678 in every pose).
@@ -51,6 +54,20 @@ export const tests = Object.fromEntries(
 					const file = path.join(out, `${page}-${f.name}-${theme}.png`);
 					await t.page.screenshot({ path: file, fullPage: true });
 					await t.check(`${page} ${f.name} ${theme}: saved`, fs.statSync(file).size > 5000);
+					// A saved PNG is not proof the page drew (TEST-AUDIT B-2): the page's own boxes
+					// must exist, have a size and sit inside the window, and the content must paint.
+					const boxes = await t.page.evaluate((sel) => {
+						const drawn = [...document.querySelectorAll(sel)].filter((el) => el.getClientRects().length);
+						const first = drawn[0]?.getBoundingClientRect();
+						return {
+							count: drawn.length,
+							box: first ? { x: Math.round(first.x), y: Math.round(first.y), w: Math.round(first.width), h: Math.round(first.height) } : null,
+							window: innerWidth,
+						};
+					}, CONTENT[page]);
+					await t.check(`${page} ${f.name} ${theme}: the page's content boxes are drawn`, boxes.count > 0 && !!boxes.box && boxes.box.w > 80 && boxes.box.h > 8, JSON.stringify(boxes));
+					await t.check(`${page} ${f.name} ${theme}: the first box sits inside the window`, !!boxes.box && boxes.box.x >= 0 && boxes.box.x + boxes.box.w <= boxes.window + 1, JSON.stringify(boxes));
+					await t.painted(CONTENT[page], `${page} ${f.name} ${theme}: the content paints`);
 					// The page itself must not scroll sideways at any format.
 					await t.check(`${page} ${f.name} ${theme}: no sideways scroll`, await t.page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1));
 				},

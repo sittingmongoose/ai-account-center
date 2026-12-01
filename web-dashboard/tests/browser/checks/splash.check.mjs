@@ -194,7 +194,9 @@ export const tests = {
 	},
 
 	async 'splash screenshots: light and dark, desktop and phone'(t) {
-		if (!t.args.shots) return t.check('screenshots only with --set shots=1', true);
+		// The shots exist only with --set shots=1; without it this records nothing rather than a
+		// green "screenshots only with the flag" check (TEST-AUDIT B-1).
+		if (!t.args.shots) return;
 		for (const scheme of ['light', 'dark']) {
 			for (const phone of [false, true]) {
 				const name = `splash-${phone ? 'phone' : 'desktop'}-${scheme}`;

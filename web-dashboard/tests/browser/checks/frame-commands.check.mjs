@@ -168,7 +168,14 @@ export const tests = {
 		});
 		await t.page.click(MENU);
 		await t.page.locator('.acct-menu .menu-item', { hasText: 'Sign out' }).click();
-		await t.page.waitForTimeout(11500);
+		// B-7: count requests while the answer is held, across a condition (the first request), then
+		// watch a bounded window for growth. The old 11.5 s nap could miss a retry that started after
+		// it and said nothing about the requests it did not see.
+		const firstDeadline = Date.now() + 5000;
+		while (calls === 0 && Date.now() < firstDeadline) await t.page.waitForTimeout(50);
+		await t.equal('the Sign out reached the server once', calls, 1);
+		const holdEnd = Date.now() + 5000;
+		while (Date.now() < holdEnd) await t.page.waitForTimeout(250);
 		await t.equal('one Sign out, one logout request while its answer is held', calls, 1);
 		release();
 		const state = await eventually(t, () => frameState(t), (s) => s.form, 5000);
