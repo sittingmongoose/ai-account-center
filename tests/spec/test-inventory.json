@@ -2787,6 +2787,13 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "crates/aac-views/tests/analytics_accounts_empty.rs",
+      "kind": "table",
+      "evidence": [
+        "table"
+      ]
+    },
+    {
       "file": "crates/aac-views/tests/analytics_agenda.rs",
       "kind": "table",
       "evidence": [
