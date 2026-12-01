@@ -15,9 +15,14 @@ const REGISTRY: &str = include_str!("../../public/computers.json");
 pub fn host_labels() -> Vec<(String, String)> {
     let rows: serde_json::Map<String, serde_json::Value> =
         serde_json::from_str(REGISTRY).unwrap_or_default();
-    rows.into_iter()
+    let mut labels: Vec<(String, String)> = rows
+        .into_iter()
         .filter_map(|(id, row)| Some((id, row.get("label")?.as_str()?.to_string())))
-        .collect()
+        .collect();
+    // Sort here, not by the map's order: `Map` is insertion-ordered whenever any dependency enables
+    // serde_json's `preserve_order` (the page's aac-views does), and this function promises id order.
+    labels.sort_by(|a, b| a.0.cmp(&b.0));
+    labels
 }
 
 /// Every registry row whose `label` is a string, in the file's own order: the order `computers.mjs` gives

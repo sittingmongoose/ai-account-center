@@ -18,24 +18,21 @@ pub struct Presentation {
     order: HashMap<String, usize>,
 }
 impl Presentation {
-    pub(crate) fn from_facts(facts: crate::produce::facts::Facts) -> Self {
+    /// Facts assembled by a producer (the status generation): each instant with its words, the
+    /// string-to-epoch table and the collation ranks. The producer lives in `aac-status`; this
+    /// crate owns the shape so the page can parse the same envelope.
+    pub fn from_parts(
+        dates: impl IntoIterator<Item = (i64, Date)>,
+        epochs: impl IntoIterator<Item = (String, i64)>,
+        order: impl IntoIterator<Item = (String, usize)>,
+    ) -> Self {
         Self {
-            dates: facts
-                .dates
+            dates: dates
                 .into_iter()
-                .map(|(ms, date)| {
-                    (
-                        ms.to_string(),
-                        Date {
-                            iso: date.iso,
-                            clock: Some(date.clock),
-                            day: Some(date.day),
-                        },
-                    )
-                })
+                .map(|(ms, date)| (ms.to_string(), date))
                 .collect(),
-            epochs: facts.epochs.into_iter().collect(),
-            order: facts.order.into_iter().collect(),
+            epochs: epochs.into_iter().collect(),
+            order: order.into_iter().collect(),
         }
     }
 
@@ -59,6 +56,12 @@ pub struct Date {
     day: Option<String>,
 }
 impl Date {
+    /// One instant's facts from a producer: its ISO text and, when the producer read them, the
+    /// display zone's clock and day words.
+    pub fn with_words(iso: String, clock: Option<String>, day: Option<String>) -> Self {
+        Self { iso, clock, day }
+    }
+
     /// R2: the request's own clock, whose words the front door formats per request (its ISO text is
     /// `Date#toISOString`, which aac-num writes exactly).
     pub fn of_now(ms: i64, clock: String, day: String) -> Option<Self> {
@@ -73,7 +76,8 @@ impl Date {
         &self.iso
     }
 }
-type ScanDates = [Option<(i64, Date)>; 2];
+/// The two instants a fed request holds the words of (its own clock), tried before the facts.
+pub type ScanDates = [Option<(i64, Date)>; 2];
 
 pub struct Context {
     facts: Arc<Presentation>,
@@ -106,7 +110,9 @@ impl Context {
         self.iso_any = true;
         self
     }
-    pub(crate) fn with_scan_dates(mut self, dates: ScanDates) -> Self {
+    /// R2: two instants the caller already holds the words of, tried before the generation's
+    /// facts (a fed request's own clock). [`Self::shared`]'s callers in `aac-status` use it.
+    pub fn with_scan_dates(mut self, dates: ScanDates) -> Self {
         if dates.iter().any(Option::is_some) {
             self.scan_dates = Some(Box::new(dates));
         }
@@ -337,7 +343,11 @@ mod lows_tests {
         let fresh = || {
             let facts = json!({"data": {}, "presentation": {
                 "dates": {}, "epochs": {"2026-01-01T00:00:00Z": 1767225600000_i64}, "order": {}}});
-            super::Context::new(serde_json::from_value::<super::Envelope>(facts).unwrap().presentation)
+            super::Context::new(
+                serde_json::from_value::<super::Envelope>(facts)
+                    .unwrap()
+                    .presentation,
+            )
         };
         for (value, want) in [
             (json!(null), None),
@@ -363,7 +373,11 @@ mod lows_tests {
         }
         // Math.max(0, Math.round(d / 1000)): never -0, whole seconds, ties toward +infinity.
         assert_eq!(super::age_of(-300.0), json!(0.0));
-        assert!(super::age_of(-300.0).as_f64().is_some_and(f64::is_sign_positive));
+        assert!(
+            super::age_of(-300.0)
+                .as_f64()
+                .is_some_and(f64::is_sign_positive)
+        );
         assert_eq!(super::age_of(3_599_999.543_3), json!(3600.0));
         assert_eq!(super::age_of(4_999.394), json!(5.0));
     }

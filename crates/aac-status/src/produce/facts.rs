@@ -158,7 +158,16 @@ impl Facts {
     }
 
     pub(crate) fn into_presentation(self) -> crate::read_context::Presentation {
-        crate::read_context::Presentation::from_facts(self)
+        crate::read_context::Presentation::from_parts(
+            self.dates.into_iter().map(|(ms, date)| {
+                (
+                    ms,
+                    crate::read_context::Date::with_words(date.iso, Some(date.clock), Some(date.day)),
+                )
+            }),
+            self.epochs,
+            self.order,
+        )
     }
 
     /// The facts object (`status-facts`' facts text). Written here, in this order, so the

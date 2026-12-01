@@ -26,8 +26,9 @@ pub mod ops;
 pub mod pinned;
 pub mod pins;
 pub mod produce;
-#[allow(missing_docs)]
-pub mod read_context;
+// The presentation facts moved to their own wasm-safe crate so the Leptos page parses the
+// same envelope; the path is kept here for every reader of `aac_status::read_context`.
+pub use aac_presentation::read_context;
 #[allow(missing_docs)]
 pub mod read_measures;
 #[allow(missing_docs)]

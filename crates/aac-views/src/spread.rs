@@ -4,6 +4,10 @@
 //! later assignment to that key stays in place. TS sends such objects as `[[key, value], [key]]`
 //! (`[key]` is the undefined member); assignment here keeps JavaScript's position rule, and
 //! [`Spread::into_value`] omits undefined members exactly like `JSON.stringify`.
+
+// The decoders are the server composers' input path; the page builds its view from JSON it already
+// parsed. See `home/mod.rs` for the page build's allowance.
+#![cfg_attr(not(feature = "server"), allow(dead_code))]
 use serde_json::{Map, Value};
 
 /// The refusal every composer returns for an input whose JavaScript meaning it has not proven.

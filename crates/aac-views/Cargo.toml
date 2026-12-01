@@ -11,12 +11,20 @@ description = "Read-route projections and screen view models composed in Rust (M
 [lints]
 workspace = true
 
+[features]
+# The server's composers read `aac-status` (the store, files, the Node binding). The Leptos page
+# takes this crate with `default-features = false`: Home's word layer and the JavaScript facts it
+# reads are then wasm-safe and the page builds the same words the server's parity tests prove.
+default = ["server"]
+server = ["dep:aac-core", "dep:aac-status"]
+
 [dependencies]
 aac-api.workspace = true
-aac-core.workspace = true
+aac-core = { workspace = true, optional = true }
 aac-num.workspace = true
+aac-presentation.workspace = true
 aac-providers.workspace = true
-aac-status.workspace = true
+aac-status = { workspace = true, optional = true }
 serde.workspace = true
 # preserve_order: objects keep JavaScript insertion order; float_roundtrip: every number parses
 # to the double JSON.parse reads (both are the M3 read-route settings of aac-http/aac-status).

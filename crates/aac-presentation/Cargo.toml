@@ -1,0 +1,20 @@
+[package]
+name = "aac-presentation"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "The presentation facts a page and a server read alike (wasm-safe)"
+
+# Deliberately no `[lints] workspace = true`: the module moved here from aac-status, which
+# carries its standalone lint state (see that crate's Cargo.toml). Aligning the moved code
+# with the workspace's missing-docs and no-unwrap rules is separate work.
+
+[dependencies]
+aac-num.workspace = true
+serde.workspace = true
+# preserve_order: objects keep JavaScript insertion order; float_roundtrip: every number parses
+# to the double JSON.parse reads. The envelope is parsed by both the server and the page.
+serde_json = { workspace = true, features = ["preserve_order", "float_roundtrip"] }

@@ -126,6 +126,19 @@ pub fn leptos_fingerprint(root: &Path) -> Result<Value> {
             "crates/aac-api/src",
             "crates/aac-num/Cargo.toml",
             "crates/aac-num/src",
+            // The page's words: aac-views without its `server` feature, and the facts crate
+            // it parses. The provider tables are `include_str!` in aac-providers' source.
+            "crates/aac-views/Cargo.toml",
+            "crates/aac-views/src",
+            "crates/aac-presentation/Cargo.toml",
+            "crates/aac-presentation/src",
+            "crates/aac-providers/Cargo.toml",
+            "crates/aac-providers/build.rs",
+            "crates/aac-providers/src",
+            "config/tables/providers.json",
+            "config/tables/tools.json",
+            "config/tables/hosts.json",
+            "config/tables/antigravity-columns.json",
         ]
         .map(str::to_string),
     );

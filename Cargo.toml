@@ -20,6 +20,7 @@ aac-providers = { path = "crates/aac-providers" }
 aac-files = { path = "crates/aac-files" }
 aac-log = { path = "crates/aac-log" }
 aac-num = { path = "crates/aac-num" }
+aac-presentation = { path = "crates/aac-presentation" }
 aac-config = { path = "crates/aac-config" }
 aac-transport = { path = "crates/aac-transport" }
 aac-views = { path = "crates/aac-views" }
