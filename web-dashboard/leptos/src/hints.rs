@@ -44,6 +44,13 @@ pub(crate) enum Received {
     Reset,
 }
 
+/// One subscribed callback and the kind it reads.
+struct Listener {
+    id: u64,
+    kind: &'static str,
+    call: Rc<dyn Fn()>,
+}
+
 /// The channel's rules, in plain data: subscribers by kind, the id de-dupe, and the next id.
 #[derive(Default)]
 pub(crate) struct Core {
@@ -51,20 +58,24 @@ pub(crate) struct Core {
     serial: u64,
     seen: VecDeque<String>,
     ids: HashSet<String>,
-    listeners: Vec<(u64, &'static str, Rc<dyn Fn()>)>,
+    listeners: Vec<Listener>,
 }
 
 impl Core {
     /// Add a listener to `kind`; returns its id and how many listeners the channel holds.
     fn subscribe(&mut self, kind: &'static str, listener: Rc<dyn Fn()>) -> (u64, usize) {
         self.next = self.next.wrapping_add(1);
-        self.listeners.push((self.next, kind, listener));
+        self.listeners.push(Listener {
+            id: self.next,
+            kind,
+            call: listener,
+        });
         (self.next, self.listeners.len())
     }
 
     /// Remove one listener; returns how many are left.
     fn unsubscribe(&mut self, id: u64) -> usize {
-        self.listeners.retain(|(at, _, _)| *at != id);
+        self.listeners.retain(|at| at.id != id);
         self.listeners.len()
     }
 
@@ -74,8 +85,8 @@ impl Core {
         let calls: Vec<Rc<dyn Fn()>> = self
             .listeners
             .iter()
-            .filter(|(_, at, _)| *at == kind)
-            .map(|(_, _, f)| f.clone())
+            .filter(|at| at.kind == kind)
+            .map(|at| at.call.clone())
             .collect();
         for call in calls {
             call();
@@ -84,7 +95,7 @@ impl Core {
 
     /// Notify every listener: the socket opened, so anything on screen reads again.
     fn notify_all(&self) {
-        let calls: Vec<Rc<dyn Fn()>> = self.listeners.iter().map(|(_, _, f)| f.clone()).collect();
+        let calls: Vec<Rc<dyn Fn()>> = self.listeners.iter().map(|at| at.call.clone()).collect();
         for call in calls {
             call();
         }
@@ -113,7 +124,8 @@ impl Core {
 
     /// A hint's text: dispatch it by kind, and remember a reset hint's id.
     fn receive(&mut self, text: &str) -> Received {
-        let Ok(serde_json::Value::Object(hint)) = serde_json::from_str::<serde_json::Value>(text) else {
+        let Ok(serde_json::Value::Object(hint)) = serde_json::from_str::<serde_json::Value>(text)
+        else {
             return Received::Ignored;
         };
         let kind = match hint.get("type") {
@@ -143,17 +155,28 @@ impl Core {
 }
 
 /// One page's channel: the core plus the socket, the peer relay and the retry chain.
+#[derive(Clone)]
 pub struct Hints {
     state: Rc<State>,
 }
+
+/// A browser listener held until `stop` removes it.
+struct Owned {
+    target: web_sys::EventTarget,
+    event: &'static str,
+    closure: Closure<dyn FnMut(web_sys::Event)>,
+}
+
+/// A socket or channel handler, held while its object may call it.
+type Handler = Option<Closure<dyn FnMut(web_sys::MessageEvent)>>;
 
 struct State {
     core: RefCell<Core>,
     socket: RefCell<Option<web_sys::WebSocket>>,
     channel: RefCell<Option<web_sys::BroadcastChannel>>,
-    listeners: RefCell<Vec<(web_sys::EventTarget, &'static str, Closure<dyn FnMut(web_sys::Event)>)>>,
-    on_message: RefCell<Option<Closure<dyn FnMut(web_sys::MessageEvent)>>>,
-    on_broadcast: RefCell<Option<Closure<dyn FnMut(web_sys::MessageEvent)>>>,
+    listeners: RefCell<Vec<Owned>>,
+    on_message: RefCell<Handler>,
+    on_broadcast: RefCell<Handler>,
     on_open: RefCell<Option<Closure<dyn FnMut()>>>,
     on_close: RefCell<Option<Closure<dyn FnMut()>>>,
     retry: Cell<Option<i32>>,
@@ -173,25 +196,23 @@ fn shared() -> Hints {
     HINTS.with(|hints| {
         let mut hints = hints.borrow_mut();
         hints
-            .get_or_insert_with(|| {
-                Hints {
-                    state: Rc::new(State {
-                        core: RefCell::new(Core::default()),
-                        socket: RefCell::new(None),
-                        channel: RefCell::new(None),
-                        listeners: RefCell::new(Vec::new()),
-                        on_message: RefCell::new(None),
-                        on_broadcast: RefCell::new(None),
-                        on_open: RefCell::new(None),
-                        on_close: RefCell::new(None),
-                        retry: Cell::new(None),
-                        retry_run: RefCell::new(None),
-                        delay: Cell::new(1_000),
-                        generation: Cell::new(0),
-                        running: Cell::new(false),
-                        blocked: Cell::new(false),
-                    }),
-                }
+            .get_or_insert_with(|| Hints {
+                state: Rc::new(State {
+                    core: RefCell::new(Core::default()),
+                    socket: RefCell::new(None),
+                    channel: RefCell::new(None),
+                    listeners: RefCell::new(Vec::new()),
+                    on_message: RefCell::new(None),
+                    on_broadcast: RefCell::new(None),
+                    on_open: RefCell::new(None),
+                    on_close: RefCell::new(None),
+                    retry: Cell::new(None),
+                    retry_run: RefCell::new(None),
+                    delay: Cell::new(1_000),
+                    generation: Cell::new(0),
+                    running: Cell::new(false),
+                    blocked: Cell::new(false),
+                }),
             })
             .clone()
     })
@@ -229,7 +250,10 @@ pub fn publish() {
     let hints = shared();
     let state = hints.state.clone();
     let mut core = state.core.borrow_mut();
-    let id = core.next_id(js_sys::Date::now() as i64, &format!("{}", js_sys::Math::random()));
+    let id = core.next_id(
+        js_sys::Date::now() as i64,
+        &format!("{}", js_sys::Math::random()),
+    );
     core.remember(&id);
     drop(core);
     let hint = serde_json::json!({ "type": RESETS, "id": id }).to_string();
@@ -242,11 +266,12 @@ fn start(state: &Rc<State>) {
     state.blocked.set(false);
     state.generation.set(state.generation.get() + 1);
     state.delay.set(1_000);
-    let target: web_sys::EventTarget = window().into();
+    let target = target_of(&window());
     listen(state, &target, "focus");
     listen(state, &target, "online");
     listen(state, &target, crate::SHOWN_EVENT);
-    listen(state, &document().into(), "visibilitychange");
+    let target = target_of(&document());
+    listen(state, &target, "visibilitychange");
     listen_storage(state);
     if let Ok(channel) = web_sys::BroadcastChannel::new(BUS_KEY) {
         let me = state.clone();
@@ -272,15 +297,22 @@ fn listen(state: &Rc<State>, target: &web_sys::EventTarget, event: &'static str)
         me.core.borrow().notify(RESETS);
     });
     let _ = target.add_event_listener_with_callback(event, closure.as_ref().unchecked_ref());
-    state
-        .listeners
-        .borrow_mut()
-        .push((target.clone(), event, closure));
+    state.listeners.borrow_mut().push(Owned {
+        target: target.clone(),
+        event,
+        closure,
+    });
+}
+
+/// A window or document as the event target it also is (the same JS object, typed for `add_event_listener`).
+fn target_of<T: JsCast>(value: &T) -> web_sys::EventTarget {
+    let target: &web_sys::EventTarget = value.unchecked_ref();
+    target.clone()
 }
 
 /// `storage` (the relay's fallback). An unreadable value still means "something changed": the reset listeners read.
 fn listen_storage(state: &Rc<State>) {
-    let target: web_sys::EventTarget = window().into();
+    let target = target_of(&window());
     let me = state.clone();
     let closure = Closure::<dyn FnMut(web_sys::Event)>::new(move |event: web_sys::Event| {
         let Ok(event) = event.dyn_into::<web_sys::StorageEvent>() else {
@@ -296,10 +328,11 @@ fn listen_storage(state: &Rc<State>) {
         }
     });
     let _ = target.add_event_listener_with_callback("storage", closure.as_ref().unchecked_ref());
-    state
-        .listeners
-        .borrow_mut()
-        .push((target, "storage", closure));
+    state.listeners.borrow_mut().push(Owned {
+        target,
+        event: "storage",
+        closure,
+    });
 }
 
 /// Stop the connection and the listeners; the subscribers are already gone.
@@ -323,11 +356,13 @@ fn stop(state: &Rc<State>) {
     state.on_close.borrow_mut().take();
     if let Some(channel) = state.channel.borrow_mut().take() {
         channel.set_onmessage(None);
-        let _ = channel.close();
+        channel.close();
     }
     state.on_broadcast.borrow_mut().take();
-    for (target, event, closure) in state.listeners.borrow_mut().drain(..) {
-        let _ = target.remove_event_listener_with_callback(event, closure.as_ref().unchecked_ref());
+    for held in state.listeners.borrow_mut().drain(..) {
+        let _ = held
+            .target
+            .remove_event_listener_with_callback(held.event, held.closure.as_ref().unchecked_ref());
     }
 }
 
@@ -383,6 +418,11 @@ fn connect(state: &Rc<State>) {
     if !state.running.get() || state.blocked.get() {
         return;
     }
+    // One attempt at a time: an answer that arrives while a retry is armed replaces it.
+    if let Some(handle) = state.retry.take() {
+        window().clear_timeout_with_handle(handle);
+    }
+    state.retry_run.borrow_mut().take();
     let location = window().location();
     let scheme = if location.protocol().unwrap_or_default() == "https:" {
         "wss"
@@ -404,8 +444,8 @@ fn connect(state: &Rc<State>) {
     socket.set_onopen(Some(on_open.as_ref().unchecked_ref()));
 
     let me = state.clone();
-    let on_message = Closure::<dyn FnMut(web_sys::MessageEvent)>::new(
-        move |event: web_sys::MessageEvent| {
+    let on_message =
+        Closure::<dyn FnMut(web_sys::MessageEvent)>::new(move |event: web_sys::MessageEvent| {
             let Some(text) = hint_text(&event.data()) else {
                 return;
             };
@@ -414,8 +454,7 @@ fn connect(state: &Rc<State>) {
                 // A hint from the server goes to the other tabs; their pages, and this one, then read again.
                 relay(&me, &text);
             }
-        },
-    );
+        });
     socket.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
 
     let me = state.clone();
@@ -432,6 +471,10 @@ fn connect(state: &Rc<State>) {
     *state.on_message.borrow_mut() = Some(on_message);
     *state.on_close.borrow_mut() = Some(on_close);
     if let Some(previous) = state.socket.borrow_mut().replace(socket) {
+        // Its own close must not arm a second retry.
+        previous.set_onclose(None);
+        previous.set_onopen(None);
+        previous.set_onmessage(None);
         let _ = previous.close();
     }
 }
@@ -441,7 +484,7 @@ fn hint_text(value: &JsValue) -> Option<String> {
     if let Some(text) = value.as_string() {
         return Some(text);
     }
-    js_sys::JSON::stringify(value).ok()?.as_string()
+    js_sys::JSON::stringify(value).ok().map(String::from)
 }
 
 /// The hint to the other tabs: `BroadcastChannel` first, `localStorage` as the fallback.
@@ -472,7 +515,10 @@ mod tests {
         let (resets, on_reset) = counted();
         core.subscribe(STATUS, on_status);
         core.subscribe(RESETS, on_reset);
-        assert_eq!(core.receive("{\"type\":\"status-changed\"}"), Received::Status);
+        assert_eq!(
+            core.receive("{\"type\":\"status-changed\"}"),
+            Received::Status
+        );
         assert_eq!((status.get(), resets.get()), (1, 0));
         assert_eq!(
             core.receive("{\"type\":\"reset-claims-changed\",\"id\":\"a\"}"),
@@ -501,12 +547,20 @@ mod tests {
         assert_eq!(core.receive(hint), Received::Ignored);
         assert_eq!(resets.get(), 1);
         // A hint with no id still notifies (it cannot be de-duplicated, so it is given a private id).
-        assert_eq!(core.receive("{\"type\":\"reset-claims-changed\"}"), Received::Reset);
-        assert_eq!(core.receive("{\"type\":\"reset-claims-changed\"}"), Received::Reset);
+        assert_eq!(
+            core.receive("{\"type\":\"reset-claims-changed\"}"),
+            Received::Reset
+        );
+        assert_eq!(
+            core.receive("{\"type\":\"reset-claims-changed\"}"),
+            Received::Reset
+        );
         assert_eq!(resets.get(), 3);
         // The 129th distinct id evicts the first, which then notifies again.
         for n in 0..128 {
-            core.receive(&format!("{{\"type\":\"reset-claims-changed\",\"id\":\"id-{n}\"}}"));
+            core.receive(&format!(
+                "{{\"type\":\"reset-claims-changed\",\"id\":\"id-{n}\"}}"
+            ));
         }
         assert_eq!(resets.get(), 131);
         core.receive(hint);
@@ -550,7 +604,9 @@ mod tests {
         assert!(!core.remember(&id));
         // The peer tab gets its own copy of the hint: this page already saw it.
         assert_eq!(
-            core.receive(&format!("{{\"type\":\"reset-claims-changed\",\"id\":{id:?}}}")),
+            core.receive(&format!(
+                "{{\"type\":\"reset-claims-changed\",\"id\":{id:?}}}"
+            )),
             Received::Ignored
         );
         assert_eq!(resets.get(), 0);

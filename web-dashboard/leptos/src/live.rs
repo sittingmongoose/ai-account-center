@@ -10,11 +10,9 @@ use crate::api::{FetchError, StatusView, fetch_status};
 use crate::owned;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
-use wasm_bindgen::JsCast;
-use wasm_bindgen::prelude::Closure;
 
 #[derive(Clone, Copy)]
 pub struct Live {
