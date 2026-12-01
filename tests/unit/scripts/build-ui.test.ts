@@ -83,7 +83,7 @@ function fixture(): string {
     path.join(crate, 'public', 'bridge.js')
   );
   // The first-load shell files the frame head links and runtime init awaits, as shipped.
-  for (const name of ['status-bar.css', 'frame-session.mjs']) {
+  for (const name of ['status-bar.css']) {
     fs.copyFileSync(
       path.join(__dirname, '../../../web-dashboard/public', name),
       path.join(crate, 'public', name)
@@ -513,8 +513,6 @@ describe('the Leptos dashboard build', () => {
         'large.mjs.gz',
         'bridge.js.br',
         'bridge.js.gz',
-        'frame-session.mjs.br',
-        'frame-session.mjs.gz',
         'status-bar.css.br',
         'status-bar.css.gz',
         'app/index.html.br',
@@ -771,10 +769,9 @@ describe('the Leptos dashboard build', () => {
   it('refuses a first-load shell entry that exceeds its gzip cap while the total stays under', () => {
     for (const [relative, cap] of [
       ['status-bar.css', 32 * 1024],
-      ['frame-session.mjs', 64 * 1024],
     ] as const) {
-      // The fixture ships the real shell files (the frame head links the stylesheet and runtime
-      // init awaits the session module), so the caps guard today's sizes with headroom.
+      // The fixture ships the real shell files (the frame head links the stylesheet), so the cap
+      // guards today's size with headroom.
       const root = fixture();
       build({ repoRoot: root, run: runner([]) });
       const output = path.join(root, 'dist', 'ui');
