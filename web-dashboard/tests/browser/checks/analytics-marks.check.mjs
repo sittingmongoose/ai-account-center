@@ -3,9 +3,10 @@
 // grid row of its 16 px box (the 2026-11-28 `.pmark .mk.dk` fix). ui/icons.rs ProviderMark + Mark, and app.css's
 // `.pmark` rules. Both poses from the report: the Duo open on its side (951x669) and the phone turned (874x402).
 //
-// The check measures the DOM: every `.pmark` on the page holds exactly one visible image, that image sits inside the
-// box, and the box is one mark tall (a second layer stacked below would make the box two marks tall).
+// The check measures the DOM: every branded `.pmark` holds exactly one visible image inside its one-mark box.
+// The fixture's unbranded local model reserves an empty box.
 import { analyticsFixture } from '../device/analytics-fixture.mjs';
+import { serveView } from './analytics-page.check.mjs';
 
 
 const at = (minutes) => new Date(Date.now() + minutes * 60_000).toISOString();
@@ -23,9 +24,9 @@ const DASHBOARD = { schemaVersion: 1, updatedAt: at(-1), accounts: ACCOUNTS, pro
 
 async function stubData(t) {
 	await t.app.stub('/api/accounts/dashboard', DASHBOARD);
-	await t.page.route((u) => new URL(u).pathname === '/api/accounts/analytics', (r) => {
-		const range = new URL(r.request().url()).searchParams.get('range') || '7d';
-		return r.fulfill({ json: analyticsFixture({ range, accounts: ACCOUNTS }) });
+	await serveView(t, (url) => {
+		const range = url.searchParams.get('range') || '7d';
+		return analyticsFixture({ range, accounts: ACCOUNTS });
 	});
 }
 
@@ -41,7 +42,7 @@ async function openAnalytics(t, safe = '') {
 const marks = (t) => t.page.evaluate(() => [...document.querySelectorAll('.ax-page .pmark')].map((box) => {
 	const b = box.getBoundingClientRect();
 	return {
-		provider: box.getAttribute('data-provider') || box.closest('.prov-item')?.textContent?.trim().slice(0, 40) || '',
+		provider: box.getAttribute('data-provider') || box.parentElement?.textContent?.trim().slice(0, 40) || '',
 		box: { top: b.top, bottom: b.bottom, left: b.left, right: b.right, width: b.width, height: b.height },
 		imgs: [...box.querySelectorAll('img')].map((img) => {
 			const r = img.getBoundingClientRect();
@@ -74,7 +75,9 @@ export const tests = {
 				const problems = [];
 				for (const m of list) {
 					const painted = m.imgs.filter((i) => i.painted);
-					if (painted.length !== 1) problems.push(`${m.provider}: ${painted.length} painted image(s) in one box`);
+					// The fixture's unbranded local model reserves an empty mark box.
+					const expectedLayers = m.provider === 'local-vllm-qwen' ? 0 : 1;
+					if (painted.length !== expectedLayers) problems.push(`${m.provider}: ${painted.length} painted image(s), expected ${expectedLayers}`);
 					if (m.box.height > 18.5) problems.push(`${m.provider}: box is ${m.box.height.toFixed(1)}px tall (one mark is 16)`);
 					for (const i of painted) {
 						if (i.top < m.box.top - 1 || i.bottom > m.box.bottom + 1 || i.left < m.box.left - 1 || i.right > m.box.right + 1) {

@@ -47,7 +47,7 @@ const FORMATS = [
  * exactly as the product's route composes it. A view the composer refuses is the route's own retryable 503, never a
  * blank page.
  */
-async function serveView(t, payloadFor) {
+export async function serveView(t, payloadFor) {
 	await t.page.route((u) => new URL(u).pathname === '/api/views/analytics', async (r) => {
 		const request = r.request();
 		const payload = await payloadFor(new URL(request.url()), request);
