@@ -545,10 +545,9 @@ fn agent_source_hash_ignores_unrelated_lock_edits_and_tracks_closure_changes() {
 
     // The transport policy (`artifact_cap`) and the shared secret policy are compiled into the
     // agent with `include_str!`, so an edit to either must move the pin in both implementations.
-    write(
-        "crates/aac-presentation/src/read_context.rs",
-        "// fixture\n",
-    );
+    // `read_context` is not part of the fixture's tree: it was added above, so restoring the
+    // baseline means removing it, not writing a stand-in the baseline never hashed.
+    fs::remove_file(r.join("crates/aac-presentation/src/read_context.rs")).expect("restore");
     assert_eq!(
         build::source_hash(r, Kind::Agent).expect("restored"),
         baseline
