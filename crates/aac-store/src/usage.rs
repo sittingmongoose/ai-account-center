@@ -3551,7 +3551,7 @@ pub fn series_points(engine: &Engine, query: &SeriesQuery) -> Result<Json> {
                 } else {
                     Json::Null
                 };
-                json!([start, consumed, r.last_used, r.max_used, r.covered_ms / 60_000, r.rows, r.resets, round2(r.credits_spent), round2(r.credits_added), state])
+                json!([start, consumed, r.last_used, r.max_used, r.covered_ms / 60_000, r.rows, r.resets, measured_number(r.credits_spent), measured_number(r.credits_added), state])
             };
             match query.resolution.as_str() {
                 "raw" => {
@@ -3710,7 +3710,7 @@ pub fn periods(engine: &Engine, series: &[SeriesRef], from: u64, to: u64) -> Res
                 let (k, v) = item?;
                 let p: Period = db::unpack(v.value())?;
                 if (p.end_ms as u64) >= from {
-                    list.push(json!({ "start": db::be_u64(k.value(), 8), "end": p.end_ms, "resetAt": p.reset_at_ms, "startUsed": p.start_used, "endUsed": p.end_used, "maxUsed": p.max_used, "consumed": round2(p.consumed), "hitLimitAt": p.hit_limit_ms, "final": p.is_final }));
+                    list.push(json!({ "start": db::be_u64(k.value(), 8), "end": p.end_ms, "resetAt": p.reset_at_ms, "startUsed": p.start_used, "endUsed": p.end_used, "maxUsed": p.max_used, "consumed": measured_number(p.consumed), "hitLimitAt": p.hit_limit_ms, "final": p.is_final }));
                 }
             }
             out.push(json!({ "identity": s.identity, "window": s.window, "periods": list }));

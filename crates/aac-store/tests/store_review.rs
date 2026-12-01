@@ -2134,7 +2134,14 @@ fn an_exact_sub_display_move_is_measured_and_credits_alone_never_measure_zero_pe
             }],
         })
     };
-    record(&engine, vec![balance(T0, 10.0), balance(T0 + 5 * MIN, 9.0)]);
+    record(
+        &engine,
+        vec![
+            balance(T0, 1.0),
+            balance(T0 + 5 * MIN, 0.997),
+            balance(T0 + 10 * MIN, 1.0),
+        ],
+    );
     let now = T0 + 6 * HOUR;
     let burn = call(
         &engine,
@@ -2175,7 +2182,22 @@ fn an_exact_sub_display_move_is_measured_and_credits_alone_never_measure_zero_pe
         point[1].is_null(),
         "percentage consumption is unknown, never a measured zero: {credits}"
     );
-    assert_eq!(point[7], 1.0, "the credit spend stays measured: {credits}");
+    let periods = call(
+        &engine,
+        "periods",
+        json!({
+            "series": [{"identity": format!("{:064x}", 1), "window": "[\"five_hour\",\"rate_limit\",null]"}],
+            "fromMs": T0, "toMs": now
+        }),
+    );
+    let period = &periods[0]["periods"][0];
+    assert_eq!(period["startUsed"], 10.0, "{period}");
+    assert_eq!(period["endUsed"], 10.003, "{period}");
+    let is_sub_display_delta = |value: &Json| value.as_f64().is_some_and(|n| (n - 0.003).abs() < 1e-8);
+    assert!(
+        is_sub_display_delta(&period["consumed"]) && is_sub_display_delta(&point[7]) && is_sub_display_delta(&point[8]),
+        "period consumption and balance changes must all preserve the 0.003 movement: {period}; {point}"
+    );
     engine.close().unwrap();
     drop(engine);
     fs::remove_dir_all(dir).unwrap();
