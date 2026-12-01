@@ -8,9 +8,7 @@
 
 use crate::analytics_stats::TINY;
 use crate::analytics_time;
-use crate::analytics_usage::{
-    ActivityData, Model, PageState, Rate, TOOLS, TYPES, Tok, by_provider_order,
-};
+use crate::analytics_usage::{ActivityData, Model, PageState, Rate, TYPES, Tok, by_provider_order};
 use crate::analytics_usage_head::{and_list, money_text, share1, share2, tokc, tokx};
 use crate::analytics_usage_providers::mark_of;
 use crate::analytics_view;
@@ -359,7 +357,7 @@ fn rate_text(m: &PageModel) -> String {
 
 /// `toolNames`: "OMP and zcode"-style tool words.
 fn tool_names(tools: &[String]) -> String {
-    let words: Vec<String> = TOOLS
+    let words: Vec<String> = crate::analytics_usage::tools()
         .iter()
         .filter(|(id, _)| tools.iter().any(|t| t == id))
         .map(|(_, label)| (*label).to_owned())

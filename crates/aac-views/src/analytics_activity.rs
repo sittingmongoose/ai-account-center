@@ -57,30 +57,9 @@ const RATE_KEYS: [&str; 5] = [
     "source",
 ];
 
-/// `USAGE_PROVIDER_ORDER`: the shared providers table's analytics order, then "other".
-fn usage_provider_order() -> Vec<&'static str> {
-    let mut rows: Vec<(u32, &'static str)> = aac_providers::dashboard_providers()
-        .filter_map(|row| {
-            row.analytics
-                .as_ref()
-                .map(|analytics| (analytics.order, row.id.as_str()))
-        })
-        .collect();
-    rows.sort_by_key(|(order, _)| *order);
-    let mut out: Vec<&'static str> = rows.into_iter().map(|(_, id)| id).collect();
-    out.push("other");
-    out
-}
-
 /// `USAGE_PROVIDER_LABELS`: the dashboard's provider labels.
 fn provider_label(provider: &str) -> String {
-    if provider == "other" {
-        return "Other".to_owned();
-    }
-    aac_providers::provider(provider)
-        .and_then(|row| row.analytics.as_ref())
-        .map(|analytics| analytics.label.to_owned())
-        .unwrap_or_else(|| provider.to_owned())
+    crate::analytics_usage::provider_label(provider).to_owned()
 }
 
 // ---------------------------------------------------------------- helpers
@@ -502,9 +481,9 @@ fn attribute_activity_sources(sources: &[SourceData]) -> R<Vec<AttributedSource>
             }
         }
     }
-    let order = usage_provider_order();
+    let order = crate::analytics_usage::provider_order();
     let mut out: Vec<AttributedSource> = Vec::new();
-    for provider in &order {
+    for &provider in order {
         if let Some(source) = by_provider.get_mut(provider) {
             out.push(AttributedSource {
                 provider: std::mem::take(&mut source.provider),
@@ -2854,7 +2833,7 @@ pub(crate) fn activity_selection(query: &Object) -> R<bool> {
         .get("refresh")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let order = usage_provider_order();
+    let order = crate::analytics_usage::provider_order();
     Ok(refresh || (account == "all" && (provider == "all" || order.contains(&provider))))
 }
 

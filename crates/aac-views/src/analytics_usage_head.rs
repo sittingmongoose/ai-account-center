@@ -9,7 +9,7 @@
 use crate::analytics_stats::{TINY, Totals, TypeCosts, date_label, sum_rows, type_costs};
 use crate::analytics_time::D;
 use crate::analytics_usage::{
-    ActivityData, PROVIDER_ORDER, PageRange, PageState, activity_data, page_range, valid_provider,
+    ActivityData, PageRange, PageState, activity_data, page_range, provider_order, valid_provider,
 };
 use crate::analytics_view;
 use crate::js::{self, R, Zone};
@@ -19,16 +19,18 @@ use serde_json::{Value, json};
 /// `NOT_LOGGED`: a cost the logs do not carry and no listed rate prices.
 pub const NOT_LOGGED: &str = "Not logged";
 
-/// The tools every computer is scanned for (`PROGRESS_TOOLS`).
-const PROGRESS_TOOLS: [&str; 7] = [
-    "claude",
-    "codex",
-    "omp",
-    "muse",
-    "zcode",
-    "antigravity",
-    "vibe",
-];
+/// The tools every computer is scanned for (`PROGRESS_TOOLS`): the Analytics tools.
+fn progress_tools() -> &'static [&'static str] {
+    static TOOLS: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
+    TOOLS
+        .get_or_init(|| {
+            aac_providers::ANALYTICS_TOOLS
+                .iter()
+                .map(|tool| tool.id)
+                .collect()
+        })
+        .as_slice()
+}
 
 /// One host's scan progress (`hostProgress`'s row).
 #[derive(Clone, Debug, PartialEq)]
@@ -110,10 +112,10 @@ pub fn host_progress(payload: &Value) -> Vec<HostProgress> {
                     r.get("host").and_then(Value::as_str) == Some(host.as_str())
                         && r.get("tool")
                             .and_then(Value::as_str)
-                            .is_some_and(|t| PROGRESS_TOOLS.contains(&t))
+                            .is_some_and(|t| progress_tools().contains(&t))
                 })
                 .collect();
-            let total = PROGRESS_TOOLS.len() as i64;
+            let total = progress_tools().len() as i64;
             let scanning = if cells.is_empty() {
                 if running { total } else { 0 }
             } else {
@@ -569,5 +571,5 @@ pub fn kpis(
 
 /// The provider list the header's state words and the cards may name, for a caller that only has a provider id.
 pub fn known_provider(provider: &str) -> bool {
-    valid_provider(provider) || PROVIDER_ORDER.contains(&provider)
+    valid_provider(provider) || provider_order().contains(&provider)
 }

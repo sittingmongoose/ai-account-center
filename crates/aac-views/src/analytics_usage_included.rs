@@ -7,15 +7,13 @@
 //! a tool with no local log on any host gets the note only, never a row of "No usage log" cells. The Cursor line is
 //! the account's own sentence: only usage outside the scanned computers is added to the page's totals.
 
-use crate::analytics_usage::host_pairs;
+use crate::analytics_usage::{host_pairs, source_tools};
 use crate::analytics_usage_head::{and_list, int_text_any, tokc};
 use crate::js::{self, R, Zone};
 use aac_num::ecma;
 use aac_num::intl;
 use serde_json::{Value, json};
 
-/// The tool ids and words the grid draws (`SOURCE_TOOLS`, in its order).
-pub const SOURCE_TOOLS: [(&str, &str); 22] = crate::analytics_usage::SOURCE_TOOLS;
 /// The states the grid admits (`SOURCE_STATES`).
 pub const SOURCE_STATES: [&str; 11] = [
     "ok",
@@ -275,11 +273,12 @@ pub fn included_view(payload: &Value, now: i64, zone: &Zone, style: intl::Style)
         .map(|list| list.iter().collect())
         .unwrap_or_default();
     let hosts = host_pairs();
+    let source_tools = source_tools();
     let mut seen: Vec<String> = Vec::new();
     let list: Vec<&Value> = sources
         .into_iter()
         .filter(|r| {
-            SOURCE_TOOLS
+            source_tools
                 .iter()
                 .any(|(t, _)| Some(*t) == r.get("tool").and_then(Value::as_str))
                 && hosts
@@ -303,7 +302,7 @@ pub fn included_view(payload: &Value, now: i64, zone: &Zone, style: intl::Style)
         );
     }
     let read = |r: &&Value| matches!(text(r.get("state")), "ok" | "stale" | "cached" | "no_usage");
-    let tools: Vec<(&str, &str)> = SOURCE_TOOLS
+    let tools: Vec<(&str, &str)> = source_tools
         .iter()
         .copied()
         .filter(|(t, _)| list.iter().any(|r| text(r.get("tool")) == *t))

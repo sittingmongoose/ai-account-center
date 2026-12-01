@@ -16,75 +16,92 @@ use aac_num::intl;
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 
-/// The dashboard's providers in its order (`PROVIDER_ORDER`).
-pub const PROVIDER_ORDER: [&str; 11] = [
-    "claude",
-    "codex",
-    "antigravity",
-    "muse",
-    "cursor",
-    "kimi-code",
-    "qwen",
-    "zai",
-    "opencode-go",
-    "mistral",
-    "other",
-];
+/// The dashboard's providers in its order (`PROVIDER_ORDER`): the shared table's Analytics order,
+/// then "other" for a provider the table does not list.
+pub fn provider_order() -> &'static [&'static str] {
+    static ORDER: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
+    ORDER
+        .get_or_init(|| {
+            let mut out: Vec<&'static str> = aac_providers::analytics_provider_table()
+                .into_iter()
+                .map(|(id, _, _)| id)
+                .collect();
+            out.push("other");
+            out
+        })
+        .as_slice()
+}
 
-/// Their labels (`PROVIDER_LABEL`).
-pub const PROVIDER_LABEL: [(&str, &str); 11] = [
-    ("claude", "Claude"),
-    ("codex", "Codex"),
-    ("antigravity", "Antigravity"),
-    ("muse", "Muse Code"),
-    ("cursor", "Cursor"),
-    ("kimi-code", "Kimi Code"),
-    ("qwen", "Qwen token plan"),
-    ("zai", "Z.ai coding plan"),
-    ("opencode-go", "OpenCode Go"),
-    ("mistral", "Mistral Vibe"),
-    ("other", "Other"),
-];
+/// A tool's word from the shared tables (`analyticsTools`, then `scannerOnlyKinds`, then
+/// `usageLogTools`).
+fn tool_word(id: &'static str) -> &'static str {
+    aac_providers::ANALYTICS_TOOLS
+        .iter()
+        .find(|tool| tool.id == id)
+        .map(|tool| tool.label)
+        .or_else(|| {
+            aac_providers::SCANNER_ONLY_KINDS
+                .iter()
+                .find(|kind| kind.id == id)
+                .map(|kind| kind.label)
+        })
+        .or_else(|| {
+            aac_providers::USAGE_LOG_TOOLS
+                .iter()
+                .find(|tool| tool.id == id)
+                .map(|tool| tool.label)
+        })
+        .unwrap_or(id)
+}
 
-/// The tools whose logs hold usage (`TOOLS`), and their words (`TOOL_LABEL`).
-pub const TOOLS: [(&str, &str); 10] = [
-    ("claude", "Claude Code"),
-    ("codex", "Codex"),
-    ("omp", "OMP"),
-    ("muse", "Muse Code"),
-    ("zcode", "zcode"),
-    ("jsonl", "Generic JSONL"),
-    ("antigravity", "Antigravity"),
-    ("cursor", "Cursor"),
-    ("devin", "Devin CLI"),
-    ("vibe", "Vibe"),
-];
+/// The tools whose logs hold usage (`TOOLS`), and their words, in the page's order: the table's
+/// tools with Vibe last, as the page lists it.
+pub fn tools() -> &'static [(&'static str, &'static str)] {
+    static TOOLS: std::sync::OnceLock<Vec<(&'static str, &'static str)>> =
+        std::sync::OnceLock::new();
+    TOOLS
+        .get_or_init(|| {
+            aac_providers::activity_tools()
+                .filter(|id| *id != "vibe")
+                .chain(std::iter::once("vibe"))
+                .map(|id| (id, tool_word(id)))
+                .collect()
+        })
+        .as_slice()
+}
 
-/// The source tools a computer reports (`SOURCE_TOOLS`, in the grid's order).
-pub const SOURCE_TOOLS: [(&str, &str); 22] = [
-    ("claude-desktop", "Claude desktop"),
-    ("codex-app", "Codex app"),
-    ("cursor-ide", "Cursor IDE"),
-    ("windsurf", "Windsurf"),
-    ("claude", "Claude Code"),
-    ("codex", "Codex"),
-    ("omp", "OMP"),
-    ("muse", "Muse Code"),
-    ("zcode", "zcode"),
-    ("jsonl", "Generic JSONL"),
-    ("antigravity", "Antigravity"),
-    ("vibe", "Vibe"),
-    ("cursor", "Cursor"),
-    ("devin", "Devin CLI"),
-    ("gemini-cli", "Gemini CLI"),
-    ("opencode", "OpenCode"),
-    ("qwen", "Qwen Code"),
-    ("kimi", "Kimi Code"),
-    ("grok", "Grok CLI"),
-    ("kiro", "Kiro CLI"),
-    ("pi", "Pi"),
-    ("fx", "fx"),
-];
+/// The source tools a computer reports (`SOURCE_TOOLS`), in the grid's order: the desktop clients
+/// Analytics has no reader for, then every scanner tool, then the remaining no-reader CLI tools.
+pub fn source_tools() -> &'static [(&'static str, &'static str)] {
+    /// The desktop clients Analytics has no reader for (`NO_READER_TOOLS`, the first group).
+    const NO_READER_DESKTOP: [(&str, &str); 4] = [
+        ("claude-desktop", "Claude desktop"),
+        ("codex-app", "Codex app"),
+        ("cursor-ide", "Cursor IDE"),
+        ("windsurf", "Windsurf"),
+    ];
+    /// The remaining CLI tools Analytics has no reader for (`NO_READER_TOOLS`, the last group).
+    const NO_READER_CLI: [(&str, &str); 8] = [
+        ("gemini-cli", "Gemini CLI"),
+        ("opencode", "OpenCode"),
+        ("qwen", "Qwen Code"),
+        ("kimi", "Kimi Code"),
+        ("grok", "Grok CLI"),
+        ("kiro", "Kiro CLI"),
+        ("pi", "Pi"),
+        ("fx", "fx"),
+    ];
+    static TOOLS: std::sync::OnceLock<Vec<(&'static str, &'static str)>> =
+        std::sync::OnceLock::new();
+    TOOLS
+        .get_or_init(|| {
+            let mut out: Vec<(&'static str, &'static str)> = NO_READER_DESKTOP.to_vec();
+            out.extend(aac_providers::activity_tools().map(|id| (id, tool_word(id))));
+            out.extend(NO_READER_CLI);
+            out
+        })
+        .as_slice()
+}
 
 /// The four token types, in the page's order: key, field name, short label and long label.
 pub const TYPES: [(&str, &str, &str, &str); 4] = [
@@ -128,10 +145,11 @@ pub fn valid_provider(p: &str) -> bool {
 
 /// `providerRank`: the provider table's position, unknown ids before "other".
 fn provider_rank(p: &str) -> usize {
-    PROVIDER_ORDER
+    let order = provider_order();
+    order
         .iter()
         .position(|id| *id == p)
-        .unwrap_or(PROVIDER_ORDER.len() - 1)
+        .unwrap_or(order.len() - 1)
 }
 
 /// `byProviderOrder`: the dashboard's order, then "other" last among the unknowns.
@@ -144,10 +162,12 @@ pub fn by_provider_order(a: &str, b: &str) -> std::cmp::Ordering {
 
 /// `providerLabel(p)`, the table's own word.
 pub fn provider_label(p: &str) -> &str {
-    PROVIDER_LABEL
-        .iter()
-        .find(|(id, _)| *id == p)
-        .map(|(_, label)| *label)
+    if p == "other" {
+        return "Other";
+    }
+    aac_providers::provider(p)
+        .and_then(|row| row.analytics.as_ref())
+        .map(|analytics| analytics.label)
         .unwrap_or(p)
 }
 
@@ -466,8 +486,9 @@ fn history_facts(raw: Option<&Value>) -> Option<HistoryFacts> {
             .map(|(_, label)| label.clone())
             .unwrap_or_else(|| h.to_owned())
     };
+    let source_tools = source_tools();
     let tool_label = |t: &str| {
-        SOURCE_TOOLS
+        source_tools
             .iter()
             .find(|(id, _)| *id == t)
             .map(|(_, label)| (*label).to_owned())
@@ -811,7 +832,7 @@ fn history_json(h: &HistoryFacts) -> Value {
 /// `toolList(v)`: the tool table's ids the value names, in table order.
 fn tool_list(value: Option<&Value>) -> Vec<String> {
     let list = value.and_then(Value::as_array);
-    TOOLS
+    tools()
         .iter()
         .filter(|(id, _)| list.is_some_and(|l| l.iter().any(|v| v.as_str() == Some(id))))
         .map(|(id, _)| (*id).to_owned())
@@ -843,7 +864,7 @@ pub fn activity_data(payload: &Value, now: i64) -> R<ActivityData> {
     let act = payload.get("activity").cloned().unwrap_or(Value::Null);
     let status = act.get("status").and_then(Value::as_str).unwrap_or("");
     let available = matches!(status, "ok" | "cached") && tokens(act.get("totals"));
-    let mut known: Vec<String> = PROVIDER_ORDER.iter().map(|p| (*p).to_owned()).collect();
+    let mut known: Vec<String> = provider_order().iter().map(|p| (*p).to_owned()).collect();
     for key in ["providers"] {
         for row in payload
             .get(key)
@@ -1056,9 +1077,9 @@ pub fn activity_data(payload: &Value, now: i64) -> R<ActivityData> {
     let range = payload.get("range");
     let api_from = parse(range.and_then(|r| r.get("from")));
     let fetched = parse(act.get("fetchedAt"));
-    let mut names: Vec<(String, String)> = PROVIDER_LABEL
+    let mut names: Vec<(String, String)> = provider_order()
         .iter()
-        .map(|(id, label)| ((*id).to_owned(), (*label).to_owned()))
+        .map(|id| ((*id).to_owned(), provider_label(id).to_owned()))
         .collect();
     for row in &provider_rows {
         let provider = row.get("provider").and_then(Value::as_str).unwrap_or("");

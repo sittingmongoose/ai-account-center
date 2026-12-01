@@ -31,16 +31,6 @@ const rows = Object.entries(providerTable.providers) as Array<[string, Row]>;
 const ids = (keep: (row: Row) => boolean) => rows.filter(([, row]) => keep(row)).map(([id]) => id);
 const label = (id: string) => (providerTable.providers[id] as Row).label;
 const dashboard = ids((row) => row.dashboard);
-const analyticsRows = rows
-  .filter(([, row]) => row.analytics)
-  .sort((a, b) => a[1].analytics!.order - b[1].analytics!.order);
-const analyticsOrder = analyticsRows.map(([id]) => id);
-const analyticsTools = Object.keys(toolTable.analyticsTools);
-const scannerKinds = [...analyticsTools, ...Object.keys(toolTable.scannerOnlyKinds)];
-const toolLabel = (id: string): string =>
-  toolTable.analyticsTools[id]?.label ??
-  toolTable.scannerOnlyKinds[id]?.label ??
-  toolTable.usageLogTools[id]?.label;
 
 /** The quoted literals from the one occurrence of `anchor` up to the next `end`. */
 function literals(text: string, anchor: string, end: string): string[] {
@@ -79,24 +69,15 @@ describe("the page's JS lists equal the table", () => {
     );
   });
 
-  it('labels, key-store providers and Analytics order', async () => {
+  it('labels and key-store providers', async () => {
     // The page's own provider labels are gone with account-actions.mjs: the Rust words read the table itself
     // (`accounts/refusals.rs` `PROVIDERS`), so there is no hand list left to drift.
     const controller = read('web-dashboard/leptos/src/accounts/controller/mod.rs');
     expect(literals(controller, 'pub const KEY_PROVIDERS: &[&str] = &[', ']')).toEqual(
       ids((row) => row.keyStore)
     );
-    // The Analytics page's own lists are the served view's (aac-views): the Rust constants are the hand list now.
-    const source = read('crates/aac-views/src/analytics_usage.rs');
-    expect(literals(source, 'pub const PROVIDER_ORDER: [&str; 11] = [', '];')).toEqual([...analyticsOrder, 'other']);
-    expect(literals(source, 'pub const PROVIDER_LABEL: [(&str, &str); 11] = [', '];')).toEqual([
-      ...analyticsRows.map(([id, row]) => [id, row.analytics!.label]),
-      ['other', 'Other'],
-    ].flat());
-    const toolIds = [...scannerKinds, 'jsonl'];
-    const tools = literals(source, 'pub const TOOLS: [(&str, &str); 10] = [', '];');
-    expect(tools.filter((_, i) => i % 2 === 0).sort()).toEqual([...toolIds].sort());
-    for (let i = 0; i < tools.length; i += 2) expect(tools[i + 1]).toBe(toolLabel(tools[i]));
+    // The Analytics page's provider, tool and source lists are gone too: the served view derives them from
+    // aac-providers (`analytics_provider_table()`, `activity_tools()`), so there is no hand list to pin.
   });
 
   it('accounts lists: providers by label or long label, usage-log tools in order', async () => {

@@ -108,7 +108,7 @@ pub fn providers_view(
             let labels: Vec<String> = tools
                 .iter()
                 .map(|t| {
-                    crate::analytics_usage::TOOLS
+                    crate::analytics_usage::tools()
                         .iter()
                         .find(|(id, _)| id == t)
                         .map(|(_, label)| (*label).to_owned())

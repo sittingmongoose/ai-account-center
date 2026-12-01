@@ -8,7 +8,7 @@ either side fails.
 
 | Table | Owns |
 | --- | --- |
-| `providers.json` | Provider ids, labels, dashboard/card/key-store/quota flags, Analytics order, page registry rows, failover kinds, plan Retry-After policy |
+| `providers.json` | Provider ids, labels, dashboard/card/key-store/quota flags, Analytics order and whose windows name themselves (`shortWindows`), page registry rows, failover kinds, plan Retry-After policy |
 | `tools.json` | Analytics tools, scanner-only kinds, usage-log tools and field mapping |
 | `hosts.json` | The frozen legacy storage allowlist |
 | `antigravity-columns.json` | Antigravity pool keys, services, full and short labels, plan-reason subsets (`thirdParty`, `weeklyOnly`) |
@@ -27,7 +27,13 @@ met. Words and their order belong to the table, never to the copy.
 | Home and Details providers and captions in `aac-views`, Accounts providers in the page crate, and `time-format.mjs` zone constants | Dashboard page (view model) | Same page-build emission; the zone constants stay pinned against `crates/aac-http/src/zone_facts.rs` while both engines exist |
 | `TrayModel.swift` `antigravityKeys`, `antigravityLabel` | Mac bar | The bar package script generates Swift from the table; until then `CCSBarCheck` and the drift test pin the CLI subset |
 | `MainWindow.xaml.cs` `AntigravityKeys` | Windows bar | The bar build generates C# from the table; until then `Checks.cs` and the drift test pin the CLI subset |
-| Page provider lists (the Rust accounts controller/view in `leptos/src/accounts/` and the Analytics lists in `crates/aac-views/src/analytics_usage.rs` `PROVIDER_ORDER`, `PROVIDER_LABEL`, `TOOLS`, served by GET /api/views/analytics) | Dashboard runtime and aac-views | Same page-build emission as the view model (the Rust lists are pinned by `tests/spec/tables.test.ts`) |
+| Page provider lists (the Rust accounts controller/view in `leptos/src/accounts/`) | Dashboard runtime | Same page-build emission as the view model (the Rust lists are pinned by `tests/spec/tables.test.ts`) |
+
+The Analytics page's provider, tool and source lists are **not** carried: the served view
+(`crates/aac-views/src/analytics_usage.rs`) derives them from `aac-providers`
+(`analytics_provider_table()`, `activity_tools()`, `analytics.shortWindows`), and
+`crates/aac-providers/tests/drift.rs` fails a workspace crate that spells three or more of
+those words in a list of its own.
 
 ## Zone facts
 

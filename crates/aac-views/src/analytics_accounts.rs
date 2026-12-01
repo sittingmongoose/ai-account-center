@@ -407,6 +407,14 @@ pub struct Event {
     pub vals: Vec<(String, f64)>,
 }
 
+/// Whether the window names itself with its own short words (`analytics.shortWindows`): the
+/// reset line then calls it by that word ("5h tokens limit resets"), never a period word.
+fn short_window_provider(provider: &str) -> bool {
+    aac_providers::provider(provider)
+        .and_then(|row| row.analytics.as_ref())
+        .is_some_and(|analytics| analytics.short_windows)
+}
+
 /// `resetName(a, w, first)`.
 fn reset_name(account: &Account, w: &QuotaWindow, first: bool) -> R<String> {
     if w.kind == "spend" {
@@ -415,7 +423,7 @@ fn reset_name(account: &Account, w: &QuotaWindow, first: bool) -> R<String> {
     if w.scoped {
         return windows::scoped_model_label(&windows::stand_in(window_object(w)));
     }
-    if ["antigravity", "cursor", "zai"].contains(&account.provider.as_str()) {
+    if short_window_provider(&account.provider) {
         return Ok(if !w.short.is_empty() {
             w.short.clone()
         } else {
@@ -461,7 +469,7 @@ fn reset_what(account: &Account, wins: &[usize]) -> R<String> {
         if w.kind == "spend" {
             return Ok("Spend limit resets".to_owned());
         }
-        if ["antigravity", "cursor", "zai"].contains(&account.provider.as_str()) {
+        if short_window_provider(&account.provider) {
             return Ok(format!("{} limit resets", w.short));
         }
         return Ok(match w.period {
