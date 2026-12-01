@@ -27,7 +27,7 @@ met. Words and their order belong to the table, never to the copy.
 | `view-model.mjs` `shortWindowLabel` map, `CARD_PROVIDERS`, `PROVIDER_REGISTRY`, zone constants | Dashboard page (view model) | Same page-build emission; the zone constants stay pinned against `crates/aac-http/src/zone_facts.rs` while both engines exist |
 | `TrayModel.swift` `antigravityKeys`, `antigravityLabel` | Mac bar | The bar package script generates Swift from the table; until then `CCSBarCheck` and the drift test pin the CLI subset |
 | `MainWindow.xaml.cs` `AntigravityKeys` | Windows bar | The bar build generates C# from the table; until then `Checks.cs` and the drift test pin the CLI subset |
-| Page provider lists (`account-actions.mjs`, `accounts-controller.mjs`, `accounts-data.mjs`) and the Analytics lists (`crates/aac-views/src/analytics_usage.rs` `PROVIDER_ORDER`, `PROVIDER_LABEL`, `TOOLS`, served by GET /api/views/analytics) | Dashboard page and aac-views | Same page-build emission as the view model (the Rust lists are pinned by `tests/spec/tables.test.ts`) |
+| Page provider lists (the Rust accounts controller/view in `leptos/src/accounts/` and the Analytics lists in `crates/aac-views/src/analytics_usage.rs` `PROVIDER_ORDER`, `PROVIDER_LABEL`, `TOOLS`, served by GET /api/views/analytics) | Dashboard runtime and aac-views | Same page-build emission as the view model (the Rust lists are pinned by `tests/spec/tables.test.ts`) |
 
 ## Zone facts
 

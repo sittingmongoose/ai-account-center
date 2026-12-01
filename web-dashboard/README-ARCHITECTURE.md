@@ -27,12 +27,9 @@ public/frame-analytics.mjs  Analytics' controller: its reads, poll cadence and p
 public/frame-seam.mjs       PAGE_ACTIONS, the action kinds a page may run
 public/view-model.mjs       DTO -> view model v2 for Home, Details, header, Update apps (pure, tested)
 public/analytics-*.mjs, model-rates.mjs   the Analytics page's numbers and chart geometry (pure, tested)
-public/accounts-view.mjs    DTO -> Accounts & Settings view model v3 (pure, tested)
+leptos/src/accounts/view/   DTO -> Accounts & Settings view model v4, and the action words, in Rust (wave 3)
 leptos/src/accounts/controller/  the Accounts & Settings state machine, in Rust: the frame runs its effects
                             (requests, toasts, redraws, timers) and hands the answers back (wave 3)
-public/accounts-controller.mjs  the same state machine in JavaScript: the fallback for a runtime that predates
-                            `accountsCommand`, and the Node page tests' controller (tested with a fake server)
-public/account-actions.mjs  each action's request and each error code's words (pure, tested)
 public/auth-view.mjs, transport.mjs   the sign-in page's words and rules: strength, setup checks, limiter headers
 public/claude-open.mjs      Claude Open progress: the 202 poller (injected I/O) and the row's progress line
 public/*-data.mjs, visible-usage.mjs, device.mjs   truthfulness and device rules
@@ -82,12 +79,12 @@ reading in a page, never add or average across accounts, never turn a missing va
   `aacFrameAnalytics.act(kind, value)` (through `dash.rs` and `feed.rs`, with the controller's id, so a page only
   drives the controller it installed). Only the kinds in `PAGE_ACTIONS` (`public/frame-seam.mjs`) run: Details and
   rows (`details`, `details-closed`, `launch`), the Accounts & Settings kinds (the controller in the runtime,
-  `accounts/controller/`, and its JS fallback in `accounts-controller.mjs`), Settings (`refresh-interval`,
+  `accounts/controller/`), Settings (`refresh-interval`,
   `update-cancel`, `install-app`) and the Analytics controls. The header's Refresh and Update apps are the controller's own commands (`command`); sign-in, theme and
   Sign out are the frame's. Add new kinds; never repurpose one.
 - **Versioned JSON**: `VIEW_MODEL_VERSION = 3` (view-model.mjs, `leptos/src/home.rs`), `ANALYTICS_VIEW_VERSION = 7`
-  (analytics-data.mjs, `leptos/src/analytics/view.rs`) and `ACCOUNTS_VIEW_VERSION = 4` (accounts-view.mjs,
-  `leptos/src/accounts/model.rs`) must match: a page refuses another version in words instead of drawing half of
+  (analytics-data.mjs, `leptos/src/analytics/view.rs`) and `ACCOUNTS_VIEW_VERSION = 4`
+  (`leptos/src/accounts/model.rs`) must match: a page refuses another version in words instead of drawing half of
   it. Bump the pair together when a shape changes.
 - **What bridge.js did** is pinned by `tests/frame-dashboard-golden.test.mjs`: its server calls, views and toasts on
   the differential scripts were recorded from the real bridge.js before it was deleted, and the controller must
@@ -226,9 +223,9 @@ updates in place.
 
 The page (W4, bound to the server in B5W) is built like the concept's `app-accounts.js` and the Dashboard sign-in
 block of `app-auth.js`.
-`accountsViewModel(serverData, ctx)` (public/accounts-view.mjs) returns `{ version, accessMessage, colA, colB,
-refresh, update, signin, connection, about }`; the page (`leptos/src/accounts/`, `ACCOUNTS_VIEW_VERSION = 4` in
-`model.rs`) draws it with lists keyed by id, so a changed row updates in place.
+`accountsView(data, ctx)` (`leptos/src/accounts/view/`, exported through the seam) returns `{ version, accessMessage,
+colA, colB, refresh, update, signin, connection, about }`; the page (`leptos/src/accounts/`,
+`ACCOUNTS_VIEW_VERSION = 4` in `model.rs`) draws it with lists keyed by id, so a changed row updates in place.
 
 - **Providers**: every provider of the registry, the ones with their own sign-in flows (`colA`: Claude, Codex,
   Antigravity) before the rest (`colB`), even at 0 accounts (an empty line and its add action). `ACCOUNT_KINDS`
@@ -241,7 +238,7 @@ refresh, update, signin, connection, about }`; the page (`leptos/src/accounts/`,
   opens Details; nested actions never do.
 - **What is live comes from the server**: a provider's `signIn` and `capabilities` (dashboard `providers[]`) and
   each account's `actions` and `removeRefusal` (`GET /api/accounts/registry`) decide every control (`gate()` in
-  accounts-view.mjs). A control is drawn live, off with its reason in plain words (a trusted connection needed,
+  `leptos/src/accounts/gates.rs`). A control is drawn live, off with its reason in plain words (a trusted connection needed,
   the CLI missing, one account only), "refused" (dimmed but clickable: the click opens the reason under the row,
   act `refuse`), or "coming" only when the server has no flow or route for it yet (`not_implemented`, a tray
   toggle before the server stores it, Delete now in the trash). A computer's default Claude profile (`isDefault`,
@@ -252,7 +249,7 @@ refresh, update, signin, connection, about }`; the page (`leptos/src/accounts/`,
   key with an optional label, a pasted code), the verification page and code with Copy and Open, the waiting
   spinner, success or the error in plain words, and its buttons. The panel's height eases open and between steps;
   each step slides in 10 px and fades. A key or code stays in its field until it is submitted, is sent once, and
-  the field is cleared at once. Sign-in jobs are polled every 2 s (accounts-controller.mjs). A job still running on
+  the field is cleared at once. Sign-in jobs are polled every 2 s (`accounts/controller/flows.rs`). A job still running on
   the server (`GET /api/accounts/registry` `jobs[]`) opens its flow again after a reload or in another browser,
   unless this page closed it; a 409 `job_running` with its `jobId` opens the running job instead of a refusal.
 - **Lines under rows** (`lineView`, `RowLine`): a remove or restore confirmation with the server's effect

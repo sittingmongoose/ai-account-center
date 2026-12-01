@@ -5,7 +5,8 @@ from `leptos/`) in the Daylight Atlas design, with Instrument Sans, Martian Mono
 marks and the Apex Soft logo. The server answers every page address with it (`/`, `/app/<tab>` and the older
 `/analytics`, `/accounts`, `/status`, `/scoreboard` addresses). Its sign-in is Rust (`leptos/src/session`). Its controllers in `public/`
 (`frame-dashboard.mjs`, `frame-analytics.mjs`) own the network, the timers and the server calls, and build each page's
-versioned view with the tested pure modules (`view-model.mjs`, `accounts-view.mjs`, `analytics-*.mjs` and the rest);
+versioned view with the tested pure modules (`view-model.mjs`, `analytics-*.mjs` and the rest) or with the runtime's own
+builders (`accountsView`, `chrome`'s words);
 the pages draw those views and send their action kinds back.
 [README-ARCHITECTURE.md](README-ARCHITECTURE.md) is the map. Until 2026-11-14 a Slint 1.18.1 canvas app drew Home,
 Analytics and Accounts; it is retired (the git history holds it).
