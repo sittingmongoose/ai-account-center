@@ -259,6 +259,23 @@ const validKept = (entry) =>
   !!entry && typeof entry === 'object' && !!entry.view && entry.view.version === ANALYTICS_VIEW_VERSION
   && !!entry.facts && typeof entry.facts.key === 'string' && typeof entry.facts.updatedAt === 'string';
 
+/**
+ * The dashboard inputs the composed view's rows stand on: which accounts it carries (id and provider,
+ * in its order), each one's hidden flag, and the hidden providers and account ids. Readings are left
+ * out: within the refresh interval a drawn answer may lag them, but it may never draw an account the
+ * dashboard now hides (or miss one it now shows).
+ */
+const dashboardViewKey = (d) => {
+  if (!d || !Array.isArray(d.accounts)) return '';
+  const listed = (list) => (Array.isArray(list) ? list.filter((v) => typeof v === 'string').sort() : []);
+  const word = (v) => (typeof v === 'string' ? v : '');
+  return JSON.stringify([
+    d.accounts.map((a) => [word(a?.id), word(a?.provider), a?.hidden === true]),
+    listed(d.settings?.hiddenProviders),
+    listed(d.settings?.hiddenAccountIds),
+  ]);
+};
+
 /** `Date.parse`-free relative words for the strip (the page's own words are served). */
 const duration = (ms) => {
   ms = Math.max(0, ms);
@@ -319,6 +336,8 @@ export function createFrameAnalytics({
   let rangeRead = false;
   // the dashboard changed while the tab was away: the composed view no longer holds its hidden accounts
   let dashboardDirty = false;
+  // the dashboard inputs the answer on screen was composed with (dashboardViewKey), or null before the first one
+  let answerDashboardKey = null;
   // the chart boxes the answer on screen was composed for (the page reports its boxes after it draws)
   let composedSizes = null;
   let lastSaved = -Infinity;
@@ -605,25 +624,29 @@ export function createFrameAnalytics({
     // another range's read failed: this range's read is under way, so the strip says "Updating", not that failure
     if (!quiet && readError !== null && readErrorRange !== range) readError = null;
     const sizesAtRead = JSON.stringify(page.sizes);
+    let composedWith = null;
     const analytics = () => {
       fetching = true;
+      composedWith = dashboard;
       rangeRead = !quiet && !!answer && answer.facts?.key !== range;
       renderFresh();
       return readView(force).then((r) => ({ r }), (error) => ({ error })).finally(() => { fetching = false; rangeRead = false; });
     };
+    // a refresh that reads the dashboard first is already after newer numbers: the strip says so from
+    // the start (kept answers above all), not only once the view read itself is out
+    if (force || side) {
+      fetching = true;
+      renderFresh();
+    }
     let result;
     if (force) {
       await readSide(true, true);
       result = await analytics();
     } else if (side) {
-      // The view is composed with the dashboard (its hidden accounts and providers): the first read has to land
-      // first. Later reads compose in parallel, as bridge.js read them.
-      if (!dashboard) {
-        await readSide(false, announce);
-        result = await analytics();
-      } else {
-        [result] = await Promise.all([analytics(), readSide(false, announce)]);
-      }
+      // The view is composed with the dashboard (its hidden accounts and providers), so its read lands
+      // first: composing beside it would send the previous dashboard and draw its rows (M4).
+      await readSide(false, announce);
+      result = await analytics();
     } else {
       result = await analytics();
     }
@@ -632,7 +655,9 @@ export function createFrameAnalytics({
     if (result.r && validAnswer(result.r)) {
       answer = result.r;
       restored = false;
-      dashboardDirty = false;
+      answerDashboardKey = dashboardViewKey(composedWith);
+      // a dashboard read that landed while this view composed leaves the new answer already behind it
+      dashboardDirty = dashboardViewKey(dashboard) !== answerDashboardKey;
       composedSizes = sizesAtRead;
       readError = null;
       renderHead();
@@ -643,6 +668,8 @@ export function createFrameAnalytics({
       return;
     }
     const error = result.error || new Error('Unsupported analytics response.');
+    // the held answer stays, now behind a dashboard read beside the failed composition
+    if (answer && dashboardViewKey(dashboard) !== answerDashboardKey) dashboardDirty = true;
     render();
     const retry = error.status === 503
       && (error.payload?.code === 'analytics_unavailable' || error.payload?.code === 'analytics_view_unavailable')
@@ -696,6 +723,12 @@ export function createFrameAnalytics({
       const gen = generation;
       void readSide(false).then(() => {
         if (gen !== generation || !shown || stopped) return;
+        // the dashboard just read hides or shows accounts the held answer was not composed with:
+        // compose again instead of redrawing its rows (M4)
+        if (dashboardDirty || dashboardViewKey(dashboard) !== answerDashboardKey) {
+          void refresh();
+          return;
+        }
         render();
         renderChrome();
       });

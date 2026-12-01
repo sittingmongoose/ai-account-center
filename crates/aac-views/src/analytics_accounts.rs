@@ -224,13 +224,14 @@ pub fn accounts(
             &owned_hidden
         }
     };
-    // `current`: the dashboard's accounts, else the history's own.
-    let current: Vec<Map<String, Value>> = match array(get(dashboard, "accounts")) {
-        [] => history
+    // `current`: the dashboard's accounts when it carries a list (an empty list stays empty), else the
+    // history's own (`Array.isArray(ctx.dashboard?.accounts)`).
+    let current: Vec<Map<String, Value>> = match get(dashboard, "accounts") {
+        Some(Value::Array(rows)) => rows.iter().filter_map(|a| a.as_object().cloned()).collect(),
+        _ => history
             .iter()
             .filter_map(|(_, a)| a.as_object().cloned())
             .collect(),
-        rows => rows.iter().filter_map(|a| a.as_object().cloned()).collect(),
     };
     let known: HashSet<&str> = analytics_quota::quota_providers()
         .into_iter()
