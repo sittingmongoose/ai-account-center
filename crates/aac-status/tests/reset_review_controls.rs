@@ -1,7 +1,8 @@
 mod support;
 use aac_status::reset::*;
 use serde_json::Value;
-use std::sync::{Arc, Barrier};
+use std::sync::{Arc, Barrier, mpsc};
+use std::time::{Duration, Instant};
 use support::ReadFixtures;
 const NOW: i64 = 1_700_000_000_000;
 fn nonce(n: u64) -> String {
@@ -74,7 +75,7 @@ fn confirmed(before: &Snapshot) -> Snapshot {
 
 #[test]
 fn mixed_finish_and_alias_checks_remain_monotone_after_restart() {
-    for _ in 0..12 {
+    for round in 0..12 {
         let (dir, mut store) = open();
         let before = snap("account-x", "profile-a", "host-a");
         let alias = snap("account-x", "profile-b", "host-b");
@@ -88,6 +89,7 @@ fn mixed_finish_and_alias_checks_remain_monotone_after_restart() {
         let locker = rusqlite::Connection::open(dir.path().join("claims.sqlite")).unwrap();
         locker.execute_batch("BEGIN IMMEDIATE").unwrap();
         let mut workers = Vec::new();
+        let (answers_tx, answers_rx) = mpsc::channel();
         for (i, mut connection) in connections.into_iter().enumerate() {
             let barrier = barrier.clone();
             let attempt = attempt.clone();
@@ -95,21 +97,45 @@ fn mixed_finish_and_alias_checks_remain_monotone_after_restart() {
             let wrong_alias = confirmed(&alias);
             let mut stale = before.clone();
             stale.observed_at_ms += 1;
+            let answers_tx = answers_tx.clone();
             workers.push(std::thread::spawn(move || {
                 barrier.wait();
-                match i {
+                let answer = match i {
                     0 => connection.read_finish("route-a", &attempt, Outcome::Reset, None, NOW + 2, None),
                     1 | 2 => connection.read_check("route-a", &attempt, &good, NOW + 2),
                     3 => connection.read_check("route-b", &attempt, &wrong_alias, NOW + 2),
                     _ => connection.read_check("route-a", &attempt, &stale, NOW + 2),
                 }
-                .unwrap()
+                .unwrap();
+                answers_tx.send(answer).unwrap();
             }));
         }
+        drop(answers_tx);
         barrier.wait();
         std::thread::sleep(std::time::Duration::from_millis(80));
         locker.execute_batch("COMMIT").unwrap();
-        let answers: Vec<Value> = workers.into_iter().map(|w| w.join().unwrap()).collect();
+        // A budget, not a wait: six connections under one BEGIN IMMEDIATE finished in under a
+        // second on every host measured, but a Windows workspace run stalled here for 5.5 minutes
+        // without naming a holder. A stalled round now fails with its number instead of hanging
+        // the suite (and a Windows job's timeout).
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let mut answers: Vec<Value> = Vec::with_capacity(6);
+        for _ in 0..6 {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match answers_rx.recv_timeout(left) {
+                Ok(answer) => answers.push(answer),
+                Err(mpsc::RecvTimeoutError::Timeout) => panic!(
+                    "round {round}: a finish/check worker was still blocked after 30 s \
+                     (six SQLite connections under one BEGIN IMMEDIATE)"
+                ),
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    panic!("round {round}: a worker ended without an answer")
+                }
+            }
+        }
+        for worker in workers {
+            worker.join().unwrap();
+        }
         let history = store.history("route-b").unwrap();
         let mut settled = false;
         for e in history
