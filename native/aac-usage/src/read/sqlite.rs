@@ -30,9 +30,6 @@ pub fn same(prior: Option<&PriorPrint>, current: &Print) -> bool {
     };
     prior.size().unwrap_or(0) == current.size
         && prior.has_newest_usage_key()
-        && current.file_identity.as_deref().is_none_or(|id| {
-            prior.file_identity_eq_str(id) && prior.head_eq(&current.head) && prior.tail_eq(&current.tail)
-        })
         && prior.mtime_ms().unwrap_or(0) == current.mtime_ms
         && prior.wal_size().unwrap_or(0) == current.wal_size.unwrap_or(0)
         && prior.wal_mtime_ms().unwrap_or(0) == current.wal_mtime_ms.unwrap_or(0)
@@ -108,42 +105,6 @@ pub fn open(db: &Path, deadline: Instant) -> Option<(Connection, bool)> {
     None
 }
 
-/// Check the SQLite handle as well as the path fingerprint. A rename can happen while the
-/// database is open even if the file at the path has a valid fingerprint of its own.
-pub(super) fn file_still_attached(connection: &Connection, _path: &Path) -> bool {
-    #[cfg(unix)]
-    {
-        let mut moved: std::ffi::c_int = 0;
-        // SAFETY: the connection owns a live handle and HAS_MOVED writes one C int.
-        let result = unsafe {
-            rusqlite::ffi::sqlite3_file_control(
-                connection.handle(),
-                c"main".as_ptr(),
-                rusqlite::ffi::SQLITE_FCNTL_HAS_MOVED,
-                (&mut moved as *mut std::ffi::c_int).cast(),
-            )
-        };
-        result == rusqlite::ffi::SQLITE_OK && moved == 0
-    }
-    #[cfg(windows)]
-    {
-        use windows_sys::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE};
-        let mut handle: HANDLE = INVALID_HANDLE_VALUE;
-        // SAFETY: the connection owns a live handle and WIN32_GET_HANDLE writes one HANDLE.
-        let result = unsafe {
-            rusqlite::ffi::sqlite3_file_control(
-                connection.handle(),
-                c"main".as_ptr(),
-                rusqlite::ffi::SQLITE_FCNTL_WIN32_GET_HANDLE,
-                (&mut handle as *mut HANDLE).cast(),
-            )
-        };
-        result == rusqlite::ffi::SQLITE_OK
-            && crate::fsx::windows_handle_identity(handle)
-                .is_some_and(|identity| crate::fsx::identity(_path) == Some(identity))
-    }
-}
-
 pub fn tables(connection: &Connection) -> rusqlite::Result<Vec<String>> {
     let mut statement = connection.prepare("SELECT name FROM sqlite_master WHERE type = 'table'")?;
     let names = statement
@@ -201,13 +162,6 @@ pub struct Unreadable {
 }
 
 impl Unreadable {
-    pub fn from_prior(prior: &PriorPrint) -> Self {
-        Self {
-            count: prior.unreadable_records().unwrap_or(0),
-            oldest_ms: prior.oldest_unreadable_ms_entry().flatten(),
-        }
-    }
-
     /// Count a record, including one with no usable date.
     pub fn record(&mut self, at: Option<i64>) {
         self.count += 1;
@@ -233,7 +187,11 @@ pub fn replay(collector: &mut Collector, kind: &str, key: &str) {
     let Some(prior) = collector.prior_print(kind, key) else {
         return;
     };
-    Unreadable::from_prior(prior).publish(collector, kind, key);
+    Unreadable {
+        count: prior.unreadable_records().unwrap_or(0),
+        oldest_ms: prior.oldest_unreadable_ms_entry().flatten(),
+    }
+    .publish(collector, kind, key);
 }
 
 #[cfg(test)]

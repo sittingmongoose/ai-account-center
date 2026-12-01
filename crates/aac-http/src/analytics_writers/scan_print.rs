@@ -39,8 +39,6 @@ pub(super) struct Fields<'a> {
     #[serde(default, borrow, deserialize_with = "present")]
     pub wal_mtime_ms: Option<&'a RawValue>,
     #[serde(default, borrow, deserialize_with = "present")]
-    pub wal_unread: Option<&'a RawValue>,
-    #[serde(default, borrow, deserialize_with = "present")]
     pub file_identity: Option<&'a RawValue>,
     #[serde(default, borrow, deserialize_with = "present")]
     pub read_through: Option<&'a RawValue>,
@@ -48,8 +46,6 @@ pub(super) struct Fields<'a> {
     pub append_state: Option<&'a RawValue>,
     #[serde(default, borrow, deserialize_with = "present")]
     pub read_from: Option<&'a RawValue>,
-    #[serde(default, borrow, deserialize_with = "present")]
-    pub read_state: Option<&'a RawValue>,
     #[serde(default, borrow, deserialize_with = "present")]
     pub settled_confirmed: Option<&'a RawValue>,
     #[serde(default, borrow, deserialize_with = "present")]
@@ -501,30 +497,6 @@ impl Identities {
     pub fn len(&self) -> usize {
         self.0.len()
     }
-}
-
-/// A Cursor offset is a SQLite row ID, scoped to this exact database and its copy ownership.
-pub(super) fn continues_cursor_page(old: &Fields<'_>, fresh: &Fields<'_>, from: u64) -> bool {
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Cursor {
-        after_row: u64,
-    }
-
-    let cursor = |raw| {
-        serde_json::from_str::<Cursor>(raw)
-            .ok()
-            .map(|cursor| cursor.after_row)
-    };
-    text(old.read_state).and_then(cursor) == Some(from)
-        && text(fresh.read_state)
-            .is_none_or(|raw| cursor(raw).is_some_and(|next| (next as i64) > (from as i64)))
-        && is_string(old.file_identity)
-        && is_string(fresh.file_identity)
-        && is_string(old.head)
-        && is_string(old.tail)
-        && is_true(old.wal_unread) == is_true(fresh.wal_unread)
-        && same_file(old, fresh)
 }
 
 #[cfg(test)]

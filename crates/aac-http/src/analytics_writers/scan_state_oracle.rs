@@ -129,29 +129,8 @@ impl Oracle {
                 }
                 continue;
             }
-            if kind == "cursor"
-                && !print["readFrom"].is_null()
-                && print["readFrom"].as_u64().is_none()
-            {
-                rejected.push(key);
-                complete = false;
-                replace.remove(key.as_str());
-                continue;
-            }
             if let Some(from) = print["readFrom"].as_u64() {
                 let matches = old.is_some_and(|old| {
-                    if kind == "cursor" {
-                        return old["readState"]["afterRow"].as_u64() == Some(from)
-                            && (print["readState"].is_null()
-                                || print["readState"]["afterRow"]
-                                    .as_u64()
-                                    .is_some_and(|next| (next as i64) > (from as i64)))
-                            && old["fileIdentity"].is_string()
-                            && old["head"].is_string()
-                            && old["tail"].is_string()
-                            && (old["walUnread"] == true) == (print["walUnread"] == true)
-                            && same_file(old, print);
-                    }
                     (old["readThrough"].as_u64() == Some(from) && same_file(old, print))
                         || (old["readThrough"].is_null()
                             && old.get("appendState").is_some()
@@ -181,7 +160,6 @@ impl Oracle {
         // those databases were unreadable. A limited inventory keeps missing paths.
         let enumerated = complete
             || kind == "cursor"
-                && rejected.is_empty()
                 && answer["truncated"] == false
                 && state["state"] == "ok"
                 && state["unreadableRecords"].as_u64().is_some_and(|n| n > 0)
@@ -192,8 +170,7 @@ impl Oracle {
                 && state["walUnread"] != true;
         if !enumerated {
             for (key, old) in prior {
-                if !replace.contains(key.as_str()) && (kind == "cursor" || !rejected.contains(&key))
-                {
+                if !replace.contains(key.as_str()) && !rejected.contains(&key) {
                     prints.entry(key.clone()).or_insert_with(|| old.clone());
                 }
             }

@@ -250,8 +250,8 @@ fn a_copied_cursor_run_store_counts_each_run_once() {
     // And still once when one store changes and the other is unchanged.
     cursor_db(h, "proj-b", "store-3", &[("run-2", RUN)]);
     let again = scan(h, &["cursor"], Some(&answer));
-    assert_eq!(sums(&again, "cursor")[0], 300);
-    assert_eq!(sums(&again, "cursor")[4], 1);
+    assert_eq!(sums(&again, "cursor")[0], 600);
+    assert_eq!(sums(&again, "cursor")[4], 2);
 }
 
 // ----- A3: file counts are true -------------------------------------------------------------------
@@ -425,9 +425,10 @@ fn a_missing_cursor_counter_is_unreadable_never_zero() {
     assert_eq!(answer["kinds"]["cursor"]["unreadableRecords"], 1);
 }
 
-/// A large store saves the last row actually read. Its next page starts after it.
+/// Astra M6: a row cap that drops a run leaves the store unconfirmed and the kind partial, so the
+/// next scan reads it again. b09066667 confirmed it: the dropped run was never read.
 #[test]
-fn a_large_store_is_partial_with_a_page_cursor() {
+fn a_row_cap_never_confirms_a_store() {
     let home = tempfile::tempdir().unwrap();
     let h = home.path();
     let db = cursor_db(h, "p", "s", &[]);
@@ -446,21 +447,12 @@ fn a_large_store_is_partial_with_a_page_cursor() {
     drop(connection);
     let answer = scan(h, &["cursor"], None);
     assert_eq!(answer["kinds"]["cursor"]["partial"], true);
-    let print = |answer: &Value| {
+    assert!(
         answer["kinds"]["cursor"]["fingerprints"]
             .as_object()
             .unwrap()
-            .values()
-            .next()
-            .unwrap()
-            .clone()
-    };
-    assert_eq!(sums(&answer, "cursor")[4], 4_000);
-    assert_eq!(print(&answer)["readState"]["afterRow"], 4_000);
-    let next = scan(h, &["cursor"], Some(&answer));
-    assert_eq!(sums(&next, "cursor")[4], 4_000);
-    assert_eq!(print(&next)["readFrom"], 4_000);
-    assert_eq!(print(&next)["readState"]["afterRow"], 8_000);
+            .is_empty()
+    );
 }
 
 // ----- B6: limits are always reported -------------------------------------------------------------

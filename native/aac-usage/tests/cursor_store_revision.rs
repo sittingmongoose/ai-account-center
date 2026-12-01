@@ -1,4 +1,6 @@
-//! Cursor store identity, paging, and copies across real protocol requests.
+//! REVIEW-r18: release 57's Cursor reader reads a store whole. These two repros pinned the
+//! release-58b paging cursor: a replaced store resumed at the old store's row and emitted only
+//! its tail, and two copied stores accumulated each other's pages across scans.
 
 use aac_usage::discover::Env;
 use aac_usage::protocol::{self, Request};
@@ -95,79 +97,95 @@ fn append_run(db: &Path, id: &str, model: &str) {
         .unwrap();
 }
 
-fn print(answer: &Value) -> &Value {
-    answer["kinds"]["cursor"]["fingerprints"]
-        .as_object()
-        .unwrap()
-        .values()
-        .next()
-        .unwrap()
+/// No print may carry a page cursor (`readState`) or name a row it began at (`readFrom`): the
+/// dashboard cache replaces a store's rows whole, so nothing can be resumed at a stale row.
+fn assert_whole_read(answer: &Value) {
+    let prints = answer["kinds"]["cursor"]["fingerprints"].as_object().expect("prints");
+    for print in prints.values() {
+        assert!(
+            print.get("readState").is_none_or(Value::is_null),
+            "a page cursor survived: {print}"
+        );
+        assert!(
+            print.get("readFrom").is_none_or(Value::is_null),
+            "a page continuation survived: {print}"
+        );
+    }
 }
 
+/// REVIEW-r18 R18-1: replacing the database at the same path must not resume at the old store's
+/// row. The release-58b pager resumed at row 4,000 and emitted only the replacement's last 100.
 #[test]
-fn a_replaced_cursor_store_restarts_after_the_first_page() {
+fn a_replaced_cursor_store_is_read_whole_not_from_the_old_rows() {
     let home = tempfile::tempdir().unwrap();
     let h = home.path();
     let db = store(h, "p");
     write_store(&db, MODEL_A, 0, 4_100);
     let first = protocol::scan(&request(), h, &env(h));
-    assert_eq!(events(&first), 4_000);
-    assert_eq!(print(&first)["readState"]["afterRow"], 4_000);
+    assert_eq!(events(&first), 4_100, "{}", first["kinds"]["cursor"]);
+    assert_whole_read(&first);
 
     let replacement = db.with_extension("replacement");
     write_store(&replacement, MODEL_B, 0, 4_100);
     fs::rename(&replacement, &db).unwrap();
 
-    let restarted = scan_with_prior(h, &first);
-    assert_eq!(events(&restarted), 4_000, "replacement starts from the beginning");
-    assert_ne!(print(&first)["fileIdentity"], print(&restarted)["fileIdentity"]);
-    assert!(print(&restarted).get("readFrom").is_none());
-    assert!(
-        restarted["rows"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|row| row["m"] == MODEL_B)
+    let second = scan_with_prior(h, &first);
+    assert_eq!(
+        events(&second),
+        4_100,
+        "the replacement was resumed instead of read whole: {}",
+        second["kinds"]["cursor"]
     );
-    let last = scan_with_prior(h, &restarted);
-    assert_eq!(events(&last), 100);
-    assert_eq!(print(&last)["readFrom"], 4_000);
-    assert!(print(&last).get("readState").is_none());
-    assert_eq!(events(&scan_with_prior(h, &last)), 0);
+    let models: Vec<&str> = second["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["k"] == "cursor")
+        .filter_map(|row| row["m"].as_str())
+        .collect();
+    assert!(models.iter().all(|model| *model == MODEL_B), "{models:?}");
+    assert_whole_read(&second);
 }
 
+/// REVIEW-r18 R18-2: two byte-identical stores, one appended between passes. Each run counts
+/// once per pass (the first store holding it), and an unchanged pass sends no rows. The
+/// release-58b pager carried pages across invocations, so the copies accumulated.
 #[test]
-fn copied_cursor_stores_count_only_unique_runs_across_pages() {
+fn copied_cursor_stores_do_not_accumulate_across_passes() {
     let home = tempfile::tempdir().unwrap();
     let h = home.path();
     let a = store(h, "pa");
     let b = store(h, "pb");
     write_store(&a, MODEL_A, 0, 4_100);
     fs::copy(&a, &b).unwrap();
-    append_run(&b, "run-extra", MODEL_A);
 
-    let mut next = protocol::scan(&request(), h, &env(h));
-    for expected in [4_000, 100, 1, 0] {
-        assert_eq!(events(&next), expected, "{}", next["kinds"]["cursor"]);
-        next = scan_with_prior(h, &next);
-    }
-}
-
-#[test]
-fn cursor_counts_zero_and_negative_rowids() {
-    let home = tempfile::tempdir().unwrap();
-    let h = home.path();
-    let db = store(h, "p");
-    write_store(&db, MODEL_A, 0, 4_100);
-    let connection = Connection::open(&db).unwrap();
-    connection.execute("UPDATE runs SET rowid = -rowid", []).unwrap();
-    connection
-        .execute("UPDATE runs SET rowid = 0 WHERE rowid = -1", [])
-        .unwrap();
-    drop(connection);
     let first = protocol::scan(&request(), h, &env(h));
-    assert_eq!(events(&first), 4_000);
-    let last = scan_with_prior(h, &first);
-    assert_eq!(events(&last), 100);
-    assert_eq!(events(&scan_with_prior(h, &last)), 0);
+    assert_eq!(events(&first), 4_100, "{}", first["kinds"]["cursor"]);
+    assert_whole_read(&first);
+
+    let second = scan_with_prior(h, &first);
+    assert_eq!(
+        events(&second),
+        0,
+        "an unchanged pass re-sent rows: {}",
+        second["kinds"]["cursor"]
+    );
+
+    append_run(&b, "run-extra", MODEL_A);
+    let third = scan_with_prior(h, &second);
+    assert_eq!(
+        events(&third),
+        4_101,
+        "the copies did not count each run once: {}",
+        third["kinds"]["cursor"]
+    );
+    assert_whole_read(&third);
+
+    let fourth = scan_with_prior(h, &third);
+    assert_eq!(
+        events(&fourth),
+        0,
+        "an unchanged pass re-sent rows: {}",
+        fourth["kinds"]["cursor"]
+    );
 }

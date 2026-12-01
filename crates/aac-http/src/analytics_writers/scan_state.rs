@@ -890,7 +890,7 @@ enum Outcome {
     },
 }
 
-fn outcome(kind: &str, print: &Print, old: Option<&Print>) -> Outcome {
+fn outcome(print: &Print, old: Option<&Print>) -> Outcome {
     let fields = print.fields();
     if scan_print::is_true(fields.settled_confirmed) {
         let slot = fields.settled_checked_slot.unwrap_or(RawValue::NULL);
@@ -904,9 +904,6 @@ fn outcome(kind: &str, print: &Print, old: Option<&Print>) -> Outcome {
     if let Some(from) = scan_print::as_u64(fields.read_from) {
         let matches = old.is_some_and(|old| {
             let old = old.fields();
-            if kind == "cursor" {
-                return scan_print::continues_cursor_page(&old, &fields, from);
-            }
             (scan_print::as_u64(old.read_through) == Some(from)
                 && scan_print::same_file(&old, &fields))
                 || (scan_print::text(old.read_through).is_none()
@@ -923,9 +920,6 @@ fn outcome(kind: &str, print: &Print, old: Option<&Print>) -> Outcome {
             changed: false,
             whole: false,
         };
-    }
-    if kind == "cursor" && scan_print::text(fields.read_from).is_some() {
-        return Outcome::Rejected;
     }
     Outcome::Accepted {
         cursor: false,
@@ -1193,7 +1187,7 @@ impl Change<'_, '_, '_> {
         for (bucket, entries) in &by_bucket {
             let prior = self.prior(kind, *bucket, held.contains(bucket))?;
             for (key, print) in entries {
-                match outcome(kind, print, prior.get(key)) {
+                match outcome(print, prior.get(key)) {
                     Outcome::Settled { .. } => {
                         kept.insert(Arc::clone(key));
                     }
@@ -1228,7 +1222,6 @@ impl Change<'_, '_, '_> {
         // those databases were unreadable. A limited inventory keeps missing paths.
         let enumerated = complete
             || kind == "cursor"
-                && rejected.is_empty()
                 && truncated == false
                 && state["state"] == "ok"
                 && state["unreadableRecords"].as_u64().is_some_and(|n| n > 0)
@@ -1332,7 +1325,7 @@ impl Change<'_, '_, '_> {
                 Some(plan) => {
                     let mut prints = Prints::default();
                     for (key, print) in plan.fresh.remove(&bucket).unwrap_or_default() {
-                        let saved = match outcome(kind, &print, prior.get(&key)) {
+                        let saved = match outcome(&print, prior.get(&key)) {
                             Outcome::Settled { edit: true } => {
                                 let slot = print
                                     .fields()
@@ -1358,9 +1351,7 @@ impl Change<'_, '_, '_> {
                     }
                     if !plan.enumerated {
                         for (key, old) in prior.0 {
-                            if !plan.replace.contains(&key)
-                                && (kind == "cursor" || !plan.rejected.contains(&key))
-                            {
+                            if !plan.replace.contains(&key) && !plan.rejected.contains(&key) {
                                 prints.entry(key).or_insert(old);
                             }
                         }
@@ -1810,45 +1801,49 @@ impl Cache {
         let mut prints = Prints::default();
         for (key, print) in fresh.0 {
             let fields = print.fields();
-            match outcome(kind, &print, prior.get(&key)) {
-                Outcome::Settled { edit } => {
-                    let saved = if edit {
-                        let slot = fields.settled_checked_slot.unwrap_or(RawValue::NULL);
-                        prior
-                            .get(&key)
-                            .map(|saved| saved.with("settledCheckedSlot", slot))
-                    } else {
-                        prior.swap_remove(&key)
-                    };
-                    if let Some(saved) = saved {
-                        prints.insert(key, saved);
+            let old = prior.get(&key);
+            if scan_print::is_true(fields.settled_confirmed) {
+                let slot = fields.settled_checked_slot.unwrap_or(RawValue::NULL);
+                let edited = match prior.get(&key) {
+                    Some(saved) if saved.is_object() => {
+                        let same = saved.fields().settled_checked_slot.map(RawValue::get)
+                            == Some(slot.get());
+                        (!same).then(|| saved.with("settledCheckedSlot", slot))
                     }
-                    continue;
+                    _ => {
+                        complete = false;
+                        continue;
+                    }
+                };
+                if let Some(saved) = edited.or_else(|| prior.swap_remove(&key)) {
+                    prints.insert(key, saved);
                 }
-                Outcome::Unsaved => {
-                    complete = false;
-                    continue;
-                }
-                Outcome::Rejected => {
+                continue;
+            }
+            if let Some(from) = scan_print::as_u64(fields.read_from) {
+                let matches = old.is_some_and(|old| {
+                    let old = old.fields();
+                    (scan_print::as_u64(old.read_through) == Some(from)
+                        && scan_print::same_file(&old, &fields))
+                        || (scan_print::text(old.read_through).is_none()
+                            && old.append_state.is_some()
+                            && scan_print::as_u64(old.size) == Some(from)
+                            && scan_print::is_string(fields.file_identity)
+                            && scan_print::same(old.file_identity, fields.file_identity))
+                });
+                if !matches {
                     replace.remove(&key);
                     rejected.insert(key);
                     complete = false;
                     continue;
                 }
-                Outcome::Accepted {
-                    cursor,
-                    changed,
-                    whole: read_whole,
-                } => {
-                    if cursor {
-                        replace.remove(&key);
-                    }
-                    if changed {
-                        replace.insert(Arc::clone(&key));
-                    }
-                    if read_whole {
-                        whole.insert(Arc::clone(&key));
-                    }
+                replace.remove(&key);
+            } else {
+                if !old.is_some_and(|old| scan_print::same_file(&old.fields(), &fields)) {
+                    replace.insert(Arc::clone(&key));
+                }
+                if scan_print::text(fields.read_from).is_none() {
+                    whole.insert(Arc::clone(&key));
                 }
             }
             let saved = if fields.read_from.is_some() {
@@ -1864,7 +1859,6 @@ impl Cache {
         // those databases were unreadable. A limited inventory keeps missing paths.
         let enumerated = complete
             || kind == "cursor"
-                && rejected.is_empty()
                 && truncated == false
                 && state["state"] == "ok"
                 && state["unreadableRecords"].as_u64().is_some_and(|n| n > 0)
@@ -1875,7 +1869,7 @@ impl Cache {
                 && state["walUnread"] != true;
         if !enumerated {
             for (key, old) in prior.0 {
-                if !replace.contains(&key) && (kind == "cursor" || !rejected.contains(&key)) {
+                if !replace.contains(&key) && !rejected.contains(&key) {
                     prints.entry(key).or_insert(old);
                 }
             }
@@ -2007,136 +2001,6 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::io::Write;
-
-    #[test]
-    fn cursor_cache_rejects_pages_without_the_saved_row_and_snapshot() {
-        let home = tempfile::tempdir().expect("home");
-        let whole = fixture_store(&home.path().join("whole"));
-        let parts = fixture_store(&home.path().join("parts"));
-        let snapshot = json!({
-            "size":4096, "mtimeMs":1, "head":"first-page", "tail":"store-snapshot", "fileIdentity":"1:7",
-        });
-        let answer = |print: Value, events: u64| {
-            json!({
-                "kinds":{"cursor":{"state":"ok","partial":true,"fingerprints":{"db":print}}},
-                "rows":[{"k":"cursor","f":"db","m":"model","h":"2026-11-27 03","i":events,"n":events,"c":0}],
-            })
-        };
-        let mut first = snapshot.clone();
-        first["readState"] = json!({"afterRow":4000});
-        both_ways(&whole, &parts, &[("cursor", answer(first, 4000))], 0);
-        let mut second = snapshot;
-        second["readFrom"] = json!(4000);
-        for (field, different) in [
-            ("fileIdentity", Value::Null),
-            ("fileIdentity", json!("1:8")),
-            ("head", json!("some-other-header")),
-            ("tail", json!("some-other-snapshot")),
-            ("walUnread", json!(true)),
-            ("readFrom", json!(3999)),
-            ("readFrom", json!("4000")),
-            ("readState", json!({"afterRow":4000})),
-            ("readState", json!({"afterRow":3999})),
-        ] {
-            let mut unverified = second.clone();
-            unverified[field] = different;
-            both_ways(&whole, &parts, &[("cursor", answer(unverified, 100))], 0);
-            let cache = Cache::load(&whole, "fixture").expect("cache");
-            assert_eq!(cache.rows[0].events, 4000);
-            assert_eq!(
-                cache.fingerprints["cursor"].to_value()["db"]["readState"]["afterRow"],
-                4000
-            );
-        }
-        both_ways(
-            &whole,
-            &parts,
-            &[("cursor", answer(second.clone(), 100))],
-            0,
-        );
-        // A replay of an already-accepted continuation must add nothing.
-        both_ways(&whole, &parts, &[("cursor", answer(second, 100))], 0);
-        assert_eq!(Cache::load(&whole, "fixture").unwrap().rows[0].events, 4100);
-    }
-
-    #[test]
-    fn cursor_pages_preserve_usage_through_copies_and_replacement() {
-        let home = tempfile::tempdir().expect("fixture home");
-        let whole = fixture_store(&home.path().join("whole"));
-        let parts = fixture_store(&home.path().join("parts"));
-        let db_path = |project: &str| {
-            let db = home.path().join(format!(
-                ".cursor/projects/{project}/sdk-agent-store/s/index.db"
-            ));
-            std::fs::create_dir_all(db.parent().expect("parent")).expect("mkdir");
-            db
-        };
-        let write = |path: &std::path::Path, model: &str, first: usize, count: usize| {
-            let mut db = rusqlite::Connection::open(path).expect("database");
-            db.execute_batch(
-                "CREATE TABLE IF NOT EXISTS runs (run_id TEXT PRIMARY KEY, agent_id TEXT, model TEXT,
-                 started_at TEXT, finished_at TEXT, usage_json TEXT);",
-            ).expect("schema");
-            let tx = db.transaction().expect("transaction");
-            for id in first..first + count {
-                tx.execute(
-                    r#"INSERT INTO runs VALUES (?1, ?1, ?2, '2026-11-27T03:00:00Z',
-                     '2026-11-27T03:00:00Z', '{"inputTokens":10,"outputTokens":5,
-                       "cacheReadTokens":0,"cacheWriteTokens":0,"totalTokens":15}')"#,
-                    rusqlite::params![format!("run-{id}"), model],
-                )
-                .expect("run");
-            }
-            tx.commit().expect("commit fixture");
-        };
-        let a = db_path("a");
-        let b = db_path("b");
-        write(&a, "grok-4.7", 0, 8_200);
-        std::fs::copy(&a, &b).expect("copy");
-        write(&b, "grok-4.7", 8_200, 1);
-        let scan = |events: u64, model: &str| {
-            let cache = Cache::load(&whole, "fixture").expect("prior");
-            let wire = json!({"kinds":["cursor"], "minDateMs":0, "deadlineMs":60000,
-                "messages":false, "fingerprints":cache.fingerprints});
-            let ask =
-                aac_usage::protocol::parse_request(wire.to_string().as_bytes()).expect("request");
-            let answer =
-                aac_usage::protocol::scan(&ask, home.path(), &aac_usage::discover::Env::new());
-            both_ways(&whole, &parts, &[("cursor", answer.clone())], 0);
-            let cache = Cache::load(&whole, "fixture").expect("applied");
-            let observed = cache
-                .rows
-                .iter()
-                .filter(|row| row.model.as_ref() == model)
-                .map(|row| row.events)
-                .sum::<u64>();
-            assert_eq!(observed, events, "{}", answer["kinds"]["cursor"]);
-            assert_eq!(cache.rows.iter().map(|row| row.events).sum::<u64>(), events);
-            assert_eq!(
-                cache.srows.iter().map(|row| row.events).sum::<u64>(),
-                events
-            );
-            answer["rows"].as_array().expect("rows").is_empty()
-        };
-        scan(4_000, "grok-4.7");
-        scan(8_000, "grok-4.7");
-        scan(8_200, "grok-4.7");
-        scan(8_200, "grok-4.7");
-        scan(8_201, "grok-4.7");
-        assert!(scan(8_201, "grok-4.7"), "unchanged scan sent rows");
-
-        std::fs::remove_file(b).expect("remove copy");
-        let interrupted = a.with_extension("interrupted");
-        write(&interrupted, "grok-4.7", 0, 4_100);
-        std::fs::rename(interrupted, &a).expect("replace with another paged store");
-        scan(4_000, "grok-4.7");
-        let replacement = a.with_extension("next");
-        write(&replacement, "swe-2-max", 0, 4_100);
-        std::fs::rename(replacement, a).expect("replace store");
-        scan(4_000, "swe-2-max");
-        scan(4_100, "swe-2-max");
-        assert!(scan(4_100, "swe-2-max"), "unchanged replacement sent rows");
-    }
 
     #[test]
     fn analytics_deep_cursor_move_keeps_one_readable_contribution() {
@@ -2805,8 +2669,7 @@ mod tests {
                 .iter()
                 .filter(|row| row["k"] == *kind)
                 .count();
-            let complete = read["truncated"] != true && read["kinds"][kind]["partial"] != true;
-            expected.push((before, cache.apply_value(kind, read, complete, cutoff)));
+            expected.push((before, cache.apply_value(kind, read, true, cutoff)));
         }
         cache.save(whole, "fixture").expect("whole save");
         let whole_kept = cache.take_kind("claude");
@@ -2818,12 +2681,7 @@ mod tests {
                     let mut cache = change.tool(kind)?;
                     let before = cache.rows.len();
                     let mut answer = Answer::from_value(read);
-                    let complete =
-                        read["truncated"] != true && read["kinds"][kind]["partial"] != true;
-                    seen.push((
-                        before,
-                        change.apply(kind, &mut cache, &mut answer, complete)?,
-                    ));
+                    seen.push((before, change.apply(kind, &mut cache, &mut answer, true)?));
                     change.put(kind, cache)?;
                 }
                 Ok((seen, true))
@@ -2832,15 +2690,13 @@ mod tests {
         assert_eq!(changed.out, expected);
         changed.saved.expect("saved").expect("save");
         same_store(&stored(parts), &stored(whole));
-        if let Some(kept) = changed.kept {
-            assert_eq!(kept_value(&kept), kept_value(&whole_kept));
-            // The Claude part read back from the saved checkpoint is the same part.
-            let read =
-                read_kept(parts, &changed.kept_parts.expect("kept parts")).expect("read back");
-            assert_eq!(kept_value(&read), kept_value(&whole_kept));
-        } else {
-            assert!(whole_kept.0.is_empty() && whole_kept.1.is_empty());
-        }
+        assert_eq!(
+            kept_value(&changed.kept.expect("kept")),
+            kept_value(&whole_kept)
+        );
+        // The Claude part read back from the saved checkpoint is the same part.
+        let read = read_kept(parts, &changed.kept_parts.expect("kept parts")).expect("read back");
+        assert_eq!(kept_value(&read), kept_value(&whole_kept));
     }
 
     /// The two stores' checkpoints, compared key by key (the first difference shown as text).
