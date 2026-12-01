@@ -4,12 +4,12 @@
 
 use crate::api::Run;
 use crate::dash::nullable;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// The version this page draws; any other is refused, not half-drawn (src/accounts.rs does the same).
 pub const ACCOUNTS_VIEW_VERSION: u64 = 4;
 
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct AccountsView {
     pub version: u64,
@@ -35,7 +35,7 @@ pub struct AccountsView {
 }
 
 /// One fixed action slot (`action()` in accounts-view.mjs). kind: button | icon | quiet | empty.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Action {
     #[serde(deserialize_with = "nullable")]
@@ -62,7 +62,7 @@ pub struct Action {
     pub probe: String,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Provider {
     #[serde(deserialize_with = "nullable")]
@@ -102,7 +102,7 @@ pub struct Provider {
     pub rows: Vec<Row>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Row {
     #[serde(deserialize_with = "nullable")]
@@ -154,7 +154,7 @@ pub struct Row {
 }
 
 /// The line under a row: a remove or restore confirmation, a refusal, or a request in flight (`lineView`).
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Line {
     pub shown: bool,
@@ -171,7 +171,7 @@ pub struct Line {
     pub actions: Vec<Action>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct TrashRow {
     #[serde(deserialize_with = "nullable")]
@@ -186,7 +186,7 @@ pub struct TrashRow {
 }
 
 /// The flow panel under a provider (`flowView`).
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Flow {
     pub open: bool,
@@ -231,7 +231,7 @@ pub struct Flow {
     pub actions: Vec<Action>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Choice {
     #[serde(deserialize_with = "nullable")]
@@ -240,14 +240,14 @@ pub struct Choice {
     pub label: String,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Refresh {
     pub seconds: u32,
     pub known: bool,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct TimeZone {
     #[serde(deserialize_with = "nullable")]
@@ -260,7 +260,7 @@ pub struct TimeZone {
     pub tip: String,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Cleanup {
     pub auto: bool,
@@ -272,7 +272,7 @@ pub struct Cleanup {
     pub tip: String,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct LogSource {
     #[serde(deserialize_with = "nullable")]
@@ -291,7 +291,7 @@ pub struct LogSource {
     pub mapping: String,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Tool {
     #[serde(deserialize_with = "nullable")]
@@ -300,7 +300,7 @@ pub struct Tool {
     pub label: String,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct LogSources {
     pub nonce: u64,
@@ -323,7 +323,7 @@ pub struct LogSources {
 }
 
 /// One Update apps line (`updateResultsView` host items).
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct UpdItem {
     #[serde(deserialize_with = "nullable")]
@@ -340,7 +340,7 @@ pub struct UpdItem {
     pub tip: String,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct UpdHost {
     #[serde(deserialize_with = "nullable")]
@@ -353,7 +353,7 @@ pub struct UpdHost {
     pub items: Vec<UpdItem>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Update {
     pub shown: bool,
@@ -367,7 +367,7 @@ pub struct Update {
     pub hosts: Vec<UpdHost>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Lifetime {
     #[serde(deserialize_with = "nullable")]
@@ -379,7 +379,7 @@ pub struct Lifetime {
 }
 
 /// The password strength (auth-view.mjs `strength`, plus `matches`).
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Strength {
     pub lv: i32,
@@ -391,7 +391,7 @@ pub struct Strength {
     pub matches: bool,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Device {
     #[serde(deserialize_with = "nullable")]
@@ -408,7 +408,7 @@ pub struct Device {
     pub probe: String,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Network {
     pub known: bool,
@@ -428,7 +428,7 @@ pub struct Network {
 }
 
 /// Sign-in & connection (`signinFacts`).
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Signin {
     #[serde(deserialize_with = "nullable")]
@@ -479,7 +479,7 @@ pub struct Signin {
     pub pairing_note: Vec<Run>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Fact {
     #[serde(deserialize_with = "nullable")]
@@ -489,7 +489,7 @@ pub struct Fact {
     pub mono: bool,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct About {
     #[serde(deserialize_with = "nullable")]

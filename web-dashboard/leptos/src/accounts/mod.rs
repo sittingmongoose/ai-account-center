@@ -24,6 +24,7 @@ pub mod routes;
 pub mod rows;
 mod settings;
 pub(crate) mod update;
+pub mod view;
 
 use crate::frame::FrameCtx;
 use crate::ui::PageSplash;
