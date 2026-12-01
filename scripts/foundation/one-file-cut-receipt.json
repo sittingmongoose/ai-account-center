@@ -74,22 +74,10 @@
       "fs::read:363d53fc1b7b201a7db0f6168f8a7e97e07cf9027e866a3e98e8cd7c33394aec"
     ]
   },
-  "crates/aac-http/src/claude_open/markers.rs": {
-    "reason": "Claude Open handles the existing pending history marker and refuses unproved marker state during recovery.",
-    "uses": [
-      "File::open:0408afca30fda5916766172e9f946405b77e248709ce52745d297be6832616a4"
-    ]
-  },
   "crates/aac-http/src/claude_open/open.rs": {
     "reason": "Claude Open preserves the existing local diagnostics and the supervised launcher protocol.",
     "uses": [
       "fs::read:be6183089ed4436ee8a3cef560dd44358e6af9af7407b287adaeca4ad55252de"
-    ]
-  },
-  "crates/aac-http/src/claude_open/operations.rs": {
-    "reason": "The Open operation journal preserves the existing job and observation format during a dashboard restart.",
-    "uses": [
-      "File::open:9017099359a43f33fb003af96c9fb73a59aaaaa45c34b43c9c6e40e63926661d"
     ]
   },
   "crates/aac-http/src/cli/admin.rs": {
