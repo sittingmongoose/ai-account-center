@@ -127,13 +127,7 @@
       "behaviourTest": "uncovered"
     },
     {
-      "file": "crates/aac-agent/src/codex_update/native.rs",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
-    },
-    {
-      "file": "crates/aac-agent/src/codex_update/tests.rs",
+      "file": "crates/aac-agent/src/codex_update/native_tests.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
