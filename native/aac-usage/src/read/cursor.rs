@@ -243,7 +243,7 @@ fn scan_store(
         last_row = Some(rowid);
         if collector.row_cap {
             // The global row cap: this store stays unconfirmed and continues from here.
-            save_cursor(collector, "cursor", &filekey, rowid);
+            save_cursor(collector, "cursor", &filekey, after, rowid);
             return "cut";
         }
         let session_key = util::session_key("cursor", Some(&agent_id));
@@ -278,22 +278,36 @@ fn scan_store(
         // More runs than one page: keep the store unconfirmed and continue after this one. When
         // every row of the page was filtered out, the page's own end is still the safe place.
         if let Some(last) = last_row.or(page_last) {
-            save_cursor(collector, "cursor", &filekey, last);
+            save_cursor(collector, "cursor", &filekey, after, last);
             collector.truncated = true;
             return "cut";
         }
     }
+    // A page that continued an earlier one names the row it began at: the dashboard keeps the
+    // rows of every earlier page and appends this one's (REVIEW-r17b-3). A read from the start
+    // says nothing and replaces them.
     clear_cursor(collector, "cursor", &filekey);
+    if after > 0 {
+        collector.set_pending("cursor", &filekey, |print| {
+            print.progress = Some(util::ReadProgress {
+                from: Some(after),
+                ..Default::default()
+            });
+        });
+    }
     collector.confirm_file("cursor", &filekey);
     "ok"
 }
 
 /// Save where a paged store stopped: the last run counted, so the next scan reads on from it.
-fn save_cursor(collector: &mut Collector, kind: &str, filekey: &str, rowid: u64) {
+/// `from` is the row this page began at (0 for the first page): the next page's `readFrom`, so
+/// the dashboard can tell a continuation from a restarted read (REVIEW-r17b-3).
+fn save_cursor(collector: &mut Collector, kind: &str, filekey: &str, from: u64, rowid: u64) {
     let Some(mut print) = collector.pending.get(kind).and_then(|m| m.get(filekey)).cloned() else {
         return;
     };
     print.progress = Some(util::ReadProgress {
+        from: (from > 0).then_some(from),
         state: Some(serde_json::json!({"afterRow": rowid})),
         ..Default::default()
     });

@@ -911,6 +911,7 @@ fn outcome(print: &Print, old: Option<&Print>) -> Outcome {
                     && scan_print::as_u64(old.size) == Some(from)
                     && scan_print::is_string(fields.file_identity)
                     && scan_print::same(old.file_identity, fields.file_identity))
+                || scan_print::continues_page(&old, &fields)
         });
         if !matches {
             return Outcome::Rejected;
@@ -1830,6 +1831,7 @@ impl Cache {
                             && scan_print::as_u64(old.size) == Some(from)
                             && scan_print::is_string(fields.file_identity)
                             && scan_print::same(old.file_identity, fields.file_identity))
+                        || scan_print::continues_page(&old, &fields)
                 });
                 if !matches {
                     replace.remove(&key);
@@ -2153,6 +2155,79 @@ mod tests {
             0
         ));
         assert_eq!(cache.rows[0].tokens[0], 20);
+    }
+
+    /// REVIEW-r17b-3: a paged Cursor store's pages continue one another. The scanner names the
+    /// row each page began at (`readFrom`) and the row it stopped at (`readState.afterRow`); the
+    /// cache keeps every earlier page's rows and appends the new page's. An unchanged rescan of
+    /// the completed store keeps the full aggregate, and a restarted read replaces it.
+    #[test]
+    fn a_paged_cursor_store_accumulates_its_pages() {
+        let home = tempfile::tempdir().expect("fixture home");
+        let store = fixture_store(home.path());
+        let file = "0123c0ffee-cursor-store".to_owned();
+        let print = |size: u64, extra: Value| {
+            let mut value = json!({
+                "size":size,"mtimeMs":1,"fileIdentity":"7:7","head":"h","tail":"t",
+            });
+            for (key, item) in extra.as_object().expect("extra fields") {
+                value[key] = item.clone();
+            }
+            value
+        };
+        let rows = |first: usize, last: usize, tokens: u64| {
+            (first..last)
+                .map(|_| json!({"k":"cursor","f":file,"m":"swe-2-max","h":"2026-11-03 03",
+                    "i":tokens,"n":1,"c":0}))
+                .collect::<Vec<_>>()
+        };
+        let answer = |prints: Value, rows: Vec<Value>| {
+            json!({"kinds":{"cursor":{"state":"ok","fingerprints":prints}},"rows":rows})
+        };
+        let mut cache = Cache::default();
+        let page_one = print(4096, json!({"readState":{"afterRow":4000}}));
+        assert!(cache.apply_value(
+            "cursor",
+            &answer(json!({file.clone():page_one}), rows(0, 400, 10)),
+            true,
+            0
+        ));
+        let page_two = print(4096, json!({"readFrom":4000,"readState":{"afterRow":8000}}));
+        assert!(cache.apply_value(
+            "cursor",
+            &answer(json!({file.clone():page_two}), rows(400, 700, 10)),
+            true,
+            0
+        ));
+        let page_three = print(4096, json!({"readFrom":8000}));
+        assert!(cache.apply_value(
+            "cursor",
+            &answer(json!({file.clone():page_three}), rows(700, 800, 10)),
+            true,
+            0
+        ));
+        let aggregate = |cache: &Cache| -> (u64, u64) {
+            cache
+                .rows
+                .iter()
+                .map(|row| (row.tokens[0], row.events))
+                .fold((0, 0), |(tokens, events), (t, e)| (tokens + t, events + e))
+        };
+        assert_eq!(aggregate(&cache), (8_000, 800), "pages did not accumulate");
+        // The completed store, unchanged: the saved prints are applied as they are.
+        let prints = cache.fingerprints["cursor"].to_value();
+        assert!(cache.apply_value("cursor", &answer(prints, vec![]), true, 0));
+        assert_eq!(aggregate(&cache), (8_000, 800), "the rescan lost a page");
+        // A restarted read (no `readFrom`) replaces the aggregate with what it read.
+        let restart = print(8192, json!({}));
+        assert!(cache.apply_value(
+            "cursor",
+            &answer(json!({file.clone():restart}), rows(0, 100, 10)),
+            true,
+            0
+        ));
+        assert_eq!(aggregate(&cache), (1_000, 100), "a restart kept the old rows");
+        store.close().expect("close fixture store");
     }
 
     fn fixture_store(home: &std::path::Path) -> Engine {

@@ -47,6 +47,8 @@ pub(super) struct Fields<'a> {
     #[serde(default, borrow, deserialize_with = "present")]
     pub read_from: Option<&'a RawValue>,
     #[serde(default, borrow, deserialize_with = "present")]
+    pub read_state: Option<&'a RawValue>,
+    #[serde(default, borrow, deserialize_with = "present")]
     pub settled_confirmed: Option<&'a RawValue>,
     #[serde(default, borrow, deserialize_with = "present")]
     pub settled_checked_slot: Option<&'a RawValue>,
@@ -392,6 +394,21 @@ pub(super) fn settled(fields: &Fields<'_>, cutoff: i64) -> bool {
 }
 
 /// The same file as last read: its size, time, head and tail digests and write-ahead log.
+/// Whether `fresh` continues the page `old` stopped at: a paged store (a Cursor SQLite read) names
+/// the row this page began at in `readFrom`, and the saved print ended at that row
+/// (`readState.afterRow`). The identity must agree, so a replaced store is not continued. A read
+/// from the start says nothing and replaces the earlier rows (REVIEW-r17b-3).
+pub(super) fn continues_page(old: &Fields<'_>, fresh: &Fields<'_>) -> bool {
+    let Some(from) = as_u64(fresh.read_from) else {
+        return false;
+    };
+    let after = old
+        .read_state
+        .and_then(|state| serde_json::from_str::<serde_json::Value>(state.get()).ok())
+        .and_then(|state| state.get("afterRow").and_then(serde_json::Value::as_u64));
+    after == Some(from) && same(old.file_identity, fresh.file_identity)
+}
+
 pub(super) fn same_file(old: &Fields<'_>, fresh: &Fields<'_>) -> bool {
     same(old.size, fresh.size)
         && same(old.mtime_ms, fresh.mtime_ms)
