@@ -6,7 +6,7 @@
 //! generated file no longer matches these constants.
 use crate::build::Result;
 use regex::Regex;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::fs;
 use std::path::Path;
 
@@ -61,7 +61,9 @@ pub enum Route {
 /// Whether this pathname must pass through untouched (compared in lower case).
 pub fn is_never_cached(pathname: &str) -> bool {
     let lower = pathname.to_lowercase();
-    NEVER_CACHED.iter().any(|p| Regex::new(p).is_ok_and(|r| r.is_match(&lower)))
+    NEVER_CACHED
+        .iter()
+        .any(|p| Regex::new(p).is_ok_and(|r| r.is_match(&lower)))
 }
 
 /// Whether this pathname is one of the Leptos `/app` pages or their assets.
@@ -363,7 +365,10 @@ mod tests {
             Route::CacheFirst
         );
         // An unversioned pkg path is never immutable.
-        assert_eq!(rule("GET", true, "/pkg/latest/aac_web.js"), Route::NetworkFirst);
+        assert_eq!(
+            rule("GET", true, "/pkg/latest/aac_web.js"),
+            Route::NetworkFirst
+        );
     }
 
     #[test]
@@ -379,11 +384,19 @@ mod tests {
             "/ws",
             "/WS",
         ] {
-            assert_eq!(rule("GET", true, pathname), Route::Passthrough, "{pathname}");
+            assert_eq!(
+                rule("GET", true, pathname),
+                Route::Passthrough,
+                "{pathname}"
+            );
         }
         // Lookalikes are shell paths.
         for pathname in ["/apiary", "/v0lt", "/ws-join"] {
-            assert_eq!(rule("GET", true, pathname), Route::NetworkFirst, "{pathname}");
+            assert_eq!(
+                rule("GET", true, pathname),
+                Route::NetworkFirst,
+                "{pathname}"
+            );
         }
         assert_eq!(rule("POST", true, "/api/auth/login"), Route::Passthrough);
         assert_eq!(rule("GET", false, "/api/auth/check"), Route::Passthrough);
@@ -393,11 +406,28 @@ mod tests {
 
     #[test]
     fn app_pages_are_never_the_dashboard_shell() {
-        for pathname in ["/app/status", "/app/scoreboard", "/APP/status", "/app", "/app/pkg/x.wasm"] {
+        for pathname in [
+            "/app/status",
+            "/app/scoreboard",
+            "/APP/status",
+            "/app",
+            "/app/pkg/x.wasm",
+        ] {
             assert!(is_app_page(pathname), "{pathname}");
-            assert_eq!(rule("GET", true, pathname), Route::NetworkFirst, "{pathname}");
+            assert_eq!(
+                rule("GET", true, pathname),
+                Route::NetworkFirst,
+                "{pathname}"
+            );
         }
-        for pathname in ["/", "/status", "/scoreboard", "/apps", "/application", "/accounts/app"] {
+        for pathname in [
+            "/",
+            "/status",
+            "/scoreboard",
+            "/apps",
+            "/application",
+            "/accounts/app",
+        ] {
             assert!(!is_app_page(pathname), "{pathname}");
         }
     }
@@ -434,7 +464,8 @@ mod tests {
             return;
         };
         assert!(node.status.success(), "node --version failed");
-        let dir = std::env::temp_dir().join(format!("aac-sw-route-{}-{}", std::process::id(), "test"));
+        let dir =
+            std::env::temp_dir().join(format!("aac-sw-route-{}-{}", std::process::id(), "test"));
         fs::create_dir_all(&dir).expect("temp");
         let file = dir.join("sw-route.js");
         fs::write(&file, render().expect("render")).expect("write");

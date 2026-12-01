@@ -460,12 +460,31 @@ mod unix {
             }
         }
 
+        fn open_packet(method: &str, target: &str) -> Packet {
+            Packet {
+                method: method.to_owned(),
+                target: target.to_owned(),
+                content_type: None,
+                content_length: None,
+                transfer_encoding: false,
+                body: String::new(),
+                secure: true,
+                plain: false,
+                local: false,
+                origin_present: true,
+                same_origin: true,
+                if_none_match: Vec::new(),
+                cache_control: Vec::new(),
+                device_platform: None,
+            }
+        }
+
         /// F4 (owner's B): the open-mode read identity crosses the private hop as an anonymous
         /// open-mode read, never as a browser session, and a write cannot ride it.
         #[test]
         fn the_open_read_identity_stays_a_read_across_the_private_hop() {
             let request = decode(
-                packet("GET", "/api/accounts/dashboard", "", true, Some(false)),
+                open_packet("GET", "/api/accounts/dashboard"),
                 &open_read(),
                 true,
             )
@@ -480,7 +499,7 @@ mod unix {
 
             assert!(
                 decode(
-                    packet("POST", "/api/accounts/alpha/recheck", "", true, Some(false)),
+                    open_packet("POST", "/api/accounts/alpha/recheck"),
                     &open_read(),
                     true,
                 )

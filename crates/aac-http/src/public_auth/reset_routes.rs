@@ -514,7 +514,7 @@ impl ResetRoutes {
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
-    use serde_json::{json, Value};
+    use serde_json::{Value, json};
 
     fn access(origin_present: bool, same_origin: bool) -> DashboardAccess {
         DashboardAccess {

@@ -1505,11 +1505,12 @@ mod tests {
         }
     }
 
-    fn access_fixture(auth_enabled: bool, principal: DashboardPrincipal) -> DashboardAccess {
+    fn open_fixture(auth_enabled: bool, principal: DashboardPrincipal) -> DashboardAccess {
         DashboardAccess {
             auth_enabled,
             principal,
             secure_transport: true,
+            plain_transport: false,
             same_origin: true,
             origin_present: true,
             local_access: false,
@@ -1537,8 +1538,8 @@ mod tests {
     async fn open_mode_reads_reach_the_owner_selection_and_writes_keep_the_browser_gate() {
         let host = super::super::owner_host::OwnerHost::new(Default::default(), true);
         let routes = Routes::new(host, false, true);
-        let open = access_fixture(false, DashboardPrincipal::Anonymous);
-        let signed_out = access_fixture(true, DashboardPrincipal::Anonymous);
+        let open = open_fixture(false, DashboardPrincipal::Anonymous);
+        let signed_out = open_fixture(true, DashboardPrincipal::Anonymous);
 
         for path in ["/api/status", "/api/status/answers", "/api/scoreboard"] {
             let reply = handle(&routes, &open, request(Method::GET, path)).await;

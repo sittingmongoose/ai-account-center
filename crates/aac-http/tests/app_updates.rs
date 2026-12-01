@@ -159,7 +159,6 @@ fn package(root: &Path) -> PathBuf {
     not(target_os = "linux"),
     ignore = "the fixture is a Linux-hosted dashboard; elsewhere that OS's own computer is the dashboard's (vm-ssh placement), so its aliased Mac is no longer remote"
 )]
-#[ignore = "spawned by fixture_transport_and_service_api, which sets AAC_TEST_UPDATE_SERVICE_ROOT; running it here asserts nothing"]
 async fn service_fixture_child() {
     let root = std::env::var_os("AAC_TEST_UPDATE_SERVICE_ROOT")
         .map(PathBuf::from)
