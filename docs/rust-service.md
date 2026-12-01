@@ -349,9 +349,11 @@ L2 of the M3 completion design (`DESIGN-M3-COMPLETE.md` section 2.2). No answer 
   `O_SEARCH | O_DIRECTORY` on macOS, FreeBSD, NetBSD, Solaris and illumos, preserving named
   reads through search-only folders. Other Unix platforms keep `O_RDONLY | O_DIRECTORY`;
   a chain's `PermissionDenied` declines the whole agent verb to the labelled Python reference
-  (`{"fallback":"python"}`), rather than serving an incomplete inventory. On Windows the open is the
-  reference's plain open (owner, mode and identity pass trivially); native qualification is
-  an M4 gate item.
+  (`{"fallback":"python"}`), rather than serving an incomplete inventory. On Windows,
+  `Ancestors::NoLinkBelow` opens each component relative to its parent's handle and refuses
+  reparse points below the admitted base. It reopens the checked leaf by its handle for data
+  access. Windows named reads retain the reference's plain open. Unix owner and mode checks
+  do not apply on Windows.
 - **One path rule set.** `aac_files::path`: `python::{double_root, canonical_home, normpath}`,
   `node::resolve`, `linked_below`, `linked_within`, `hop` (one `_local_path` hop), `safe_name`
   and `foreign`.
@@ -590,7 +592,10 @@ bootstrap), which stays in place until the cut. The guards stay in the front doo
   plistlib's XML form, the ps needle rule, the sign-in marker read); the Windows backend
   generates the reference's fixed PowerShell byte for byte and runs it locally behind the
   same encoded bootstrap, so the COM shortcuts, scheduled tasks and allowlist keep the
-  reference's exact behavior. The host family must match the agent's computer.
+  reference's exact behavior. On Windows the job owns the PowerShell worker and its child
+  processes before the worker receives the script. Cancellation or the agent deadline closes
+  that job. A scheduled task accepted by the Task Scheduler has its own lifetime. The host
+  family must match the agent's computer.
 - **purge** additionally requires the TS-issued permit: `claudeHostPurgePermit` computes
   `<expiresMs>.<HMAC-SHA256>` over `aac-claude-host-purge\0<host>\0<trashName>\0<expiresMs>`
   with the one shared key in `config/tables/agent-transport-policy.json`
