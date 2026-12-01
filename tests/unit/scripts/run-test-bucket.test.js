@@ -97,6 +97,32 @@ describe('run-test-bucket', () => {
     expect(result.message).toContain('Bun ran 272 files');
   });
 
+  test('fails a fast file that exceeds its own budget in a passing Bun run', () => {
+    const runnerPath = path.resolve(__dirname, '../../../scripts/run-test-bucket.js');
+    const file = 'tests/unit/scripts/run-test-bucket.test.js';
+    const child = `
+      const fs = require('node:fs');
+      const bucket = require(${JSON.stringify(runnerPath)});
+      const file = ${JSON.stringify(file)};
+      bucket.cli(['fast'], {
+        selectBucket: () => [file],
+        spawnSync: (_cmd, args) => {
+          const timing = args.find((arg) => arg.startsWith('--reporter-outfile='));
+          if (timing) {
+            fs.writeFileSync(timing.split('=')[1],
+              '<testsuites>\\n  <testsuite file="' + file + '" time="2.2">\\n' +
+              '    <testsuite file="' + file + '" time="0.01"/>\\n  </testsuite>\\n</testsuites>\\n');
+          }
+          return { status: 0, stdout: 'Ran 1 test across 1 file', stderr: '' };
+        },
+      });
+    `;
+    const result = spawnSync('node', ['-e', child], { encoding: 'utf8' });
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(`'${file}' took 2200ms (fast file budget: 1500ms)`);
+  });
+
   test('skips Bun file-count verification for standalone validation scripts', () => {
     withValidationFixtures(({ suite, standalone }) => {
       expect(bucket.shouldVerifyRunFileCount({ selected: [standalone] })).toBe(false);

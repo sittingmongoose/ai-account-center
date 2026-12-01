@@ -15,14 +15,15 @@ const candidateRoots = ['tests/unit', 'tests/integration', 'tests/npm'];
 // Tests that literally reference `dist/` in source are auto-forced slow by
 // `readsBuiltDist`. This list is the manual catch-all for `.ts` tests that
 // meet the criteria above without the literal `dist/` string.
-// `tests/unit/scripts/run-test-bucket.test.js` verifies every path here exists
-// (catches deletion drift) but CANNOT detect new undeclared slow tests.
-// Automated perf-budget enforcement tracked in issue #1071.
+// The fast runner checks each file's duration independently of its Bun invocation.
+const FAST_FILE_BUDGET_MS = 1500;
 const slowTests = [
   'tests/unit/docker/dockerfile-lifecycle-scripts.test.ts',
   'tests/unit/docker/docker-hygiene.test.ts',
   // Reads package.json at the repo root.
   'tests/unit/foundation/npm-rust-files.test.ts',
+  // Runs the memory measurement process and its fixture phases.
+  'tests/unit/scripts/memory-budget.test.ts',
   // Spawns a node copy of tests/spec/inventory.mjs outside a checkout.
   'tests/unit/spec/inventory-needs-git.test.ts',
   // Spawns a bun child to prove the fixture home reaches it.
@@ -298,15 +299,67 @@ function describeRunFailure(run, result, exitCode) {
   return `[X] Bun run '${what}' failed with exit code ${exitCode}.`;
 }
 
-async function runBunTest(run, deps = {}) {
+function fastFileBudgetFailure(selected, junit) {
+  const times = new Map();
+  // Bun's outer testsuite records the time for the whole source file. Nested
+  // suites and test cases cover only part of that time.
+  for (const [, attrs] of junit.matchAll(/^ {2}<testsuite\b([^>]+)>/gm)) {
+    const file = /(?:^|\s)file="([^"]+)"/.exec(attrs)?.[1].replaceAll('\\', '/').replace(/^\.\//, '');
+    const seconds = /(?:^|\s)time="(\d+(?:\.\d+)?(?:e[+-]?\d+)?)"/i.exec(attrs)?.[1];
+    if (file && seconds !== undefined && !times.has(file)) {
+      times.set(file, Number(seconds) * 1000);
+    } else if (file) {
+      return `[X] Bun reported an invalid or duplicate duration for '${file}'.`;
+    }
+  }
+
+  const problems = [];
+  for (const file of selected) {
+    const ms = times.get(file);
+    if (!Number.isFinite(ms)) {
+      problems.push(`Bun did not report a duration for '${file}'.`);
+    } else if (ms > FAST_FILE_BUDGET_MS) {
+      problems.push(`'${file}' took ${ms.toFixed(0)}ms (fast file budget: ${FAST_FILE_BUDGET_MS}ms). Move it to the slow bucket or shorten it.`);
+    }
+  }
+  return problems.length ? problems.map((message) => `[X] ${message}`).join('\n') : null;
+}
+
+async function runBunTest(name, run, deps = {}) {
   const spawn = deps.spawnSync ?? spawnSync;
   const report = deps.report ?? (() => {});
-  const result = spawn('bun', run.bunArgs, {
-    cwd: rootDir,
-    encoding: 'utf8',
-    maxBuffer: 64 * 1024 * 1024,
-    shell: process.platform === 'win32',
-  });
+  const verifyFileCount = shouldVerifyRunFileCount(run);
+  const timed = name === 'fast' && verifyFileCount;
+  const reportDir = timed ? fs.mkdtempSync(path.join(rootDir, '.aac-fast-files-')) : null;
+  const timingFile = reportDir && path.join(reportDir, 'junit.xml');
+  const args = timingFile
+    ? [...run.bunArgs, '--reporter=junit', `--reporter-outfile=${path.relative(rootDir, timingFile)}`]
+    : run.bunArgs;
+  const started = performance.now();
+  let result;
+  let timingFailure;
+  try {
+    result = spawn('bun', args, {
+      cwd: rootDir,
+      encoding: 'utf8',
+      maxBuffer: 64 * 1024 * 1024,
+      shell: process.platform === 'win32',
+    });
+    if (!result.error && result.status === 0 && name === 'fast') {
+      if (timingFile) {
+        const xml = fs.existsSync(timingFile) ? fs.readFileSync(timingFile, 'utf8') : '';
+        timingFailure = fastFileBudgetFailure(run.selected, xml);
+      } else {
+        // A standalone validation file already has its own Bun process.
+        const ms = performance.now() - started;
+        if (ms > FAST_FILE_BUDGET_MS) {
+          timingFailure = `[X] '${run.label}' took ${ms.toFixed(0)}ms (fast file budget: ${FAST_FILE_BUDGET_MS}ms).`;
+        }
+      }
+    }
+  } finally {
+    if (reportDir) fs.rmSync(reportDir, { recursive: true, force: true });
+  }
 
   const output = `${result.stdout ?? ''}\n${result.stderr ?? ''}`;
   const fail = async (exitCode, message = describeRunFailure(run, result, exitCode)) => {
@@ -325,12 +378,14 @@ async function runBunTest(run, deps = {}) {
     return fail(exitCode);
   }
 
-  if (shouldVerifyRunFileCount(run)) {
+  if (verifyFileCount) {
     const countCheck = verifyReportedFileCount(run.selected.length, output);
     if (!countCheck.ok) {
       return fail(1, countCheck.message);
     }
   }
+
+  if (timingFailure) return fail(1, timingFailure);
 
   if (run.quietOnPass) {
     await writeAndFlush(process.stdout, `[OK] ${run.label}\n`);
@@ -368,7 +423,7 @@ async function runBucket(name, deps = {}) {
   const failures = [];
   let exitCode = 0;
   for (const run of runs) {
-    const status = await runBunTest(run, {
+    const status = await runBunTest(name, run, {
       ...deps,
       report: (failure) => failures.push(failure),
     });

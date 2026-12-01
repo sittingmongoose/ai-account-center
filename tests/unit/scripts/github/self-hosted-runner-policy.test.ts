@@ -47,9 +47,11 @@ describe('workflow execution safety', () => {
           );
           continue;
         }
-        // Hosted runners only: ubuntu-latest everywhere, and windows-latest for the Windows job.
-        expect(source, `${file}:${name} must have an available hosted runner`).toMatch(
-          hostedRunner
+        const runner = file === 'ci.yml' && name === 'windows-tests'
+          ? 'windows-latest'
+          : 'ubuntu-latest';
+        expect(source, `${file}:${name} must use ${runner}`).toMatch(
+          new RegExp(`^\\s*runs-on: ${runner}\\s*$`, 'm')
         );
       }
     }
