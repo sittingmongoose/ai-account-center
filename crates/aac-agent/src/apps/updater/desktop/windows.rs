@@ -446,12 +446,12 @@ pub(super) struct Plan {
     /// `<PackageFamilyName>!<AppId>`: the Start menu's reopen of a packaged instance.
     aumid: Option<String>,
     arguments: Vec<String>,
-    /// The captured environment a direct reopen replays.
+    /// The live environment to filter before a direct reopen.
     launch: Option<Env>,
 }
 
 /// Python `windows_capture`: the running main instances and how to reopen each
-/// exactly as it was started. Read-only. An instance in another session, of another
+/// with its profile. Read-only. An instance in another session, of another
 /// package, one whose AUMID cannot be built and one it cannot inspect are
 /// `quit_first`: nothing may close for it.
 async fn capture(
@@ -565,7 +565,7 @@ async fn reopen(cx: &Context, install: &Installed, plans: &[Plan]) -> Result<u32
             spawn_detached(command)?;
         } else {
             // The same direct start as AAC's Claude launcher: current exe, its folder,
-            // one data directory and the captured environment.
+            // one data directory and the filtered live environment.
             let mut command = std::process::Command::new(&install.path);
             command
                 .args(&plan.arguments)

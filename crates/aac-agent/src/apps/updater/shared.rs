@@ -68,11 +68,21 @@ pub(crate) fn environment(extra: &[(String, String)]) -> Env {
     strip_dashboard_secrets(values)
 }
 
-/// Python `captured_launch_environment`: only what the captured app had, each
-/// name once (case-folded), plus the no-auto-update switches replacing any spelling.
+/// Filter the Windows desktop's live environment for a fresh launch.
 pub(crate) fn captured_launch_environment(captured: &[(String, String)]) -> Env {
+    const RUNTIME_KEYS: [&str; 3] = [
+        "ELECTRON_RUN_AS_NODE",
+        "CHROME_CRASHPAD_PIPE_NAME",
+        "ELECTRON_NO_ATTACH_CONSOLE",
+    ];
     let mut values: Env = Vec::new();
     for (key, value) in captured {
+        if RUNTIME_KEYS
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case(key))
+        {
+            continue;
+        }
         if !values
             .iter()
             .any(|(name, _)| name.eq_ignore_ascii_case(key))
@@ -85,6 +95,39 @@ pub(crate) fn captured_launch_environment(captured: &[(String, String)]) -> Env 
         values.push((key.to_owned(), value.to_owned()));
     }
     strip_dashboard_secrets(values)
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn windows_desktop_relaunch_drops_electron_runtime_keys() {
+    use std::os::windows::process::CommandExt as _;
+
+    let captured = [
+        ("electron_Run_As_Node", "1"),
+        ("Chrome_Crashpad_Pipe_Name", "stale"),
+        ("ELECTRON_NO_ATTACH_CONSOLE", "1"),
+        ("AAC_TEST_PROFILE", "custom"),
+        ("CCS_SESSION_SECRET", "synthetic"),
+    ]
+    .map(|(key, value)| (key.to_owned(), value.to_owned()));
+    let cmd = PathBuf::from(std::env::var_os("SystemRoot").expect("SystemRoot"))
+        .join("System32")
+        .join("cmd.exe");
+    let status = std::process::Command::new(cmd)
+        .args(["/D", "/C"])
+        .raw_arg(concat!(
+            "if defined ELECTRON_RUN_AS_NODE exit /b 41 & ",
+            "if defined CHROME_CRASHPAD_PIPE_NAME exit /b 42 & ",
+            "if defined ELECTRON_NO_ATTACH_CONSOLE exit /b 43 & ",
+            "if defined CCS_SESSION_SECRET exit /b 44 & ",
+            "if not \"%AAC_TEST_PROFILE%\"==\"custom\" exit /b 45 & ",
+            "exit /b 0",
+        ))
+        .env_clear()
+        .envs(captured_launch_environment(&captured))
+        .status()
+        .expect("start fixture command");
+    assert_eq!(status.code(), Some(0));
 }
 
 /// Python `gui_launch_environment`: [`environment`] without the SSH session.
