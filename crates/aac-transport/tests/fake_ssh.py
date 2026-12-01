@@ -28,6 +28,13 @@ if mode == "host-key":
     sys.exit(255)
 if mode == "sleep":
     time.sleep(scenario.get("seconds", 5))
+elif mode == "gate":
+    # Hold the invocation until the test writes gate-release (TRANS-13): the overlap the test
+    # measures is then decided by the channel limit, not by a sleep that may end too early or
+    # too late on a loaded host.
+    release = root / "gate-release"
+    while not release.exists():
+        time.sleep(0.002)
 elif mode == "flood":
     sys.stdout.write("x" * 65536)
     sys.stdout.flush()

@@ -14,14 +14,12 @@ use std::time::Duration;
 struct Fixture {
     root: tempfile::TempDir,
     computer: Computer,
+    /// The socket directory the policy computed (TRANS-17): removed in `Drop`, never recomputed.
+    control: std::path::PathBuf,
 }
 impl Drop for Fixture {
     fn drop(&mut self) {
-        let run = self.root.path().join("run");
-        let hash = aac_core::sha256_hex(run.to_string_lossy().as_bytes());
-        let directory =
-            Path::new("/tmp").join(format!("aac-{}-{}", aac_files::path::uid(), &hash[..8]));
-        let _ = std::fs::remove_dir(directory);
+        let _ = std::fs::remove_dir(&self.control);
     }
 }
 
@@ -57,8 +55,13 @@ impl Fixture {
         policy.path = Some(
             std::env::join_paths([root.path(), Path::new("/usr/bin"), Path::new("/bin")]).unwrap(),
         );
+        let control = policy.control_directory();
         let computer = Computer::new(config, policy).unwrap();
-        Self { root, computer }
+        Self {
+            root,
+            computer,
+            control,
+        }
     }
     fn scenario(&self, value: Value) {
         std::fs::write(
@@ -363,9 +366,9 @@ async fn timeout_cancel_and_output_cap_terminate_processes() {
 #[tokio::test]
 async fn clones_limit_a_computer_to_four_concurrent_channels() {
     let fixture = Fixture::new();
-    // Each call holds its channel long enough that four overlap even when the gate host is
-    // loaded (0.1 s once let a slow fourth spawn start after the first call ended).
-    fixture.scenario(json!({"mode":"sleep","seconds":1.0}));
+    // Each fake ssh holds until the test releases it (TRANS-13), so what overlaps is decided by
+    // the channel limit alone: four start and stay, the fifth cannot start until one permit frees.
+    fixture.scenario(json!({"mode":"gate"}));
     let mut calls = Vec::new();
     for _ in 0..12 {
         let computer = fixture.computer.clone();
@@ -379,6 +382,41 @@ async fn clones_limit_a_computer_to_four_concurrent_channels() {
                 .await
         }));
     }
+    // Read the trace while the fake processes append to it: a line caught half written is not an
+    // event yet, so it is skipped rather than panicking the poll.
+    let started = |fixture: &Fixture| {
+        std::fs::read_to_string(fixture.root.path().join("trace.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .filter(|trace| trace["event"] == "start")
+            .count()
+    };
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let running = started(&fixture);
+        assert!(
+            running <= 4,
+            "{running} channels started while four were held; the limit is 4"
+        );
+        if running == 4 {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the four channels never started"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    // Held for a window of its own: a fifth invocation appearing here would already be over the
+    // limit, whatever it did next.
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    assert_eq!(
+        started(&fixture),
+        4,
+        "a fifth channel started while four were held"
+    );
+    std::fs::write(fixture.root.path().join("gate-release"), b"go").unwrap();
     for call in calls {
         assert!(call.await.unwrap().is_ok());
     }

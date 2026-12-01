@@ -1,0 +1,56 @@
+name: Ignored tests
+
+# IG-1..IG-4 (readonly/TEST-AUDIT.md section 6): the `#[ignore]`d tests are invisible to every
+# other workflow (none passes `--ignored`), and four of them cover security behaviour nothing else
+# does: the pinned ssh policy, the replaced OpenSSH 8.1 refusal, scp running the probed client, and
+# the unbounded single-frame log read. Run them on demand and nightly, so a green main is not the
+# whole answer. IG-1..IG-3 need sudo, mount namespaces, an owned loopback sshd and a real OpenSSH
+# 8.1 client; the job builds that client inside a privileged container instead of relaxing a test.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 7 * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ignored-tests-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  transport-ignored:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+      - name: The SSH policy tests, with a real OpenSSH 8.1 client
+        run: |
+          docker run --rm --privileged \
+            -v "$PWD:/work" -w /work \
+            ubuntu:20.04 bash -lc '
+              set -euo pipefail
+              export DEBIAN_FRONTEND=noninteractive
+              apt-get update -qq
+              apt-get install -y -qq build-essential curl sudo python3 libssl-dev pkg-config openssh-client openssh-server
+              curl -fsSLo /tmp/openssh-8.1p1.tar.gz https://cdn.openbsd.org/pub/OpenBSD/OpenSSH/portable/openssh-8.1p1.tar.gz
+              tar -xzf /tmp/openssh-8.1p1.tar.gz -C /tmp
+              (cd /tmp/openssh-8.1p1 && ./configure --without-openssl-header-check >/dev/null && make -j"$(nproc)" ssh >/dev/null)
+              curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain 1.99.1
+              . "$HOME/.cargo/env"
+              export AAC_TEST_OPENSSH_81=/tmp/openssh-8.1p1/ssh
+              cargo test --locked -p aac-transport -- --ignored
+            '
+  usage-ignored:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+      - name: Setup pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de
+        with:
+          toolchain: '1.99.1'
+      - name: The unbounded single-frame log read (IG-4)
+        run: cargo test --manifest-path native/aac-usage/Cargo.toml --release -- --ignored

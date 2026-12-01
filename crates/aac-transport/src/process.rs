@@ -166,7 +166,10 @@ impl SshPolicy {
             .clone()
     }
 
-    fn control_directory(&self) -> PathBuf {
+    /// The owner-controlled 0700 directory for this policy's OpenSSH control sockets: the run
+    /// directory when its path is short enough for `%C`, else a hashed directory under the
+    /// temporary root. Public so a fixture can remove exactly the directory that was used.
+    pub fn control_directory(&self) -> PathBuf {
         // %C expands to 40 hex characters; OpenSSH also appends a 17-byte temporary suffix.
         if self.run_dir.as_os_str().len() <= 24 {
             return self.run_dir.clone();
