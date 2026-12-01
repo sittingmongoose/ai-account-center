@@ -1031,8 +1031,12 @@ const EXPERIMENT_KINDS: [&str; 4] = ["codex", "claude", "omp", "muse"];
 /// Whether a folder named after a kind holds that kind's logs, within 3 levels and 400 entries:
 /// Codex `rollout-*.jsonl[.zst]`, OMP `<time>_<id>.jsonl`, Muse `<id>/session.jsonl`, Claude any
 /// `.jsonl`. The second value says a listing inside it failed, so logs may hide there
-/// (RECHECK-BIG-1 M3).
+/// (RECHECK-BIG-1 M3). A folder that is itself a git checkout root is a project, never a log
+/// folder: its log-shaped files are fixtures (DESIGN 16.5).
 pub(crate) fn holds_logs(kind: &str, dir: &Path) -> (bool, bool) {
+    if fsx::exists(&dir.join(".git")) {
+        return (false, false);
+    }
     let mut pending = vec![(dir.to_path_buf(), 0usize)];
     let mut seen = 0usize;
     let mut failed = false;

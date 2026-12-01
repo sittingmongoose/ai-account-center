@@ -218,6 +218,23 @@ fn persistent_scans_preserve_reader_resume_append_and_truncate_parity() {
     assert!(cache.path().join("analytics-scan-index-v1/index.json").exists());
 }
 
+#[test]
+fn a_kind_named_git_checkout_never_supplies_experiment_logs() {
+    let home = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    // A project checkout whose own folder is named after a kind: DESIGN 16.5 enters no checkout,
+    // so a log-shaped file at its root is a fixture, not an experiment log folder.
+    let checkout = home.path().join("lab/codex");
+    fs::create_dir_all(checkout.join(".git")).unwrap();
+    fs::write(checkout.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    fs::write(checkout.join("rollout-fixture.jsonl"), "{}\n").unwrap();
+    let cold = discover::experiment_roots(home.path(), Duration::from_secs(5));
+    assert!(cold.found.is_empty(), "the bounded walk entered a git checkout");
+    let indexed = discover::experiment_roots_indexed(home.path(), cache.path(), Duration::from_secs(5), 20_000);
+    assert!(indexed.found.is_empty(), "the durable index entered a git checkout");
+    assert!(!indexed.optional_limited);
+}
+
 #[cfg(unix)]
 #[test]
 fn a_saved_candidate_never_follows_a_replaced_parent_symlink() {
