@@ -35,10 +35,10 @@ async fn pinned_policy_isolates_user_config_and_trust() {
 }
 
 #[tokio::test]
+#[ignore = "requires AAC_TEST_OPENSSH_81 (an actual OpenSSH 8.1 binary); nothing in the tree sets it"]
 async fn actual_openssh_81_omits_unsupported_policy_option() {
-    let Some(executable) = std::env::var_os("AAC_TEST_OPENSSH_81") else {
-        return;
-    };
+    let executable = std::env::var_os("AAC_TEST_OPENSSH_81")
+        .expect("AAC_TEST_OPENSSH_81 must name an actual OpenSSH 8.1 binary for this case");
     let mut policy = SshPolicy::new("/fixture/known_hosts".into(), "/fixture/control".into());
     policy.ssh = executable.into();
     let args = policy
