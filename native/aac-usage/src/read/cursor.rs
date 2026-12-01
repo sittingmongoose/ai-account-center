@@ -218,11 +218,37 @@ fn run_id(run: &[Sql], cutoff: i64) -> Option<RunId> {
     Some(Sha256::digest(id.as_bytes()).into())
 }
 
+#[derive(Default)]
+struct SeenRuns {
+    committed: HashSet<RunId>,
+    store: Vec<RunId>,
+}
+
+impl SeenRuns {
+    fn insert(&mut self, id: RunId) -> bool {
+        if !self.committed.insert(id) {
+            return false;
+        }
+        self.store.push(id);
+        true
+    }
+
+    fn finish_store(&mut self, accepted: bool) {
+        if accepted {
+            self.store.clear();
+        } else {
+            for id in self.store.drain(..) {
+                self.committed.remove(&id);
+            }
+        }
+    }
+}
+
 fn emit_run(
     collector: &mut Collector,
     filekey: &str,
     agents: &mut HashMap<String, Option<String>>,
-    runs_seen: &mut HashSet<RunId>,
+    runs_seen: &mut SeenRuns,
     unreadable: &mut sqlite::Unreadable,
     run: &[Sql],
 ) {
@@ -424,13 +450,15 @@ fn read_full(
     db: &Path,
     key: &str,
     agents: &mut HashMap<String, Option<String>>,
-    seen: &mut HashSet<RunId>,
+    seen: &mut SeenRuns,
     budget: &mut ReadBudget,
 ) -> bool {
     let Some(mut store) = Store::open(db, collector.deadline()) else {
         return false;
     };
     let mut unreadable = sqlite::Unreadable::default();
+    let mut store_agents = HashMap::new();
+    let messages_cut = collector.messages_cut;
     let read: rusqlite::Result<_> = (|| {
         if let Some((join, creation)) = store.schema(collector.capture_cwd)? {
             let mut prefix = Prefix::default();
@@ -441,8 +469,8 @@ fn read_full(
                     prefix.note(rowid, row)?;
                 }
                 let run = run_of(row)?;
-                seal &= !run_time(&run[3], &run[4]).is_some_and(|at| at > collector.now_ms.saturating_add(3_600_000));
-                emit_run(collector, key, agents, seen, &mut unreadable, &run);
+                seal &= run_time(&run[3], &run[4]).is_none_or(|at| at <= collector.now_ms.saturating_add(3_600_000));
+                emit_run(collector, key, &mut store_agents, seen, &mut unreadable, &run);
                 if collector.row_cap {
                     return Err(rusqlite::Error::InvalidQuery);
                 }
@@ -455,8 +483,20 @@ fn read_full(
         }
         Ok(())
     })();
-    if read.is_err() || !store.verified() {
+    let accepted = read.is_ok() && store.verified();
+    if !accepted && !seen.store.is_empty() {
+        collector.drop_file_rows(&HashSet::from([key.to_owned()]));
+        collector.messages_cut = messages_cut;
+    }
+    seen.finish_store(accepted);
+    if !accepted {
         return false;
+    }
+    for (agent, cwd) in store_agents {
+        let held = agents.entry(agent).or_default();
+        if held.is_none() {
+            *held = cwd;
+        }
     }
     if store.print.wal_unread == Some(true) {
         collector.kind_wal_unread.insert("cursor".into());
@@ -557,18 +597,17 @@ pub fn collect(collector: &mut Collector, home: &Path, extra: &[PathBuf]) -> &'s
     }
     if cut {
         collector.search_limit("cursor", dbs.len(), None);
-    }
-    if cut || !failures.is_empty() || collector.usage_partial.contains("cursor") {
         return "ok";
     }
+    let inventory_complete = !collector.usage_partial.contains("cursor");
     if !any_root || dbs.is_empty() {
-        return "not_installed";
+        return if inventory_complete { "not_installed" } else { "ok" };
     }
     dbs.sort();
     dbs.dedup();
     collector.run_stores += dbs.len();
     let mut agents = HashMap::new();
-    let mut seen = HashSet::new();
+    let mut seen = SeenRuns::default();
     let deadline = collector.deadline();
     let row_limit = collector
         .lines_left
@@ -585,7 +624,7 @@ pub fn collect(collector: &mut Collector, home: &Path, extra: &[PathBuf]) -> &'s
     let cutoff = collector.min_date_ms;
     let deltas = collector
         .prior_kind("cursor")
-        .filter(|prior| prior.len() == dbs.len())
+        .filter(|prior| inventory_complete && prior.len() == dbs.len())
         .and_then(|_| {
             dbs.iter()
                 .enumerate()
@@ -601,7 +640,7 @@ pub fn collect(collector: &mut Collector, home: &Path, extra: &[PathBuf]) -> &'s
         });
 
     if let Some(deltas) = deltas {
-        seen.extend(owners.into_keys());
+        seen.committed.extend(owners.into_keys());
         collector.cursor_snapshot = Some(if collector.cursor_incremental { "delta" } else { "same" });
         for delta in deltas {
             let mut unreadable = sqlite::unreadable_before(collector, "cursor", &delta.key);
@@ -613,6 +652,7 @@ pub fn collect(collector: &mut Collector, home: &Path, extra: &[PathBuf]) -> &'s
                     return "ok";
                 }
             }
+            seen.finish_store(true);
             publish_print(collector, &delta.key, delta.print, &unreadable);
         }
     } else {
@@ -620,17 +660,21 @@ pub fn collect(collector: &mut Collector, home: &Path, extra: &[PathBuf]) -> &'s
         // whose runs used to be attributed to a removed or rewritten store.
         drop(owners);
         budget = new_budget();
+        let mut failed = 0;
         for db in &dbs {
             let key = util::filekey("cursor", db);
             if !read_full(collector, db, &key, &mut agents, &mut seen, &mut budget) {
-                discard_set(collector);
                 if collector.expired() || collector.row_cap || budget.rows > budget.row_limit {
                     collector.truncated = true;
+                    discard_set(collector);
                     return "ok";
                 }
                 collector.read_failure("cursor", key);
-                return if dbs.len() == 1 { "error" } else { "ok" };
+                failed += 1;
             }
+        }
+        if failed == dbs.len() {
+            return "error";
         }
     }
     let threads = if agents.is_empty() || collector.expired() {
