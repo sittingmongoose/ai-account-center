@@ -435,6 +435,11 @@ pub struct RegistryRefresh {
     cache: Mutex<RegistryCache>,
     pending: Mutex<bool>,
     done: std::sync::Condvar,
+    /// Tests: callers admitted to `start`'s pending batch, counted under the pending lock before they park. A test
+    /// that must know its followers joined waits here: a signal taken in the caller before it calls `start` can be
+    /// observed while the follower has not asked to join yet, and the batch can close in between.
+    #[cfg(test)]
+    admitted: std::sync::atomic::AtomicUsize,
 }
 
 impl RegistryRefresh {
@@ -444,6 +449,8 @@ impl RegistryRefresh {
             cache: Mutex::new(RegistryCache::new(cache_path(ccs_dir))),
             pending: Mutex::new(false),
             done: std::sync::Condvar::new(),
+            #[cfg(test)]
+            admitted: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 
@@ -453,6 +460,8 @@ impl RegistryRefresh {
             cache: Mutex::new(RegistryCache::new(path.into())),
             pending: Mutex::new(false),
             done: std::sync::Condvar::new(),
+            #[cfg(test)]
+            admitted: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 
@@ -473,6 +482,11 @@ impl RegistryRefresh {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if *pending {
+            // Counted here, under the pending lock and before the park: this is the point past which the caller
+            // can no longer miss the batch (the leader clears `pending` only after its fetch returns).
+            #[cfg(test)]
+            self.admitted
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             while *pending {
                 pending = self
                     .done
@@ -1076,12 +1090,14 @@ mod tests {
 
     #[test]
     fn the_coalesced_starter_runs_one_fetch_for_concurrent_callers() {
-        // Ordered by a rendezvous, not by a wall-clock beat: the leader holds the batch open and
-        // its own fetch closure spawns the followers, so every follower calls `start` while the
-        // pending flag is set, and the leader cannot finish before it has seen all three at the
-        // call site. A follower that gets past the coalescing branch has no fresh cache to read
-        // (the leader has not written one yet), so it must fetch - and its closure is
-        // `unreachable!`, which is what "one fetch" means here.
+        // Ordered by admission to the pending batch, not by a signal from the follower's thread: the leader holds
+        // the batch open and its own fetch closure spawns the followers, and `start` counts a caller once it is
+        // inside the coalescing branch and about to park. Waiting on anything the follower does before it calls
+        // `start` is the race this test guards: a descheduled follower can be counted, miss the batch while it
+        // still has not asked to join, and then run its own fetch - the `unreachable!` below.
+        //
+        // A follower is admitted with no fresh cache to read (the leader has not written one yet) and a `now` past
+        // the TTL, so a caller that misses the batch can only fetch; one fetch is the whole assertion.
         let root = tempfile::tempdir().expect("tempdir");
         let refresh = std::sync::Arc::new(RegistryRefresh::over(root.path().join(CACHE_FILE_NAME)));
         let body = json!({
@@ -1089,7 +1105,6 @@ mod tests {
         })
         .to_string();
         let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let begun = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         type Follower = std::thread::JoinHandle<Option<Map<String, Value>>>;
         let followers: std::sync::Arc<std::sync::Mutex<Vec<Follower>>> =
             std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -1100,21 +1115,17 @@ mod tests {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             for _ in 0..3 {
                 let refresh = std::sync::Arc::clone(&refresh);
-                let begun = std::sync::Arc::clone(&begun);
                 handles.push(std::thread::spawn(move || {
-                    begun.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    // A `now` past the TTL: a caller that misses the batch cannot be served by the
-                    // cache the leader is about to write, so it can only fetch.
                     refresh.start(true, 7.0 + 2.0 * CACHE_TTL_MS, || {
                         unreachable!("a follower fetched a batch the leader had open")
                     })
                 }));
             }
-            while begun.load(std::sync::atomic::Ordering::SeqCst) < 3 {
+            while refresh.admitted.load(std::sync::atomic::Ordering::SeqCst) < 3 {
                 std::thread::yield_now();
             }
-            // Every follower is at or past its `start` call and none can finish while this batch
-            // stays open: a finished one would have had to fetch.
+            // All three are past the admission point and none can finish while this batch stays open: a finished
+            // one would have had to fetch.
             assert!(
                 handles.iter().all(|handle| !handle.is_finished()),
                 "a follower returned while the leader's batch was open"
