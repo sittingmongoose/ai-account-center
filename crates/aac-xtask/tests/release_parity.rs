@@ -297,7 +297,7 @@ fn modes(dir: &Path) {
 }
 /// A complete packaged dashboard the release verifier accepts, written under `dir`.
 fn ui_fixture(dir: &Path, id: &str, shell: &str) -> Value {
-    let assets=[("bridge.js",fs::read(root().join("web-dashboard/public/bridge.js")).expect("fixture")),("app/index.html",format!("<html>/pkg/{id}/aac_web.js /pkg/{id}/aac_web_bg.wasm</html>").into_bytes()),("app/app.css",b"body{}".to_vec()),("app/MartianMono.ttf",b"font".to_vec()),("app/OFL-MartianMono.txt",b"license".to_vec()),("sw-route.js",b"route".to_vec()),("status-bar.css",b"body{}".to_vec()),("frame-session.mjs",b"export const frame = 0;".to_vec()),("icon.png",b"png".to_vec()),("manifest.webmanifest",json!({"name":"AI Account Center","short_name":"AAC","start_url":"/","display":"standalone","icons":[{"src":"/icon.png","sizes":"192x192"}]}).to_string().into_bytes())];
+    let assets=[("bridge.js",fs::read(root().join("web-dashboard/public/bridge.js")).expect("fixture")),("app/index.html",format!("<html>/pkg/{id}/aac_web.js /pkg/{id}/aac_web_bg.wasm</html>").into_bytes()),("app/app.css",b"body{}".to_vec()),("app/MartianMono.ttf",b"font".to_vec()),("app/OFL-MartianMono.txt",b"license".to_vec()),("sw-route.js",b"route".to_vec()),("status-bar.css",b"body{}".to_vec()),("icon.png",b"png".to_vec()),("manifest.webmanifest",json!({"name":"AI Account Center","short_name":"AAC","start_url":"/","display":"standalone","icons":[{"src":"/icon.png","sizes":"192x192"}]}).to_string().into_bytes())];
     for (f, b) in assets {
         let p = dir.join(f);
         fs::create_dir_all(p.parent().expect("fixture")).expect("fixture");
@@ -452,14 +452,10 @@ fn bundle_complete_fixture_oracle() {
     );
     fs::write(dir.join("app/app.css"), b"body{}").expect("fixture");
     fs::write(dir.join("sw.js"), original_sw.clone()).expect("fixture");
-    // The shell files the frame head links or awaits keep their own gzipped caps (32 and 64 KiB).
-    for (file, bytes) in [
-        ("status-bar.css", 40 * 1024usize),
-        ("frame-session.mjs", 80 * 1024),
-    ] {
-        // Each case alone: the first cap in order wins when both are oversized.
+    // The shell file the frame head links keeps its own gzipped cap (32 KiB).
+    {
+        let (file, bytes) = ("status-bar.css", 40 * 1024usize);
         fs::write(dir.join("status-bar.css"), b"body{}").expect("fixture");
-        fs::write(dir.join("frame-session.mjs"), b"export const frame = 0;").expect("fixture");
         let mut seed = 987_654_321u32;
         let big = (0..bytes)
             .map(|_| {
@@ -497,7 +493,6 @@ fn bundle_complete_fixture_oracle() {
         );
     }
     fs::write(dir.join("status-bar.css"), b"body{}").expect("fixture");
-    fs::write(dir.join("frame-session.mjs"), b"export const frame = 0;").expect("fixture");
     fs::write(dir.join("sw.js"), original_sw).expect("fixture");
     let variants = aac_xtask::ui::precompress_ui(&dir).expect("fixture");
     assert!(!variants.is_empty());
