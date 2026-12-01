@@ -525,3 +525,52 @@ async fn owner_route(
     };
     settings.handle(&access, family, request).await
 }
+
+#[cfg(all(test, unix))]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    fn admitted(plain: bool, body: &'static str) -> Request {
+        let mut access = DashboardAccess::test_browser();
+        access.plain_transport = plain;
+        let mut request = Request::builder()
+            .method(Method::PUT)
+            .header("origin", "http://127.0.0.1:3000")
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(body))
+            .unwrap();
+        request.extensions_mut().insert(access);
+        request
+    }
+
+    /// F2 (AUTH-AUDIT): a settings, preferences or visibility save is a change, so a trusted
+    /// plain network hop must not carry it; loopback and an encrypted hop still may.
+    #[tokio::test]
+    async fn a_plain_hop_cannot_write_settings_preferences_or_visibility() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let settings = Settings::new(
+            root,
+            DashboardEvents(tokio::sync::broadcast::channel(4).0),
+        );
+        let bodies = [
+            (Family::Settings, "{\"refreshIntervalSeconds\":120}", 4096),
+            (Family::Preferences, "{}", 8 * 1024),
+            (Family::Visibility, "{}", 8 * 1024),
+        ];
+        for (family, body, cap) in bodies {
+            for plain in [true, false] {
+                let reply = settings
+                    .write(admitted(plain, body), family, cap)
+                    .await;
+                if plain {
+                    let reply = reply.expect_err("a plain hop must not change settings");
+                    assert_eq!(reply.status(), 403);
+                } else {
+                    reply.expect("the loopback hop still saves");
+                }
+            }
+        }
+    }
+}
