@@ -4,12 +4,7 @@
 //! body stays `{"status":"ok"}`.
 use axum::http::HeaderValue;
 use sha2::{Digest, Sha256};
-use std::{
-    fs::File,
-    io,
-    io::Read,
-    path::PathBuf,
-};
+use std::{fs::File, io, io::Read, path::PathBuf};
 
 /// The private socket protocol. 1: M3; 2: L1 (table dispatch, named declines, feeds,
 /// events); 3: R3 (the store host's internal route and boot store config).

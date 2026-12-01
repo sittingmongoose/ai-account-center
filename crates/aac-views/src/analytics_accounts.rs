@@ -11,13 +11,13 @@
 //! the analytics answer (each account's history). An account on the dashboard is drawn even with no history (its
 //! row says it has no quota reported); the analytics answer alone is drawn when the dashboard could not be read.
 
-use crate::analytics_quota::{self, main_window_index, Point, Series, Window};
+use crate::analytics_quota::{self, Point, Series, Window, main_window_index};
 use crate::analytics_time;
 use crate::analytics_view;
 use crate::home::windows::{self, Win};
-use crate::js::{self, array, finite, get, is_true, text, valid_date, Decline, R, Zone};
+use crate::js::{self, Decline, R, Zone, array, finite, get, is_true, text, valid_date};
 use aac_num::intl;
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use std::collections::HashSet;
 
 /// Milliseconds in a day, as the agenda's day arithmetic counts them.
@@ -123,12 +123,7 @@ pub fn hidden_providers(dashboard: Option<&Value>) -> HashSet<String> {
 }
 
 /// One window of an account as the rule inputs see it, read from the live object the shared words already cover.
-fn window_of(
-    account: &Map<String, Value>,
-    w: &Win,
-    provider: &str,
-    now: i64,
-) -> R<QuotaWindow> {
+fn window_of(account: &Map<String, Value>, w: &Win, provider: &str, now: i64) -> R<QuotaWindow> {
     let meter = windows::is_meter(w);
     let used = if meter && !is_true(w.get("unlimited")) {
         if windows::pending_reset_at(account, w, now)? {
@@ -209,7 +204,9 @@ pub fn accounts(
     // `history`: the analytics accounts with an id, first occurrence order (a duplicate id keeps the last answer).
     let mut history: Vec<(String, Value)> = Vec::new();
     for a in array(get(Some(payload), "accounts")) {
-        let Some(object) = a.as_object() else { continue };
+        let Some(object) = a.as_object() else {
+            continue;
+        };
         let id = text(object.get("id"));
         if id.is_empty() {
             continue;
@@ -233,25 +230,19 @@ pub fn accounts(
             .iter()
             .filter_map(|(_, a)| a.as_object().cloned())
             .collect(),
-        rows => rows
-            .iter()
-            .filter_map(|a| a.as_object().cloned())
-            .collect(),
+        rows => rows.iter().filter_map(|a| a.as_object().cloned()).collect(),
     };
     let known: HashSet<&str> = analytics_quota::quota_providers()
         .into_iter()
         .map(|(id, _)| id)
         .collect();
-    let hidden_ids: HashSet<String> = array(get(
-        get(dashboard, "settings"),
-        "hiddenAccountIds",
-    ))
-    .iter()
-    .filter_map(|v| match v {
-        Value::String(s) => Some(s.clone()),
-        _ => None,
-    })
-    .collect();
+    let hidden_ids: HashSet<String> = array(get(get(dashboard, "settings"), "hiddenAccountIds"))
+        .iter()
+        .filter_map(|v| match v {
+            Value::String(s) => Some(s.clone()),
+            _ => None,
+        })
+        .collect();
     let mut out = Vec::new();
     for a in &current {
         let id = text(a.get("id"));
@@ -363,7 +354,10 @@ pub fn focus_windows(accounts: &[Account], index: usize) -> Vec<FocusRef> {
         meters.sort_by_key(|&i| analytics_quota::antigravity_series_order(&acc.windows[i].key));
         return meters
             .into_iter()
-            .map(|window| FocusRef { account: index, window })
+            .map(|window| FocusRef {
+                account: index,
+                window,
+            })
             .collect();
     }
     let order = |p: &str| match p {
@@ -377,16 +371,17 @@ pub fn focus_windows(accounts: &[Account], index: usize) -> Vec<FocusRef> {
     meters.sort_by(|&a, &b| {
         order(acc.windows[a].period)
             .cmp(&order(acc.windows[b].period))
-            .then_with(|| {
-                (acc.windows[a].scoped as u8).cmp(&(acc.windows[b].scoped as u8))
-            })
+            .then_with(|| (acc.windows[a].scoped as u8).cmp(&(acc.windows[b].scoped as u8)))
     });
     meters.truncate(3);
     // `series.sort((a, b) => (a.w === prim) - (b.w === prim))`: the main window last among equals.
     meters.sort_by_key(|&i| Some(i) == main);
     meters
         .into_iter()
-        .map(|window| FocusRef { account: index, window })
+        .map(|window| FocusRef {
+            account: index,
+            window,
+        })
         .collect()
 }
 
@@ -610,9 +605,8 @@ pub fn agenda_events(accounts: &[Account], now: i64) -> R<Vec<Event>> {
         }
     }
     out.sort_by(|a, b| {
-        a.t.cmp(&b.t).then_with(|| {
-            intl::collate(&accounts[a.account].email, &accounts[b.account].email)
-        })
+        a.t.cmp(&b.t)
+            .then_with(|| intl::collate(&accounts[a.account].email, &accounts[b.account].email))
     });
     Ok(out)
 }
@@ -645,11 +639,7 @@ fn now_runs(event: &Event) -> R<Vec<Value>> {
     }
     let value = |v: f64| -> R<Value> {
         let text = js::nf2(v)?;
-        Ok(run(
-            format!("{text}%"),
-            true,
-            analytics_quota::sev(Some(v)),
-        ))
+        Ok(run(format!("{text}%"), true, analytics_quota::sev(Some(v))))
     };
     let first = &event.vals[0].1;
     if event.vals.len() == 1 || event.vals.iter().all(|(_, v)| v == first) {
@@ -691,12 +681,7 @@ pub struct Agenda {
 }
 
 /// `agendaView`: the upcoming resets and expiries, by local day, in two balanced columns.
-pub fn agenda_view(
-    accounts: &[Account],
-    now: i64,
-    zone: &Zone,
-    style: intl::Style,
-) -> R<Agenda> {
+pub fn agenda_view(accounts: &[Account], now: i64, zone: &Zone, style: intl::Style) -> R<Agenda> {
     let events = agenda_events(accounts, now)?;
     let today = analytics_time::day_start(zone, now).ok_or(Decline("zone"))?;
     let tomorrow = analytics_time::add_days(zone, today, 1).ok_or(Decline("zone"))?;
@@ -787,8 +772,12 @@ mod tests {
 
     fn zone() -> Zone {
         let now = 1_795_003_200_000_i64;
-        Zone::proven(now - 60 * analytics_time::D, now + 60 * analytics_time::D, &[[now - 60 * analytics_time::D, 0]])
-            .expect("a UTC window")
+        Zone::proven(
+            now - 60 * analytics_time::D,
+            now + 60 * analytics_time::D,
+            &[[now - 60 * analytics_time::D, 0]],
+        )
+        .expect("a UTC window")
     }
 
     fn style() -> intl::Style {
@@ -808,12 +797,20 @@ mod tests {
                 { "key": "seven_day", "label": "Weekly usage", "usedPercent": 70, "windowMinutes": 10080, "resetAt": "2026-11-20T12:00:00Z", "sampledAt": "2026-11-18T12:00:00Z" }
             ]
         });
-        let rows = accounts(&serde_json::json!({ "accounts": [] }), Some(&serde_json::json!({ "accounts": [account] })), None, now)
-            .expect("composed");
+        let rows = accounts(
+            &serde_json::json!({ "accounts": [] }),
+            Some(&serde_json::json!({ "accounts": [account] })),
+            None,
+            now,
+        )
+        .expect("composed");
         assert_eq!(rows.len(), 1);
         let row = &rows[0];
         assert_eq!(row.main_index(), Some(1));
-        assert_eq!(row.windows[0].used, None, "a reset that passed is no current reading");
+        assert_eq!(
+            row.windows[0].used, None,
+            "a reset that passed is no current reading"
+        );
         assert_eq!(row.windows[1].used, Some(70.0));
     }
 
@@ -828,10 +825,19 @@ mod tests {
                 { "key": "credits", "label": "Reset pack", "kind": "balance", "remaining": 0, "expiresAt": "2026-11-21T12:00:00Z" }
             ]
         });
-        let rows = accounts(&serde_json::json!({}), Some(&serde_json::json!({ "accounts": [account] })), None, now)
-            .expect("composed");
+        let rows = accounts(
+            &serde_json::json!({}),
+            Some(&serde_json::json!({ "accounts": [account] })),
+            None,
+            now,
+        )
+        .expect("composed");
         let events = agenda_events(&rows, now).expect("events");
-        assert_eq!(events.len(), 1, "two windows resetting in the same minute are one line");
+        assert_eq!(
+            events.len(),
+            1,
+            "two windows resetting in the same minute are one line"
+        );
         assert_eq!(events[0].what, "Weekly and Fable limits reset");
         assert_eq!(events[0].vals.len(), 2);
         let agenda = agenda_view(&rows, now, &zone(), style()).expect("the agenda");

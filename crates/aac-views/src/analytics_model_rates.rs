@@ -82,9 +82,9 @@ fn strip_date(model: &str) -> String {
             && bytes[i + 1..i + 9].iter().all(u8::is_ascii_digit)
         {
             let after = &model[i + 9..];
-            let thinking = after.strip_prefix("-thinking").is_some_and(|rest| {
-                rest.is_empty() || rest.starts_with(':')
-            });
+            let thinking = after
+                .strip_prefix("-thinking")
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with(':'));
             let plain = after.is_empty() || after.starts_with(':');
             if thinking || plain {
                 i += 9;
@@ -112,7 +112,9 @@ fn strip_effort(model: &str) -> String {
             if let Some(tail) = after.strip_prefix(effort)
                 && (tail.is_empty()
                     || tail.starts_with(':')
-                    || tail.strip_prefix("-thinking").is_some_and(|t| t.is_empty() || t.starts_with(':')))
+                    || tail
+                        .strip_prefix("-thinking")
+                        .is_some_and(|t| t.is_empty() || t.starts_with(':')))
             {
                 stripped = Some(tail);
                 break;
@@ -246,7 +248,8 @@ pub fn reconcile(row: &Map<String, Value>) -> Reconciled {
         .get("estimatedCostUsd")
         .and_then(Value::as_f64)
         .filter(|v| v.is_finite());
-    let reconciled = logged.is_some_and(|logged| (sum - logged).abs() <= 0.005_f64.max(logged * 1e-6));
+    let reconciled =
+        logged.is_some_and(|logged| (sum - logged).abs() <= 0.005_f64.max(logged * 1e-6));
     Reconciled {
         input,
         output,
@@ -291,8 +294,14 @@ mod tests {
     #[test]
     fn the_date_and_effort_suffixes_price_at_the_model() {
         assert_eq!(model_rates("claude-opus-4-7-20260101").source, "builtin");
-        assert_eq!(model_rates("claude-opus-4-7").input, model_rates("claude-opus-4-7-20260101").input);
+        assert_eq!(
+            model_rates("claude-opus-4-7").input,
+            model_rates("claude-opus-4-7-20260101").input
+        );
         assert_eq!(model_rates("anthropic/claude-sonnet-4-6").input, 3.0);
-        assert_eq!(model_rates("claude-opus-4-7-high").input, model_rates("claude-opus-4-7").input);
+        assert_eq!(
+            model_rates("claude-opus-4-7-high").input,
+            model_rates("claude-opus-4-7").input
+        );
     }
 }

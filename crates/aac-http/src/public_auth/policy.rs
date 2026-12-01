@@ -530,7 +530,8 @@ mod tests {
             );
         }
         // the owner's networks: the default list, and the IPv4-mapped spellings of a peer
-        let default_networks = Network::from_config(&json!({"trust_local_network": true}), &Value::Null);
+        let default_networks =
+            Network::from_config(&json!({"trust_local_network": true}), &Value::Null);
         for peer in [
             "10.1.2.3",
             "172.16.0.9",
@@ -556,8 +557,17 @@ mod tests {
         for peer in ["10.0.0.0", "172.16.0.0", "192.168.0.0", "fc00::", "fdff::1"] {
             assert!(private_lan(peer.parse().unwrap()), "{peer} is private LAN");
         }
-        for peer in ["11.0.0.1", "172.32.0.1", "192.169.0.1", "100.64.0.1", "2001:db8::1"] {
-            assert!(!private_lan(peer.parse().unwrap()), "{peer} is not private LAN");
+        for peer in [
+            "11.0.0.1",
+            "172.32.0.1",
+            "192.169.0.1",
+            "100.64.0.1",
+            "2001:db8::1",
+        ] {
+            assert!(
+                !private_lan(peer.parse().unwrap()),
+                "{peer} is not private LAN"
+            );
         }
         // a private-looking neighbour of a listed public range is not private LAN either
         for peer in ["172.32.0.9", "192.169.1.50", "11.0.0.1"] {

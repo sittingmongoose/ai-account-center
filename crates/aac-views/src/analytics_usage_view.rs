@@ -7,7 +7,7 @@
 //! geometry-free trend (the eleven path strings are the renderer's morph contract) and the quota rows and agenda.
 
 use crate::analytics_trend::TrendPaths;
-use crate::analytics_usage::{activity_data, page_range, ActivityData, PageState};
+use crate::analytics_usage::{ActivityData, PageState, activity_data, page_range};
 use crate::analytics_usage_grids::{calendar_view, daily_view, heat_view};
 use crate::analytics_usage_head::{and_list, host_progress, usage_head};
 use crate::analytics_usage_included::included_view;
@@ -19,7 +19,7 @@ use crate::analytics_usage_trend::{trend_paths_for, trend_view};
 use crate::analytics_view;
 use crate::js::{self, R, Zone};
 use aac_num::intl;
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 
 /// The chart boxes the page reported (its `analytics-layout` actions), when it has them.
 #[derive(Clone, Debug, Default)]
@@ -61,7 +61,8 @@ pub fn history_lines(
         let since = if days.len() == 1 {
             format!(
                 "Usage is kept in AAC's history since {}.",
-                analytics_view::mdy_txt(zone, oldest(known[0]) as i64).ok_or(js::Decline("locale"))?
+                analytics_view::mdy_txt(zone, oldest(known[0]) as i64)
+                    .ok_or(js::Decline("locale"))?
             )
         } else {
             let mut sorted = known.clone();
@@ -291,7 +292,14 @@ pub fn usage_view_with_data(
     let included = included_view(payload, now, zone, style)?;
     let (heat_w, heat_h, heat_cell) = sizes.heat.unwrap_or((None, None, None));
     let heat = heat_view(&data, &range, state, heat_w, heat_h, heat_cell, zone, style)?;
-    let daily = daily_view(&data, &range, state, sizes.daily.map(|(w, h)| (Some(w), Some(h))), zone, style)?;
+    let daily = daily_view(
+        &data,
+        &range,
+        state,
+        sizes.daily.map(|(w, h)| (Some(w), Some(h))),
+        zone,
+        style,
+    )?;
     let calendar = calendar_view(&data, &range, now, zone, style)?;
     let kpis = crate::analytics_usage_head::kpis(&data, &range, state, zone, style)?;
     let range_json = json!({

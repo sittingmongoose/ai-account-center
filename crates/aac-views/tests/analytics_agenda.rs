@@ -111,8 +111,9 @@ fn the_agenda_is_the_scripts_own() {
     let facts = facts(&record);
     for case in record["cases"].as_array().expect("cases") {
         let accounts = accounts_of(case, facts.now);
-        let agenda = analytics_accounts::agenda_view(&accounts, facts.now, &facts.zone, facts.style)
-            .unwrap_or_else(|e| panic!("{}: agenda declined ({e:?})", case["name"]));
+        let agenda =
+            analytics_accounts::agenda_view(&accounts, facts.now, &facts.zone, facts.style)
+                .unwrap_or_else(|e| panic!("{}: agenda declined ({e:?})", case["name"]));
         let composed = analytics_accounts::agenda_json(&agenda);
         let expected = &case["views"]["agenda"];
         if composed != *expected {
@@ -154,14 +155,25 @@ fn the_quota_block_is_the_scripts_own() {
             focus_height: sizes["focus"]["h"].as_f64(),
             compare: &compare,
         };
-        let view = analytics_quota_view::quota_view(&case["payload"], &ctx, &facts.zone, facts.style)
-            .unwrap_or_else(|e| panic!("{}: quota declined ({e:?})", case["name"]));
+        let view =
+            analytics_quota_view::quota_view(&case["payload"], &ctx, &facts.zone, facts.style)
+                .unwrap_or_else(|e| panic!("{}: quota declined ({e:?})", case["name"]));
         let expected = &case["views"]["quota"];
         if !same(&view, expected) {
             let labels = |v: &Value| -> Vec<String> {
                 v["focus"][0]["labels"]
                     .as_array()
-                    .map(|l| l.iter().map(|x| format!("{}:{}", x["text"].as_str().unwrap_or(""), x["plate"].as_bool().unwrap_or(false) as u8)).collect())
+                    .map(|l| {
+                        l.iter()
+                            .map(|x| {
+                                format!(
+                                    "{}:{}",
+                                    x["text"].as_str().unwrap_or(""),
+                                    x["plate"].as_bool().unwrap_or(false) as u8
+                                )
+                            })
+                            .collect()
+                    })
                     .unwrap_or_default()
             };
             panic!(

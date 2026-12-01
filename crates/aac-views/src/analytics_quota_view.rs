@@ -14,7 +14,7 @@ use crate::analytics_spark;
 use crate::analytics_view;
 use crate::js::{self, R, Zone};
 use aac_num::intl;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::HashSet;
 
 /// What one quota-block request carries beside the answer: the clock, the dashboard (if it was read), the
@@ -144,12 +144,7 @@ fn row_json(
 
 /// `quotaView`: the quota history block (its subtitle, the shared axis' ticks, one group per provider with rows,
 /// and the open rows' focus charts).
-pub fn quota_view(
-    payload: &Value,
-    ctx: &Ctx,
-    zone: &Zone,
-    style: intl::Style,
-) -> R<Value> {
+pub fn quota_view(payload: &Value, ctx: &Ctx, zone: &Zone, style: intl::Style) -> R<Value> {
     let now = ctx.now;
     let accounts = analytics_accounts::accounts(payload, ctx.dashboard, ctx.hidden, now)?;
     let hist_start = analytics_accounts::history_start(payload, now)?;
@@ -159,10 +154,7 @@ pub fn quota_view(
     let mut groups = Vec::new();
     let mut focus = Vec::new();
     for (provider, label) in analytics_quota::quota_providers() {
-        let mut list: Vec<&Account> = accounts
-            .iter()
-            .filter(|a| a.provider == provider)
-            .collect();
+        let mut list: Vec<&Account> = accounts.iter().filter(|a| a.provider == provider).collect();
         if list.is_empty() {
             continue;
         }
@@ -280,7 +272,8 @@ mod tests {
                 raw: Value::Null,
             },
         ];
-        let refs: Vec<Option<&QuotaWindow>> = vec![Some(&windows[0]), Some(&windows[1]), Some(&windows[2])];
+        let refs: Vec<Option<&QuotaWindow>> =
+            vec![Some(&windows[0]), Some(&windows[1]), Some(&windows[2])];
         assert_eq!(common_short(&refs), "Weekly");
     }
 }

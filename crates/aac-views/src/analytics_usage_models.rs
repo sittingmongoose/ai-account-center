@@ -7,16 +7,16 @@
 //! arcs are the models' shares (cost or tokens), the small ones grouped, and its legend has a row per arc.
 
 use crate::analytics_stats::TINY;
-use crate::analytics_usage::{
-    by_provider_order, ActivityData, Model, PageState, Rate, Tok, TYPES, TOOLS,
-};
 use crate::analytics_time;
+use crate::analytics_usage::{
+    ActivityData, Model, PageState, Rate, TOOLS, TYPES, Tok, by_provider_order,
+};
 use crate::analytics_usage_head::{and_list, money_text, share1, share2, tokc, tokx};
 use crate::analytics_usage_providers::mark_of;
 use crate::analytics_view;
 use crate::js::{self, R, Zone};
 use aac_num::{ecma, intl};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 /// `NOT_LOGGED`: a cost the logs do not carry and no listed rate prices.
 pub const NOT_LOGGED: &str = "Not logged";
@@ -137,7 +137,13 @@ pub fn page_models(data: &ActivityData, state: &PageState) -> Vec<PageModel> {
                     cache_read: parts.iter().map(|m| m.cost.cache_read).sum(),
                 }
             } else {
-                let share = |value: f64| if total > 0.0 { value / total * logged } else { 0.0 };
+                let share = |value: f64| {
+                    if total > 0.0 {
+                        value / total * logged
+                    } else {
+                        0.0
+                    }
+                };
                 Tok {
                     input: share(tok.input),
                     output: share(tok.output),
@@ -312,7 +318,9 @@ fn rate_source(source: &str) -> &'static str {
     match source {
         "builtin" => "CCS pricing table",
         "models-dev" => "models.dev rates, as CCS resolves them",
-        "fallback" => "CCS fallback rate for models it does not list, an estimate with a fallback rate",
+        "fallback" => {
+            "CCS fallback rate for models it does not list, an estimate with a fallback rate"
+        }
         _ => "CCS rate",
     }
 }
@@ -369,7 +377,11 @@ pub fn model_rows(data: &ActivityData, state: &PageState, window_text: &str) -> 
         .max(f64::MIN_POSITIVE);
     let max = if max > 0.0 { max } else { 1.0 };
     let logged_total = list.iter().map(|m| m.logged.max(0.0)).sum::<f64>();
-    let total = if logged_total > 0.0 { logged_total } else { 1.0 };
+    let total = if logged_total > 0.0 {
+        logged_total
+    } else {
+        1.0
+    };
     let tot_tok: f64 = list.iter().map(|m| m.total).sum();
     let mut rows: Vec<Value> = Vec::new();
     for (i, m) in list.iter().enumerate() {
@@ -385,10 +397,15 @@ pub fn model_rows(data: &ActivityData, state: &PageState, window_text: &str) -> 
         } else {
             None
         };
-        let max_type = [m.cost.input, m.cost.output, m.cost.cache_write, m.cost.cache_read]
-            .into_iter()
-            .fold(0.0_f64, f64::max)
-            .max(f64::MIN_POSITIVE);
+        let max_type = [
+            m.cost.input,
+            m.cost.output,
+            m.cost.cache_write,
+            m.cost.cache_read,
+        ]
+        .into_iter()
+        .fold(0.0_f64, f64::max)
+        .max(f64::MIN_POSITIVE);
         let max_type = if max_type > 0.0 { max_type } else { 1.0 };
         let partial = (m.unk || m.na) && !m.none;
         let free = !m.none && is_free_rate(m.rate.as_ref()) && m.logged <= TINY;
@@ -491,11 +508,7 @@ fn cost_of(cost: &Tok, key: &str) -> f64 {
 }
 
 /// `donutView`: the model shares, their legend and the per-degree lookup.
-pub fn donut_view(
-    data: &ActivityData,
-    state: &PageState,
-    shades: &[(String, f64)],
-) -> Value {
+pub fn donut_view(data: &ActivityData, state: &PageState, shades: &[(String, f64)]) -> Value {
     let cost = state.donut == "cost";
     let list = models_shown(data, state);
     let drawn: Vec<&PageModel> = if cost {
@@ -516,7 +529,11 @@ pub fn donut_view(
             segs.push(m);
         }
     }
-    let idx_of = |m: &PageModel| list.iter().position(|x| x.key == m.key).map_or(-1, |i| i as i64);
+    let idx_of = |m: &PageModel| {
+        list.iter()
+            .position(|x| x.key == m.key)
+            .map_or(-1, |i| i as i64)
+    };
     let segment = |m: &PageModel| -> Value {
         json!({
             "key": m.key, "name": m.model, "provider": m.provider,
@@ -539,14 +556,22 @@ pub fn donut_view(
     let mut rows: Vec<Value> = Vec::new();
     for s in out {
         let v = s["v"].as_f64().unwrap_or(0.0);
-        let span = if total > 0.0 { v / total * std::f64::consts::PI * 2.0 } else { 0.0 };
+        let span = if total > 0.0 {
+            v / total * std::f64::consts::PI * 2.0
+        } else {
+            0.0
+        };
         let share_num = if total > 0.0 { v / total * 100.0 } else { 0.0 };
         let mut row = s.clone();
         row["a0"] = json!(a);
         row["a1"] = json!(a + span);
         row["share"] = json!(share1(share_num));
         row["shareNum"] = json!(share_num);
-        row["value"] = if cost { json!(money_text(v)) } else { json!(tokc(v)) };
+        row["value"] = if cost {
+            json!(money_text(v))
+        } else {
+            json!(tokc(v))
+        };
         row["valueTip"] = if cost { json!("") } else { json!(tokx(v)) };
         row["label"] = json!(total > 0.0 && v / total >= 0.05);
         if let Some(map) = row.as_object_mut() {
@@ -569,7 +594,11 @@ pub fn donut_view(
         .collect();
     let partial = cost && list.iter().any(|m| m.unk || m.na);
     let all_none = cost && drawn.is_empty() && list.iter().any(|m| m.unk);
-    let all_free = cost && drawn.is_empty() && !all_none && !list.is_empty() && list.iter().all(|m| !m.unk && !m.na);
+    let all_free = cost
+        && drawn.is_empty()
+        && !all_none
+        && !list.is_empty()
+        && list.iter().all(|m| !m.unk && !m.na);
     let open = &state.donut_open;
     let leg = |seg: Value, kind: &str, arc: i64, is_open: bool| -> Value {
         json!({ "seg": seg, "kind": kind, "open": is_open, "arc": arc })
@@ -590,14 +619,27 @@ pub fn donut_view(
     let mut legend: Vec<Value> = Vec::new();
     for (i, r) in rows.iter().enumerate() {
         if r["other"] == true {
-            legend.push(leg(r.clone(), "group", i as i64, open.iter().any(|k| k == r["key"].as_str().unwrap_or(""))));
+            legend.push(leg(
+                r.clone(),
+                "group",
+                i as i64,
+                open.iter().any(|k| k == r["key"].as_str().unwrap_or("")),
+            ));
             if open.iter().any(|k| k == r["key"].as_str().unwrap_or("")) {
                 for m in &small {
                     legend.push(child(
                         m,
                         i as i64,
-                        if cost { money_text(value(m)) } else { tokc(value(m)) },
-                        share1(if total > 0.0 { value(m) / total * 100.0 } else { 0.0 }),
+                        if cost {
+                            money_text(value(m))
+                        } else {
+                            tokc(value(m))
+                        },
+                        share1(if total > 0.0 {
+                            value(m) / total * 100.0
+                        } else {
+                            0.0
+                        }),
                     ));
                 }
             }
@@ -669,7 +711,11 @@ pub fn donut_view(
     } else {
         format!(
             "tokens, {}",
-            if rows.len() > 1 { "all models" } else { "1 model" }
+            if rows.len() > 1 {
+                "all models"
+            } else {
+                "1 model"
+            }
         )
     };
     json!({
@@ -693,16 +739,26 @@ pub fn donut_view(
 }
 
 /// `doubleReasoningNote`: the one line about hours whose output counts reasoning twice (the retired Codex cache).
-pub fn double_reasoning_note(data: &ActivityData, zone: &Zone, style: intl::Style) -> R<Option<String>> {
+pub fn double_reasoning_note(
+    data: &ActivityData,
+    zone: &Zone,
+    style: intl::Style,
+) -> R<Option<String>> {
     let _ = style;
-    let Some(history) = &data.history else { return Ok(None) };
+    let Some(history) = &data.history else {
+        return Ok(None);
+    };
     let flagged: Vec<&Value> = history
         .quality
         .iter()
         .filter(|q| {
             q.get("flags")
                 .and_then(Value::as_array)
-                .is_some_and(|flags| flags.iter().any(|f| f.as_str() == Some("outputIncludesReasoningTwice")))
+                .is_some_and(|flags| {
+                    flags
+                        .iter()
+                        .any(|f| f.as_str() == Some("outputIncludesReasoningTwice"))
+                })
         })
         .collect();
     if flagged.is_empty() {
@@ -750,11 +806,18 @@ pub fn whole_note(data: &ActivityData, state: &PageState, zone: &Zone, now: i64)
     let range_name = if state.range == "custom" {
         "custom".to_owned()
     } else {
-        [("24h", "24H"), ("7d", "7D"), ("30d", "30D"), ("90d", "90D"), ("month", "Month"), ("all", "All")]
-            .iter()
-            .find(|(id, _)| *id == state.range)
-            .map(|(_, label)| (*label).to_owned())
-            .unwrap_or_default()
+        [
+            ("24h", "24H"),
+            ("7d", "7D"),
+            ("30d", "30D"),
+            ("90d", "90D"),
+            ("month", "Month"),
+            ("all", "All"),
+        ]
+        .iter()
+        .find(|(id, _)| *id == state.range)
+        .map(|(_, label)| (*label).to_owned())
+        .unwrap_or_default()
     };
     Ok(format!(
         "Per-model data cover the logs read for {}, not the {range_name} range.",
@@ -825,7 +888,12 @@ pub fn cbm_json(
         ));
     }
     let models_twice = double_reasoning_note(data, zone, style)?
-        .map(|note| format!("{}; those hours are left out here.", note.trim_end_matches('.')))
+        .map(|note| {
+            format!(
+                "{}; those hours are left out here.",
+                note.trim_end_matches('.')
+            )
+        })
         .unwrap_or_default();
     let note = [whole_note(data, state, zone, now)?, models_twice]
         .into_iter()
@@ -880,7 +948,12 @@ pub fn donut_json(
     let window_text = analytics_view::day_pair(zone, data.win0, data.win1.min(now), now)
         .ok_or(js::Decline("locale"))?;
     let models_twice = double_reasoning_note(data, zone, style)?
-        .map(|note| format!("{}; those hours are left out here.", note.trim_end_matches('.')))
+        .map(|note| {
+            format!(
+                "{}; those hours are left out here.",
+                note.trim_end_matches('.')
+            )
+        })
         .unwrap_or_default();
     let note = [whole_note(data, state, zone, now)?, models_twice]
         .into_iter()
@@ -892,4 +965,3 @@ pub fn donut_json(
     value["note"] = json!(note);
     Ok(value)
 }
-

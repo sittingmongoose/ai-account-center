@@ -13,7 +13,7 @@ use crate::analytics_time::{self, D, H, WEEK};
 use crate::js::{R, Zone};
 use aac_num::ecma;
 use aac_num::intl;
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 
 /// The dashboard's providers in its order (`PROVIDER_ORDER`).
@@ -99,7 +99,8 @@ const COMPUTERS_JSON: &str = include_str!("../../../web-dashboard/public/compute
 
 /// `HOST_PAIRS`.
 pub fn host_pairs() -> Vec<(String, String)> {
-    let table: Map<String, Value> = serde_json::from_str(COMPUTERS_JSON).expect("computers.json parses");
+    let table: Map<String, Value> =
+        serde_json::from_str(COMPUTERS_JSON).expect("computers.json parses");
     table
         .iter()
         .map(|(id, row)| {
@@ -286,16 +287,30 @@ pub struct Split {
 /// else token shares of what is logged.
 pub fn model_split(row: &Map<String, Value>, tok: Tok, total: f64, known: Option<f64>) -> Split {
     let shares = || Tok {
-        input: if total > 0.0 { tok.input / total * known.unwrap_or(0.0) } else { 0.0 },
-        output: if total > 0.0 { tok.output / total * known.unwrap_or(0.0) } else { 0.0 },
-        cache_write: if total > 0.0 { tok.cache_write / total * known.unwrap_or(0.0) } else { 0.0 },
-        cache_read: if total > 0.0 { tok.cache_read / total * known.unwrap_or(0.0) } else { 0.0 },
+        input: if total > 0.0 {
+            tok.input / total * known.unwrap_or(0.0)
+        } else {
+            0.0
+        },
+        output: if total > 0.0 {
+            tok.output / total * known.unwrap_or(0.0)
+        } else {
+            0.0
+        },
+        cache_write: if total > 0.0 {
+            tok.cache_write / total * known.unwrap_or(0.0)
+        } else {
+            0.0
+        },
+        cache_read: if total > 0.0 {
+            tok.cache_read / total * known.unwrap_or(0.0)
+        } else {
+            0.0
+        },
     };
     if !row.contains_key("rates") {
         let reconciled = analytics_model_rates::reconcile(row);
-        let rate = model_rates(
-            row.get("model").and_then(Value::as_str).unwrap_or(""),
-        );
+        let rate = model_rates(row.get("model").and_then(Value::as_str).unwrap_or(""));
         let listed = (rate.source != "fallback").then(|| Rate {
             input: rate.input,
             output: rate.output,
@@ -332,12 +347,21 @@ pub fn model_split(row: &Map<String, Value>, tok: Tok, total: f64, known: Option
     if rate.is_some()
         && row.get("costByTypeReconciled").and_then(Value::as_bool) == Some(true)
         && let Some(p) = p
-        && let (Some(input), Some(output), Some(cache_write), Some(cache_read)) =
-            (positive("input"), positive("output"), positive("cacheWrite"), positive("cacheRead"))
+        && let (Some(input), Some(output), Some(cache_write), Some(cache_read)) = (
+            positive("input"),
+            positive("output"),
+            positive("cacheWrite"),
+            positive("cacheRead"),
+        )
         && p.contains_key("input")
     {
         return Split {
-            cost: Tok { input, output, cache_write, cache_read },
+            cost: Tok {
+                input,
+                output,
+                cache_write,
+                cache_read,
+            },
             mode: "rates",
             rate,
         };
@@ -352,10 +376,18 @@ pub fn model_split(row: &Map<String, Value>, tok: Tok, total: f64, known: Option
             cache_read: tok.cache_read * rate.cache_read / 1e6,
         };
         if (cost.total() - known).abs() <= 0.005_f64.max(known * 1e-6) {
-            return Split { cost, mode: "rates", rate: Some(rate.clone()) };
+            return Split {
+                cost,
+                mode: "rates",
+                rate: Some(rate.clone()),
+            };
         }
     }
-    Split { cost: shares(), mode: "shares", rate }
+    Split {
+        cost: shares(),
+        mode: "shares",
+        rate,
+    }
 }
 
 /// One validated model row.
@@ -479,7 +511,12 @@ fn history_facts(raw: Option<&Value>) -> Option<HistoryFacts> {
         .unwrap_or_default();
     let backfill: Vec<Value> = historical
         .iter()
-        .filter(|b| matches!(b.get("state").and_then(Value::as_str), Some("pending" | "running")))
+        .filter(|b| {
+            matches!(
+                b.get("state").and_then(Value::as_str),
+                Some("pending" | "running")
+            )
+        })
         .map(|b| {
             let files_read = b.get("filesRead").and_then(Value::as_i64);
             let files_total = b.get("filesTotal").and_then(Value::as_i64);
@@ -498,7 +535,9 @@ fn history_facts(raw: Option<&Value>) -> Option<HistoryFacts> {
         .iter()
         .filter(|b| {
             matches!(b.get("state").and_then(Value::as_str), Some("failed"))
-                || b.get("unreadableRecords").and_then(Value::as_i64).is_some_and(|n| n > 0)
+                || b.get("unreadableRecords")
+                    .and_then(Value::as_i64)
+                    .is_some_and(|n| n > 0)
         })
         .map(|b| {
             let n = b
@@ -519,7 +558,11 @@ fn history_facts(raw: Option<&Value>) -> Option<HistoryFacts> {
         .map(|sources| {
             sources
                 .iter()
-                .filter(|s| s.get("futureDated").and_then(Value::as_i64).is_some_and(|n| n > 0))
+                .filter(|s| {
+                    s.get("futureDated")
+                        .and_then(Value::as_i64)
+                        .is_some_and(|n| n > 0)
+                })
                 .map(|s| {
                     json!({
                         "host": host_label(s.get("host").and_then(Value::as_str).unwrap_or("")),
@@ -539,7 +582,9 @@ fn history_facts(raw: Option<&Value>) -> Option<HistoryFacts> {
                 .filter_map(|q| {
                     let from = parse(q.get("from"));
                     let to = parse(q.get("to"));
-                    let (Some(from), Some(to)) = (from, to) else { return None };
+                    let (Some(from), Some(to)) = (from, to) else {
+                        return None;
+                    };
                     if to <= from {
                         return None;
                     }
@@ -692,15 +737,16 @@ impl ActivityData {
                             .map(|list| {
                                 list.iter()
                                     .filter_map(|g| {
-                                        Some((
-                                            g.get(0)?.as_f64()?,
-                                            g.get(1)?.as_f64()?,
-                                        ))
+                                        Some((g.get(0)?.as_f64()?, g.get(1)?.as_f64()?))
                                     })
                                     .collect()
                             })
                             .unwrap_or_default();
-                        Computer { oldest, gaps, label }
+                        Computer {
+                            oldest,
+                            gaps,
+                            label,
+                        }
                     })
                     .collect(),
             }),
@@ -804,7 +850,12 @@ pub fn activity_data(payload: &Value, now: i64) -> R<ActivityData> {
             .and_then(Value::as_array)
             .into_iter()
             .flatten()
-            .chain(act.get("providers").and_then(Value::as_array).into_iter().flatten())
+            .chain(
+                act.get("providers")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten(),
+            )
         {
             let provider = row.get("provider").and_then(Value::as_str).unwrap_or("");
             if valid_provider(provider) && !known.iter().any(|k| k == provider) {
@@ -824,11 +875,18 @@ pub fn activity_data(payload: &Value, now: i64) -> R<ActivityData> {
             .flatten()
         {
             let value = row.get("hour").and_then(Value::as_str).unwrap_or("");
-            if !is_iso_hour(value) || !is_known(row.get("provider").and_then(Value::as_str).unwrap_or("")) || !tokens(Some(row)) {
+            if !is_iso_hour(value)
+                || !is_known(row.get("provider").and_then(Value::as_str).unwrap_or(""))
+                || !tokens(Some(row))
+            {
                 continue;
             }
-            let Some(t) = ecma::parse_instant(value) else { continue };
-            if !ecma::to_iso_string(t).is_some_and(|iso| iso.len() >= 13 && iso[..13] == value[..13]) {
+            let Some(t) = ecma::parse_instant(value) else {
+                continue;
+            };
+            if !ecma::to_iso_string(t)
+                .is_some_and(|iso| iso.len() >= 13 && iso[..13] == value[..13])
+            {
                 continue;
             }
             let provider = row.get("provider").and_then(Value::as_str).unwrap_or("");
@@ -873,7 +931,11 @@ pub fn activity_data(payload: &Value, now: i64) -> R<ActivityData> {
         {
             let provider = row.get("provider").and_then(Value::as_str).unwrap_or("");
             let model = row.get("model").and_then(Value::as_str).unwrap_or("");
-            if !is_known(provider) || model.is_empty() || !tokens(Some(row)) || model == "<synthetic>" {
+            if !is_known(provider)
+                || model.is_empty()
+                || !tokens(Some(row))
+                || model == "<synthetic>"
+            {
                 continue;
             }
             let key = format!("{provider}|{model}");
@@ -882,17 +944,31 @@ pub fn activity_data(payload: &Value, now: i64) -> R<ActivityData> {
             }
             model_seen.push(key);
             let tok = Tok {
-                input: row.get("inputTokens").and_then(Value::as_f64).unwrap_or(0.0),
-                output: row.get("outputTokens").and_then(Value::as_f64).unwrap_or(0.0),
-                cache_write: row.get("cacheCreationTokens").and_then(Value::as_f64).unwrap_or(0.0),
-                cache_read: row.get("cacheReadTokens").and_then(Value::as_f64).unwrap_or(0.0),
+                input: row
+                    .get("inputTokens")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0),
+                output: row
+                    .get("outputTokens")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0),
+                cache_write: row
+                    .get("cacheCreationTokens")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0),
+                cache_read: row
+                    .get("cacheReadTokens")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0),
             };
             let total = tok.total();
             let est = row
                 .get("estimatedCostUsd")
                 .and_then(Value::as_f64)
                 .filter(|v| v.is_finite() && *v >= 0.0);
-            let legacy = row.get("fallbackCostUsd").is_none() && row.get("rates").is_none() && row.get("costByType").is_none();
+            let legacy = row.get("fallbackCostUsd").is_none()
+                && row.get("rates").is_none()
+                && row.get("costByType").is_none();
             let nl = if legacy {
                 if est.is_some() && model_rates(model).source == "fallback" {
                     est.unwrap_or(0.0)
@@ -903,12 +979,7 @@ pub fn activity_data(payload: &Value, now: i64) -> R<ActivityData> {
                 not_logged_part(Some(row), est)
             };
             let logged = est.map(|est| (est - nl).max(0.0));
-            let split = model_split(
-                row.as_object().expect("a model row"),
-                tok,
-                total,
-                logged,
-            );
+            let split = model_split(row.as_object().expect("a model row"), tok, total, logged);
             models.push(Model {
                 model: model.to_owned(),
                 provider: provider.to_owned(),
@@ -926,7 +997,11 @@ pub fn activity_data(payload: &Value, now: i64) -> R<ActivityData> {
     }
     let unreconciled: Vec<Model> = models
         .iter()
-        .filter(|m| m.mode == "shares" && m.rate.is_some() && (m.total > 0.0 || m.logged.unwrap_or(0.0) > 0.0))
+        .filter(|m| {
+            m.mode == "shares"
+                && m.rate.is_some()
+                && (m.total > 0.0 || m.logged.unwrap_or(0.0) > 0.0)
+        })
         .cloned()
         .collect();
     let provider_rows: Vec<&Value> = if available {
@@ -934,7 +1009,9 @@ pub fn activity_data(payload: &Value, now: i64) -> R<ActivityData> {
             .and_then(Value::as_array)
             .map(|rows| {
                 rows.iter()
-                    .filter(|p| valid_provider(p.get("provider").and_then(Value::as_str).unwrap_or("")))
+                    .filter(|p| {
+                        valid_provider(p.get("provider").and_then(Value::as_str).unwrap_or(""))
+                    })
                     .collect()
             })
             .unwrap_or_default()
@@ -946,7 +1023,12 @@ pub fn activity_data(payload: &Value, now: i64) -> R<ActivityData> {
         .iter()
         .map(|r| r.p.clone())
         .chain(models.iter().map(|m| m.provider.clone()))
-        .chain(provider_rows.iter().map(|p| p.get("provider").and_then(Value::as_str).unwrap_or("").to_owned()))
+        .chain(provider_rows.iter().map(|p| {
+            p.get("provider")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned()
+        }))
     {
         if !providers.contains(&p) {
             providers.push(p);
@@ -986,7 +1068,12 @@ pub fn activity_data(payload: &Value, now: i64) -> R<ActivityData> {
             names.push((provider.to_owned(), label.to_owned()));
         }
     }
-    for row in payload.get("providers").and_then(Value::as_array).into_iter().flatten() {
+    for row in payload
+        .get("providers")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
         let provider = row.get("provider").and_then(Value::as_str).unwrap_or("");
         let label = row.get("label").and_then(Value::as_str).unwrap_or("");
         if valid_provider(provider) && !label.is_empty() {
@@ -1025,8 +1112,14 @@ pub fn activity_data(payload: &Value, now: i64) -> R<ActivityData> {
         sessions.push(SessionRow {
             provider: provider.to_owned(),
             label: label(provider),
-            sessions: p.get("sessionCount").and_then(Value::as_i64).map(|n| n as f64),
-            events: p.get("usageEvents").and_then(Value::as_i64).map(|n| n as f64),
+            sessions: p
+                .get("sessionCount")
+                .and_then(Value::as_i64)
+                .map(|n| n as f64),
+            events: p
+                .get("usageEvents")
+                .and_then(Value::as_i64)
+                .map(|n| n as f64),
             cost: est.map(|est| (est - nl).max(0.0)),
             unk: nl > TINY,
         });
@@ -1047,8 +1140,12 @@ pub fn activity_data(payload: &Value, now: i64) -> R<ActivityData> {
         .and_then(|s| s.get("truncated"))
         .and_then(Value::as_bool)
         == Some(true);
-    let others = hours.iter().any(|r| !crate::analytics_stats::own_series(&r.p))
-        || models.iter().any(|m| !crate::analytics_stats::own_series(&m.provider));
+    let others = hours
+        .iter()
+        .any(|r| !crate::analytics_stats::own_series(&r.p))
+        || models
+            .iter()
+            .any(|m| !crate::analytics_stats::own_series(&m.provider));
     let hosts = host_pairs();
     let refreshing_remote: Vec<String> = act
         .get("refreshingRemote")
@@ -1063,7 +1160,10 @@ pub fn activity_data(payload: &Value, now: i64) -> R<ActivityData> {
         })
         .unwrap_or_default();
     let resolution = if act.get("resolution").and_then(Value::as_str) == Some("day")
-        || range.and_then(|r| r.get("resolution")).and_then(Value::as_str) == Some("day")
+        || range
+            .and_then(|r| r.get("resolution"))
+            .and_then(Value::as_str)
+            == Some("day")
     {
         "day"
     } else {
@@ -1093,7 +1193,11 @@ pub fn activity_data(payload: &Value, now: i64) -> R<ActivityData> {
         status: status.to_owned(),
         refreshing: act.get("refreshing").and_then(Value::as_bool) == Some(true),
         refreshing_remote,
-        message: act.get("message").and_then(Value::as_str).unwrap_or("").to_owned(),
+        message: act
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned(),
         hours,
         models,
         unreconciled,
@@ -1107,7 +1211,11 @@ pub fn activity_data(payload: &Value, now: i64) -> R<ActivityData> {
         providers,
         names,
         tools_of,
-        api_preset: range.and_then(|r| r.get("preset")).and_then(Value::as_str).unwrap_or("").to_owned(),
+        api_preset: range
+            .and_then(|r| r.get("preset"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned(),
         api_key: payload_view_key(payload),
         api_from,
         fetched,
@@ -1203,7 +1311,11 @@ fn week_bucket_count(zone: &Zone, a: i64, e: i64, w: i64) -> Option<i64> {
 
 /// `pageRange`.
 pub fn page_range(state: &PageState, data: &ActivityData, now: i64, zone: &Zone) -> R<PageRange> {
-    let range = if state.range.is_empty() { "7d" } else { state.range.as_str() };
+    let range = if state.range.is_empty() {
+        "7d"
+    } else {
+        state.range.as_str()
+    };
     let mut b = now;
     let mut a = match range {
         "24h" => now - D,
@@ -1351,7 +1463,9 @@ fn is_iso_day(value: &str) -> bool {
     bytes.len() == 10
         && bytes[4] == b'-'
         && bytes[7] == b'-'
-        && [0, 1, 2, 3, 5, 6, 8, 9].iter().all(|i| bytes[*i].is_ascii_digit())
+        && [0, 1, 2, 3, 5, 6, 8, 9]
+            .iter()
+            .all(|i| bytes[*i].is_ascii_digit())
 }
 
 /// A map of provider ids to values, for callers that index a provider's facts (`HashMap` loses no order they read).

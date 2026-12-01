@@ -65,7 +65,18 @@ pub const MONTHS: [&str; 12] = [
 
 /// The English long month names, January first (`Intl` `{month:'long'}`).
 pub const MONTHS_LONG: [&str; 12] = [
-    "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December",
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
 ];
 
 /// The English short weekday names, Sunday first.

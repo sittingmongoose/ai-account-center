@@ -6,13 +6,13 @@
 //! logged the box says "Not logged", never `$0.00`; and a share the composer computed is written by the same
 //! shortest-decimal rounding `Intl` uses, not by the readings' proven domain.
 
-use crate::analytics_stats::{date_label, sum_rows, type_costs, Totals, TypeCosts, TINY};
+use crate::analytics_stats::{TINY, Totals, TypeCosts, date_label, sum_rows, type_costs};
 use crate::analytics_usage::{ActivityData, PageRange, PageState, TYPES};
 use crate::analytics_usage_head::rows_in;
 use crate::analytics_usage_head::{money_text, not_logged, share1, share2, tokc, tokx};
 use crate::js::{R, Zone};
 use aac_num::intl;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 /// `provName`: the block subtitle's provider, or "all providers".
 pub fn prov_name(state: &PageState, data: &ActivityData) -> String {
@@ -48,8 +48,16 @@ pub fn tokens_view(
         .map(|(key, _, label, _)| {
             let token = value_of(totals, key);
             let cost = value_of_cost(costs, key);
-            let ts = if totals.tok != 0.0 { token / totals.tok * 100.0 } else { 0.0 };
-            let cs = if cost_ok && totals.cost != 0.0 { cost / totals.cost * 100.0 } else { 0.0 };
+            let ts = if totals.tok != 0.0 {
+                token / totals.tok * 100.0
+            } else {
+                0.0
+            };
+            let cs = if cost_ok && totals.cost != 0.0 {
+                cost / totals.cost * 100.0
+            } else {
+                0.0
+            };
             json!({
                 "key": key,
                 "label": label,
@@ -176,25 +184,42 @@ pub fn cache_view(
     };
     let sub = format!(
         "{} · {}{}",
-        date_label(zone, style, range.a2, range.b, range.now).ok_or(crate::js::Decline("locale"))?,
+        date_label(zone, style, range.a2, range.b, range.now)
+            .ok_or(crate::js::Decline("locale"))?,
         prov_name(state, data),
-        if cost_ok && totals.partial { " · cost partial" } else { "" }
+        if cost_ok && totals.partial {
+            " · cost partial"
+        } else {
+            ""
+        }
     );
     let read_share = sh(totals.cache_read);
     let write_share = sh(totals.cache_write);
     let reads = cache_side(
         totals.cache_read,
-        if cost_ok && !none { totals.cache_read } else { 0.0 },
+        if cost_ok && !none {
+            totals.cache_read
+        } else {
+            0.0
+        },
         available,
         read_share,
         "",
     );
     let writes = cache_side(
         totals.cache_write,
-        if cost_ok && !none { totals.cache_write } else { 0.0 },
+        if cost_ok && !none {
+            totals.cache_write
+        } else {
+            0.0
+        },
         available,
         write_share,
-        if tot != 0.0 && totals.cache_write == 0.0 { "none logged" } else { "" },
+        if tot != 0.0 && totals.cache_write == 0.0 {
+            "none logged"
+        } else {
+            ""
+        },
     );
     Ok(json!({
         "hit": hit.unwrap_or(0.0),
@@ -230,9 +255,14 @@ pub fn tokens_json(
     let cost_ok = !data.cost_missing;
     let sub = format!(
         "{} · {}{}",
-        date_label(zone, style, range.a2, range.b, range.now).ok_or(crate::js::Decline("locale"))?,
+        date_label(zone, style, range.a2, range.b, range.now)
+            .ok_or(crate::js::Decline("locale"))?,
         prov_name(state, data),
-        if cost_ok && totals.partial { " · cost partial" } else { "" }
+        if cost_ok && totals.partial {
+            " · cost partial"
+        } else {
+            ""
+        }
     );
     Ok(json!({
         "sub": sub,

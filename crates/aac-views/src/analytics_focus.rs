@@ -9,13 +9,13 @@
 use crate::analytics_accounts::{self, Account, QuotaWindow};
 use crate::analytics_charts::{dash_line, dash_polyline};
 use crate::analytics_quota::{self, Projection, Sample};
-use crate::analytics_quota_view::{window_shape, Ctx};
+use crate::analytics_quota_view::{Ctx, window_shape};
 use crate::analytics_spark;
 use crate::analytics_time::{self, D, H};
 use crate::analytics_view;
 use crate::js::{self, R, Zone};
 use aac_num::{ecma, intl};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 /// The focus plot's padding, px (`FOCUS_PAD`).
 pub const PAD: (f64, f64, f64, f64) = (50.0, 18.0, 28.0, 30.0);
@@ -44,7 +44,10 @@ impl Box2 {
         self.x0 < b.x1 && self.x1 > b.x0 && self.y0 < b.y1 && self.y1 > b.y0
     }
     fn inside(&self, r: &Box2) -> bool {
-        self.x0 >= r.x0 - 0.5 && self.x1 <= r.x1 + 0.5 && self.y0 >= r.y0 - 0.5 && self.y1 <= r.y1 + 0.5
+        self.x0 >= r.x0 - 0.5
+            && self.x1 <= r.x1 + 0.5
+            && self.y0 >= r.y0 - 0.5
+            && self.y1 <= r.y1 + 0.5
     }
 }
 
@@ -347,8 +350,14 @@ pub fn focus_chart(
     style: intl::Style,
 ) -> R<Value> {
     let now = ctx.now;
-    let w = ctx.focus_width.filter(|w| w.is_finite()).map_or(1200.0, |w| w.max(320.0));
-    let h = ctx.focus_height.filter(|h| h.is_finite()).map_or(270.0, |h| h.max(160.0));
+    let w = ctx
+        .focus_width
+        .filter(|w| w.is_finite())
+        .map_or(1200.0, |w| w.max(320.0));
+    let h = ctx
+        .focus_height
+        .filter(|h| h.is_finite())
+        .map_or(270.0, |h| h.max(160.0));
     let (pl, pr, ptop, pb) = PAD;
     let plot_w = w - pl - pr;
     let plot_h = h - ptop - pb;
@@ -372,7 +381,12 @@ pub fn focus_chart(
         .collect();
     let comparable = peers.len() > 1;
     let cmp = ctx.compare.contains(&account.id) && comparable;
-    let index_of = |a: &Account| accounts.iter().position(|x| x.id == a.id).expect("a known account");
+    let index_of = |a: &Account| {
+        accounts
+            .iter()
+            .position(|x| x.id == a.id)
+            .expect("a known account")
+    };
     let mut series: Vec<SeriesRef> = Vec::new();
     if cmp {
         if let Some(key) = &prim {
@@ -433,7 +447,11 @@ pub fn focus_chart(
                 window: f.window,
                 shade: i.min(2),
                 dash: i % 3,
-                width: if prim.as_ref().is_some_and(|p| &win.key == p) { 2.4 } else { 1.9 },
+                width: if prim.as_ref().is_some_and(|p| &win.key == p) {
+                    2.4
+                } else {
+                    1.9
+                },
                 name,
                 tag: win.short.clone(),
             });
@@ -441,7 +459,8 @@ pub fn focus_chart(
         if account.provider != "antigravity" {
             series.sort_by_key(|s| {
                 prim.as_ref()
-                    .is_some_and(|p| &accounts[s.account].windows[s.window].key == p) as u8
+                    .is_some_and(|p| &accounts[s.account].windows[s.window].key == p)
+                    as u8
             });
         }
     }
@@ -489,8 +508,7 @@ pub fn focus_chart(
             );
             all.into_iter()
                 .filter(|p| {
-                    bounds.0.is_none_or(|from| p.t >= from)
-                        && bounds.1.is_none_or(|to| p.t <= to)
+                    bounds.0.is_none_or(|from| p.t >= from) && bounds.1.is_none_or(|to| p.t <= to)
                 })
                 .collect()
         })
@@ -547,11 +565,34 @@ pub fn focus_chart(
         y0: ptop + 1.0,
         y1: ptop + plot_h - 1.0,
     };
-    let obs = Box2 { x1: obs_end - 2.0, ..plot };
-    let fc = Box2 { x0: f_start + 1.0, ..plot };
-    let top = Box2 { x0: 0.0, x1: w - 2.0, y0: 0.0, y1: ptop - 2.0 };
-    let bot = Box2 { x0: 0.0, x1: w - 2.0, y0: ptop + plot_h + 2.0, y1: h };
-    let mut shape = |d: String, stroke: &str, fill: &str, sw: f64, op: f64, shade: usize, round: bool, layer: usize| {
+    let obs = Box2 {
+        x1: obs_end - 2.0,
+        ..plot
+    };
+    let fc = Box2 {
+        x0: f_start + 1.0,
+        ..plot
+    };
+    let top = Box2 {
+        x0: 0.0,
+        x1: w - 2.0,
+        y0: 0.0,
+        y1: ptop - 2.0,
+    };
+    let bot = Box2 {
+        x0: 0.0,
+        x1: w - 2.0,
+        y0: ptop + plot_h + 2.0,
+        y1: h,
+    };
+    let mut shape = |d: String,
+                     stroke: &str,
+                     fill: &str,
+                     sw: f64,
+                     op: f64,
+                     shade: usize,
+                     round: bool,
+                     layer: usize| {
         if !d.is_empty() {
             shapes.push(Shape {
                 d,
@@ -587,24 +628,49 @@ pub fn focus_chart(
     for v in &ticks {
         let yy = pt(y(*v));
         if *v == 0.0 {
-            base0.push_str(&format!("M{} {}H{}", pt_text(pl), pt_text(yy), pt_text(pl + plot_w)));
+            base0.push_str(&format!(
+                "M{} {}H{}",
+                pt_text(pl),
+                pt_text(yy),
+                pt_text(pl + plot_w)
+            ));
         } else if *v == 100.0 {
             grid.push_str(&dash_line(pl, yy, pl + plot_w, yy, 4.0, 3.0));
         } else {
-            grid.push_str(&format!("M{} {}H{}", pt_text(pl), pt_text(yy), pt_text(pl + plot_w)));
+            grid.push_str(&format!(
+                "M{} {}H{}",
+                pt_text(pl),
+                pt_text(yy),
+                pt_text(pl + plot_w)
+            ));
         }
         canvas.put(
             &format!("{}%", ecma::to_string(*v)),
-            &[Cand { x: pl - 8.0, y: y(*v) + 4.0, middle: false, end: true }],
+            &[Cand {
+                x: pl - 8.0,
+                y: y(*v) + 4.0,
+                middle: false,
+                end: true,
+            }],
             "ink-3",
-            &Box2 { x0: 0.0, x1: pl, y0: 0.0, y1: h },
+            &Box2 {
+                x0: 0.0,
+                x1: pl,
+                y0: 0.0,
+                y1: h,
+            },
             0,
             0.0,
             false,
         );
     }
     shape(
-        format!("M{} {}H{}", pt_text(pl), pt_text(pt(y(80.0))), pt_text(pl + plot_w)),
+        format!(
+            "M{} {}H{}",
+            pt_text(pl),
+            pt_text(pt(y(80.0))),
+            pt_text(pl + plot_w)
+        ),
         "warn",
         "",
         1.0,
@@ -614,7 +680,12 @@ pub fn focus_chart(
         0,
     );
     shape(
-        format!("M{} {}H{}", pt_text(pl), pt_text(pt(y(95.0))), pt_text(pl + plot_w)),
+        format!(
+            "M{} {}H{}",
+            pt_text(pl),
+            pt_text(pt(y(95.0))),
+            pt_text(pl + plot_w)
+        ),
         "crit",
         "",
         1.0,
@@ -625,7 +696,17 @@ pub fn focus_chart(
     );
     // x axis: hour ticks in the observed half, day ticks in the forecast
     let span = t1 - t0;
-    let step_h: i64 = if span > 5 * D { 24 } else if span > 2 * D { 12 } else if span > 20 * H { 4 } else if span > 8 * H { 2 } else { 1 };
+    let step_h: i64 = if span > 5 * D {
+        24
+    } else if span > 2 * D {
+        12
+    } else if span > 20 * H {
+        4
+    } else if span > 8 * H {
+        2
+    } else {
+        1
+    };
     let first = analytics_time::next_bucket(
         zone,
         analytics_time::bucket_start(zone, t0, H).ok_or(js::Decline("zone"))?,
@@ -633,13 +714,23 @@ pub fn focus_chart(
     )
     .ok_or(js::Decline("zone"))?;
     let bx = obs_end + gap / 2.0;
-    canvas.placed.push(Box2 { x0: bx - 7.0, x1: bx + 7.0, y0: ptop + plot_h - 5.0, y1: ptop + plot_h + 8.0 });
+    canvas.placed.push(Box2 {
+        x0: bx - 7.0,
+        x1: bx + 7.0,
+        y0: ptop + plot_h - 5.0,
+        y1: ptop + plot_h + 8.0,
+    });
     let mut t = first;
     while t < t1 {
         if analytics_time::hour(zone, t).ok_or(js::Decline("zone"))? % step_h == 0 {
             let xx = xo(t);
             if xx >= pl + 30.0 && xx <= obs_end - 30.0 {
-                grid.push_str(&format!("M{} {}V{}", pt_text(xx), pt_text(ptop), pt_text(ptop + plot_h)));
+                grid.push_str(&format!(
+                    "M{} {}V{}",
+                    pt_text(xx),
+                    pt_text(ptop),
+                    pt_text(ptop + plot_h)
+                ));
                 let label = if step_h >= 24 {
                     analytics_view::md_txt(zone, t).ok_or(js::Decline("locale"))?
                 } else {
@@ -647,7 +738,12 @@ pub fn focus_chart(
                 };
                 canvas.put(
                     &label,
-                    &[Cand { x: xx, y: h - 10.0, middle: true, end: false }],
+                    &[Cand {
+                        x: xx,
+                        y: h - 10.0,
+                        middle: true,
+                        end: false,
+                    }],
                     "ink-3",
                     &bot,
                     0,
@@ -660,7 +756,13 @@ pub fn focus_chart(
     }
     let fd = analytics_time::add_days(zone, now, 1).ok_or(js::Decline("zone"))?;
     let f_span_d = (tf1 - tf0) as f64 / D as f64;
-    let f_step = if f_span_d > 14.0 { 7 } else if f_span_d > 6.0 { 2 } else { 1 };
+    let f_step = if f_span_d > 14.0 {
+        7
+    } else if f_span_d > 6.0 {
+        2
+    } else {
+        1
+    };
     let mut fgrid = String::new();
     let mut day = fd;
     let mut k = 0;
@@ -671,7 +773,12 @@ pub fn focus_chart(
                 fgrid.push_str(&dash_line(xx, ptop, xx, ptop + plot_h, 2.0, 3.0));
                 canvas.put(
                     &analytics_view::md_txt(zone, day).ok_or(js::Decline("locale"))?,
-                    &[Cand { x: xx, y: h - 10.0, middle: true, end: false }],
+                    &[Cand {
+                        x: xx,
+                        y: h - 10.0,
+                        middle: true,
+                        end: false,
+                    }],
                     "ink-3",
                     &bot,
                     0,
@@ -705,7 +812,12 @@ pub fn focus_chart(
             layer: 2,
         },
         Shape {
-            d: format!("M{} {}V{}", pt_text(obs_end), pt_text(ptop - 6.0), pt_text(ptop + plot_h)),
+            d: format!(
+                "M{} {}V{}",
+                pt_text(obs_end),
+                pt_text(ptop - 6.0),
+                pt_text(ptop + plot_h)
+            ),
             stroke: "ink-2".into(),
             fill: String::new(),
             sw: 1.0,
@@ -722,7 +834,11 @@ pub fn focus_chart(
     let mut lines: Vec<Shape> = Vec::new();
     let mut legend: Vec<Value> = Vec::new();
     for (si, s) in series.iter().enumerate() {
-        let hist: Vec<Sample> = histories[si].iter().copied().filter(|p| p.t >= t0).collect();
+        let hist: Vec<Sample> = histories[si]
+            .iter()
+            .copied()
+            .filter(|p| p.t >= t0)
+            .collect();
         let mut pen = Pen::new();
         let mut prev: Option<Sample> = None;
         for p in &hist {
@@ -761,7 +877,9 @@ pub fn focus_chart(
             }
             prev = Some(*p);
         }
-        let cur = accounts[s.account].windows[s.window].used.filter(|v| v.is_finite());
+        let cur = accounts[s.account].windows[s.window]
+            .used
+            .filter(|v| v.is_finite());
         if let Some(prev) = prev {
             let at = if cur.is_some() {
                 now
@@ -777,7 +895,11 @@ pub fn focus_chart(
                 pen.v_to(y(c), &mut canvas);
             }
         }
-        let d: String = pen.polys.iter().map(|pl| dash_polyline(pl, DASHES[s.dash])).collect();
+        let d: String = pen
+            .polys
+            .iter()
+            .map(|pl| dash_polyline(pl, DASHES[s.dash]))
+            .collect();
         lines.push(Shape {
             d,
             stroke: "series".into(),
@@ -789,12 +911,26 @@ pub fn focus_chart(
             layer: 1,
         });
         if let Some(c) = cur {
-            dots.push(Dot { x: pt(xo(now)), y: pt(y(c)), shade: s.shade, r: 3.5, fill: "paper" });
-            canvas.obst.push(Box2 { x0: xo(now) - 5.0, x1: xo(now) + 5.0, y0: y(c) - 5.0, y1: y(c) + 5.0 });
+            dots.push(Dot {
+                x: pt(xo(now)),
+                y: pt(y(c)),
+                shade: s.shade,
+                r: 3.5,
+                fill: "paper",
+            });
+            canvas.obst.push(Box2 {
+                x0: xo(now) - 5.0,
+                x1: xo(now) + 5.0,
+                y0: y(c) - 5.0,
+                y1: y(c) + 5.0,
+            });
             ends.push((y(c), si, c));
         }
         let pr = &projections[si];
-        if let Some(reset) = accounts[s.account].windows[s.window].reset_at.filter(|r| *r > now) {
+        if let Some(reset) = accounts[s.account].windows[s.window]
+            .reset_at
+            .filter(|r| *r > now)
+        {
             if let Some(c) = cur {
                 if reset <= tf1 + 1 {
                     let rxf = xf(reset);
@@ -820,7 +956,11 @@ pub fn focus_chart(
                                 });
                                 canvas.diag(xf(now), y(c), xr, y(100.0));
                                 foreground.push(Shape {
-                                    d: format!("M{} {}l8 8m0 -8l-8 8", pt_text(xr - 4.0), pt_text(y(100.0) - 4.0)),
+                                    d: format!(
+                                        "M{} {}l8 8m0 -8l-8 8",
+                                        pt_text(xr - 4.0),
+                                        pt_text(y(100.0) - 4.0)
+                                    ),
                                     stroke: "crit".into(),
                                     fill: String::new(),
                                     sw: 1.75,
@@ -829,14 +969,18 @@ pub fn focus_chart(
                                     round: true,
                                     layer: 2,
                                 });
-                                canvas.obst.push(Box2 { x0: xr - 6.0, x1: xr + 6.0, y0: y(100.0) - 6.0, y1: y(100.0) + 6.0 });
+                                canvas.obst.push(Box2 {
+                                    x0: xr - 6.0,
+                                    x1: xr + 6.0,
+                                    y0: y(100.0) - 6.0,
+                                    y1: y(100.0) + 6.0,
+                                });
                                 runouts.push((xr, at));
                             }
                         }
                         "ok" | "flat" => {
-                            let end = 100.0_f64.min(
-                                c + pr.rate.unwrap_or(0.0) * (reset - now) as f64 / H as f64,
-                            );
+                            let end = 100.0_f64
+                                .min(c + pr.rate.unwrap_or(0.0) * (reset - now) as f64 / H as f64);
                             foreground.push(Shape {
                                 d: dash_line(xf(now), y(c), rxf, y(end), 1.5, 4.0),
                                 stroke: "series".into(),
@@ -848,7 +992,13 @@ pub fn focus_chart(
                                 layer: 2,
                             });
                             canvas.diag(xf(now), y(c), rxf, y(end));
-                            dots.push(Dot { x: pt(rxf), y: pt(y(end)), shade: s.shade, r: 3.0, fill: "series" });
+                            dots.push(Dot {
+                                x: pt(rxf),
+                                y: pt(y(end)),
+                                shade: s.shade,
+                                r: 3.0,
+                                fill: "series",
+                            });
                         }
                         "limit" => {
                             foreground.push(Shape {
@@ -885,11 +1035,18 @@ pub fn focus_chart(
     // ---- labels, in priority order ----
     let now_label = format!(
         "NOW {}",
-        analytics_view::clock_txt(zone, style, now).ok_or(js::Decline("locale"))?.to_uppercase()
+        analytics_view::clock_txt(zone, style, now)
+            .ok_or(js::Decline("locale"))?
+            .to_uppercase()
     );
     canvas.put(
         &now_label,
-        &[Cand { x: obs_end - 4.0, y: ptop - 10.0, middle: false, end: true }],
+        &[Cand {
+            x: obs_end - 4.0,
+            y: ptop - 10.0,
+            middle: false,
+            end: true,
+        }],
         "ink-2",
         &top,
         0,
@@ -898,7 +1055,12 @@ pub fn focus_chart(
     );
     let placed_forecast = canvas.put(
         "FORECAST TO RESET",
-        &[Cand { x: f_start + 6.0, y: ptop - 10.0, middle: false, end: false }],
+        &[Cand {
+            x: f_start + 6.0,
+            y: ptop - 10.0,
+            middle: false,
+            end: false,
+        }],
         "ink-3",
         // `{...TOP, x0: fStart}` is a new object, and the script's plate rule compares identity: the spread region
         // is plated even though its shape is TOP's.
@@ -910,7 +1072,12 @@ pub fn focus_chart(
     if !placed_forecast {
         canvas.put(
             "FORECAST",
-            &[Cand { x: f_start + 6.0, y: ptop - 10.0, middle: false, end: false }],
+            &[Cand {
+                x: f_start + 6.0,
+                y: ptop - 10.0,
+                middle: false,
+                end: false,
+            }],
             "ink-3",
             &Box2 { x0: f_start, ..top },
             0,
@@ -919,37 +1086,100 @@ pub fn focus_chart(
         );
     }
     if series.len() > 1 && !ends.is_empty() {
-        end_labels(&mut canvas, &mut ends, accounts, &series, &obs, &plot, plot_h, obs_end)?;
+        end_labels(
+            &mut canvas,
+            &mut ends,
+            accounts,
+            &series,
+            &obs,
+            &plot,
+            plot_h,
+            obs_end,
+        )?;
     }
     for (x, at) in &runouts {
         let yr = y(100.0);
         let text = format!(
             "RUNS OUT {}",
-            analytics_view::time_txt(zone, style, *at).ok_or(js::Decline("locale"))?.to_uppercase()
+            analytics_view::time_txt(zone, style, *at)
+                .ok_or(js::Decline("locale"))?
+                .to_uppercase()
         );
         let mut cands: Vec<Cand> = Vec::new();
         for dy in [20.0, 34.0, 48.0, 62.0, 76.0] {
-            cands.push(Cand { x: *x, y: yr + dy, middle: true, end: false });
-            cands.push(Cand { x: x + 8.0, y: yr + dy, middle: false, end: false });
-            cands.push(Cand { x: fc.x1 - 4.0, y: yr + dy, middle: false, end: true });
-            cands.push(Cand { x: x - 8.0, y: yr + dy, middle: false, end: true });
+            cands.push(Cand {
+                x: *x,
+                y: yr + dy,
+                middle: true,
+                end: false,
+            });
+            cands.push(Cand {
+                x: x + 8.0,
+                y: yr + dy,
+                middle: false,
+                end: false,
+            });
+            cands.push(Cand {
+                x: fc.x1 - 4.0,
+                y: yr + dy,
+                middle: false,
+                end: true,
+            });
+            cands.push(Cand {
+                x: x - 8.0,
+                y: yr + dy,
+                middle: false,
+                end: true,
+            });
         }
-        cands.push(Cand { x: *x, y: yr - 9.0, middle: true, end: false });
-        cands.push(Cand { x: fc.x1 - 4.0, y: yr - 9.0, middle: false, end: true });
+        cands.push(Cand {
+            x: *x,
+            y: yr - 9.0,
+            middle: true,
+            end: false,
+        });
+        cands.push(Cand {
+            x: fc.x1 - 4.0,
+            y: yr - 9.0,
+            middle: false,
+            end: true,
+        });
         canvas.put(&text, &cands, "crit-text", &fc, 0, 0.0, true);
     }
     for (x, at) in &resets_at {
         let text = format!(
             "RESET {}",
-            analytics_view::clock_txt(zone, style, *at).ok_or(js::Decline("locale"))?.to_uppercase()
+            analytics_view::clock_txt(zone, style, *at)
+                .ok_or(js::Decline("locale"))?
+                .to_uppercase()
         );
         canvas.put(
             &text,
             &[
-                Cand { x: x + 5.0, y: plot.y1 - 5.0, middle: false, end: false },
-                Cand { x: x - 5.0, y: plot.y1 - 5.0, middle: false, end: true },
-                Cand { x: x + 5.0, y: plot.y0 + 13.0, middle: false, end: false },
-                Cand { x: x - 5.0, y: plot.y0 + 13.0, middle: false, end: true },
+                Cand {
+                    x: x + 5.0,
+                    y: plot.y1 - 5.0,
+                    middle: false,
+                    end: false,
+                },
+                Cand {
+                    x: x - 5.0,
+                    y: plot.y1 - 5.0,
+                    middle: false,
+                    end: true,
+                },
+                Cand {
+                    x: x + 5.0,
+                    y: plot.y0 + 13.0,
+                    middle: false,
+                    end: false,
+                },
+                Cand {
+                    x: x - 5.0,
+                    y: plot.y0 + 13.0,
+                    middle: false,
+                    end: true,
+                },
             ],
             "ink-3",
             &obs,
@@ -958,7 +1188,9 @@ pub fn focus_chart(
             true,
         );
     }
-    legend.push(json!({ "name": "Projection", "kind": "proj", "shade": 0, "dash": 0, "width": 1.75 }));
+    legend.push(
+        json!({ "name": "Projection", "kind": "proj", "shade": 0, "dash": 0, "width": 1.75 }),
+    );
 
     // ---- hover stops ----
     let mut times: Vec<i64> = series
@@ -972,10 +1204,12 @@ pub fn focus_chart(
     let value_at = |si: usize, t: i64, forecast: bool| -> R<Value> {
         if !forecast {
             if t >= now - 60_000 {
-                return Ok(match accounts[series[si].account].windows[series[si].window].used {
-                    Some(v) => json!(v),
-                    None => Value::Null,
-                });
+                return Ok(
+                    match accounts[series[si].account].windows[series[si].window].used {
+                        Some(v) => json!(v),
+                        None => Value::Null,
+                    },
+                );
             }
             let h = &histories[si];
             // the last sample at or before `t`
@@ -1012,7 +1246,9 @@ pub fn focus_chart(
             return Ok(json!(cur));
         }
         if let Some(rate) = pr.rate {
-            return Ok(json!(100.0_f64.min(cur + rate * (t - now) as f64 / H as f64)));
+            return Ok(json!(
+                100.0_f64.min(cur + rate * (t - now) as f64 / H as f64)
+            ));
         }
         Ok(json!("nodata"))
     };
@@ -1029,7 +1265,11 @@ pub fn focus_chart(
                     let n = v.as_f64().expect("a number");
                     // A forecast value is this composer's own arithmetic (a pace projected to the reset), not a
                     // reading the layer must prove first; an observed one still goes through the proven domain.
-                    let text = if forecast { js::nf2_any(n)? } else { js::nf2(n)? };
+                    let text = if forecast {
+                        js::nf2_any(n)?
+                    } else {
+                        js::nf2(n)?
+                    };
                     format!("{text}%")
                 }
                 _ => "no reading".to_owned(),
@@ -1067,7 +1307,8 @@ pub fn focus_chart(
     let mut last_hour: Option<i64> = None;
     let mut px = 0.0_f64;
     while px <= f_w {
-        let t = hour_of((tf0 as f64 + (px / f_w) * (tf1 - tf0) as f64).clamp(tf0 as f64, tf1 as f64));
+        let t =
+            hour_of((tf0 as f64 + (px / f_w) * (tf1 - tf0) as f64).clamp(tf0 as f64, tf1 as f64));
         if Some(t) != last_hour {
             last_hour = Some(t);
             stop(t, xf(t), true)?;
@@ -1099,10 +1340,7 @@ pub fn focus_chart(
     }
     let main_key = analytics_quota::main_window_key("antigravity");
     let own_main_history = main_key.map(|key| {
-        analytics_quota::history_of(
-            &analytics_accounts::series(account.analytics.as_ref()),
-            key,
-        )
+        analytics_quota::history_of(&analytics_accounts::series(account.analytics.as_ref()), key)
     });
     let missing_t3 = account.provider == "antigravity"
         && !own_main_history
@@ -1117,7 +1355,11 @@ pub fn focus_chart(
             String::new()
         },
         "Hourly snapshots; a gap is a missing reading, never zero. Dashed verticals mark resets; dotted lines carry the recent pace to the reset.",
-        if cmp { " Overlay only: accounts are never added together." } else { "" }
+        if cmp {
+            " Overlay only: accounts are never added together."
+        } else {
+            ""
+        }
     );
     Ok(json!({
         "id": account.id,
@@ -1184,19 +1426,19 @@ fn end_labels(
     let x = obs_end - 10.0;
     let texts: Vec<String> = ends
         .iter()
-        .map(|(_, si, cur)| {
-            Ok(fit(
-                &series[*si].tag,
-                &format!(" {}%", js::nf2(*cur)?),
-            ))
-        })
+        .map(|(_, si, cur)| Ok(fit(&series[*si].tag, &format!(" {}%", js::nf2(*cur)?))))
         .collect::<R<Vec<_>>>()?;
     let before_labels = canvas.labels.len();
     let before_placed = canvas.placed.len();
     for (n, (_, si, _)) in ends.iter().enumerate() {
         let mut cands: Vec<Cand> = vec![0.0, LH, -LH]
             .into_iter()
-            .map(|dy| Cand { x, y: ys[n] + dy, middle: false, end: true })
+            .map(|dy| Cand {
+                x,
+                y: ys[n] + dy,
+                middle: false,
+                end: true,
+            })
             .collect();
         let wlabel = label_width(&texts[n]);
         let one_fits = cands.iter().any(|c| {
@@ -1207,13 +1449,31 @@ fn end_labels(
             let mut dy = 1.0_f64;
             while dy <= plot_h.ceil() {
                 if (dy - LH).abs() > f64::EPSILON {
-                    cands.push(Cand { x, y: ys[n] + dy, middle: false, end: true });
-                    cands.push(Cand { x, y: ys[n] - dy, middle: false, end: true });
+                    cands.push(Cand {
+                        x,
+                        y: ys[n] + dy,
+                        middle: false,
+                        end: true,
+                    });
+                    cands.push(Cand {
+                        x,
+                        y: ys[n] - dy,
+                        middle: false,
+                        end: true,
+                    });
                 }
                 dy += 1.0;
             }
         }
-        canvas.put(&texts[n], &cands, "series-ink", obs, series[*si].shade, CLEAR, true);
+        canvas.put(
+            &texts[n],
+            &cands,
+            "series-ink",
+            obs,
+            series[*si].shade,
+            CLEAR,
+            true,
+        );
     }
     let greedy: Vec<Label> = canvas.labels[before_labels..].to_vec();
     let ordered = greedy.windows(2).all(|pair| pair[0].y < pair[1].y);
@@ -1298,7 +1558,12 @@ fn end_labels(
     for (n, yy) in column.iter().enumerate() {
         canvas.put(
             &texts[n],
-            &[Cand { x, y: *yy, middle: false, end: true }],
+            &[Cand {
+                x,
+                y: *yy,
+                middle: false,
+                end: true,
+            }],
             "series-ink",
             obs,
             series[ends[n].1].shade,
@@ -1350,6 +1615,9 @@ mod tests {
         pen.h_to(5.0, &mut canvas);
         pen.v_to(20.0, &mut canvas);
         pen.h_to(9.0, &mut canvas);
-        assert_eq!(pen.polys[0], vec![(0.0, 10.0), (5.0, 10.0), (5.0, 20.0), (9.0, 20.0)]);
+        assert_eq!(
+            pen.polys[0],
+            vec![(0.0, 10.0), (5.0, 10.0), (5.0, 20.0), (9.0, 20.0)]
+        );
     }
 }

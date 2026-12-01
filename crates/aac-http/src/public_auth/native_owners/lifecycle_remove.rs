@@ -691,12 +691,8 @@ mod tests {
             direct_loopback: false,
             ..access(true, true)
         };
-        let reply = super::handle(
-            &native,
-            "opencode-go:acct:52f3251b",
-            removal(trusted_plain),
-        )
-        .await;
+        let reply =
+            super::handle(&native, "opencode-go:acct:52f3251b", removal(trusted_plain)).await;
         assert_eq!(reply.status(), 404, "the trusted plain hop was not refused");
         let body: serde_json::Value =
             serde_json::from_slice(&axum::body::to_bytes(reply.into_body(), 4096).await.unwrap())

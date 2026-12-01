@@ -6,15 +6,15 @@
 //! or cells still converging between scans. The KPI row is the five totals over the page range: never a zero for a
 //! missing reading (a cost that is not logged says "Not logged"), and a partial cost says so on the card.
 
-use crate::analytics_stats::{date_label, sum_rows, type_costs, Totals, TypeCosts, TINY};
+use crate::analytics_stats::{TINY, Totals, TypeCosts, date_label, sum_rows, type_costs};
 use crate::analytics_time::D;
 use crate::analytics_usage::{
-    activity_data, page_range, valid_provider, ActivityData, PageRange, PageState, PROVIDER_ORDER,
+    ActivityData, PROVIDER_ORDER, PageRange, PageState, activity_data, page_range, valid_provider,
 };
 use crate::analytics_view;
 use crate::js::{self, R, Zone};
 use aac_num::intl;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 /// `NOT_LOGGED`: a cost the logs do not carry and no listed rate prices.
 pub const NOT_LOGGED: &str = "Not logged";
@@ -74,9 +74,14 @@ pub fn run(text: impl Into<String>, strong: bool, tone: &str) -> Value {
 /// `noLocalLog`: an unavailable source that keeps no local usage log (or was not measured).
 fn no_local_log(r: &Value) -> bool {
     let state = r.get("state").and_then(Value::as_str).unwrap_or("");
-    let detail = r.get("detail").and_then(Value::as_str).unwrap_or("").to_lowercase();
+    let detail = r
+        .get("detail")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_lowercase();
     state == "unavailable"
-        && (detail.contains("no local usage log") || detail.contains("not measured on this computer"))
+        && (detail.contains("no local usage log")
+            || detail.contains("not measured on this computer"))
 }
 
 /// `hostProgress`: how many of the seven tools settled on each computer, and whether a scan is still on it.
@@ -125,7 +130,8 @@ pub fn host_progress(payload: &Value) -> Vec<HostProgress> {
             };
             let failed = !cells.is_empty()
                 && cells.iter().all(|r| {
-                    (r.get("state").and_then(Value::as_str) == Some("unavailable") && !no_local_log(r))
+                    (r.get("state").and_then(Value::as_str) == Some("unavailable")
+                        && !no_local_log(r))
                         || r.get("state").and_then(Value::as_str) == Some("scan_failed")
                 });
             let detail = if scanning == 0 {
@@ -236,21 +242,28 @@ pub fn usage_head_with_data(
             ""
         }
     );
-    Ok((json!({
-        "scope": format!("CLI usage logs · local time{zone_part}{history_note} · read "),
-        "read": read,
-        "updating": updating,
-        "updateNote": update_note,
-        "readTip": read_tip,
-        "date": date_label(zone, style, range.a2, range.end, now).ok_or(js::Decline("locale"))?,
-        "custom": state.range == "custom",
-        "range": if state.range.is_empty() { "7d" } else { state.range.as_str() },
-        "prov": if state.prov.is_empty() { "all" } else { state.prov.as_str() },
-    }), data))
+    Ok((
+        json!({
+            "scope": format!("CLI usage logs · local time{zone_part}{history_note} · read "),
+            "read": read,
+            "updating": updating,
+            "updateNote": update_note,
+            "readTip": read_tip,
+            "date": date_label(zone, style, range.a2, range.end, now).ok_or(js::Decline("locale"))?,
+            "custom": state.range == "custom",
+            "range": if state.range.is_empty() { "7d" } else { state.range.as_str() },
+            "prov": if state.prov.is_empty() { "all" } else { state.prov.as_str() },
+        }),
+        data,
+    ))
 }
 
 /// `rowsIn`: the hourly rows the page range and the provider filter keep.
-pub fn rows_in(data: &ActivityData, range: &PageRange, provider: &str) -> Vec<crate::analytics_stats::HourRow> {
+pub fn rows_in(
+    data: &ActivityData,
+    range: &PageRange,
+    provider: &str,
+) -> Vec<crate::analytics_stats::HourRow> {
     data.hours
         .iter()
         .filter(|r| {
@@ -350,7 +363,11 @@ pub fn kpis(
                 label,
                 swatch,
                 None,
-                if key == "tok" || key == "cache" { "tok" } else { "money" },
+                if key == "tok" || key == "cache" {
+                    "tok"
+                } else {
+                    "money"
+                },
                 "",
                 vec![run("CLI usage logs unavailable", false, "")],
                 "Unavailable",
@@ -409,7 +426,11 @@ pub fn kpis(
         if partial {
             vec![
                 run("Partial", true, ""),
-                run(format!(" · {} uncached input tokens", tokc(totals.input)), false, ""),
+                run(
+                    format!(" · {} uncached input tokens", tokc(totals.input)),
+                    false,
+                    "",
+                ),
             ]
         } else {
             vec![run(
@@ -424,7 +445,11 @@ pub fn kpis(
         if partial {
             vec![
                 run("Partial", true, ""),
-                run(format!(" · {} output tokens", tokc(totals.output)), false, ""),
+                run(
+                    format!(" · {} output tokens", tokc(totals.output)),
+                    false,
+                    "",
+                ),
             ]
         } else {
             vec![run(
@@ -487,7 +512,11 @@ pub fn kpis(
             } else if partial {
                 vec![
                     run(
-                        if totals.cost > TINY { money_text(cache_cost) } else { NOT_LOGGED.to_owned() },
+                        if totals.cost > TINY {
+                            money_text(cache_cost)
+                        } else {
+                            NOT_LOGGED.to_owned()
+                        },
                         true,
                         "",
                     ),
@@ -499,7 +528,11 @@ pub fn kpis(
                     run(
                         format!(
                             " cache cost · {}% of cost",
-                            share1(if totals.cost != 0.0 { cache_cost / totals.cost * 100.0 } else { 0.0 })
+                            share1(if totals.cost != 0.0 {
+                                cache_cost / totals.cost * 100.0
+                            } else {
+                                0.0
+                            })
                         ),
                         false,
                         "",

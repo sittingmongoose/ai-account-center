@@ -8,7 +8,7 @@
 
 use crate::analytics_stats::TINY;
 use crate::analytics_usage::{
-    by_provider_order, not_logged_part, valid_provider, ActivityData, PageState, TYPES,
+    ActivityData, PageState, TYPES, by_provider_order, not_logged_part, valid_provider,
 };
 use crate::analytics_usage_head::{money_text, not_logged, tokc, tokx};
 use crate::analytics_usage_providers::mark_of;
@@ -16,7 +16,7 @@ use crate::analytics_view;
 use crate::js::{self, R, Zone};
 use aac_num::ecma;
 use aac_num::intl;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 /// The compact table at the bottom of Session stats (`SESS_TOP`).
 const SESS_TOP: usize = 5;
@@ -53,8 +53,7 @@ fn whole_note(state: &PageState, data: &ActivityData, zone: &Zone, now: i64) -> 
         data.api_preset == state.range
     } else if state.range == "custom" {
         data.api_key.starts_with("custom:")
-            && data.api_key
-                == crate::analytics_usage::api_range_for(state, now, zone)?
+            && data.api_key == crate::analytics_usage::api_range_for(state, now, zone)?
     } else {
         false
     };
@@ -64,11 +63,18 @@ fn whole_note(state: &PageState, data: &ActivityData, zone: &Zone, now: i64) -> 
     let range_name = if state.range == "custom" {
         "custom".to_owned()
     } else {
-        [("24h", "24H"), ("7d", "7D"), ("30d", "30D"), ("90d", "90D"), ("month", "Month"), ("all", "All")]
-            .iter()
-            .find(|(id, _)| *id == state.range)
-            .map(|(_, label)| (*label).to_owned())
-            .unwrap_or_default()
+        [
+            ("24h", "24H"),
+            ("7d", "7D"),
+            ("30d", "30D"),
+            ("90d", "90D"),
+            ("month", "Month"),
+            ("all", "All"),
+        ]
+        .iter()
+        .find(|(id, _)| *id == state.range)
+        .map(|(_, label)| (*label).to_owned())
+        .unwrap_or_default()
     };
     Ok(format!(
         "Session counts cover the logs read for {}, not the {range_name} range.",
@@ -102,10 +108,7 @@ pub fn sessions_view(
         .copied()
         .filter(|s| !s.unk && s.cost.is_some())
         .collect();
-    let priced_sessions: f64 = priced
-        .iter()
-        .map(|s| s.sessions.unwrap_or(0.0))
-        .sum();
+    let priced_sessions: f64 = priced.iter().map(|s| s.sessions.unwrap_or(0.0)).sum();
     let priced_cost: f64 = priced.iter().map(|s| s.cost.unwrap_or(0.0)).sum();
     let avg = if priced_sessions > 0.0 {
         Some(priced_cost / priced_sessions)
@@ -117,7 +120,9 @@ pub fn sessions_view(
         (Some(sessions), Some(events)) if sessions > 0.0 => Some(events / sessions),
         _ => None,
     };
-    let sessionless = all.iter().any(|s| data.tools(&s.provider).iter().any(|t| t == "jsonl"));
+    let sessionless = all
+        .iter()
+        .any(|s| data.tools(&s.provider).iter().any(|t| t == "jsonl"));
     // the sample covers the providers in the filter; without one, show every session
     let mut sample: Vec<(&Value, i64)> = Vec::new();
     for s in &data.session_sample {
@@ -172,7 +177,11 @@ pub fn sessions_view(
         } else {
             names.join(", ")
         };
-        let recent = if recent.is_empty() { "—".to_owned() } else { recent };
+        let recent = if recent.is_empty() {
+            "—".to_owned()
+        } else {
+            recent
+        };
         let cost_text = match cost {
             Some(cost) if unk && cost <= TINY => not_logged(),
             Some(cost) => money_text(cost),
@@ -316,4 +325,3 @@ pub fn sessions_view(
         "recentMore": recent_more,
     }))
 }
-

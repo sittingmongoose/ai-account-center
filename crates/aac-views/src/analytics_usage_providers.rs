@@ -5,11 +5,11 @@
 //! offers All, then every provider that served usage in the range, in the dashboard's order and Other last. A
 //! provider with no usage is not offered, except the one already picked (its empty state can say so).
 
-use crate::analytics_usage::{by_provider_order, ActivityData, PageRange, PageState};
-use crate::analytics_usage_head::{and_list, money_text, rows_in, share1, tokc, tokx};
 use crate::analytics_stats::TINY;
+use crate::analytics_usage::{ActivityData, PageRange, PageState, by_provider_order};
+use crate::analytics_usage_head::{and_list, money_text, rows_in, share1, tokc, tokx};
 use crate::js::{self, R};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 /// The summary line's packing widths, px (`LINE`): the caption, the gap, a mark, a character and a digit.
 pub const LINE_LABEL: f64 = 160.0;

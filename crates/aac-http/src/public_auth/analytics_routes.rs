@@ -713,7 +713,11 @@ pub(super) async fn analytics_view(
         );
     };
     if context.len() > 4 * 1024 * 1024 {
-        return refused(413, "analytics_context_too_large", "The page context is too large.");
+        return refused(
+            413,
+            "analytics_context_too_large",
+            "The page context is too large.",
+        );
     }
     let context: ViewContext = match serde_json::from_str(&context) {
         Ok(context) => context,
@@ -755,10 +759,7 @@ pub(super) async fn analytics_view(
     let Some(Some(answer)) = composed.ok() else {
         return view_unavailable();
     };
-    let mut out = no_store(super::json_bytes(
-        200,
-        aac_views::js_json::write(&answer),
-    ));
+    let mut out = no_store(super::json_bytes(200, aac_views::js_json::write(&answer)));
     if head {
         *out.body_mut() = axum::body::Body::empty();
     }
@@ -772,9 +773,21 @@ fn page_state(context: &ViewContext) -> aac_views::analytics_usage::PageState {
         from: context.page.from,
         to: context.page.to,
         prov: context.page.prov.clone(),
-        heat: if context.page.heat.is_empty() { "cost".into() } else { context.page.heat.clone() },
-        donut: if context.page.donut.is_empty() { "tokens".into() } else { context.page.donut.clone() },
-        cbm_sort: if context.page.cbm_sort.is_empty() { "cost".into() } else { context.page.cbm_sort.clone() },
+        heat: if context.page.heat.is_empty() {
+            "cost".into()
+        } else {
+            context.page.heat.clone()
+        },
+        donut: if context.page.donut.is_empty() {
+            "tokens".into()
+        } else {
+            context.page.donut.clone()
+        },
+        cbm_sort: if context.page.cbm_sort.is_empty() {
+            "cost".into()
+        } else {
+            context.page.cbm_sort.clone()
+        },
         donut_open: context.page.donut_open.clone(),
         split: context.page.split,
         cache: context.page.cache,
@@ -826,7 +839,8 @@ fn compose(payload: &Value, context: &ViewContext, now: i64) -> Option<Value> {
         .unwrap_or_default();
     let open: std::collections::HashSet<String> = context.page.open.iter().cloned().collect();
     let compare: std::collections::HashSet<String> = context.page.compare.iter().cloned().collect();
-    let collapsed: std::collections::HashSet<String> = context.page.collapsed.iter().cloned().collect();
+    let collapsed: std::collections::HashSet<String> =
+        context.page.collapsed.iter().cloned().collect();
     let quota_ctx = aac_views::analytics_quota_view::Ctx {
         now: minute,
         dashboard,
@@ -837,10 +851,12 @@ fn compose(payload: &Value, context: &ViewContext, now: i64) -> Option<Value> {
         focus_height: context.sizes.focus.as_ref().map(|b| b.h),
         compare: &compare,
     };
-    let quota = aac_views::analytics_quota_view::quota_view(payload, &quota_ctx, &zone, style).ok()?;
-    let accounts = aac_views::analytics_accounts::accounts(payload, dashboard, Some(&hidden), minute)
-        .ok()?;
-    let agenda = aac_views::analytics_accounts::agenda_view(&accounts, minute, &zone, style).ok()?;
+    let quota =
+        aac_views::analytics_quota_view::quota_view(payload, &quota_ctx, &zone, style).ok()?;
+    let accounts =
+        aac_views::analytics_accounts::accounts(payload, dashboard, Some(&hidden), minute).ok()?;
+    let agenda =
+        aac_views::analytics_accounts::agenda_view(&accounts, minute, &zone, style).ok()?;
     let view = aac_views::analytics_usage_view::analytics_slint_model(
         &page,
         &usage,

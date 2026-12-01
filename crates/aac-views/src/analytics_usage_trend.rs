@@ -6,17 +6,19 @@
 //! is partial or not read, and its lookup is the nearest bucket per 2 px column. A bucket no computer was read for
 //! is marked with the hatch band, never filled with zeros.
 
-use crate::analytics_charts::{x_ticks, Tick, TickRange};
-use crate::analytics_stats::{buckets, Activity, BlockRange, Bucket, Provider, TINY};
+use crate::analytics_charts::{Tick, TickRange, x_ticks};
+use crate::analytics_stats::{Activity, BlockRange, Bucket, Provider, TINY, buckets};
 use crate::analytics_time::{D, WEEK};
-use crate::analytics_trend::{trend_geometry, trend_paths, TrendInput, TrendPaths};
-use crate::analytics_usage::{by_provider_order, step_word, ActivityData, PageRange, PageState, TYPES};
+use crate::analytics_trend::{TrendInput, TrendPaths, trend_geometry, trend_paths};
+use crate::analytics_usage::{
+    ActivityData, PageRange, PageState, TYPES, by_provider_order, step_word,
+};
 use crate::analytics_usage_head::{and_list, money_text, not_logged, rows_in, tokc, tokx};
 use crate::analytics_usage_tokens::prov_name;
 use crate::analytics_view;
 use crate::js::{self, R, Zone};
 use aac_num::{ecma, intl};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 /// `NOT_READ`: a value for time no computer's logs cover.
 pub const NOT_READ: &str = "Not read";
@@ -47,7 +49,13 @@ fn hatch(x0: f64, y0: f64, x1: f64, y1: f64) -> String {
         let bx = clamp(c - y0, x0, x1);
         let by = c - bx;
         if ay >= y0 - 0.01 && ay <= y1 + 0.01 && by >= y0 - 0.01 && by <= y1 + 0.01 {
-            d.push_str(&format!("M{} {}L{} {}", pt_text(ax), pt_text(ay), pt_text(bx), pt_text(by)));
+            d.push_str(&format!(
+                "M{} {}L{} {}",
+                pt_text(ax),
+                pt_text(ay),
+                pt_text(bx),
+                pt_text(by)
+            ));
         }
         c += gap;
     }
@@ -114,14 +122,18 @@ pub fn trend_view(
     let cost_ok = !data.cost_missing;
     let day_txt = |at: i64| -> R<String> {
         let end = range.a2.max(range.b - 1);
-        if analytics_view::needs_year(zone, range.a2, end, range.now).ok_or(js::Decline("locale"))? {
+        if analytics_view::needs_year(zone, range.a2, end, range.now)
+            .ok_or(js::Decline("locale"))?
+        {
             analytics_view::wmdy_txt(zone, at).ok_or(js::Decline("locale"))
         } else {
             analytics_view::wmd_txt(zone, at).ok_or(js::Decline("locale"))
         }
     };
     let day_name = |at: i64| -> R<String> {
-        if analytics_view::needs_year(zone, range.a2, range.a2, range.now).ok_or(js::Decline("locale"))? {
+        if analytics_view::needs_year(zone, range.a2, range.a2, range.now)
+            .ok_or(js::Decline("locale"))?
+        {
             analytics_view::mdy_txt(zone, at).ok_or(js::Decline("locale"))
         } else {
             analytics_view::md_txt(zone, at).ok_or(js::Decline("locale"))
@@ -155,9 +167,7 @@ pub fn trend_view(
     .ok_or(js::Decline("zone"))?;
     let xt: Vec<Value> = ticks
         .iter()
-        .map(|t| {
-            json!({ "x": pt(x_of(t.t)), "label": t.label, "major": t.major })
-        })
+        .map(|t| json!({ "x": pt(x_of(t.t)), "label": t.label, "major": t.major }))
         .filter(|t| {
             let x = t["x"].as_f64().unwrap_or(0.0);
             (18.0..=pw - 18.0).contains(&x)
@@ -175,10 +185,10 @@ pub fn trend_view(
     } else {
         -1.0
     };
-    let show_split = (state.prov.is_empty() || state.prov == "all")
-        && cost_ok
-        && !list.iter().any(|b| b.others);
-    let show_providers = (state.prov.is_empty() || state.prov == "all") && list.iter().any(|b| b.others);
+    let show_split =
+        (state.prov.is_empty() || state.prov == "all") && cost_ok && !list.iter().any(|b| b.others);
+    let show_providers =
+        (state.prov.is_empty() || state.prov == "all") && list.iter().any(|b| b.others);
     let partial = cost_ok && list.iter().any(|b| b.unk);
     let mut buckets_out: Vec<Value> = Vec::new();
     for b in &list {
@@ -220,7 +230,12 @@ pub fn trend_view(
             )
         };
         let split = if show_split && !b.gap {
-            let pc = |p: &str| b.pc.iter().find(|(id, _)| id == p).map(|(_, v)| *v).unwrap_or(0.0);
+            let pc = |p: &str| {
+                b.pc.iter()
+                    .find(|(id, _)| id == p)
+                    .map(|(_, v)| *v)
+                    .unwrap_or(0.0)
+            };
             format!(
                 "{} {} · {} {}",
                 data.label("claude"),
@@ -252,7 +267,8 @@ pub fn trend_view(
             if b.t1 > data.win1 {
                 format!(
                     "Logs read {}; later activity is not in yet",
-                    analytics_view::clock_txt(zone, style, data.win1).ok_or(js::Decline("locale"))?
+                    analytics_view::clock_txt(zone, style, data.win1)
+                        .ok_or(js::Decline("locale"))?
                 )
             } else {
                 not_read
@@ -263,12 +279,22 @@ pub fn trend_view(
         .collect();
         let mut by_provider = String::new();
         if show_providers {
-            let mut served: Vec<&String> = b.ptok.iter().filter(|(_, v)| *v > 0.0).map(|(p, _)| p).collect();
+            let mut served: Vec<&String> = b
+                .ptok
+                .iter()
+                .filter(|(_, v)| *v > 0.0)
+                .map(|(p, _)| p)
+                .collect();
             served.sort_by(|a, b| by_provider_order(a, b));
             by_provider = served
                 .iter()
                 .map(|p| {
-                    let v = b.ptok.iter().find(|(id, _)| id == *p).map(|(_, v)| *v).unwrap_or(0.0);
+                    let v = b
+                        .ptok
+                        .iter()
+                        .find(|(id, _)| id == *p)
+                        .map(|(_, v)| *v)
+                        .unwrap_or(0.0);
                     format!("{} {}", data.label(p), tokc(v))
                 })
                 .collect::<Vec<_>>()
@@ -330,7 +356,10 @@ pub fn trend_view(
     }
     let mut legend: Vec<Value> = Vec::new();
     if state.split {
-        for (key, _, label, _) in TYPES.iter().filter(|(k, _, _, _)| *k != "cr" || state.cache) {
+        for (key, _, label, _) in TYPES
+            .iter()
+            .filter(|(k, _, _, _)| *k != "cr" || state.cache)
+        {
             legend.push(json!({ "key": key, "label": label, "note": "" }));
         }
     } else {
@@ -493,15 +522,43 @@ mod tests {
     #[test]
     fn the_hatch_band_is_the_scripts_own_lines() {
         let cases: &[(f64, f64, f64, f64, &str)] = &[
-            (0.0, 0.0, 40.0, 25.0, "M0 0L0 0M0 8.5L8.5 0M0 17L17 0M0.5 25L25.5 0M8.9 25L33.9 0M17.4 25L40 2.4M25.9 25L40 10.9M34.4 25L40 19.4"),
-            (12.3, 0.0, 57.7, 19.0, "M12.3 0L12.3 0M12.3 8.5L20.8 0M12.3 17L29.3 0M18.8 19L37.8 0M27.2 19L46.2 0M35.7 19L54.7 0M44.2 19L57.7 5.5M52.7 19L57.7 14"),
+            (
+                0.0,
+                0.0,
+                40.0,
+                25.0,
+                "M0 0L0 0M0 8.5L8.5 0M0 17L17 0M0.5 25L25.5 0M8.9 25L33.9 0M17.4 25L40 2.4M25.9 25L40 10.9M34.4 25L40 19.4",
+            ),
+            (
+                12.3,
+                0.0,
+                57.7,
+                19.0,
+                "M12.3 0L12.3 0M12.3 8.5L20.8 0M12.3 17L29.3 0M18.8 19L37.8 0M27.2 19L46.2 0M35.7 19L54.7 0M44.2 19L57.7 5.5M52.7 19L57.7 14",
+            ),
             // the real shape of an unread tail: one column wide, so every line collapses to a point
-            (100.0, 0.0, 100.0, 33.0, "M100 0L100 0M100 8.5L100 8.5M100 17L100 17M100 25.5L100 25.5"),
+            (
+                100.0,
+                0.0,
+                100.0,
+                33.0,
+                "M100 0L100 0M100 8.5L100 8.5M100 17L100 17M100 25.5L100 25.5",
+            ),
             (5.0, 5.0, 5.0, 5.0, ""),
-            (0.0, 0.0, 200.0, 8.5, "M0 0L0 0M0 8.5L8.5 0M8.5 8.5L17 0M17 8.5L25.5 0M25.4 8.5L33.9 0M33.9 8.5L42.4 0M42.4 8.5L50.9 0M50.9 8.5L59.4 0M59.4 8.5L67.9 0M67.9 8.5L76.4 0M76.4 8.5L84.9 0M84.8 8.5L93.3 0M93.3 8.5L101.8 0M101.8 8.5L110.3 0M110.3 8.5L118.8 0M118.8 8.5L127.3 0M127.3 8.5L135.8 0M135.7 8.5L144.2 0M144.2 8.5L152.7 0M152.7 8.5L161.2 0M161.2 8.5L169.7 0M169.7 8.5L178.2 0M178.2 8.5L186.7 0M186.7 8.5L195.2 0M195.1 8.5L200 3.6"),
+            (
+                0.0,
+                0.0,
+                200.0,
+                8.5,
+                "M0 0L0 0M0 8.5L8.5 0M8.5 8.5L17 0M17 8.5L25.5 0M25.4 8.5L33.9 0M33.9 8.5L42.4 0M42.4 8.5L50.9 0M50.9 8.5L59.4 0M59.4 8.5L67.9 0M67.9 8.5L76.4 0M76.4 8.5L84.9 0M84.8 8.5L93.3 0M93.3 8.5L101.8 0M101.8 8.5L110.3 0M110.3 8.5L118.8 0M118.8 8.5L127.3 0M127.3 8.5L135.8 0M135.7 8.5L144.2 0M144.2 8.5L152.7 0M152.7 8.5L161.2 0M161.2 8.5L169.7 0M169.7 8.5L178.2 0M178.2 8.5L186.7 0M186.7 8.5L195.2 0M195.1 8.5L200 3.6",
+            ),
         ];
         for (x0, y0, x1, y1, want) in cases {
-            assert_eq!(hatch(*x0, *y0, *x1, *y1), *want, "hatch({x0}, {y0}, {x1}, {y1})");
+            assert_eq!(
+                hatch(*x0, *y0, *x1, *y1),
+                *want,
+                "hatch({x0}, {y0}, {x1}, {y1})"
+            );
         }
     }
 }

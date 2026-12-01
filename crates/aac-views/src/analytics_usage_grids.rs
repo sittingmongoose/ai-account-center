@@ -6,16 +6,18 @@
 //! logs in the range stay empty with their own words. A day-resolution answer cannot draw the hour-of-week map, and
 //! says so rather than drawing an empty one.
 
-use crate::analytics_charts::{cost_scale, dashed_rect, Scale};
-use crate::analytics_stats::{buckets, date_label, own_series, Activity, BlockRange, Bucket, Provider};
+use crate::analytics_charts::{Scale, cost_scale, dashed_rect};
+use crate::analytics_stats::{
+    Activity, BlockRange, Bucket, Provider, buckets, date_label, own_series,
+};
 use crate::analytics_time::{self, D, H, WEEK};
-use crate::analytics_usage::{by_provider_order, ActivityData, PageRange, PageState};
-use crate::analytics_usage::{step_word};
+use crate::analytics_usage::step_word;
+use crate::analytics_usage::{ActivityData, PageRange, PageState, by_provider_order};
 use crate::analytics_usage_head::{and_list, money_text, not_logged, rows_in, tokc};
 use crate::analytics_view;
 use crate::js::{self, R, Zone};
 use aac_num::{civil, intl};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 /// The heatmap's weekday names, Monday first (`WD`).
 pub const WD: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
@@ -152,17 +154,21 @@ pub fn heat_view(
         }
     }
     let sub = if day_rows {
-        "The hour-of-week map covers ranges up to 92 days; pick 90D or a shorter range to see it".to_owned()
+        "The hour-of-week map covers ranges up to 92 days; pick 90D or a shorter range to see it"
+            .to_owned()
     } else {
         format!(
             "{} per hour, local time · {}",
             if by_cost {
-                if partial { "Estimated cost, partial," } else { "Estimated cost" }
+                if partial {
+                    "Estimated cost, partial,"
+                } else {
+                    "Estimated cost"
+                }
             } else {
                 "Tokens without cache reads"
             },
-            date_label(zone, style, range.a2, range.b, range.now)
-                .ok_or(js::Decline("locale"))?
+            date_label(zone, style, range.a2, range.b, range.now).ok_or(js::Decline("locale"))?
         )
     };
     Ok(json!({
@@ -219,8 +225,7 @@ pub fn daily_view(
         state.prov.as_str()
     };
     let rest = |b: &Bucket| -> f64 {
-        b.pc
-            .iter()
+        b.pc.iter()
             .filter(|(p, _)| !own_series(p))
             .map(|(_, v)| *v)
             .sum()
@@ -284,8 +289,16 @@ pub fn daily_view(
     };
     let mut bars: Vec<Value> = Vec::new();
     for (i, b) in list.iter().enumerate() {
-        let cl = b.pc.iter().find(|(p, _)| p == "claude").map(|(_, v)| *v).unwrap_or(0.0);
-        let cx = b.pc.iter().find(|(p, _)| p == "codex").map(|(_, v)| *v).unwrap_or(0.0);
+        let cl =
+            b.pc.iter()
+                .find(|(p, _)| p == "claude")
+                .map(|(_, v)| *v)
+                .unwrap_or(0.0);
+        let cx =
+            b.pc.iter()
+                .find(|(p, _)| p == "codex")
+                .map(|(_, v)| *v)
+                .unwrap_or(0.0);
         let ot = rest(b);
         let tot = cl + cx + ot;
         let gap_text = if b.gap {
@@ -308,7 +321,13 @@ pub fn daily_view(
         let mut served: Vec<&String> = b
             .ptok
             .iter()
-            .filter(|(p, v)| *v > 0.0 || b.pc.iter().find(|(id, _)| id == p).is_some_and(|(_, c)| *c > crate::analytics_stats::TINY))
+            .filter(|(p, v)| {
+                *v > 0.0
+                    || b.pc
+                        .iter()
+                        .find(|(id, _)| id == p)
+                        .is_some_and(|(_, c)| *c > crate::analytics_stats::TINY)
+            })
             .map(|(p, _)| p)
             .collect();
         served.sort_by(|a, b| by_provider_order(a, b));
@@ -363,7 +382,8 @@ pub fn daily_view(
             let part = if step > WEEK
                 && !analytics_time::same_day(zone, b.lo, b.hi).ok_or(js::Decline("zone"))?
             {
-                analytics_view::day_pair(zone, b.lo, b.hi, range.now).ok_or(js::Decline("locale"))?
+                analytics_view::day_pair(zone, b.lo, b.hi, range.now)
+                    .ok_or(js::Decline("locale"))?
             } else {
                 format!(
                     "{} to {}",
@@ -385,11 +405,14 @@ pub fn daily_view(
             money_text(tot)
         };
         let foot = if cost_ok && b.unk {
-            [gap_text.clone(), "Partial: some cost is not logged".to_owned()]
-                .into_iter()
-                .filter(|s| !s.is_empty())
-                .collect::<Vec<_>>()
-                .join(" · ")
+            [
+                gap_text.clone(),
+                "Partial: some cost is not logged".to_owned(),
+            ]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" · ")
         } else {
             gap_text.clone()
         };
@@ -407,7 +430,11 @@ pub fn daily_view(
     }
     let empty = list.is_empty() || max == 0.0;
     let unlogged = list.iter().any(|b| b.unk);
-    let who = if picked.is_empty() { String::new() } else { data.label(picked) };
+    let who = if picked.is_empty() {
+        String::new()
+    } else {
+        data.label(picked)
+    };
     let empty_text = if !data.available {
         if data.message.is_empty() {
             "CLI usage logs are unavailable."
@@ -422,12 +449,20 @@ pub fn daily_view(
     } else if unlogged {
         format!(
             "No {}cost is logged in this range; the usage is in tokens above.",
-            if who.is_empty() { String::new() } else { format!("{who} ") }
+            if who.is_empty() {
+                String::new()
+            } else {
+                format!("{who} ")
+            }
         )
     } else {
         format!(
             "No {}cost was logged in this range.",
-            if who.is_empty() { String::new() } else { format!("{who} ") }
+            if who.is_empty() {
+                String::new()
+            } else {
+                format!("{who} ")
+            }
         )
     };
     let sub = format!(
@@ -530,18 +565,15 @@ pub fn calendar_view(
     }
     let by_day = |day: &str| -> Option<usize> {
         cells.iter().find_map(|c| {
-            (c["pad"] != true && c["day"].as_str() == Some(day)).then(|| c["n"].as_u64().unwrap_or(0) as usize)
+            (c["pad"] != true && c["day"].as_str() == Some(day))
+                .then(|| c["n"].as_u64().unwrap_or(0) as usize)
         })
     };
-    let lo = by_day(
-        &analytics_time::iso_day(zone, range.a2).ok_or(js::Decline("zone"))?,
-    )
-    .map_or(-1, |v| v as i64);
+    let lo = by_day(&analytics_time::iso_day(zone, range.a2).ok_or(js::Decline("zone"))?)
+        .map_or(-1, |v| v as i64);
     let end_instant = range.a2.max(range.b - 1);
-    let hi = by_day(
-        &analytics_time::iso_day(zone, end_instant).ok_or(js::Decline("zone"))?,
-    )
-    .map_or(lo, |v| v as i64);
+    let hi = by_day(&analytics_time::iso_day(zone, end_instant).ok_or(js::Decline("zone"))?)
+        .map_or(lo, |v| v as i64);
     let first_n = cells
         .iter()
         .find(|c| c["off"] != true)
@@ -552,7 +584,12 @@ pub fn calendar_view(
         .find(|c| c["off"] != true)
         .map_or(0, |c| c["n"].as_u64().unwrap_or(0) as i64);
     let mut quick: Vec<Value> = Vec::new();
-    for (label, back) in [("Today", 0_i64), ("7 days", 6), ("30 days", 29), ("90 days", 89)] {
+    for (label, back) in [
+        ("Today", 0_i64),
+        ("7 days", 6),
+        ("30 days", 29),
+        ("90 days", 89),
+    ] {
         let want = analytics_time::add_days(zone, last, -back).ok_or(js::Decline("zone"))?;
         let lo = if want < first_day {
             first_n

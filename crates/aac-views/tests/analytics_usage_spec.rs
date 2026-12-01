@@ -3,10 +3,8 @@
 //! and the range each block is cut from. The record carries the page's format probe and zone offsets.
 use aac_num::intl;
 use aac_views::analytics_usage::{self, PageState};
-use aac_views::{analytics_accounts, analytics_quota_view as quota_view};
-use std::collections::HashSet;
-use aac_views::analytics_usage_head;
 use aac_views::analytics_usage_grids;
+use aac_views::analytics_usage_head;
 use aac_views::analytics_usage_included;
 use aac_views::analytics_usage_models;
 use aac_views::analytics_usage_providers;
@@ -14,7 +12,9 @@ use aac_views::analytics_usage_sessions;
 use aac_views::analytics_usage_tokens;
 use aac_views::analytics_usage_trend;
 use aac_views::analytics_usage_view::{self, Sizes};
+use aac_views::{analytics_accounts, analytics_quota_view as quota_view};
 use serde_json::Value;
+use std::collections::HashSet;
 use std::path::Path;
 
 fn spec_dir() -> std::path::PathBuf {
@@ -133,13 +133,22 @@ fn the_head_and_the_kpis_are_the_scripts_own() {
             cbm_sort: page["cbmSort"].as_str().unwrap_or("cost").to_owned(),
             donut_open: page["donutOpen"]
                 .as_array()
-                .map(|list| list.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
+                .map(|list| {
+                    list.iter()
+                        .filter_map(|v| v.as_str().map(str::to_owned))
+                        .collect()
+                })
                 .unwrap_or_default(),
             split: page["split"].as_bool().unwrap_or(false),
             cache: page["cache"].as_bool().unwrap_or(false),
         };
         let head = analytics_usage_head::usage_head(
-            &case["payload"], &state, facts.now, zone_name, &facts.zone, style,
+            &case["payload"],
+            &state,
+            facts.now,
+            zone_name,
+            &facts.zone,
+            style,
         )
         .unwrap_or_else(|e| panic!("{}: head declined ({e:?})", case["name"]));
         let expected = &case["views"]["head"];
@@ -151,9 +160,10 @@ fn the_head_and_the_kpis_are_the_scripts_own() {
             );
         }
         let data = analytics_usage::activity_data(&case["payload"], facts.now).expect("activity");
-        let range = analytics_usage::page_range(&state, &data, facts.now, &facts.zone).expect("range");
-        let kpis = analytics_usage_head::kpis(&data, &range, &state, &facts.zone, style)
-            .expect("kpis");
+        let range =
+            analytics_usage::page_range(&state, &data, facts.now, &facts.zone).expect("range");
+        let kpis =
+            analytics_usage_head::kpis(&data, &range, &state, &facts.zone, style).expect("kpis");
         let ours = Value::Array(kpis);
         let expected = &case["views"]["usage"]["kpis"];
         if !same(&ours, expected) {
@@ -189,13 +199,18 @@ fn the_token_and_cache_boxes_are_the_scripts_own() {
             cbm_sort: page["cbmSort"].as_str().unwrap_or("cost").to_owned(),
             donut_open: page["donutOpen"]
                 .as_array()
-                .map(|list| list.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
+                .map(|list| {
+                    list.iter()
+                        .filter_map(|v| v.as_str().map(str::to_owned))
+                        .collect()
+                })
                 .unwrap_or_default(),
             split: page["split"].as_bool().unwrap_or(false),
             cache: page["cache"].as_bool().unwrap_or(false),
         };
         let data = analytics_usage::activity_data(&case["payload"], facts.now).expect("activity");
-        let range = analytics_usage::page_range(&state, &data, facts.now, &facts.zone).expect("range");
+        let range =
+            analytics_usage::page_range(&state, &data, facts.now, &facts.zone).expect("range");
         let tokens = analytics_usage_tokens::tokens_json(&data, &range, &state, &facts.zone, style)
             .expect("tokens");
         let expected = &case["views"]["usage"]["tokens"];
@@ -235,16 +250,21 @@ fn the_provider_summary_and_picker_are_the_scripts_own() {
             cbm_sort: page["cbmSort"].as_str().unwrap_or("cost").to_owned(),
             donut_open: page["donutOpen"]
                 .as_array()
-                .map(|list| list.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
+                .map(|list| {
+                    list.iter()
+                        .filter_map(|v| v.as_str().map(str::to_owned))
+                        .collect()
+                })
                 .unwrap_or_default(),
             split: page["split"].as_bool().unwrap_or(false),
             cache: page["cache"].as_bool().unwrap_or(false),
         };
         let data = analytics_usage::activity_data(&case["payload"], facts.now).expect("activity");
-        let range = analytics_usage::page_range(&state, &data, facts.now, &facts.zone).expect("range");
+        let range =
+            analytics_usage::page_range(&state, &data, facts.now, &facts.zone).expect("range");
         let width = page["sizes"]["trend"]["w"].as_f64();
-        let providers =
-            analytics_usage_providers::providers_view(&data, &range, &state, width).expect("providers");
+        let providers = analytics_usage_providers::providers_view(&data, &range, &state, width)
+            .expect("providers");
         let expected = &case["views"]["usage"]["providers"];
         if !same(&providers, expected) {
             panic!(
@@ -288,13 +308,18 @@ fn the_heat_daily_and_calendar_grids_are_the_scripts_own() {
             cbm_sort: page["cbmSort"].as_str().unwrap_or("cost").to_owned(),
             donut_open: page["donutOpen"]
                 .as_array()
-                .map(|list| list.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
+                .map(|list| {
+                    list.iter()
+                        .filter_map(|v| v.as_str().map(str::to_owned))
+                        .collect()
+                })
                 .unwrap_or_default(),
             split: page["split"].as_bool().unwrap_or(false),
             cache: page["cache"].as_bool().unwrap_or(false),
         };
         let data = analytics_usage::activity_data(&case["payload"], facts.now).expect("activity");
-        let range = analytics_usage::page_range(&state, &data, facts.now, &facts.zone).expect("range");
+        let range =
+            analytics_usage::page_range(&state, &data, facts.now, &facts.zone).expect("range");
         let sizes = &page["sizes"];
         let heat = analytics_usage_grids::heat_view(
             &data,
@@ -332,8 +357,9 @@ fn the_heat_daily_and_calendar_grids_are_the_scripts_own() {
                 first_diff(&daily, expected, "daily").unwrap_or_default()
             );
         }
-        let calendar = analytics_usage_grids::calendar_view(&data, &range, facts.now, &facts.zone, style)
-            .expect("calendar");
+        let calendar =
+            analytics_usage_grids::calendar_view(&data, &range, facts.now, &facts.zone, style)
+                .expect("calendar");
         let expected = &case["views"]["usage"]["calendar"];
         if !same(&calendar, expected) {
             panic!(
@@ -368,14 +394,19 @@ fn the_session_stats_are_the_scripts_own() {
             cbm_sort: page["cbmSort"].as_str().unwrap_or("cost").to_owned(),
             donut_open: page["donutOpen"]
                 .as_array()
-                .map(|list| list.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
+                .map(|list| {
+                    list.iter()
+                        .filter_map(|v| v.as_str().map(str::to_owned))
+                        .collect()
+                })
                 .unwrap_or_default(),
             split: page["split"].as_bool().unwrap_or(false),
             cache: page["cache"].as_bool().unwrap_or(false),
         };
         let data = analytics_usage::activity_data(&case["payload"], facts.now).expect("activity");
-        let sessions = analytics_usage_sessions::sessions_view(&data, &state, facts.now, &facts.zone, style)
-            .expect("sessions");
+        let sessions =
+            analytics_usage_sessions::sessions_view(&data, &state, facts.now, &facts.zone, style)
+                .expect("sessions");
         let expected = &case["views"]["usage"]["sessions"];
         if !same(&sessions, expected) {
             panic!(
@@ -410,7 +441,11 @@ fn the_model_cost_and_donut_blocks_are_the_scripts_own() {
             cbm_sort: page["cbmSort"].as_str().unwrap_or("cost").to_owned(),
             donut_open: page["donutOpen"]
                 .as_array()
-                .map(|list| list.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
+                .map(|list| {
+                    list.iter()
+                        .filter_map(|v| v.as_str().map(str::to_owned))
+                        .collect()
+                })
                 .unwrap_or_default(),
             split: page["split"].as_bool().unwrap_or(false),
             cache: page["cache"].as_bool().unwrap_or(false),
@@ -426,8 +461,9 @@ fn the_model_cost_and_donut_blocks_are_the_scripts_own() {
                 first_diff(&cbm, expected, "cbm").unwrap_or_default()
             );
         }
-        let donut = analytics_usage_models::donut_json(&data, &state, facts.now, &facts.zone, style)
-            .expect("donut");
+        let donut =
+            analytics_usage_models::donut_json(&data, &state, facts.now, &facts.zone, style)
+                .expect("donut");
         let expected = &case["views"]["usage"]["donut"];
         if !same(&donut, expected) {
             panic!(
@@ -462,13 +498,18 @@ fn the_trend_block_is_the_scripts_own() {
             cbm_sort: page["cbmSort"].as_str().unwrap_or("cost").to_owned(),
             donut_open: page["donutOpen"]
                 .as_array()
-                .map(|list| list.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
+                .map(|list| {
+                    list.iter()
+                        .filter_map(|v| v.as_str().map(str::to_owned))
+                        .collect()
+                })
                 .unwrap_or_default(),
             split: page["split"].as_bool().unwrap_or(false),
             cache: page["cache"].as_bool().unwrap_or(false),
         };
         let data = analytics_usage::activity_data(&case["payload"], facts.now).expect("activity");
-        let range = analytics_usage::page_range(&state, &data, facts.now, &facts.zone).expect("range");
+        let range =
+            analytics_usage::page_range(&state, &data, facts.now, &facts.zone).expect("range");
         let trend = analytics_usage_trend::trend_view(
             &data,
             &range,
@@ -503,9 +544,13 @@ fn the_included_usage_disclosure_is_the_scripts_own() {
         .collect();
     let style = intl::proven_style(&probe).expect("the recorded probe proves a style");
     for case in record["cases"].as_array().expect("cases") {
-        let included =
-            analytics_usage_included::included_view(&case["payload"], facts.now, &facts.zone, style)
-                .expect("included");
+        let included = analytics_usage_included::included_view(
+            &case["payload"],
+            facts.now,
+            &facts.zone,
+            style,
+        )
+        .expect("included");
         let expected = &case["views"]["usage"]["included"];
         if !same(&included, expected) {
             panic!(
@@ -552,21 +597,39 @@ fn the_whole_usage_view_and_the_page_view_are_the_scripts_own() {
             cbm_sort: page["cbmSort"].as_str().unwrap_or("cost").to_owned(),
             donut_open: page["donutOpen"]
                 .as_array()
-                .map(|list| list.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
+                .map(|list| {
+                    list.iter()
+                        .filter_map(|v| v.as_str().map(str::to_owned))
+                        .collect()
+                })
                 .unwrap_or_default(),
             split: page["split"].as_bool().unwrap_or(false),
             cache: page["cache"].as_bool().unwrap_or(false),
         };
         let sizes = &page["sizes"];
         let boxes = Sizes {
-            trend: sizes["trend"]["w"].as_f64().zip(sizes["trend"]["h"].as_f64()),
-            daily: sizes["daily"]["w"].as_f64().zip(sizes["daily"]["h"].as_f64()),
+            trend: sizes["trend"]["w"]
+                .as_f64()
+                .zip(sizes["trend"]["h"].as_f64()),
+            daily: sizes["daily"]["w"]
+                .as_f64()
+                .zip(sizes["daily"]["h"].as_f64()),
             heat: sizes["heat"]["w"].as_f64().map(|w| {
-                (Some(w), sizes["heat"]["h"].as_f64(), sizes["heat"]["cellW"].as_f64())
+                (
+                    Some(w),
+                    sizes["heat"]["h"].as_f64(),
+                    sizes["heat"]["cellW"].as_f64(),
+                )
             }),
         };
         let (usage, paths) = analytics_usage_view::usage_view(
-            &case["payload"], &state, facts.now, zone_name, &facts.zone, style, &boxes,
+            &case["payload"],
+            &state,
+            facts.now,
+            zone_name,
+            &facts.zone,
+            style,
+            &boxes,
         )
         .expect("usage view");
         let expected = &case["views"]["usage"];
@@ -588,8 +651,8 @@ fn the_whole_usage_view_and_the_page_view_are_the_scripts_own() {
             focus_height: sizes["focus"]["h"].as_f64(),
             compare: &compare,
         };
-        let quota = quota_view::quota_view(&case["payload"], &ctx, &facts.zone, style)
-            .expect("quota");
+        let quota =
+            quota_view::quota_view(&case["payload"], &ctx, &facts.zone, style).expect("quota");
         let hidden = analytics_accounts::hidden_providers(Some(dashboard));
         let accounts = analytics_accounts::accounts(
             &case["payload"],
@@ -636,7 +699,11 @@ fn the_page_range_is_the_scripts_own() {
             cbm_sort: page["cbmSort"].as_str().unwrap_or("cost").to_owned(),
             donut_open: page["donutOpen"]
                 .as_array()
-                .map(|list| list.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
+                .map(|list| {
+                    list.iter()
+                        .filter_map(|v| v.as_str().map(str::to_owned))
+                        .collect()
+                })
                 .unwrap_or_default(),
             split: page["split"].as_bool().unwrap_or(false),
             cache: page["cache"].as_bool().unwrap_or(false),

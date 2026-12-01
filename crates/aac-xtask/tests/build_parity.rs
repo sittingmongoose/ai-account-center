@@ -545,7 +545,10 @@ fn agent_source_hash_ignores_unrelated_lock_edits_and_tracks_closure_changes() {
 
     // The transport policy (`artifact_cap`) and the shared secret policy are compiled into the
     // agent with `include_str!`, so an edit to either must move the pin in both implementations.
-    write("crates/aac-presentation/src/read_context.rs", "// fixture\n");
+    write(
+        "crates/aac-presentation/src/read_context.rs",
+        "// fixture\n",
+    );
     assert_eq!(
         build::source_hash(r, Kind::Agent).expect("restored"),
         baseline

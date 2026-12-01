@@ -12,7 +12,7 @@ use crate::analytics_usage_head::{and_list, int_text_any, tokc};
 use crate::js::{self, R, Zone};
 use aac_num::ecma;
 use aac_num::intl;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 /// The tool ids and words the grid draws (`SOURCE_TOOLS`, in its order).
 pub const SOURCE_TOOLS: [(&str, &str); 22] = crate::analytics_usage::SOURCE_TOOLS;
@@ -77,12 +77,15 @@ fn integer(value: Option<&Value>) -> Option<i64> {
 fn no_local_log(r: &Value) -> bool {
     let detail = text(r.get("detail")).to_lowercase();
     text(r.get("state")) == "unavailable"
-        && (detail.contains("no local usage log") || detail.contains("not measured on this computer"))
+        && (detail.contains("no local usage log")
+            || detail.contains("not measured on this computer"))
 }
 
 /// `notMeasured`: an unavailable source on a computer the usage scanner did not read.
 fn not_measured(r: &Value) -> bool {
-    text(r.get("detail")).to_lowercase().contains("not measured on this computer")
+    text(r.get("detail"))
+        .to_lowercase()
+        .contains("not measured on this computer")
 }
 
 /// `capFirst`: the first character uppercased.
@@ -108,7 +111,10 @@ pub fn cursor_account_line(account: Option<&Value>, now: i64) -> R<String> {
     };
     let at = ecma::parse_instant(text(account.get("readAt")));
     let read = match at {
-        Some(at) => format!("read {}", crate::analytics_view::rel_txt(at as f64, now as f64)),
+        Some(at) => format!(
+            "read {}",
+            crate::analytics_view::rel_txt(at as f64, now as f64)
+        ),
         None => "never read".to_owned(),
     };
     let from = ecma::parse_instant(text(account.get("coverageFrom")));
@@ -273,17 +279,15 @@ pub fn included_view(payload: &Value, now: i64, zone: &Zone, style: intl::Style)
     let list: Vec<&Value> = sources
         .into_iter()
         .filter(|r| {
-            SOURCE_TOOLS.iter().any(|(t, _)| Some(*t) == r.get("tool").and_then(Value::as_str))
+            SOURCE_TOOLS
+                .iter()
+                .any(|(t, _)| Some(*t) == r.get("tool").and_then(Value::as_str))
                 && hosts
                     .iter()
                     .any(|(h, _)| Some(h.as_str()) == r.get("host").and_then(Value::as_str))
                 && SOURCE_STATES.contains(&text(r.get("state")))
                 && {
-                    let key = format!(
-                        "{}|{}",
-                        text(r.get("tool")),
-                        text(r.get("host"))
-                    );
+                    let key = format!("{}|{}", text(r.get("tool")), text(r.get("host")));
                     if seen.contains(&key) {
                         false
                     } else {
@@ -294,14 +298,11 @@ pub fn included_view(payload: &Value, now: i64, zone: &Zone, style: intl::Style)
         })
         .collect();
     if list.is_empty() {
-        return Ok(json!({ "shown": false, "label": "", "line": "", "hosts": [], "rows": [], "foot": "" }));
+        return Ok(
+            json!({ "shown": false, "label": "", "line": "", "hosts": [], "rows": [], "foot": "" }),
+        );
     }
-    let read = |r: &&Value| {
-        matches!(
-            text(r.get("state")),
-            "ok" | "stale" | "cached" | "no_usage"
-        )
-    };
+    let read = |r: &&Value| matches!(text(r.get("state")), "ok" | "stale" | "cached" | "no_usage");
     let tools: Vec<(&str, &str)> = SOURCE_TOOLS
         .iter()
         .copied()
@@ -320,7 +321,11 @@ pub fn included_view(payload: &Value, now: i64, zone: &Zone, style: intl::Style)
     let nolog: Vec<(&str, &str)> = tools
         .iter()
         .copied()
-        .filter(|(t, _)| list.iter().filter(|r| text(r.get("tool")) == *t).all(|r| no_local_log(r)))
+        .filter(|(t, _)| {
+            list.iter()
+                .filter(|r| text(r.get("tool")) == *t)
+                .all(|r| no_local_log(r))
+        })
         .collect();
     let quiet_only = !nolog.is_empty()
         && nolog
@@ -392,7 +397,12 @@ pub fn included_view(payload: &Value, now: i64, zone: &Zone, style: intl::Style)
         } else {
             format!(
                 "{} keep{} no local usage records; quota readings still show on Home.",
-                and_list(&no_records.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>()),
+                and_list(
+                    &no_records
+                        .iter()
+                        .map(|s| (*s).to_owned())
+                        .collect::<Vec<_>>()
+                ),
                 if no_records.len() == 1 { "s" } else { "" }
             )
         },
@@ -401,7 +411,12 @@ pub fn included_view(payload: &Value, now: i64, zone: &Zone, style: intl::Style)
         } else {
             format!(
                 "{} {} installed, with no usage reader yet: {} usage is not counted here.",
-                and_list(&no_reader.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>()),
+                and_list(
+                    &no_reader
+                        .iter()
+                        .map(|s| (*s).to_owned())
+                        .collect::<Vec<_>>()
+                ),
                 if no_reader.len() == 1 { "is" } else { "are" },
                 if no_reader.len() == 1 { "its" } else { "their" }
             )
@@ -423,7 +438,12 @@ pub fn included_view(payload: &Value, now: i64, zone: &Zone, style: intl::Style)
                 } else {
                     format!(
                         " on {}",
-                        and_list(&included_hosts.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>())
+                        and_list(
+                            &included_hosts
+                                .iter()
+                                .map(|s| (*s).to_owned())
+                                .collect::<Vec<_>>()
+                        )
                     )
                 }
             )
@@ -476,15 +496,14 @@ pub fn included_view(payload: &Value, now: i64, zone: &Zone, style: intl::Style)
                 "{} files found{}{where_}.",
                 int_text_any(found as f64).unwrap_or_else(|| "Unavailable".to_owned()),
                 if roots > 0 {
-                    format!(
-                        " in {roots} folder{}",
-                        if roots == 1 { "" } else { "s" }
-                    )
+                    format!(" in {roots} folder{}", if roots == 1 { "" } else { "s" })
                 } else {
                     String::new()
                 }
             ));
-            let failed = counts.and_then(|c| integer(c.get("filesFailed"))).unwrap_or(0);
+            let failed = counts
+                .and_then(|c| integer(c.get("filesFailed")))
+                .unwrap_or(0);
             if failed > 0 {
                 parts.push(format!(
                     "{} could not be read.",
@@ -493,7 +512,9 @@ pub fn included_view(payload: &Value, now: i64, zone: &Zone, style: intl::Style)
             }
         }
         if text(r.get("reader")).starts_with("python-fallback") {
-            parts.push("Read with the older Python reader: default folders and T3 homes only.".to_owned());
+            parts.push(
+                "Read with the older Python reader: default folders and T3 homes only.".to_owned(),
+            );
         }
         parts.join(" ")
     };
@@ -507,18 +528,25 @@ pub fn included_view(payload: &Value, now: i64, zone: &Zone, style: intl::Style)
     let cell = |r: Option<&Value>, id: &str, tool: &str| -> R<Value> {
         let Some(r) = r else {
             if NO_READER_TOOLS.contains(&tool) {
-                return Ok(json!({ "id": id, "text": "Not found", "tone": "quiet", "tip": "No sign of this tool on this computer, or the computer was read by the older reader." }));
+                return Ok(
+                    json!({ "id": id, "text": "Not found", "tone": "quiet", "tip": "No sign of this tool on this computer, or the computer was read by the older reader." }),
+                );
             }
-            return Ok(json!({ "id": id, "text": "Not read", "tone": "quiet", "tip": "This computer is not read for this tool." }));
+            return Ok(
+                json!({ "id": id, "text": "Not read", "tone": "quiet", "tip": "This computer is not read for this tool." }),
+            );
         };
         let t = when(r);
         let partial = matches!(text(r.get("state")), "cached" | "unreadable");
         let last = match t {
             Some(t) => format!(
                 "{} {}.",
-                if partial { "Last full read" } else { "Last scan" },
-                crate::analytics_view::time_txt(zone, style, t)
-                    .ok_or(js::Decline("locale"))?
+                if partial {
+                    "Last full read"
+                } else {
+                    "Last scan"
+                },
+                crate::analytics_view::time_txt(zone, style, t).ok_or(js::Decline("locale"))?
             ),
             None if partial => "No complete read recorded.".to_owned(),
             None => "Never scanned.".to_owned(),
@@ -532,7 +560,9 @@ pub fn included_view(payload: &Value, now: i64, zone: &Zone, style: intl::Style)
         let state = text(r.get("state"));
         let cause = text(r.get("cause"));
         Ok(match state {
-            "scanning" => json!({ "id": id, "text": "Scanning…", "tone": "scanning", "tip": format!("{why}{last}") }),
+            "scanning" => {
+                json!({ "id": id, "text": "Scanning…", "tone": "scanning", "tip": format!("{why}{last}") })
+            }
             "ok" => {
                 let tip = [why.trim().to_owned(), events(r), found(r), last]
                     .into_iter()
@@ -549,7 +579,9 @@ pub fn included_view(payload: &Value, now: i64, zone: &Zone, style: intl::Style)
                     "tip": tip,
                 })
             }
-            "stale" => json!({ "id": id, "text": "Stale", "tone": "cached", "tip": format!("{why}Measured usage is included. {last}") }),
+            "stale" => {
+                json!({ "id": id, "text": "Stale", "tone": "cached", "tip": format!("{why}Measured usage is included. {last}") })
+            }
             "cached" => json!({
                 "id": id,
                 "text": if cause == "unreadable_folder" && integer(r.get("rowCount")).unwrap_or(0) > 0 {
@@ -586,17 +618,27 @@ pub fn included_view(payload: &Value, now: i64, zone: &Zone, style: intl::Style)
                     json!({ "id": id, "text": "No usage reader yet", "tone": "quiet", "tip": format!("{why}{}", found(r)) })
                 }
             }
-            "scan_failed" => json!({ "id": id, "text": "Scan failed", "tone": "unavailable", "tip": format!("{why}{last}") }),
+            "scan_failed" => {
+                json!({ "id": id, "text": "Scan failed", "tone": "unavailable", "tip": format!("{why}{last}") })
+            }
             "unreadable" => json!({
                 "id": id,
                 "text": if integer(r.get("rowCount")).unwrap_or(0) > 0 { "Read, partial" } else { "Can't read" },
                 "tone": if integer(r.get("rowCount")).unwrap_or(0) > 0 { "cached" } else { "unavailable" },
                 "tip": format!("{why}{last}"),
             }),
-            _ if not_measured(r) => json!({ "id": id, "text": "Not measured", "tone": "quiet", "tip": format!("{}.", cap_first(detail)) }),
-            _ if no_local_log(r) => json!({ "id": id, "text": "No usage log", "tone": "quiet", "tip": "This tool keeps no local usage log to read." }),
-            "not_installed" => json!({ "id": id, "text": "Not installed", "tone": "quiet", "tip": if why.is_empty() { "No usage logs for this tool were found on this computer.".to_owned() } else { why } }),
-            _ => json!({ "id": id, "text": "Unavailable", "tone": "unavailable", "tip": format!("{why}{last}") }),
+            _ if not_measured(r) => {
+                json!({ "id": id, "text": "Not measured", "tone": "quiet", "tip": format!("{}.", cap_first(detail)) })
+            }
+            _ if no_local_log(r) => {
+                json!({ "id": id, "text": "No usage log", "tone": "quiet", "tip": "This tool keeps no local usage log to read." })
+            }
+            "not_installed" => {
+                json!({ "id": id, "text": "Not installed", "tone": "quiet", "tip": if why.is_empty() { "No usage logs for this tool were found on this computer.".to_owned() } else { why } })
+            }
+            _ => {
+                json!({ "id": id, "text": "Unavailable", "tone": "unavailable", "tip": format!("{why}{last}") })
+            }
         })
     };
     let quiet: Vec<&str> = nolog.iter().map(|(t, _)| *t).collect();
@@ -611,14 +653,26 @@ pub fn included_view(payload: &Value, now: i64, zone: &Zone, style: intl::Style)
         }
         rows.push(json!({ "tool": label, "cells": cells }));
     }
-    let scanning = list.iter().filter(|r| text(r.get("state")) == "scanning").count();
-    let cached = list.iter().filter(|r| text(r.get("state")) == "cached").count();
+    let scanning = list
+        .iter()
+        .filter(|r| text(r.get("state")) == "scanning")
+        .count();
+    let cached = list
+        .iter()
+        .filter(|r| text(r.get("state")) == "cached")
+        .count();
     let down = list
         .iter()
         .filter(|r| text(r.get("state")) == "unavailable" && !no_local_log(r))
         .count();
-    let failed = list.iter().filter(|r| text(r.get("state")) == "scan_failed").count();
-    let unreadable = list.iter().filter(|r| text(r.get("state")) == "unreadable").count();
+    let failed = list
+        .iter()
+        .filter(|r| text(r.get("state")) == "scan_failed")
+        .count();
+    let unreadable = list
+        .iter()
+        .filter(|r| text(r.get("state")) == "unreadable")
+        .count();
     let flags = [
         (scanning > 0).then(|| format!("{scanning} scanning")),
         (cached > 0).then(|| format!("{cached} cached")),
@@ -639,4 +693,3 @@ pub fn included_view(payload: &Value, now: i64, zone: &Zone, style: intl::Style)
         "foot": "Usage from every computer is merged, grouped by the provider that served it (the route each log records; a route no provider claims is under Other) and divided by model. A tool a scan has not finished says Scanning until one does; a source that cannot be read keeps its last scan (cached), or says Scan failed, Can't read or Unavailable with the reason in its tip. A missing reading is never counted as zero.",
     }))
 }
-
