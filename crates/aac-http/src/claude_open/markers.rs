@@ -390,10 +390,10 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
     (if month <= 2 { year + 1 } else { year }, month, day)
 }
 
-/// 16 random bytes as lowercase hex, from the kernel's urandom (never a guessable source).
+/// 16 random bytes as lowercase hex, from the OS entropy source (never a guessable source).
 fn nonce() -> io::Result<String> {
     let mut bytes = [0u8; 16];
-    File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    getrandom::fill(&mut bytes).map_err(io::Error::other)?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
@@ -607,6 +607,20 @@ mod tests {
         assert!(iso_date("2026-10-02"));
         assert!(!iso_date("not-a-date"));
         assert!(!iso_date("2026-13-02T00:00:00Z"));
+    }
+
+    #[test]
+    fn a_nonce_comes_from_the_os_on_every_host() {
+        // Windows has no /dev/urandom; the old read refused there, so a real Open could not arm.
+        let first = nonce().expect("the OS entropy source answers");
+        let second = nonce().expect("the OS entropy source answers");
+        assert_eq!(first.len(), 32);
+        assert!(
+            first
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        );
+        assert_ne!(first, second);
     }
 
     #[test]

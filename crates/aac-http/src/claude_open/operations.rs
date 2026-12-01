@@ -153,12 +153,10 @@ fn key(scope: &str, profile_id: &str, platform: &str) -> String {
 /// 12 random bytes as lowercase hex for the operation id.
 fn operation_id() -> String {
     let mut bytes = [0u8; 12];
-    if std::fs::File::open("/dev/urandom")
-        .and_then(|mut file| std::io::Read::read_exact(&mut file, &mut bytes))
-        .is_err()
-    {
-        // A missing urandom cannot happen on the Linux host; a fixed id would collide, so
-        // fall back to the clock and a counter-free unique suffix is impossible: refuse.
+    if getrandom::fill(&mut bytes).is_err() {
+        // A failed entropy source would give every operation the same id, so refuse (no id)
+        // rather than invent one. `getrandom` is the OS source on every host; the old
+        // `/dev/urandom` read returned empty ids on Windows, where every Open then collided.
         return String::new();
     }
     format!(
