@@ -10,12 +10,14 @@ use base64::Engine;
 use serde_json::Value;
 use std::io::Write;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
 
 /// The reference's `WINDOWS_SCRIPT_MAX_BYTES`: the measured safe stdin range.
 pub(crate) const WINDOWS_SCRIPT_MAX_BYTES: usize = 16 * 1024;
 /// `MAX_WINDOWS_COMMAND`: safely under the 8191-character command-line limit.
 const MAX_WINDOWS_COMMAND: usize = 7600;
+const OPEN_COMMAND_PREFIX: &str = "powershell.exe -NoProfile -NonInteractive -EncodedCommand ";
 /// The reference's `maxBuffer` for a host step's reply.
 const MAX_REPLY_BYTES: usize = 64 * 1024;
 
@@ -186,7 +188,16 @@ pub(crate) fn windows_account_list_script(ids: &[String]) -> Result<Vec<String>,
 
 /// `openClaudeWindowsLauncher`'s encoded command: the fixed task checks and start, with the
 /// account-list step when the list carries this profile and fits the command-line limit.
+#[cfg(test)]
 pub(crate) fn windows_open_command(
+    profile_id: &str,
+    account_list: Option<&[String]>,
+) -> Result<String, Failure> {
+    let script = windows_open_script(profile_id, account_list)?;
+    Ok(format!("{OPEN_COMMAND_PREFIX}{}", encoded_command(&script)))
+}
+
+fn windows_open_script(
     profile_id: &str,
     account_list: Option<&[String]>,
 ) -> Result<String, Failure> {
@@ -196,7 +207,7 @@ pub(crate) fn windows_open_command(
             "Select a configured Claude Windows account.",
         ));
     }
-    let encode = |list_lines: &[String]| -> String {
+    let script = |list_lines: &[String]| -> String {
         let mut parts = vec!["$ErrorActionPreference = 'Stop'".to_string()];
         parts.extend(list_lines.iter().cloned());
         parts.extend([
@@ -210,125 +221,156 @@ pub(crate) fn windows_open_command(
             "if (@($task.Triggers | Where-Object { $null -ne $_ }).Count -ne 0 -or -not $task.Settings.Enabled -or -not $task.Settings.AllowDemandStart) { exit 1 }".to_string(),
             "Start-ScheduledTask -InputObject $task".to_string(),
         ]);
-        let script = parts.join("; ");
-        format!(
-            "powershell.exe -NoProfile -NonInteractive -EncodedCommand {}",
-            encoded_command(&script)
-        )
+        parts.join("; ")
     };
-    let mut command = encode(&[]);
+    let mut command = script(&[]);
     if let Some(list) = account_list
         && list.iter().any(|id| id == profile_id)
         && let Ok(list_lines) = windows_account_list_script(list)
     {
-        let with_list = encode(&list_lines);
-        if with_list.len() <= MAX_WINDOWS_COMMAND {
+        let with_list = script(&list_lines);
+        if OPEN_COMMAND_PREFIX.len() + encoded_command(&with_list).len() <= MAX_WINDOWS_COMMAND {
             command = with_list;
         }
     }
     Ok(command)
 }
 
-/// Run one fixed script locally behind the reference bootstrap and read its small JSON
-/// reply. A fixture home redirects the environment roots the script reads; the shell-folder
-/// and task steps are refused in fixture mode before reaching this function.
-/// `GetFolderPath` expands `%USERPROFILE%` from the registry, so Check-Link needs the real
-/// one: session and state keep it (they never touch the trash root); purge redirects it.
-fn run_script(
-    script: &str,
-    fixture_home: Option<&Path>,
-    redirect_userprofile: bool,
-) -> Result<Value, Failure> {
-    let mut command = Command::new("powershell.exe");
-    command
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-EncodedCommand",
-            &encoded_command(BOOTSTRAP_TEXT),
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    if let Some(home) = fixture_home {
-        command
-            .env("APPDATA", home.join("AppData").join("Roaming"))
-            .env("LOCALAPPDATA", home.join("AppData").join("Local"));
-        if redirect_userprofile {
-            command.env("USERPROFILE", home);
-        }
-    }
-    let mut child = command
-        .spawn()
-        .map_err(|_| Failure::new(Cause::Refused, "A Claude host step failed."))?;
-    if let Some(stdin) = child.stdin.as_mut() {
-        let _ = stdin.write_all(script.as_bytes());
-        let _ = stdin.flush();
-    }
-    drop(child.stdin.take());
-    let output = child
-        .wait_with_output()
-        .map_err(|_| Failure::new(Cause::Refused, "A Claude host step failed."))?;
-    if output.stdout.len() > MAX_REPLY_BYTES {
-        return Err(Failure::new(
-            Cause::OutputTooLarge,
-            "Claude host reply is too large.",
-        ));
-    }
-    if !output.status.success() {
-        return Err(match output.status.code() {
-            Some(3) => Failure::new(Cause::InUse, "The Claude profile already exists."),
-            _ => Failure::new(Cause::Refused, "A Claude host step failed."),
-        });
-    }
-    let text = String::from_utf8(output.stdout)
-        .map_err(|_| Failure::new(Cause::Refused, "A Claude host step failed."))?;
-    let value: Value = serde_json::from_str(text.trim())
-        .map_err(|_| Failure::new(Cause::Refused, "A Claude host step failed."))?;
-    if !value.is_object() {
-        return Err(Failure::new(Cause::Refused, "A Claude host step failed."));
-    }
-    Ok(value)
+pub(super) struct Worker {
+    #[cfg(windows)]
+    job: crate::windows_job::Job,
 }
 
-pub(crate) fn run(req: &HostRequest, fixture_home: Option<&Path>) -> Result<Value, Failure> {
-    let launcher = req.launcher.as_ref();
-    match req.op {
-        Op::Open => {
-            let profile_id = req.profile_id.as_deref().ok_or_else(validation)?;
-            let command = windows_open_command(profile_id, req.account_list.as_deref())?;
-            // The command is the reference's full command line; run its fixed argv locally.
-            let script_b64 = command.rsplit(' ').next().ok_or_else(validation)?;
-            let mut child = Command::new("powershell.exe")
-                .args([
-                    "-NoProfile",
-                    "-NonInteractive",
-                    "-EncodedCommand",
-                    script_b64,
-                ])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .map_err(|_| Failure::new(Cause::Refused, "A Claude host step failed."))?;
-            let status = child
-                .wait()
-                .map_err(|_| Failure::new(Cause::Refused, "A Claude host step failed."))?;
-            if !status.success() {
-                return Err(Failure::new(Cause::Refused, "A Claude host step failed."));
+/// The request owns this lease even while the blocking worker still has a reference. Dropping
+/// the request closes the kill-on-close job before the agent writes the terminal event.
+pub(super) struct WorkerLease(pub(super) Arc<Worker>);
+
+impl Drop for WorkerLease {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        self.0.job.close();
+        #[cfg(not(windows))]
+        let _ = &self.0;
+    }
+}
+
+impl Worker {
+    pub(super) fn new() -> Result<Self, Failure> {
+        Ok(Self {
+            #[cfg(windows)]
+            job: crate::windows_job::Job::create().ok_or_else(host_failed)?,
+        })
+    }
+
+    /// The fixed bootstrap waits for all stdin before running the script. On Windows, assign
+    /// PowerShell to the job before sending it any script bytes.
+    fn start_script(
+        &self,
+        script: &str,
+        fixture_home: Option<&Path>,
+        redirect_userprofile: bool,
+        stdout: Stdio,
+    ) -> Result<Child, Failure> {
+        let mut command = Command::new("powershell.exe");
+        command
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-EncodedCommand",
+                &encoded_command(BOOTSTRAP_TEXT),
+            ])
+            .stdin(Stdio::piped())
+            .stdout(stdout)
+            .stderr(Stdio::null());
+        if let Some(home) = fixture_home {
+            command
+                .env("APPDATA", home.join("AppData").join("Roaming"))
+                .env("LOCALAPPDATA", home.join("AppData").join("Local"));
+            if redirect_userprofile {
+                command.env("USERPROFILE", home);
             }
-            Ok(serde_json::json!({"ok": true}))
         }
-        op => {
-            let script = windows_host_script(
-                op,
-                req.profile_id.as_deref(),
-                req.trash_name.as_deref(),
-                launcher,
-            )?;
-            run_script(&script, fixture_home, matches!(op, Op::Purge))
+        let mut child = command.spawn().map_err(|_| host_failed())?;
+        #[cfg(windows)]
+        if !self.job.assign(&child) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(host_failed());
+        }
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(script.as_bytes());
+            let _ = stdin.flush();
+        }
+        Ok(child)
+    }
+
+    /// Read the fixed script's small JSON reply. Fixture roots are isolated from shell folders.
+    fn run_script(
+        &self,
+        script: &str,
+        fixture_home: Option<&Path>,
+        redirect_userprofile: bool,
+    ) -> Result<Value, Failure> {
+        let output = self
+            .start_script(script, fixture_home, redirect_userprofile, Stdio::piped())?
+            .wait_with_output()
+            .map_err(|_| Failure::new(Cause::Refused, "A Claude host step failed."))?;
+        if output.stdout.len() > MAX_REPLY_BYTES {
+            return Err(Failure::new(
+                Cause::OutputTooLarge,
+                "Claude host reply is too large.",
+            ));
+        }
+        if !output.status.success() {
+            return Err(match output.status.code() {
+                Some(3) => Failure::new(Cause::InUse, "The Claude profile already exists."),
+                _ => Failure::new(Cause::Refused, "A Claude host step failed."),
+            });
+        }
+        let text = String::from_utf8(output.stdout)
+            .map_err(|_| Failure::new(Cause::Refused, "A Claude host step failed."))?;
+        let value: Value = serde_json::from_str(text.trim())
+            .map_err(|_| Failure::new(Cause::Refused, "A Claude host step failed."))?;
+        if !value.is_object() {
+            return Err(Failure::new(Cause::Refused, "A Claude host step failed."));
+        }
+        Ok(value)
+    }
+
+    pub(super) fn run(
+        &self,
+        req: &HostRequest,
+        fixture_home: Option<&Path>,
+    ) -> Result<Value, Failure> {
+        let launcher = req.launcher.as_ref();
+        match req.op {
+            Op::Open => {
+                let profile_id = req.profile_id.as_deref().ok_or_else(validation)?;
+                let script = windows_open_script(profile_id, req.account_list.as_deref())?;
+                let mut child = self.start_script(&script, None, false, Stdio::null())?;
+                let status = child
+                    .wait()
+                    .map_err(|_| Failure::new(Cause::Refused, "A Claude host step failed."))?;
+                if !status.success() {
+                    return Err(Failure::new(Cause::Refused, "A Claude host step failed."));
+                }
+                Ok(serde_json::json!({"ok": true}))
+            }
+            op => {
+                let script = windows_host_script(
+                    op,
+                    req.profile_id.as_deref(),
+                    req.trash_name.as_deref(),
+                    launcher,
+                )?;
+                self.run_script(&script, fixture_home, matches!(op, Op::Purge))
+            }
         }
     }
+}
+
+fn host_failed() -> Failure {
+    Failure::new(Cause::Refused, "A Claude host step failed.")
 }
 
 #[cfg(test)]

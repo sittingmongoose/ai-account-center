@@ -319,12 +319,18 @@ fn parse_request(args: &Value) -> Result<HostRequest, Failure> {
     Ok(req)
 }
 
-pub(crate) fn run(args: &Value) -> Result<Value, Failure> {
+pub(crate) async fn run_verb(args: Value) -> Result<Value, Failure> {
+    let worker = std::sync::Arc::new(windows::Worker::new()?);
+    let _lease = windows::WorkerLease(worker.clone());
+    crate::blocking(move || run(&args, &worker)).await
+}
+
+fn run(args: &Value, worker: &windows::Worker) -> Result<Value, Failure> {
     // The proof scope covers the whole verb: a reject anywhere (an unknown key, an
     // unproven spelling, a Python-only JSON number) delegates it to the reference.
     let mut outcome: Result<Value, Failure> = Ok(json!({}));
     let value = proof::scope(|| {
-        outcome = run_inner(args);
+        outcome = run_inner(args, worker);
         outcome.clone().unwrap_or_else(|_| json!({}))
     });
     if value == proof::fallback() {
@@ -334,7 +340,7 @@ pub(crate) fn run(args: &Value) -> Result<Value, Failure> {
     }
 }
 
-fn run_inner(args: &Value) -> Result<Value, Failure> {
+fn run_inner(args: &Value, worker: &windows::Worker) -> Result<Value, Failure> {
     let req = parse_request(args)?;
     let now_ms = match req.now_ms {
         Some(now) => now,
@@ -379,7 +385,7 @@ fn run_inner(args: &Value) -> Result<Value, Failure> {
             {
                 return Err(refused("fixture mode cannot run shell-folder steps"));
             }
-            windows::run(&req, fixture_home)
+            worker.run(&req, fixture_home)
         }
     }
 }

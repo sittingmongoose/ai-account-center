@@ -34,6 +34,8 @@ mod signin;
 /// Interactive sign-in session state machine, PTY driver, journal and verb.
 pub mod signin_session;
 pub mod web_session;
+#[cfg(windows)]
+mod windows_job;
 use aac_core::{Cause, Failure, UtcMs};
 use aac_protocol::{
     Control, Event, Handshake, MAX_FRAME_BYTES, MAX_HISTORY_FRAME_BYTES, MAX_SCAN_FRAME_BYTES,
@@ -552,6 +554,9 @@ pub(crate) async fn blocking<T: Send + 'static>(
 
 async fn dispatch(request: &Request) -> Result<serde_json::Value, Failure> {
     tokio::task::yield_now().await;
+    if request.verb == "claude-host" {
+        return claude_host::run_verb(request.args.clone()).await;
+    }
     if matches!(
         request.verb.as_str(),
         "key-store"
@@ -560,7 +565,6 @@ async fn dispatch(request: &Request) -> Result<serde_json::Value, Failure> {
             | "failover-inventory"
             | "signin-expiry"
             | "launch"
-            | "claude-host"
             | "muse-login-identity"
             | "login-inventory"
             | "login-put"
@@ -572,7 +576,6 @@ async fn dispatch(request: &Request) -> Result<serde_json::Value, Failure> {
         return blocking(move || match verb.as_str() {
             "key-store" => key_store::run(&args),
             "launch" => launch::run(&args),
-            "claude-host" => claude_host::run(&args),
             "t3-pins" => pins::run(&args),
             "failover-inventory" => failover::run(&args),
             "signin-expiry" => signin::run(&args),

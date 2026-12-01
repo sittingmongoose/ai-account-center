@@ -363,6 +363,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "crates/aac-agent/tests/windows_host_cancel.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "crates/aac-api/src/details.rs",
       "kind": "internal",
       "evidence": [],

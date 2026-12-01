@@ -701,96 +701,6 @@ fn known_forget(id: &str) {
     lock(&KNOWN).retain(|entry| entry.id != id);
 }
 
-#[cfg(windows)]
-mod win_job {
-    use super::lock;
-    use std::{
-        ffi::c_void,
-        os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle, RawHandle},
-        sync::Mutex,
-    };
-    use windows_sys::Win32::Foundation::HANDLE;
-
-    #[repr(C)]
-    struct BasicLimit {
-        per_process_user_time_limit: i64,
-        per_job_user_time_limit: i64,
-        limit_flags: u32,
-        minimum_working_set_size: usize,
-        maximum_working_set_size: usize,
-        active_process_limit: u32,
-        affinity: usize,
-        priority_class: u32,
-        scheduling_class: u32,
-    }
-
-    #[repr(C)]
-    struct ExtendedLimit {
-        basic: BasicLimit,
-        io: [u64; 6],
-        process_memory_limit: usize,
-        job_memory_limit: usize,
-        peak_process_memory_used: usize,
-        peak_job_memory_used: usize,
-    }
-
-    const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION: i32 = 9;
-    const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x2000;
-
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn CreateJobObjectW(security: *const c_void, name: *const u16) -> HANDLE;
-        fn SetInformationJobObject(
-            job: HANDLE,
-            class: i32,
-            info: *const c_void,
-            length: u32,
-        ) -> i32;
-        fn AssignProcessToJobObject(job: HANDLE, process: HANDLE) -> i32;
-    }
-
-    pub(super) struct Job(Mutex<Option<OwnedHandle>>);
-
-    impl Job {
-        pub(super) fn create() -> Option<Self> {
-            // SAFETY: null pointers create an anonymous job object; result is checked for null.
-            let handle = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
-            if handle.is_null() {
-                return None;
-            }
-            // SAFETY: handle was created by CreateJobObjectW and is owned exclusively here.
-            let job = unsafe { OwnedHandle::from_raw_handle(handle) };
-            // SAFETY: all-zero ExtendedLimit is a valid Win32 JOBOBJECT_EXTENDED_LIMIT_INFORMATION.
-            let mut info: ExtendedLimit = unsafe { std::mem::zeroed() };
-            info.basic.limit_flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-            // SAFETY: class 9 matches ExtendedLimit and length matches its byte size.
-            let ok = unsafe {
-                SetInformationJobObject(
-                    job.as_raw_handle(),
-                    JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
-                    std::ptr::from_ref(&info).cast(),
-                    std::mem::size_of::<ExtendedLimit>() as u32,
-                )
-            };
-            (ok != 0).then(|| Self(Mutex::new(Some(job))))
-        }
-
-        pub(super) fn assign(&self, process: RawHandle) -> bool {
-            let held = lock(&self.0);
-            let Some(job) = held.as_ref() else {
-                return false;
-            };
-            // SAFETY: both handles are open kernel handles for a job and a process.
-            !process.is_null()
-                && unsafe { AssignProcessToJobObject(job.as_raw_handle(), process) } != 0
-        }
-
-        pub(super) fn close(&self) {
-            let _ = lock(&self.0).take();
-        }
-    }
-}
-
 /// A live issue's launcher (Python `Issuer`): what `terminate` stops before it has answered.
 pub(super) struct Issuer {
     /// Held around `try_wait` reaping and `killpg` so a reaped PID is never signalled.
@@ -800,7 +710,7 @@ pub(super) struct Issuer {
     #[cfg(unix)]
     pid: AtomicU32,
     #[cfg(windows)]
-    job: win_job::Job,
+    job: crate::windows_job::Job,
 }
 
 impl Issuer {
@@ -820,7 +730,7 @@ impl Issuer {
                 reap_lock: Mutex::new(()),
                 stopped: AtomicBool::new(false),
                 reaped: AtomicBool::new(false),
-                job: win_job::Job::create().ok_or_else(protection_failed)?,
+                job: crate::windows_job::Job::create().ok_or_else(protection_failed)?,
             })
         }
     }
@@ -1133,14 +1043,11 @@ fn auth_command_blocking(
         let mut child = spawn_auth_command(&argv, true, true)
             .map_err(|_| UpdateFailure::new("t3_cli_not_started"))?;
         #[cfg(windows)]
-        {
-            use std::os::windows::io::AsRawHandle as _;
-            if !issuer.job.assign(child.as_raw_handle()) {
-                drop(child.stdin.take());
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(protection_failed());
-            }
+        if !issuer.job.assign(&child) {
+            drop(child.stdin.take());
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(protection_failed());
         }
         issuer.running(child.id());
         if TERMINATING.load(Ordering::SeqCst) {
