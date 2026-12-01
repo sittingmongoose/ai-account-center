@@ -27,7 +27,8 @@ use aac_status::read_context::{Date, Presentation};
 use aac_status::share::check::RunRow;
 use aac_status::share::{NodeFs, Problem, ReadError, ShareFs, is_missing, showable, stat_key};
 use aac_status::validate;
-use aac_store::scoreboard_inputs::{self, Input, Scratch};
+use aac_store::error::{Error as StoreError, Result as StoreResult};
+use aac_store::scoreboard_inputs::{self, Input, Scratch, ScratchRead, ScratchWrite};
 use aac_views::decline::Decline;
 use aac_views::js_json::Writer;
 use axum::body::Bytes;
@@ -149,12 +150,13 @@ struct FullScan {
 }
 
 /// One share-fallback (or test) run kept compactly when the store is unavailable.
+#[derive(Clone, Deserialize, Serialize)]
 struct ShareRunEntry {
     at: u64,
     file: String,
     first_seen_at: u64,
     sha256: String,
-    doc_text: Arc<str>,
+    doc_text: Box<str>,
     id: String,
     writer: String,
     source: Option<String>,
@@ -216,7 +218,7 @@ impl RunEntry {
             file,
             first_seen_at,
             sha256,
-            doc_text: Arc::from(doc.to_string()),
+            doc_text: doc.to_string().into_boxed_str(),
             id: doc["id"].as_str().unwrap_or_default().to_string(),
             writer: doc["writer"].as_str().unwrap_or_default().to_string(),
             source: doc["source"].as_str().map(str::to_string),
@@ -529,6 +531,7 @@ struct StoreFacts {
 }
 
 /// What a share-only read reports instead of store history (`RunsReader.snapshot`).
+#[derive(Deserialize, Serialize)]
 struct ShareRead {
     state: String,
     scanned_at: Option<u64>,
@@ -1114,30 +1117,63 @@ impl FactsKey {
     }
 }
 
-/// The facts this owner computed itself, the completed text they were built from (the base a
-/// catalog-scan-stamp patch reads, never a patched copy, so each tick adds one date fact
-/// instead of chaining the last tick's) and their parsed presentation, once per key.
-struct ComputedFacts {
-    key: FactsKey,
-    facts_text: String,
-    presentation: Arc<Presentation>,
-}
-
 /// One share run file's scan outcome, reused while its stat print (size, mtime, inode,
 /// ctime) holds: the parsed row (with its first-seen stamp) or the refusal reason.
-#[derive(Clone)]
+#[derive(Deserialize, Serialize)]
 enum CachedOutcome {
-    Row { row: Arc<RunEntry> },
+    Row { row: Box<ShareRunEntry> },
     Problem { reason: String },
 }
 
-#[derive(Clone)]
+#[derive(Deserialize, Serialize)]
 struct CachedRun {
     print: String,
     outcome: CachedOutcome,
 }
 
-fn open_scratch() -> aac_store::error::Result<Scratch> {
+/// The completed share scan's MVCC view. The cache keeps only a weak reference to
+/// decoded rows: overlapping callers can share a decode, and the last caller frees it.
+struct ShareSnapshot {
+    key: (u64, String),
+    seq: u64,
+    disk: ScratchRead,
+    decoded: Mutex<std::sync::Weak<HeldRuns>>,
+}
+
+impl ShareSnapshot {
+    fn load(&self) -> StoreResult<Arc<HeldRuns>> {
+        let mut decoded = self.decoded.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(held) = decoded.upgrade() {
+            return Ok(held);
+        }
+        let mut rows = Vec::new();
+        self.disk.for_each("snapshot/rows/", |bytes| {
+            let row: ShareRunEntry = serde_json::from_slice(bytes)?;
+            rows.push(Arc::new(RunEntry::Share(Box::new(row))));
+            Ok(())
+        })?;
+        let mut problems = Vec::new();
+        self.disk.for_each("snapshot/problems", |bytes| {
+            problems = serde_json::from_slice(bytes)?;
+            Ok(())
+        })?;
+        let mut read = None;
+        self.disk.for_each("snapshot/read", |bytes| {
+            read = Some(serde_json::from_slice(bytes)?);
+            Ok(())
+        })?;
+        let read = read.ok_or_else(|| StoreError::new("corrupt", "missing share scan state"))?;
+        let held = Arc::new(
+            HeldRuns::from_entries(self.key.clone(), rows, problems, None)
+                .with_share(read)
+                .with_seq(self.seq),
+        );
+        *decoded = Arc::downgrade(&held);
+        Ok(held)
+    }
+}
+
+fn open_scratch() -> StoreResult<Scratch> {
     Scratch::open(tempfile::tempfile()?)
 }
 
@@ -1205,21 +1241,18 @@ pub(crate) struct ScoreboardOwned {
     views: Mutex<IndexMap<String, Arc<CachedView>>>,
     /// The last good view per filter, across generations: served while its refresh runs.
     last_good: Mutex<IndexMap<String, Arc<CachedView>>>,
-    /// The last pushed facts generation, parsed once: (its id, its presentation). Only
-    /// generations pushed into the feed land here; computed facts never do (they would
-    /// shadow a newer snapshot under an old snapshot-blind id).
-    parsed_facts: Mutex<Option<(String, std::sync::Arc<Presentation>)>>,
-    /// The facts computed here when the front door pushed none, once per held snapshot.
-    computed_facts: Mutex<Option<ComputedFacts>>,
+    /// The key of the base facts text in scratch. A quiet catalog tick patches its date
+    /// in the response and leaves the base text in the database.
+    computed_facts: Mutex<Option<FactsKey>>,
     /// One facts computation at a time (the computation itself runs on the blocking pool).
     facts_compute: tokio::sync::Mutex<()>,
     /// This owner itself, for the background view refresh (set once by `new`).
     me: std::sync::OnceLock<std::sync::Weak<Self>>,
     /// Bumped every time a new runs snapshot is held (the caches above key on it).
     held_seq: AtomicU64,
-    /// Per-file share scan outcomes by relative path (see [`CachedRun`]). Shared with the
-    /// detached scan task, which mutates it in place: a dropped caller can never wipe it.
-    share_cache: Arc<Mutex<HashMap<String, CachedRun>>>,
+    /// A separate scratch Store keeps a share scan's SMB reads off the catalog/ingest writer.
+    share_disk: std::sync::OnceLock<Arc<Scratch>>,
+    share_snapshot: Mutex<Option<Arc<ShareSnapshot>>>,
     /// A share scan is running in its detached task: warm callers take the held snapshot.
     share_scan_running: AtomicBool,
     /// The last detached share scan failed (its blocking task died): cold callers decline.
@@ -1277,12 +1310,12 @@ impl ScoreboardOwned {
             recorded_store: Arc::new(Mutex::new(None)),
             views: Mutex::new(IndexMap::new()),
             last_good: Mutex::new(IndexMap::new()),
-            parsed_facts: Mutex::new(None),
             computed_facts: Mutex::new(None),
             facts_compute: tokio::sync::Mutex::new(()),
             me: std::sync::OnceLock::new(),
             held_seq: AtomicU64::new(0),
-            share_cache: Arc::new(Mutex::new(HashMap::new())),
+            share_disk: std::sync::OnceLock::new(),
+            share_snapshot: Mutex::new(None),
             share_scan_running: AtomicBool::new(false),
             share_scan_failed: AtomicBool::new(false),
             share_scan_done: tokio::sync::Notify::new(),
@@ -1853,6 +1886,13 @@ impl ScoreboardOwned {
                 return Ok(held);
             }
         }
+        if current_inc.is_none()
+            && let Some(snapshot) = self.current_share()
+            && snapshot.key == key
+            && now.saturating_sub(self.share_held_at.load(Ordering::SeqCst)) < CACHE_MS
+        {
+            return Self::load_share(snapshot).await;
+        }
         let Some(store) = &self.store else {
             return self.share_held(clock).await;
         };
@@ -1904,41 +1944,37 @@ impl ScoreboardOwned {
     /// takes the held snapshot while the scan refreshes it; a cold caller waits for the
     /// one scan to land, bounded: a failed scan declines at once, a scan that never lands
     /// declines `deadline` at the bound instead of wedging the caller forever.
+    fn current_share(&self) -> Option<Arc<ShareSnapshot>> {
+        self.share_snapshot
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    async fn load_share(snapshot: Arc<ShareSnapshot>) -> Result<Arc<HeldRuns>, Decline> {
+        tokio::task::spawn_blocking(move || snapshot.load())
+            .await
+            .map_err(|_| Decline::Internal)?
+            .map_err(|_| Decline::Internal)
+    }
+
     async fn share_held(&self, clock: Option<u64>) -> Result<Arc<HeldRuns>, Decline> {
         let now = clock.unwrap_or_else(now_ms);
         self.ensure_catalog(now);
         self.kick_share_scan(now);
-        let held = self
-            .held_runs
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone()
-            .filter(|h| h.store_incarnation.is_none());
-        if let Some(held) = held {
-            return Ok(held);
-        }
         let deadline =
             tokio::time::Instant::now() + std::time::Duration::from_millis(SHARE_COLD_WAIT_MS);
         loop {
             let notified = self.share_scan_done.notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
-            let held = self
-                .held_runs
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .clone()
-                .filter(|h| h.store_incarnation.is_none());
-            if let Some(held) = held {
-                return Ok(held);
+            if let Some(snapshot) = self.current_share() {
+                return Self::load_share(snapshot).await;
             }
             if !self.share_scan_running.load(Ordering::SeqCst) {
                 if self.share_scan_failed.load(Ordering::SeqCst) {
                     return Err(Decline::Internal);
                 }
-                // Nothing running and nothing held (a kick that could not start): kick
-                // again and re-check from the top, where a just-landed snapshot or the
-                // failure flag decides.
                 self.kick_share_scan(now);
                 continue;
             }
@@ -1948,14 +1984,8 @@ impl ScoreboardOwned {
                     .await
                     .is_err()
             {
-                let held = self
-                    .held_runs
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .clone()
-                    .filter(|h| h.store_incarnation.is_none());
-                if let Some(held) = held {
-                    return Ok(held);
+                if let Some(snapshot) = self.current_share() {
+                    return Self::load_share(snapshot).await;
                 }
                 eprintln!(
                     "aac-http: scoreboard share scan did not land within {SHARE_COLD_WAIT_MS} ms"
@@ -2010,36 +2040,57 @@ impl ScoreboardOwned {
         });
     }
 
-    /// One detached share scan: the blocking scan over the shared per-file cache, then
-    /// its snapshot held for every later caller. Whether it landed a snapshot.
+    fn share_database(&self) -> StoreResult<Arc<Scratch>> {
+        if let Some(disk) = self.share_disk.get() {
+            return Ok(Arc::clone(disk));
+        }
+        let disk = Arc::new(open_scratch()?);
+        Ok(Arc::clone(self.share_disk.get_or_init(|| disk)))
+    }
+
+    /// Publish the per-file outcomes and new snapshot in one commit. A cancelled
+    /// request leaves this detached scan running, and a failed write preserves the
+    /// last completed snapshot.
     async fn run_share_scan(&self, now: u64) -> bool {
         let root = self.root.clone();
-        let cache = Arc::clone(&self.share_cache);
-        let scanned = tokio::task::spawn_blocking(move || {
-            let mut cache = cache.lock().unwrap_or_else(|p| p.into_inner());
-            scan_share_runs_cached(&root, now, &mut cache)
+        let Ok(disk) = self.share_database() else {
+            return false;
+        };
+        let scanned = tokio::task::spawn_blocking(move || -> StoreResult<_> {
+            disk.rewrite(|write| {
+                let scan = scan_share_runs_cached(&root, now, write)?;
+                write.retain(|key| !key.starts_with("snapshot/"))?;
+                for (index, entry) in scan.rows.iter().enumerate() {
+                    let RunEntry::Share(row) = entry.as_ref() else {
+                        return Err(StoreError::new("internal", "non-share row in share scan"));
+                    };
+                    let bytes = serde_json::to_vec(row)?;
+                    write.put(&format!("snapshot/rows/{index:08}"), &bytes)?;
+                }
+                write.put("snapshot/problems", &serde_json::to_vec(&scan.problems)?)?;
+                write.put("snapshot/read", &serde_json::to_vec(&scan.read)?)
+            })?;
+            disk.snapshot()
         })
         .await;
-        match scanned {
-            Ok(scan) => {
-                self.share_scan_failed.store(false, Ordering::SeqCst);
-                self.share_fallback.store(true, Ordering::SeqCst);
-                self.share_held_at.store(now, Ordering::SeqCst);
-                let seq = self.held_seq.fetch_add(1, Ordering::SeqCst) + 1;
-                let held = Arc::new(
-                    HeldRuns::from_entries(self.generation(), scan.rows, scan.problems, None)
-                        .with_share(scan.read)
-                        .with_seq(seq),
-                );
-                *self.held_runs.lock().unwrap_or_else(|p| p.into_inner()) = Some(held);
-                true
-            }
-            Err(_) => {
-                self.share_scan_failed.store(true, Ordering::SeqCst);
-                eprintln!("aac-http: scoreboard share scan task failed");
-                false
-            }
-        }
+        let Ok(Ok(disk)) = scanned else {
+            eprintln!("aac-http: scoreboard share scan task failed");
+            return false;
+        };
+        let snapshot = ShareSnapshot {
+            key: self.generation(),
+            seq: self.held_seq.fetch_add(1, Ordering::SeqCst) + 1,
+            disk,
+            decoded: Mutex::new(std::sync::Weak::new()),
+        };
+        *self
+            .share_snapshot
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some(Arc::new(snapshot));
+        self.share_fallback.store(true, Ordering::SeqCst);
+        self.share_scan_failed.store(false, Ordering::SeqCst);
+        self.share_held_at.store(now, Ordering::SeqCst);
+        true
     }
 
     /// The runs state (`RunsStore.state`) of the held snapshot's `picked` rows: the receipts,
@@ -2330,15 +2381,34 @@ impl ScoreboardOwned {
         Ok(made)
     }
 
+    fn computed_presentation(&self, key: &FactsKey, feed: &Feed) -> Option<Arc<Presentation>> {
+        let head = self
+            .computed_facts
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let base = head.as_ref()?;
+        if !key.same_but_scanned(base) {
+            return None;
+        }
+        let bytes = self.scratch()?.get("facts-base").ok()??;
+        let presentation = if key.catalog_scanned_at == base.catalog_scanned_at {
+            serde_json::from_slice(&bytes).ok()?
+        } else {
+            let text = std::str::from_utf8(&bytes).ok()?;
+            let patched = patch_scanned_at_fact(text, key.catalog_scanned_at?, feed)?;
+            serde_json::from_str(&patched).ok()?
+        };
+        Some(Arc::new(presentation))
+    }
+
     /// The presentation for one answer, and the newest-order memo's key: a generation the
-    /// caller pushed into the feed wins, parsed once per id; otherwise the facts computed here
+    /// caller pushed into the feed wins; otherwise use the facts computed here
     /// over the held snapshot and this answer's one catalog snapshot — the same values the
     /// front door computed over `inputs`, without shipping the whole run set to it and back,
     /// and without the feed body's transport cap. Computed once per [`FactsKey`], singleflight,
     /// on the blocking pool; a catalog scan-stamp-only move patches the one new date fact into
-    /// the kept base text instead of recomputing. Computed facts are held only under their
-    /// own key-derived id, never under a caller-named one, and are no longer published
-    /// into the feed (no reader remains, and the raw copy cost real memory).
+    /// the stored base text instead of recomputing. The base text stays associated with
+    /// its own snapshot key and only the current compose holds a parsed presentation.
     async fn presentation(
         &self,
         feed: &Feed,
@@ -2346,21 +2416,12 @@ impl ScoreboardOwned {
         catalog: &Json,
         runs: &Json,
     ) -> Result<(Arc<Presentation>, String), Decline> {
-        if let Some(id) = &feed.facts {
-            let mut parsed = self.parsed_facts.lock().unwrap_or_else(|p| p.into_inner());
-            if let Some((held_id, presentation)) = parsed.as_ref()
-                && held_id == id
-            {
-                return Ok((presentation.clone(), id.clone()));
-            }
-            if let Ok(generation) = self.feeds.current("scoreboard-facts", id) {
-                let presentation: Presentation =
-                    serde_json::from_str(generation.facts_text().ok_or(Decline::Shape)?)
-                        .map_err(|_| Decline::Shape)?;
-                let presentation = Arc::new(presentation);
-                *parsed = Some((id.clone(), presentation.clone()));
-                return Ok((presentation, id.clone()));
-            }
+        if let Some(id) = &feed.facts
+            && let Ok(generation) = self.feeds.current("scoreboard-facts", id)
+        {
+            let presentation = serde_json::from_str(generation.facts_text().ok_or(Decline::Shape)?)
+                .map_err(|_| Decline::Shape)?;
+            return Ok((Arc::new(presentation), id.clone()));
         }
         let seed_failures = self.seed_failures();
         let key = FactsKey {
@@ -2374,14 +2435,8 @@ impl ScoreboardOwned {
             seed_hash: sha256_text(&json!(seed_failures).to_string()),
             time_zone: feed.time_zone.clone(),
         };
-        if let Some(computed) = self
-            .computed_facts
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .as_ref()
-            && computed.key == key
-        {
-            return Ok((computed.presentation.clone(), key.order_id()));
+        if let Some(presentation) = self.computed_presentation(&key, feed) {
+            return Ok((presentation, key.order_id()));
         }
         let prepared = self
             .held_docs(held, catalog, &held.key.1)
@@ -2427,55 +2482,8 @@ impl ScoreboardOwned {
             },
         });
         let _compute = self.facts_compute.lock().await;
-        if let Some(computed) = self
-            .computed_facts
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .as_ref()
-            && computed.key == key
-        {
-            return Ok((computed.presentation.clone(), key.order_id()));
-        }
-        // A catalog tick that moved only the scan stamp patches its one date fact in.
-        let patch_from = {
-            let computed = self
-                .computed_facts
-                .lock()
-                .unwrap_or_else(|p| p.into_inner());
-            match computed.as_ref() {
-                Some(computed)
-                    if key.same_but_scanned(&computed.key)
-                        && key.catalog_scanned_at.is_some()
-                        && key.catalog_scanned_at != computed.key.catalog_scanned_at =>
-                {
-                    Some(computed.facts_text.clone())
-                }
-                _ => None,
-            }
-        };
-        if let Some(facts_text) = patch_from
-            && let Some(scanned) = key.catalog_scanned_at
-            && let Some(patched) = patch_scanned_at_fact(&facts_text, scanned, feed)
-        {
-            let patched_text = patched.clone();
-            let parsed = tokio::task::spawn_blocking(move || -> Result<Presentation, Decline> {
-                serde_json::from_str(&patched_text).map_err(|_| Decline::Shape)
-            })
-            .await
-            .map_err(|_| Decline::Internal)?;
-            if let Ok(presentation) = parsed {
-                let presentation = Arc::new(presentation);
-                let order = key.order_id();
-                *self
-                    .computed_facts
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner()) = Some(ComputedFacts {
-                    key,
-                    facts_text,
-                    presentation: presentation.clone(),
-                });
-                return Ok((presentation, order));
-            }
+        if let Some(presentation) = self.computed_presentation(&key, feed) {
+            return Ok((presentation, key.order_id()));
         }
         let patch_words: Vec<Json> = prepared
             .patches
@@ -2663,14 +2671,15 @@ impl ScoreboardOwned {
             "aac-http: scoreboard facts computed in service ({} bytes)",
             facts_text.len()
         );
-        *self
+        let mut head = self
             .computed_facts
             .lock()
-            .unwrap_or_else(|p| p.into_inner()) = Some(ComputedFacts {
-            key,
-            facts_text,
-            presentation: presentation.clone(),
-        });
+            .unwrap_or_else(|p| p.into_inner());
+        if let Some(scratch) = self.scratch()
+            && scratch.put("facts-base", facts_text.as_bytes()).is_ok()
+        {
+            *head = Some(key);
+        }
         Ok((presentation, order))
     }
 
@@ -2819,6 +2828,42 @@ impl ScoreboardOwned {
         }
         let now_date =
             Date::of_now(feed.now, feed.clock.clone(), feed.day.clone()).ok_or(Decline::Shape)?;
+        if !refresh
+            && self
+                .store
+                .as_ref()
+                .and_then(|store| store.engine_incarnation())
+                .is_none()
+            && let Some(snapshot) = self.current_share()
+        {
+            self.ensure_catalog(now);
+            if snapshot.key.0 != generation
+                || snapshot.key.1 != catalog_hash
+                || now.saturating_sub(self.share_held_at.load(Ordering::SeqCst)) >= CACHE_MS
+            {
+                self.kick_share_scan(now);
+            }
+            let cache_key = format!("share:{generation}:{catalog_hash}:{}", feed.time_zone);
+            let hit = self
+                .views
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .get(&cache_key)
+                .cloned();
+            if let Some(hit) = hit {
+                let stale = hit.seq != snapshot.seq || now.saturating_sub(hit.at) >= CACHE_MS;
+                if stale {
+                    self.spawn_refresh(feed_text, &cache_key);
+                }
+                return Ok(render_cached_view(
+                    &hit,
+                    now,
+                    stale,
+                    accept_gzip,
+                    if_none_match,
+                ));
+            }
+        }
         // The held snapshot answers every filter: the store is read once per generation,
         // and a share snapshot refreshes behind the held one. The cache keys and the facts
         // are derived from the snapshot actually held and this answer's one catalog
@@ -3777,7 +3822,10 @@ fn read_share_run(
 /// projection, the secret filter, and the newest copy of each run id.
 #[cfg(test)]
 fn scan_share_runs(root: &Path, now: u64) -> ShareScan {
-    scan_share_runs_cached(root, now, &mut HashMap::new())
+    open_scratch()
+        .expect("scan cache")
+        .rewrite(|cache| scan_share_runs_cached(root, now, cache))
+        .expect("scan")
 }
 
 /// [`scan_share_runs`], reusing `cache`: a file whose stat print (size, mtime, inode,
@@ -3787,8 +3835,8 @@ fn scan_share_runs(root: &Path, now: u64) -> ShareScan {
 fn scan_share_runs_cached(
     root: &Path,
     now: u64,
-    cache: &mut HashMap<String, CachedRun>,
-) -> ShareScan {
+    cache: &mut ScratchWrite<'_>,
+) -> StoreResult<ShareScan> {
     let fs = NodeFs;
     let writers_dir = root.join("v1").join("writers");
     let listed = match fs.list(&writers_dir) {
@@ -3796,12 +3844,12 @@ fn scan_share_runs_cached(
         Err(error) => {
             let state = if is_missing(&error) {
                 // The writers folder itself is gone: its cached outcomes go with it.
-                cache.clear();
+                cache.retain(|key| !key.starts_with("files/"))?;
                 "missing"
             } else {
                 "error"
             };
-            return ShareScan {
+            return Ok(ShareScan {
                 rows: Vec::new(),
                 problems: Vec::new(),
                 read: ShareRead {
@@ -3809,7 +3857,7 @@ fn scan_share_runs_cached(
                     scanned_at: Some(now),
                     skipped: json!({ "runFiles": 0, "writerFolders": 0 }),
                 },
-            };
+            });
         }
     };
     let mut problems = Vec::new();
@@ -3964,52 +4012,55 @@ fn scan_share_runs_cached(
         }
         // Unchanged since its last read: the held outcome stands (its row keeps the
         // first-seen stamp of that read).
+        let key = format!("files/{rel}");
         if !print.is_empty()
-            && let Some(hit) = cache.get(&rel).filter(|cached| cached.print == print)
+            && let Some(bytes) = cache.get(&key)?
+            && let Ok(hit) = serde_json::from_slice::<CachedRun>(&bytes)
+            && hit.print == print
         {
-            match &hit.outcome {
-                CachedOutcome::Row { row } => parsed.push(Arc::clone(row)),
+            match hit.outcome {
+                CachedOutcome::Row { row } => parsed.push(Arc::new(RunEntry::Share(row))),
                 CachedOutcome::Problem { reason } => {
-                    problems.push(share_problem(rel, reason.clone(), now));
+                    problems.push(share_problem(rel, reason, now));
                 }
             }
             continue;
         }
         match read_share_run(&fs, &abs, &rel, now, &print, size) {
             ShareFile::Row(row, cacheable) => {
-                if cacheable && !print.is_empty() {
-                    cache.insert(
-                        rel,
-                        CachedRun {
-                            print,
-                            outcome: CachedOutcome::Row {
-                                row: Arc::clone(&row),
-                            },
-                        },
-                    );
+                if cacheable
+                    && !print.is_empty()
+                    && let RunEntry::Share(share) = row.as_ref()
+                {
+                    let value = CachedRun {
+                        print,
+                        outcome: CachedOutcome::Row { row: share.clone() },
+                    };
+                    cache.put(&key, &serde_json::to_vec(&value)?)?;
                 }
                 parsed.push(row);
             }
             ShareFile::Problem(reason, cacheable) => {
                 if cacheable && !print.is_empty() {
-                    cache.insert(
-                        rel.clone(),
-                        CachedRun {
-                            print,
-                            outcome: CachedOutcome::Problem {
-                                reason: reason.clone(),
-                            },
+                    let value = CachedRun {
+                        print,
+                        outcome: CachedOutcome::Problem {
+                            reason: reason.clone(),
                         },
-                    );
+                    };
+                    cache.put(&key, &serde_json::to_vec(&value)?)?;
                 } else {
-                    cache.remove(&rel);
+                    cache.remove(&key)?;
                 }
                 problems.push(share_problem(rel, reason, now));
             }
         }
     }
     // Only what this scan visited stays cached (files past the caps leave with it).
-    cache.retain(|rel, _| visited_files.contains(rel.as_str()));
+    cache.retain(|key| {
+        key.strip_prefix("files/")
+            .is_none_or(|rel| visited_files.contains(rel))
+    })?;
     // The newest copy of each run id (seq, then writtenAt, then file), as before.
     let mut best: HashMap<String, Arc<RunEntry>> = HashMap::new();
     for entry in parsed {
@@ -4062,7 +4113,7 @@ fn scan_share_runs_cached(
             .map(|row| Arc::new(RunEntry::from_row(ended_at_ms(&row["doc"]["endedAt"]), row)))
             .collect()
     };
-    ShareScan {
+    Ok(ShareScan {
         rows,
         problems,
         read: ShareRead {
@@ -4073,7 +4124,7 @@ fn scan_share_runs_cached(
                 "writerFolders": writer_skipped,
             }),
         },
-    }
+    })
 }
 
 /// Remembered non-secret paths by hash, for naming a refused file: a bounded FIFO
@@ -5427,31 +5478,24 @@ mod tests {
         write_bench(root.path());
         let owner = owner(root.path().to_path_buf(), None);
         owner.catalog_pass(now);
-        owner
-            .share_cache
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .insert(
-                "writers/vm.lead/runs/2026-11-04/vm.lead--bench.json".to_string(),
-                super::CachedRun {
-                    print: "stale-print".to_string(),
-                    outcome: super::CachedOutcome::Problem {
-                        reason: "earlier".to_string(),
-                    },
-                },
-            );
+        let disk = owner.share_database().expect("share cache");
+        let key = "files/writers/vm.lead/runs/2026-11-04/vm.lead--bench.json";
+        let earlier = serde_json::to_vec(&super::CachedRun {
+            print: "stale-print".to_string(),
+            outcome: super::CachedOutcome::Problem {
+                reason: "earlier".to_string(),
+            },
+        })
+        .expect("cached row");
+        disk.put(key, &earlier).expect("cache row");
         let mut fut = Box::pin(owner.share_held(Some(now)));
         let waker = futures_util::task::noop_waker();
         let mut cx = std::task::Context::from_waker(&waker);
         let _ = std::future::Future::poll(fut.as_mut(), &mut cx);
         drop(fut);
         assert!(
-            !owner
-                .share_cache
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .is_empty(),
-            "a timeout drop wiped share_cache"
+            disk.get(key).expect("cache read").is_some(),
+            "timeout wiped the cache"
         );
         let held = held_after_scan(&owner, now).await;
         assert!(has_bench(&held), "the detached scan landed");
@@ -5481,6 +5525,32 @@ mod tests {
         assert_eq!(first.rows.len(), 24);
     }
 
+    #[tokio::test]
+    async fn share_scan_reloads_rows_after_the_last_reader_drops_them() {
+        let now = large_now();
+        let root = tempfile::tempdir().expect("share");
+        write_bench(root.path());
+        let owner = owner(root.path().to_path_buf(), None);
+        owner.catalog_pass(now);
+
+        let first = owner.held(Some(now)).await.expect("first share read");
+        let seq = first.seq;
+        let before = first.rows[0].try_state_row().expect("projected run");
+        let weak = Arc::downgrade(&first);
+        drop(first);
+        assert!(
+            weak.upgrade().is_none(),
+            "idle Scoreboard retains the run inputs"
+        );
+
+        let again = owner.held(Some(now)).await.expect("reload the same scan");
+        assert_eq!(again.seq, seq);
+        assert_eq!(
+            again.rows[0].try_state_row().expect("projected run"),
+            before
+        );
+    }
+
     /// M3: a half-written run file is refused for this scan but not cached as refused,
     /// and removing `v1/writers` empties the per-file cache with it.
     #[test]
@@ -5493,32 +5563,36 @@ mod tests {
             "{\"schema\":\"agent-reports/run@1\",",
         )
         .expect("half file");
-        let mut cache: std::collections::HashMap<String, super::CachedRun> = Default::default();
-        let scan = scan_share_runs_cached(root.path(), 1_790_000_000_000, &mut cache);
+        let cache = super::open_scratch().expect("cache");
+        let scan = |now| {
+            cache
+                .rewrite(|write| scan_share_runs_cached(root.path(), now, write))
+                .expect("scan")
+        };
+        let first = scan(1_790_000_000_000);
         assert!(
-            scan.problems.iter().any(|problem| problem["file"]
+            first.problems.iter().any(|problem| problem["file"]
                 .as_str()
                 .unwrap_or_default()
                 .contains("half")),
             "the half file is refused: {:?}",
-            scan.problems
+            first.problems
+        );
+        let good = "files/writers/vm.lead/runs/2026-11-04/vm.lead--bench.json";
+        let half = "files/writers/vm.lead/runs/2026-11-04/vm.lead--half.json";
+        assert!(
+            cache.get(half).expect("cache").is_none(),
+            "half-written file cached"
         );
         assert!(
-            !cache.contains_key("writers/vm.lead/runs/2026-11-04/vm.lead--half.json"),
-            "half-written file cached: {:?}",
-            cache.keys().collect::<Vec<_>>()
-        );
-        assert!(
-            cache.contains_key("writers/vm.lead/runs/2026-11-04/vm.lead--bench.json"),
+            cache.get(good).expect("cache").is_some(),
             "the good file is cached"
         );
         std::fs::remove_dir_all(root.path().join("v1/writers")).expect("remove writers");
-        let scan = scan_share_runs_cached(root.path(), 1_790_000_060_000, &mut cache);
-        assert_eq!(scan.read.state, "missing");
+        assert_eq!(scan(1_790_000_060_000).read.state, "missing");
         assert!(
-            cache.is_empty(),
-            "removed writers leave the cache: {:?}",
-            cache.keys().collect::<Vec<_>>()
+            cache.get(good).expect("cache").is_none(),
+            "removed writers leave the cache"
         );
     }
 
@@ -6288,14 +6362,15 @@ mod tests {
             owner.catalog_pass(now + tick * 30_000);
             facts_for(&owner, &held, now + tick * 30_000, "UTC").await;
         }
-        let text = owner
-            .computed_facts
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .as_ref()
-            .expect("computed facts")
-            .facts_text
-            .clone();
+        let text = String::from_utf8(
+            owner
+                .scratch()
+                .expect("scratch")
+                .get("facts-base")
+                .expect("read")
+                .expect("computed facts"),
+        )
+        .expect("facts text");
         assert!(
             text.contains(&format!("\"{now}\":")),
             "the kept text is the one the facts were computed from"

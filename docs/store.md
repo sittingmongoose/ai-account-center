@@ -566,7 +566,9 @@ reuses the existing run ledger, so an unchanged run is recorded only once. The p
 release can reopen the same Store and reconstruct its own Scoreboard inputs from the
 share. Refused filenames stay out of durable rows and backups. A private, anonymous
 scratch database holds the current process's approved display labels and the catalog scan
-checkpoint.
+checkpoint. A separate scratch database supports the share-only path when history is off
+or unavailable. It publishes each completed scan and its file outcomes together. Overlapping
+readers can use the same snapshot and release their decoded documents when they finish.
 
 ### 7.5 What quota-watch would need to publish
 

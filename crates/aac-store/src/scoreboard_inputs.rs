@@ -3,7 +3,7 @@
 
 use crate::engine::{self, Engine};
 use crate::error::Result;
-use redb::{ReadableDatabase, TableDefinition};
+use redb::{ReadableDatabase, ReadableTable, TableDefinition};
 
 pub(crate) const TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("scoreboard_inputs_v1");
 
@@ -78,5 +78,60 @@ impl Scratch {
         write.open_table(TABLE)?.insert(key, bytes)?;
         write.commit()?;
         Ok(())
+    }
+}
+
+/// A read of the precise scratch generation returned by a completed scan.
+pub struct ScratchRead(redb::ReadTransaction);
+
+impl ScratchRead {
+    pub fn for_each(&self, prefix: &str, mut visit: impl FnMut(&[u8]) -> Result<()>) -> Result<()> {
+        let table = self.0.open_table(TABLE)?;
+        for item in table.range(prefix..)? {
+            let (key, value) = item?;
+            if !key.value().starts_with(prefix) {
+                break;
+            }
+            visit(value.value())?;
+        }
+        Ok(())
+    }
+}
+
+/// A scratch projection being replaced. Failed scans leave the previous generation intact.
+pub struct ScratchWrite<'db>(redb::Table<'db, &'static str, &'static [u8]>);
+
+impl ScratchWrite<'_> {
+    pub fn get(&self, key: &str) -> Result<Option<Vec<u8>>> {
+        Ok(self.0.get(key)?.map(|value| value.value().to_vec()))
+    }
+
+    pub fn put(&mut self, key: &str, bytes: &[u8]) -> Result<()> {
+        self.0.insert(key, bytes)?;
+        Ok(())
+    }
+
+    pub fn remove(&mut self, key: &str) -> Result<()> {
+        self.0.remove(key)?;
+        Ok(())
+    }
+
+    pub fn retain(&mut self, mut keep: impl FnMut(&str) -> bool) -> Result<()> {
+        self.0.retain(|key, _| keep(key))?;
+        Ok(())
+    }
+}
+
+impl Scratch {
+    pub fn rewrite<T>(&self, f: impl FnOnce(&mut ScratchWrite<'_>) -> Result<T>) -> Result<T> {
+        let mut write = self.0.begin_write()?;
+        write.set_durability(redb::Durability::None)?;
+        let result = f(&mut ScratchWrite(write.open_table(TABLE)?))?;
+        write.commit()?;
+        Ok(result)
+    }
+
+    pub fn snapshot(&self) -> Result<ScratchRead> {
+        Ok(ScratchRead(self.0.begin_read()?))
     }
 }
