@@ -1305,10 +1305,6 @@ pub struct UsageAccount {
     pub limit: Option<f64>,
     pub unit: Option<String>,
     pub resets_at: Option<String>,
-    /// The reading's own time and age (the window's sample, else the account's). Unknown stays None: the row then
-    /// says nothing about its age rather than guessing one.
-    pub as_of: Option<String>,
-    pub age_seconds: Option<i64>,
     pub projected_full_at: Option<String>,
     pub runs_out_before_reset: Option<bool>,
     pub at_limit: bool,
@@ -1341,28 +1337,17 @@ impl UsageAccount {
             .unwrap_or_else(|| "-".into())
     }
 
-    /// The row's state words: a stale reading says so and, when its age is known, how old it is
-    /// ("stale reading · 3h old"); one from before a passed reset says it is history. An unknown age stays blank.
+    /// The row's state words: a stale reading says so, and one from before a passed reset says it is history.
     pub fn note(&self, state: String) -> String {
         let stale = if self.reset_passed {
             "reading from before its reset"
         } else {
             "stale reading"
         };
-        let age = self
-            .age_seconds
-            .map(crate::fmt::older)
-            .filter(|age| !age.is_empty())
-            .unwrap_or_default();
-        let head = match (self.stale || self.reset_passed, age.is_empty()) {
+        match (self.stale || self.reset_passed, state.is_empty()) {
             (true, true) => stale.to_string(),
-            (true, false) => format!("{stale} · {age}"),
-            (false, _) => String::new(),
-        };
-        match (head.is_empty(), state.is_empty()) {
-            (true, _) => state,
-            (false, true) => head,
-            (false, false) => format!("{head} · {state}"),
+            (true, false) => format!("{stale} · {state}"),
+            (false, _) => state,
         }
     }
 }
@@ -2258,22 +2243,6 @@ mod tests {
         assert_eq!(
             stale.note("full 4:00 PM".into()),
             "stale reading · full 4:00 PM"
-        );
-        let old = row(serde_json::json!({"usedPct": 40, "stale": true, "ageSeconds": 10_800}));
-        assert_eq!(
-            old.note(String::new()),
-            "stale reading · 3h old",
-            "a stale row says how old its reading is"
-        );
-        assert_eq!(
-            old.note("full 4:00 PM".into()),
-            "stale reading · 3h old · full 4:00 PM"
-        );
-        let unknown = row(serde_json::json!({"usedPct": 40, "stale": true, "ageSeconds": null}));
-        assert_eq!(
-            unknown.note(String::new()),
-            "stale reading",
-            "an unknown age stays blank"
         );
         let current = row(
             serde_json::json!({"usedPct": 100, "atLimit": true, "stale": false, "resetPassed": false}),

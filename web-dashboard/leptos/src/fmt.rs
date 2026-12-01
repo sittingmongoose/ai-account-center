@@ -20,21 +20,6 @@ pub fn age(seconds: i64) -> String {
     }
 }
 
-/// "3h old", "2d old": a stale reading's age, short enough for one row. An unknown age is never passed here; a
-/// reading under a minute reads "just now".
-pub fn older(seconds: i64) -> String {
-    let s = seconds.max(0);
-    if s < 60 {
-        "just now".into()
-    } else if s < 3_600 {
-        format!("{}m old", s / 60)
-    } else if s < 86_400 {
-        format!("{}h old", s / 3_600)
-    } else {
-        format!("{}d old", s / 86_400)
-    }
-}
-
 /// "47 min ago", "2 h ago", "3 d ago", as the question list and cards say it. Empty when the time can't be read.
 pub fn age_words_since(iso: &str, now_ms: f64) -> String {
     let at = js_sys::Date::new(&wasm_bindgen::JsValue::from_str(iso)).get_time();

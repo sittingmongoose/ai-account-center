@@ -338,17 +338,13 @@ fn normal(account: Acc) -> bool {
     is_str(account.get("status"), "ok") || is_str(account.get("status"), "cached")
 }
 
-/// Each provider section's age-or-status word. A reading that is not normal says why (its status) and, when the
-/// reading itself carries a sample time, how old it is: a ten-minute-old failure and a twelve-hour-old one never
-/// look alike. `fetchedAt` is when we last tried, not when the provider read, so it is never an age here.
+/// Each provider section's age-or-status word.
 fn age_or_status(cx: &Ctx, account: Acc) -> R<String> {
     if normal(account) {
-        return cx.relative(sampled_at(account)?);
+        cx.relative(sampled_at(account)?)
+    } else {
+        Ok(windows::status_word(account)?.into())
     }
-    Ok(joined(&[
-        windows::status_word(account)?.into(),
-        cx.relative(str_field(account.get("sampledAt"))?)?,
-    ]))
 }
 
 /// R1b: an account part kept in the memo when `account` is an account of the held generation, else computed.
@@ -544,10 +540,12 @@ fn claude_section(
         let sign_in = claude_sign_in_needed(account);
         let renewal = signins::line(cx, data, account.get("email"))?;
         let plan = text(account.get("plan"));
-        let middle = if !normal(account) && !sign_in.is_empty() {
+        let middle = if normal(account) {
+            cx.relative(sampled_at(account)?)?
+        } else if !sign_in.is_empty() {
             String::new()
         } else {
-            age_or_status(cx, account)?
+            windows::status_word(account)?.into()
         };
         let signed = if sign_in.is_empty() {
             String::new()

@@ -372,7 +372,7 @@ are shown as Simlock reports them (`holder` is the worker label, else the reques
 never.
 
 **UsageAccount**: `{ id, provider, label, host, active, window, kind, usedPct, remaining, limit, unit, resetsAt,
-asOf, ageSeconds, projectedFullAt, runsOutBeforeReset, atLimit, stale, resetPassed }`, one row per rate-limit window and per balance (Codex credits:
+projectedFullAt, runsOutBeforeReset, atLimit, stale, resetPassed }`, one row per rate-limit window and per balance (Codex credits:
 `kind: "balance"` with `remaining`/`unit`; the page shows a balance as its amount left with that unit, "12 credits
 left", or "12 of 50 credits left" only when `limit` is given, and "-" while `remaining` is null; it never turns a
 balance into a percent), from AAC's own dashboard samples and the same pace math as

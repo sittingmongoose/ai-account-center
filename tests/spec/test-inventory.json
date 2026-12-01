@@ -1467,12 +1467,6 @@
       "behaviourTest": "uncovered"
     },
     {
-      "file": "crates/aac-http/src/status_compose.rs",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
-    },
-    {
       "file": "crates/aac-http/src/status_fed.rs",
       "kind": "internal",
       "evidence": [],
