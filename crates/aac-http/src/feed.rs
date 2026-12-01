@@ -713,6 +713,26 @@ impl Feeds {
         source: &str,
         generation: &str,
     ) -> Result<Arc<fed::Dashboard>, Decline> {
+        self.dashboard_with(source, generation, true)
+    }
+
+    /// A batch reader's dashboard (the hub's Mac-then-Windows pair, Analytics' labels): prepared
+    /// from its payload when cold, but it does not become the warm variant, so the page's last
+    /// choice survives a producer pass. A warm variant is still served from the slot.
+    pub(crate) fn dashboard_batch(
+        &self,
+        source: &str,
+        generation: &str,
+    ) -> Result<Arc<fed::Dashboard>, Decline> {
+        self.dashboard_with(source, generation, false)
+    }
+
+    fn dashboard_with(
+        &self,
+        source: &str,
+        generation: &str,
+        keep_warm: bool,
+    ) -> Result<Arc<fed::Dashboard>, Decline> {
         let held = self.current(source, generation)?;
         if let Prepared::Dashboard(Some(reason)) = &held.prepared {
             return Err(*reason);
@@ -736,11 +756,13 @@ impl Feeds {
         {
             state.preparations += 1;
         }
-        state.warm = Some(Warm {
-            source: source.to_owned(),
-            generation: held.id.clone(),
-            dashboard: Arc::clone(&dashboard),
-        });
+        if keep_warm {
+            state.warm = Some(Warm {
+                source: source.to_owned(),
+                generation: held.id.clone(),
+                dashboard: Arc::clone(&dashboard),
+            });
+        }
         Ok(dashboard)
     }
 

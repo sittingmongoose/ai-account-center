@@ -310,7 +310,11 @@ impl AccountUsageCache {
         [Desktop::Mac, Desktop::Windows]
             .into_iter()
             .filter_map(|desktop| {
-                let bytes = self.render(desktop, false, updated_at, now).ok()?;
+                let source = source(desktop.word(), false);
+                let generation = self.feeds.latest(&source).ok()?;
+                let bytes = prepared_batch(&self.feeds, &source, &generation)
+                    .ok()?
+                    .render(updated_at, now);
                 serde_json::from_slice(&bytes).ok()
             })
             .collect()
@@ -321,7 +325,11 @@ impl AccountUsageCache {
         [Desktop::Mac, Desktop::Windows]
             .into_iter()
             .filter_map(|desktop| {
-                let bytes = self.render(desktop, false, updated_at, now).ok()?;
+                let source = source(desktop.word(), false);
+                let generation = self.feeds.latest(&source).ok()?;
+                let bytes = prepared_batch(&self.feeds, &source, &generation)
+                    .ok()?
+                    .render(updated_at, now);
                 let dashboard = serde_json::from_slice::<Value>(&bytes).ok()?;
                 Some(json!({ "platform": desktop.word(), "dashboard": dashboard }))
             })
@@ -392,6 +400,16 @@ pub(crate) fn prepared(
     generation: &Arc<Generation>,
 ) -> Result<Arc<aac_views::home::fed::Dashboard>, Decline> {
     feeds.dashboard(source, &generation.id)
+}
+
+/// The batch readers' dashboard: prepared when cold, but it does not claim the one warm variant
+/// (the hub and Analytics read Mac and Windows every pass, and must not evict the page's choice).
+pub(crate) fn prepared_batch(
+    feeds: &Feeds,
+    source: &str,
+    generation: &Arc<Generation>,
+) -> Result<Arc<aac_views::home::fed::Dashboard>, Decline> {
+    feeds.dashboard_batch(source, &generation.id)
 }
 
 #[cfg(test)]
