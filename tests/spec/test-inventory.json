@@ -2959,6 +2959,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "native/aac-usage/tests/cursor_store_revision.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "native/aac-usage/tests/discovery.rs",
       "kind": "internal",
       "evidence": [],
