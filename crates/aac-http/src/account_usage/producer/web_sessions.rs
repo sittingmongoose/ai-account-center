@@ -336,7 +336,13 @@ pub(super) async fn collect_wallet(
     Some(read_wallet(stored, state, account, now_ms, force).await)
 }
 
-/// Mark the row of an account whose wallet session is stored, and add its line.
+/// Mark the row of an account whose wallet session is stored, and add its line when the wallet
+/// holds credit.
+///
+/// The owner's answer to S1 (row 94): the wallet shows only once the account has a saved session
+/// **and** nonzero credit. The capability below is set for every stored session, because the page
+/// needs it to offer Remove; the balance line itself is skipped for a measured zero, an unavailable
+/// read and a cached zero, so four empty wallets do not draw four "$0.00" rows.
 pub(super) fn attach_wallet(row: &mut Value, wallet: Option<Option<Value>>) {
     let Some(window) = wallet else {
         return;
@@ -948,13 +954,23 @@ mod tests {
             .unwrap();
         assert_eq!(window_b["remaining"], 3.25);
 
-        // A read zero is a real reading, shown as-is.
+        // A read zero is a real reading, but the owner's S1 answer hides an empty wallet's line
+        // (row 94): the session capability stays so the page can still remove it.
         mode.store(2, Ordering::SeqCst);
         let zero =
             collect_wallet_window(dir.path(), &state, &source_a(&account_a), t0 + 30_000, true)
                 .await
                 .unwrap();
         assert_eq!(zero["remaining"], 0.0);
+        let mut zero_row = json!({"windows":[],"capabilities":{}});
+        attach_wallet(&mut zero_row, Some(Some(zero.clone())));
+        assert_eq!(zero_row["windows"], json!([]), "an empty wallet draws no line");
+        assert_eq!(zero_row["capabilities"]["openCodeWalletSession"], true);
+        // A wallet with credit draws exactly one line.
+        let mut paid_row = json!({"windows":[],"capabilities":{}});
+        attach_wallet(&mut paid_row, Some(Some(window.clone())));
+        assert_eq!(paid_row["windows"].as_array().unwrap().len(), 1);
+        assert_eq!(paid_row["windows"][0]["remaining"], 12.5);
 
         // A session whose workspace the console no longer returns is not matched
         // to the account, even with a cached balance: no line, no guess.
@@ -1018,11 +1034,11 @@ mod tests {
         server.abort();
     }
 
-    /// An account with a pasted session whose read fails before any balance was
-    /// read keeps an honest Wallet line inside its card: unavailable, no number.
-    /// A workspace that no longer matches still shows nothing.
+    /// An account with a pasted session whose read fails before any balance was read keeps the
+    /// session (so the page can remove it) but draws no Wallet line: the owner's S1 answer (row 94)
+    /// shows a wallet only with nonzero credit, so unavailable and zero are silent.
     #[tokio::test]
-    async fn opencode_wallet_failed_read_without_cache_shows_an_unavailable_line() {
+    async fn opencode_wallet_failed_read_without_cache_draws_no_line_but_keeps_the_session() {
         let dir = tempfile::tempdir().unwrap();
         let mut parsed = parse_pasted(
             Surface::OpencodeWallet,
@@ -1086,6 +1102,15 @@ mod tests {
                 crate::account_usage::contract::analytics_window(&window).is_some(),
                 "{label}: the window passes the reading contract"
             );
+            // The row shows the stored session but no balance line.
+            let mut row = json!({"windows":[],"capabilities":{}});
+            attach_wallet(&mut row, Some(Some(window.clone())));
+            assert_eq!(
+                row["windows"],
+                json!([]),
+                "{label}: an unavailable wallet draws no line"
+            );
+            assert_eq!(row["capabilities"]["openCodeWalletSession"], true);
         }
 
         let state = WebSessionState::default();
