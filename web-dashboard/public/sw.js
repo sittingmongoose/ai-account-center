@@ -6,8 +6,9 @@
 // frame's "New version · Reload" (frame.rs `hand_over`: it asks the waiting worker, whose install completed, to take
 // over, then reloads once). Nothing else calls skipWaiting: a fetch or a plain reload never switches builds. Only once
 // active, with its own copy complete, does it drop the previous build's caches, so the installed app always has one
-// usable copy offline (review M1). Routing rules live in the pure sw-route.js (tested); this file only runs them against
-// fetch/cache. The installed copy is immutable: ordinary network reads never change it.
+// usable copy offline (review M1). The routing policy is Rust-owned (crates/aac-xtask/src/sw_route.rs) and written
+// into sw-route.js by the build; this file only runs those rules against fetch/cache. The installed copy is
+// immutable: ordinary network reads never change it.
 importScripts('./sw-route.js');
 
 var BUILD_ID = '__AAC_BUILD_ID__';

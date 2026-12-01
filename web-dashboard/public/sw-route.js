@@ -1,9 +1,11 @@
-// The service worker's routing rules (DESIGN-MOBILE.md 6.5 and the orchestrator's
-// 6.5 correction): which requests the worker may touch, and how.
+// The service worker's routing policy: which requests the worker may touch, and how.
 //
-// Pure: no fetch, cache, DOM or worker API is used here. sw.js loads this file
-// through importScripts (classic worker script, no modules); node:test loads it
-// through require. Every number, label and caching decision stays here (tested).
+// GENERATED from crates/aac-xtask/src/sw_route.rs; do not edit. `cargo run -p aac-xtask -- build ui` writes it
+// before it fingerprints the shell, so a rule change always installs a new worker.
+//
+// Pure: no fetch, cache, DOM or worker API is used here. sw.js loads this file through importScripts (classic
+// worker script, no modules); node:test loads it through require. The policy table is the whole contract; the
+// functions below only apply it.
 (function (root, factory) {
   'use strict';
   var api = factory();
@@ -15,40 +17,54 @@
 })(typeof self !== 'undefined' ? self : globalThis, function () {
   'use strict';
 
-  /** The shell hash scripts/build-ui.js stamps into the packaged sw.js. */
-  var BUILD_ID_PATTERN = /^[a-f0-9]{12}$/;
-  /** Content-addressed runtime: only pkg/<buildId>/** is immutable (6.5 correction). */
-  var VERSIONED_PKG = /^\/pkg\/[a-f0-9]{12}\//;
-  /** Never cached or intercepted: APIs, the usage hub, the socket, in any letter case. */
-  var NEVER_CACHED = [/^\/api(\/|$)/, /^\/v0(\/|$)/, /^\/ws$/];
-  /**
-   * The app frame's own addresses (/app/home ... /app/scoreboard and their assets). An /app page offline falls
-   * back only to its own cached copy (the frame stores every tab's address and the start page while online), is
-   * never mirrored to the start URL and never answers another navigation as "any shell". The rule dates from the
-   * retired Slint shell, which showed /app pages in its iframes; it keeps each address answering with its own copy.
-   */
-  var CANONICAL_APP_PAGE = /^\/app\/(home|analytics|accounts|status|scoreboard)\/$/;
-  var APP_PAGES = /^\/app(\/|$)/i;
-  /** A navigation waits this long for the network before reading the cache. */
-  var NAVIGATION_TIMEOUT_MS = 3000;
-  /** The offline fallback answers navigations only when neither network nor cache has the shell. */
-  var OFFLINE_STATUS = 503;
-  /** The installed app launches here, so every stored page shell is mirrored to it. */
-  var START_URL_PATHNAME = '/';
-  /** Offline fallback lookups, in order: same URL, start URL, any shell. */
-  var SAME_URL_IGNORE_SEARCH = 'same-url-ignore-search';
-  var START_URL = 'start-url';
-  var ANY_NAVIGATION_SHELL = 'any-navigation-shell';
+  /** Written by the build from sw_route.rs's constants. */
+  var POLICY = {
+    "buildIdPattern": "^[a-f0-9]{12}$",
+    "versionedPkgPattern": "^/pkg/[a-f0-9]{12}/",
+    "neverCachedPatterns": [
+      "^/api(/|$)",
+      "^/v0(/|$)",
+      "^/ws$"
+    ],
+    "canonicalAppPagePattern": "^/app/(home|analytics|accounts|status|scoreboard)/$",
+    "appPagesPattern": "^/app(/|$)",
+    "navigationTimeoutMs": 3000,
+    "offlineStatus": 503,
+    "startUrlPathname": "/",
+    "pageAddressPattern": "^/(app/[a-z]+)?$",
+    "cacheableStatus": 200,
+    "cacheableTypes": [
+      "basic",
+      "default"
+    ],
+    "noStorePattern": "(?:^|,)\\s*no-store\\s*(?:,|$)",
+    "cacheNamePrefix": "aac-shell-",
+    "sameUrlLookup": "same-url-ignore-search",
+    "startUrlLookup": "start-url",
+    "anyShellLookup": "any-navigation-shell",
+    "canonicalLookup": "canonical-app-page"
+  };
+
+  var BUILD_ID_PATTERN = new RegExp(POLICY.buildIdPattern);
+  var VERSIONED_PKG = new RegExp(POLICY.versionedPkgPattern);
+  var NEVER_CACHED = POLICY.neverCachedPatterns.map(function (p) { return new RegExp(p); });
+  var CANONICAL_APP_PAGE = new RegExp(POLICY.canonicalAppPagePattern);
+  var APP_PAGES = new RegExp(POLICY.appPagesPattern, 'i');
+  var PAGE_ADDRESS = new RegExp(POLICY.pageAddressPattern);
+  var NO_STORE = new RegExp(POLICY.noStorePattern, 'i');
+
+  var NAVIGATION_TIMEOUT_MS = POLICY.navigationTimeoutMs;
+  var OFFLINE_STATUS = POLICY.offlineStatus;
+  var START_URL_PATHNAME = POLICY.startUrlPathname;
+  var SAME_URL_IGNORE_SEARCH = POLICY.sameUrlLookup;
+  var START_URL = POLICY.startUrlLookup;
+  var ANY_NAVIGATION_SHELL = POLICY.anyShellLookup;
+  var CANONICAL_LOOKUP = POLICY.canonicalLookup;
 
   /** The one cache name for a build; every deploy installs a new worker and drops the old caches. */
   function cacheName(buildId) {
     if (!BUILD_ID_PATTERN.test(buildId || '')) throw new Error('Invalid service worker build id.');
-    return 'aac-shell-' + buildId;
-  }
-
-  /** Whether this pathname is one of the Leptos /app pages or their assets (never a dashboard shell). */
-  function isAppPage(pathname) {
-    return APP_PAGES.test(String(pathname || ''));
+    return POLICY.cacheNamePrefix + buildId;
   }
 
   /** Whether this pathname must pass through untouched (compared in lower case). */
@@ -57,6 +73,11 @@
     return NEVER_CACHED.some(function (pattern) {
       return pattern.test(lower);
     });
+  }
+
+  /** Whether this pathname is one of the Leptos /app pages or their assets (never a dashboard shell). */
+  function isAppPage(pathname) {
+    return APP_PAGES.test(String(pathname || ''));
   }
 
   /**
@@ -88,15 +109,14 @@
    * `no-cache` (the revalidated shell) is still stored.
    */
   function cacheable(response) {
-    if (!response || response.status !== 200) return false;
-    if (response.type !== 'basic' && response.type !== 'default') return false;
+    if (!response || response.status !== POLICY.cacheableStatus) return false;
+    if (POLICY.cacheableTypes.indexOf(response.type) === -1) return false;
     try {
       var headers = response.headers;
       if (headers && typeof headers.has === 'function' && headers.has('set-cookie')) return false;
       var control =
         headers && typeof headers.get === 'function' ? headers.get('cache-control') : null;
-      if (typeof control === 'string' && /(?:^|,)\s*no-store\s*(?:,|$)/i.test(control))
-        return false;
+      if (typeof control === 'string' && NO_STORE.test(control)) return false;
     } catch {
       return false;
     }
@@ -116,7 +136,10 @@
     if (isAppPage(request.pathname)) {
       var alias = CANONICAL_APP_PAGE.test(request.pathname);
       return alias
-        ? [{ lookup: SAME_URL_IGNORE_SEARCH }, { lookup: 'canonical-app-page', pathname: request.pathname.slice(0, -1) }]
+        ? [
+            { lookup: SAME_URL_IGNORE_SEARCH },
+            { lookup: CANONICAL_LOOKUP, pathname: request.pathname.slice(0, -1) },
+          ]
         : [{ lookup: SAME_URL_IGNORE_SEARCH }];
     }
     return [
@@ -157,9 +180,6 @@
       return false;
     }
   }
-
-  /** The frame page's own addresses in the precache list (`/` and `/app/<tab>`): they must come back as the page. */
-  var PAGE_ADDRESS = /^\/(app\/[a-z]+)?$/;
 
   /**
    * Whether an install-time download may stand in the new copy (sw.js precache): a cacheable 200 that was not

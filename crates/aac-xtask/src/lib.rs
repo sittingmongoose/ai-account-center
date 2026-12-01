@@ -8,6 +8,7 @@ pub mod guards;
 pub mod lineage;
 pub mod perf;
 pub mod release;
+pub mod sw_route;
 pub mod ui;
 
 use std::error::Error;

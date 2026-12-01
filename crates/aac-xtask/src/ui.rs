@@ -633,6 +633,9 @@ pub fn package_ui(root: &Path) -> Result<Value> {
     let crate_dir = root.join("web-dashboard/leptos");
     let pkg = crate_dir.join("pkg");
     let public = root.join("web-dashboard/public");
+    // The worker's routing policy is Rust-owned: write it before the shell is hashed, so a rule change moves
+    // the shell build id and the packaged worker always carries the table this commit describes.
+    crate::sw_route::write(root)?;
     let source = leptos_fingerprint(root)?;
     let wasm = strip_names(&fs::read(pkg.join("aac_web_bg.wasm"))?)?;
     fs::metadata(pkg.join("aac_web.js"))?;
@@ -775,6 +778,7 @@ pub fn build_ui(root: &Path) -> Result<Value> {
 }
 /// Validate source and shell stamps after the release lane's complete bundle verification.
 pub fn validate_stamps(root: &Path) -> Result<Value> {
+    crate::sw_route::check(root)?;
     let manifest = read_json(&root.join("dist/ui/ui-build-manifest.json"))?;
     let source = leptos_fingerprint(root)?;
     if manifest["source"] != source {
