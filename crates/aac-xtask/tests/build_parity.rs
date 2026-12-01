@@ -206,6 +206,10 @@ fn whole_ui_package_matches_node() {
         fs::create_dir_all(c.join(p)).expect("dirs");
     }
     fs::create_dir_all(r.join("web-dashboard/public")).expect("public");
+    // package_ui writes the generated routing policy before it fingerprints the shell; seed the
+    // fixture with the same bytes so the Node oracle, which does not generate it, hashes the same
+    // eight files instead of seven.
+    aac_xtask::sw_route::write(r).expect("generated routing policy");
     fs::write(c.join("index.html"),"<link href='{{CSS}}'><script src='{{PKG}}/aac_web.js'></script><p>{{PKG}}/aac_web_bg.wasm</p>").expect("html");
     fs::write(c.join("style/app.css"), "body{color:red;}\n".repeat(100)).expect("css");
     for font in ["MartianMono.ttf", "OFL-MartianMono.txt"] {
@@ -262,17 +266,54 @@ fn whole_ui_package_matches_node() {
         &[r.to_str().expect("path")],
     );
     let actual = ui::package_ui(r).expect("package");
-    assert_eq!(actual, expected["manifest"]);
+    // Brotli and gzip bytes are compressor-specific (brotlic/flate2 here, Node's zlib there), so
+    // the oracle pins which variants exist and that each one matches its own manifest entry; the
+    // gate's bundle::verify proves they decode to their source. The two implementations are not
+    // byte-equal on larger inputs (they happen to agree on the small fixture files only).
+    let variants = |manifest: &Value| -> Vec<Value> {
+        manifest["precompressed"]
+            .as_array()
+            .map(|entries| {
+                entries
+                    .iter()
+                    .map(|e| json!({"path": e["path"], "encoding": e["encoding"], "file": e["file"]}))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    assert_eq!(variants(&actual), variants(&expected["manifest"]));
+    let mut actual_manifest = actual.clone();
+    actual_manifest["precompressed"] = json!([]);
+    let mut expected_manifest = expected["manifest"].clone();
+    expected_manifest["precompressed"] = json!([]);
+    assert_eq!(actual_manifest, expected_manifest);
+    for entry in actual["precompressed"].as_array().expect("variants") {
+        let file = entry["file"].as_str().expect("variant file");
+        let bytes = fs::read(r.join("dist/ui").join(file)).expect("variant");
+        assert_eq!(json!(bytes.len()), entry["bytes"]);
+        assert_eq!(json!(build::sha(&bytes)), entry["sha256"]);
+    }
+    let variant_files = variants(&actual)
+        .iter()
+        .filter_map(|e| e["file"].as_str().map(str::to_string))
+        .collect::<std::collections::BTreeSet<_>>();
     let files = ui::list_files(&r.join("dist/ui"))
         .expect("files")
         .into_iter()
-        .filter(|p| p != "ui-build-manifest.json")
+        .filter(|p| p != "ui-build-manifest.json" && !variant_files.contains(p))
         .map(|p| {
             let h = build::sha(&fs::read(r.join("dist/ui").join(&p)).expect("read"));
             json!([p, h])
         })
         .collect::<Vec<_>>();
-    assert_eq!(json!(files), expected["files"]);
+    let plain_files = expected["files"]
+        .as_array()
+        .expect("node files")
+        .iter()
+        .filter(|row| !variant_files.contains(row[0].as_str().unwrap_or("")))
+        .cloned()
+        .collect::<Vec<_>>();
+    assert_eq!(json!(files), json!(plain_files));
 }
 #[test]
 fn copy_only_filters_stale_sources_and_mixed_protocols() {
