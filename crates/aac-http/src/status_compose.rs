@@ -2570,18 +2570,31 @@ fn usage(i: &Inputs, source: &V) -> Option<V> {
                 continue;
             }
             let reset = i.at(&w["resetAt"]);
-            let sampled = i.at(w
-                .get("sampledAt")
-                .filter(|v| !v.is_null())
-                .unwrap_or(&account["sampledAt"]));
+            // A window the provider could not read carries its own status: it has no reading time,
+            // so it shows no age and is never fresh. The pass's own time stays on the panel row
+            // (`usage_source`), never on a window (REVIEW-r15b M3).
+            let failed = w
+                .get("status")
+                .and_then(|v| v.as_str())
+                .is_some_and(|s| !matches!(s, "ok" | "cached"));
+            let sampled = if failed {
+                None
+            } else {
+                i.at(
+                    w.get("sampledAt")
+                        .filter(|v| !v.is_null())
+                        .unwrap_or(&account["sampledAt"]),
+                )
+            };
             let reset_passed = w["resetPassed"] == true
                 || reset.is_some_and(|r| i.due(r) && sampled.is_none_or(|t| t < r));
-            let reading_at = sampled.or_else(|| i.at(&usage["sampledAt"]));
+            let reading_at = sampled;
             let reading_stale = number(&i.age(reading_at))
                 .zip(number(&usage["staleAfterSeconds"]))
                 .is_some_and(|(age, limit)| age > limit);
             let stale = source["state"] != "ok"
                 || account["status"] != "ok"
+                || failed
                 || w["cached"] == true
                 || reset_passed
                 || reading_stale;
@@ -3597,6 +3610,46 @@ mod tests {
 
     fn usage_view(i: &Inputs<'_>) -> V {
         usage(i, &json!({"state": "ok"})).expect("usage composes")
+    }
+
+    /// REVIEW-r15b M3: a partial provider failure leaves an unavailable window beside a fresh
+    /// sibling under the same fresh account. The failed window has no reading time, so it shows no
+    /// age and is never fresh; the pass's own time never stands in for it.
+    #[test]
+    fn an_unavailable_window_shows_no_freshness_beside_a_fresh_sibling() {
+        const NOW: i64 = 1_700_000_000_000;
+        let sample = json!({
+            "sampledAt": NOW,
+            "staleAfterSeconds": 180,
+            "accounts": [{
+                "id": "acct-1", "provider": "antigravity", "label": "Work", "host": "vm",
+                "active": true, "status": "ok", "sampledAt": "2023-11-14T22:13:20.000Z",
+                "windows": [
+                    {"kind": "rate_limit", "label": "Antigravity pool", "status": "unavailable",
+                     "usedPercent": null, "sampledAt": null},
+                    {"kind": "rate_limit", "label": "Gemini", "usedPercent": 12,
+                     "sampledAt": "2023-11-14T22:13:20.000Z"}
+                ]
+            }]
+        });
+        let view = usage_with(NOW, &sample);
+        let row = |label: &str| {
+            view["accounts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["window"] == label)
+                .cloned()
+                .unwrap_or_else(|| panic!("no {label} row: {view}"))
+        };
+        let failed = row("Antigravity pool");
+        assert!(failed["asOf"].is_null(), "no age for a failed pool: {failed}");
+        assert!(failed["ageSeconds"].is_null(), "{failed}");
+        assert_eq!(failed["stale"], true, "a failed pool is never fresh: {failed}");
+        let fresh = row("Gemini");
+        assert_eq!(fresh["stale"], false, "{fresh}");
+        assert_eq!(fresh["ageSeconds"], 0.0, "{fresh}");
+        assert_eq!(fresh["asOf"], "2023-11-14T22:13:20.000Z", "{fresh}");
     }
 
     #[test]

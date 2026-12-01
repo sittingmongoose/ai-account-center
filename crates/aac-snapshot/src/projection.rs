@@ -91,10 +91,13 @@ pub struct ProjectedWindow {
     pub pool_id: Option<String>,
     /// The screened model ids.
     pub model_ids: Vec<String>,
-    /// When this window was read (a retained window keeps its own older time).
+    /// When this window was read (a retained window keeps its own older time; a window the
+    /// provider could not read has no time of its own).
     pub sampled_at: Option<String>,
     /// Whether the reading is retained from an earlier sample.
     pub cached: bool,
+    /// ok, cached, unavailable, error or needs_sign_in: the window's own availability.
+    pub status: String,
 }
 
 /// One projected account: identity and readings, nothing private.
@@ -141,9 +144,11 @@ pub struct ProjectedAccount {
 }
 
 impl ProjectedWindow {
-    /// The window as `usage.json` writes it, field order as the TypeScript literal.
+    /// The window as `usage.json` writes it, field order as the TypeScript literal. A window the
+    /// provider could not read adds its own `status`, so Status can never treat it as fresh; a
+    /// healthy or retained window keeps the literal's members exactly.
     pub fn value(&self) -> Value {
-        js::object(vec![
+        let mut members = vec![
             ("key", json!(self.key)),
             ("label", json!(self.label)),
             ("kind", json!(self.kind)),
@@ -173,7 +178,11 @@ impl ProjectedWindow {
             ("modelIds", json!(self.model_ids)),
             ("sampledAt", js::opt_str(self.sampled_at.as_deref())),
             ("cached", json!(self.cached)),
-        ])
+        ];
+        if !matches!(self.status.as_str(), "ok" | "cached") {
+            members.push(("status", json!(self.status)));
+        }
+        js::object(members)
     }
 }
 
@@ -434,7 +443,14 @@ fn window_of(
                 .collect()
         })
         .unwrap_or_default();
-    let cached = member(window, "status").as_str() == Some("cached");
+    let status = member(window, "status")
+        .as_str()
+        .filter(|s| STATUSES.contains(s))
+        .unwrap_or("ok");
+    let cached = status == "cached";
+    // A window the provider could not read has no reading time of its own: the account's sample
+    // time must never make a failed pool look fresh (REVIEW-r15b M3).
+    let unavailable = !matches!(status, "ok" | "cached");
     let reset_passed = member(window, "resetPassed") == &json!(true)
         || reset_passed_at(window, now, account_sampled_at);
     Some(ProjectedWindow {
@@ -456,12 +472,15 @@ fn window_of(
         pool: text(member(window, "poolLabel"), 80),
         pool_id: text(member(window, "poolId"), 160),
         model_ids,
-        sampled_at: if cached {
+        sampled_at: if unavailable {
+            None
+        } else if cached {
             iso(member(window, "sampledAt"))
         } else {
             account_sampled_at.map(str::to_owned)
         },
         cached,
+        status: status.to_owned(),
     })
 }
 
@@ -629,6 +648,29 @@ mod tests {
             "windows": [{"key": "five_hour", "label": "5-hour", "usedPercent": 40}],
             "capabilities": {"codexProfile": "gmail"}
         })
+    }
+
+    /// REVIEW-r15b M3: an unavailable window carries its own status and no reading time (the
+    /// account's sample time must not make it look fresh), while a healthy sibling keeps its time
+    /// and a healthy window keeps the exact export shape.
+    #[test]
+    fn an_unavailable_window_carries_its_status_and_no_reading_time() {
+        let mut account = row();
+        account["windows"] = json!([
+            {"key": "gemini", "label": "Gemini", "usedPercent": 12},
+            {"key": "pool", "label": "Antigravity pool", "status": "unavailable"}
+        ]);
+        let answer = project_agent_usage(&[account], 1_792_065_600_000, None, false);
+        let windows: Vec<Value> = answer[0].windows.iter().map(ProjectedWindow::value).collect();
+        let fresh = windows.iter().find(|w| w["key"] == "gemini").expect("fresh");
+        assert_eq!(
+            fresh["sampledAt"], "2026-10-15T12:00:00.000Z",
+            "a fresh window is read at the account's sample"
+        );
+        assert!(fresh.get("status").is_none(), "a healthy window keeps the shape: {fresh}");
+        let failed = windows.iter().find(|w| w["key"] == "pool").expect("failed");
+        assert_eq!(failed["status"], "unavailable", "{failed}");
+        assert!(failed["sampledAt"].is_null(), "no reading time: {failed}");
     }
 
     #[test]
