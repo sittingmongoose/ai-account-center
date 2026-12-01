@@ -649,12 +649,28 @@ fn home_view_is_the_js_view_or_the_shared_read_fallback() -> Result<()> {
     ] {
         refused.push(home_case(name)?.0);
     }
-    // Big review M4/L4: amounts outside the proved number domain (the reviewers' tie witnesses and
-    // both neighbouring doubles) are never served; the front door builds the page's own view.
-    for label in ["1e14", "2^47", "2^51"] {
+    // Release 60: the tie witnesses through 1e14 and 2^47 are live readings now and serve the page's own view.
+    for label in ["1e14", "2^47"] {
         for i in 0..3 {
-            refused.push(home_case(&format!("decline/number-{label}#{i}"))?.0);
+            let (envelope, expected) = home_case(&format!("decline/number-{label}#{i}"))?;
+            let (status, got) = split(&home(
+                "/api/views/home",
+                Some(&session),
+                "GET",
+                Some(&envelope),
+            )?)?;
+            assert_eq!(status, "HTTP/1.1 200 OK", "{label}#{i}");
+            assert_eq!(
+                serde_json::from_str::<Value>(&got)?,
+                expected,
+                "{label}#{i}"
+            );
         }
+    }
+    // Above the reading bound (the 2^51 tie witness and both neighbouring doubles) the front door builds the page's
+    // own view: the view never writes a count it does not prove.
+    for i in 0..3 {
+        refused.push(home_case(&format!("decline/number-2^51#{i}"))?.0);
     }
     for input in &refused {
         let (status, got) = split(&home(

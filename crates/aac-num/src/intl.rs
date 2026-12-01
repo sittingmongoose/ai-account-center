@@ -6,7 +6,9 @@
 //!   format probe proved;
 //! - `localeCompare` order of printable ASCII strings (the CLDR root order every ICU shares for them).
 //!
-//! Numbers are admitted on the [`crate::view`] domain only; anything else is `None` and the caller declines.
+//! Numbers are admitted on the [`crate::view::reading_admitted`] domain (a live reading: zero, or a magnitude in
+//! `[1e-22, 1e15]`, integer or not); anything else is `None` and the caller declines. Above it a count is more likely
+//! corrupt than real; the formatting itself is exact there too (the corpus proves it).
 use crate::civil::{self, MONTHS};
 use crate::digits::shortest;
 use alloc::{format, string::String, vec::Vec};
@@ -18,9 +20,9 @@ struct Split {
     frac: String,
 }
 
-/// The shortest digits of `|x|` split at the point, or `None` outside the [`crate::view`] domain.
+/// The shortest digits of `|x|` split at the point, or `None` outside the reading domain.
 fn split(x: f64) -> Option<Split> {
-    crate::view::string_admitted(crate::abs(x)).then(|| split_any(x))
+    crate::view::reading_admitted(crate::abs(x)).then(|| split_any(x))
 }
 
 /// [`split`] without the domain: only the corpus test uses it, to show the formatting is exact beyond the domain.
@@ -144,7 +146,7 @@ fn sign(x: f64) -> &'static str {
 }
 
 /// `new Intl.NumberFormat('en-US', {maximumFractionDigits: 2}).format(x)`. NaN and the infinities write `NaN` and
-/// `∞`; a finite `x` outside the [`crate::view`] domain is `None`.
+/// `∞`; a finite `x` outside the reading domain is `None`.
 pub fn decimal2(x: f64) -> Option<String> {
     decimal2_with(x, split)
 }
@@ -742,7 +744,8 @@ mod tests {
             assert_eq!(compact_sig3(x).as_deref(), Some(want), "compact_sig3 {x}");
         }
         assert_eq!(compact_sig3(f64::NAN).as_deref(), Some("NaN"));
-        assert_eq!(compact_sig3(1e13), None);
+        assert_eq!(compact_sig3(1e13).as_deref(), Some("10T"));
+        assert_eq!(compact_sig3(1e16), None);
     }
 
     /// The formatting itself is exact on every value of the Node corpus, admitted or not; only the domain declines.

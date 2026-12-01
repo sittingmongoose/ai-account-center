@@ -526,8 +526,11 @@ mod tests {
         assert_eq!(prepare_antigravity(b"null").err(), Some(Decline::Shape));
     }
 
+    /// Release 60: the live readings the formatter used to refuse are shown (a token budget in the trillions, a
+    /// percentage with float noise, a fractional credit balance), while one value outside the reading domain keeps
+    /// its own honest unavailable and never blanks the page.
     #[test]
-    fn home_and_details_keep_proven_readings_when_another_field_is_outside_the_domain() {
+    fn home_and_details_show_live_readings_and_only_an_unprovable_one_is_unavailable() {
         let original = json!({
             "schemaVersion": 1,
             "updatedAt": "",
@@ -540,6 +543,14 @@ mod tests {
                     {"key":"five_hour", "kind":"rate_limit", "usedPercent":100.01, "used":1_600_000_000_000_u64, "limit":4_800_000_000_000_u64},
                     {"key":"seven_day", "kind":"rate_limit", "usedPercent":58.12345678912},
                     {"key":"credits_balance", "kind":"balance", "remaining":4623.123456789, "unit":"credits"}
+                ]
+            }, {
+                "id": "codex:corrupt",
+                "provider": "codex",
+                "label": "Corrupt",
+                "status": "ok",
+                "windows": [
+                    {"key":"seven_day", "kind":"rate_limit", "usedPercent":2_000_000_000_000_000_u64}
                 ]
             }]
         });
@@ -579,26 +590,31 @@ mod tests {
         let meters = &codex["rows"][0]["cells"];
         assert_eq!(meters[0]["valueText"], "100.01");
         assert_eq!(meters[0]["overText"], "0.01");
-        assert_eq!(meters[0]["amount"], "");
-        assert_eq!(meters[1]["hasValue"], false);
-        assert_eq!(meters[1]["naText"], "Unavailable");
-        assert_eq!(meters[1]["value"], Value::Null);
-        assert_eq!(codex["rows"][0]["amountsLine"], "Credits unavailable");
+        assert_eq!(meters[0]["amount"], "1.6T of 4.8T");
+        assert_eq!(meters[1]["valueText"], "58.12");
+        assert_eq!(meters[1]["hasValue"], true);
+        assert_eq!(codex["rows"][0]["amountsLine"], "4,623.12 credits");
+        let corrupt = &codex["rows"][1]["cells"];
+        assert_eq!(corrupt[1]["hasValue"], false);
+        assert_eq!(corrupt[1]["naText"], "Unavailable");
+        assert_eq!(corrupt[1]["value"], Value::Null);
 
         let sheet = details(request(), "codex:fixture").expect("Details answers");
         assert!(
             sheet
                 .meters
                 .iter()
-                .any(|meter| meter.value_text == "100.01")
+                .any(|meter| meter.amount == "1.6T of 4.8T")
         );
+        assert!(sheet.meters.iter().any(|meter| meter.value_text == "58.12"));
+        assert_eq!(sheet.amounts[0].value, "4,623.12 credits");
+        let corrupt_sheet = details(request(), "codex:corrupt").expect("Details answers");
         assert!(
-            sheet
+            corrupt_sheet
                 .meters
                 .iter()
                 .any(|meter| !meter.has_value && meter.na_text == "Unavailable")
         );
-        assert_eq!(sheet.amounts[0].value, "Unavailable");
     }
 
     #[test]

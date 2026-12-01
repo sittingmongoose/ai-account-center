@@ -5,12 +5,6 @@
   "decline/date-only": "date",
   "decline/facts": "fact",
   "decline/locale": "locale",
-  "decline/number-1e14#0": "number",
-  "decline/number-1e14#1": "number",
-  "decline/number-1e14#2": "number",
-  "decline/number-2^47#0": "number",
-  "decline/number-2^47#1": "number",
-  "decline/number-2^47#2": "number",
   "decline/number-2^51#0": "number",
   "decline/number-2^51#1": "number",
   "decline/number-2^51#2": "number",
@@ -22,6 +16,5 @@
   "decline/zone-Africa/Casablanca": "zone",
   "decline/zone-Africa/El_Aaiun": "zone",
   "decline/zone-facts": "zone",
-  "decline/zone-window": "zone",
-  "edge/fractional-readings": "number"
+  "decline/zone-window": "zone"
 }

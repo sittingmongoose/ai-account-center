@@ -273,7 +273,7 @@ fn intl_number_format_matches_node_on_its_domain() -> Result {
     let mut admitted = 0;
     for row in rows(&doc, "rows")? {
         let x = bits(&row[0])?;
-        let shown = !x.is_finite() || view::string_admitted(x.abs());
+        let shown = !x.is_finite() || view::reading_admitted(x.abs());
         admitted += usize::from(shown);
         let want = |i: usize| shown.then(|| text(&row[i]).unwrap_or("").to_string());
         c.eq(intl::decimal2(x), want(1), || format!("nf2 {x:e}"));
@@ -287,6 +287,44 @@ fn intl_number_format_matches_node_on_its_domain() -> Result {
         });
     }
     println!("intl: {admitted} values admitted");
+    c.done()
+}
+
+/// The live quota readings (release 60): the classes `FIN-aac-hotfix-views.md`'s production evidence names — token
+/// limits and usage in the trillions, remaining counts in the thousands, whole percentages with float noise — every
+/// Intl word of them as Node writes it. `admitted` in each row is the reading domain (zero, or a magnitude in
+/// `[1e-22, 1e15]`, integer or not); a value outside it is an honest unavailable, not a formatted number.
+#[test]
+fn the_reading_classes_match_node_intl() -> Result {
+    let doc = load("num/readings.json")?;
+    let table = rows(&doc, "rows")?;
+    floor("readings rows", table.len(), 5_211)?;
+    let mut c = Check::new("readings");
+    let (mut admitted, mut declined) = (0, 0);
+    for row in table {
+        let x = bits(&row[0])?;
+        let shown = row[1] == true;
+        admitted += usize::from(shown);
+        declined += usize::from(!shown);
+        let want = |i: usize| shown.then(|| text(&row[i]).unwrap_or("").to_string());
+        c.eq(intl::decimal2(x), want(2), || format!("reading nf2 {x:e}"));
+        c.eq(intl::usd(x), want(3), || format!("reading usd {x:e}"));
+        c.eq(intl::compact(x), want(4), || {
+            format!("reading compact {x:e}")
+        });
+        c.eq(intl::decimal0(x), want(5), || format!("reading nf0 {x:e}"));
+        c.eq(intl::decimal1(x), want(6), || format!("reading nf1 {x:e}"));
+        c.eq(intl::usd0(x), want(7), || format!("reading usd0 {x:e}"));
+        c.eq(intl::compact_sig3(x), want(8), || {
+            format!("reading compactSig3 {x:e}")
+        });
+    }
+    if admitted < 5_177 || declined < 34 {
+        return Err(format!(
+            "readings: {admitted} admitted and {declined} declined; the committed corpus has 5,177 and 34"
+        ));
+    }
+    println!("readings: {admitted} admitted, {declined} declined");
     c.done()
 }
 

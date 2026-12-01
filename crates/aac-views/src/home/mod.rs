@@ -59,7 +59,7 @@ pub struct Ctx {
     pub updated_at: Option<String>,
     /// R1b (fed): the held generation's memo for this page zone and style; `None` computes everything.
     pub memo: Option<std::sync::Arc<memo::Memo>>,
-    /// The served pages can omit individual quota readings that fail the numeric proof.
+    /// The served pages can omit individual quota readings outside the reading domain.
     pub(crate) partial_quota_numbers: bool,
 }
 
@@ -76,8 +76,10 @@ fn duration(ms: i64) -> String {
 }
 
 impl Ctx {
+    /// A quota reading this build will format: while served, a reading outside `aac_num`'s reading domain is dropped
+    /// alone (its meter keeps an honest unavailable) instead of declining the whole view.
     fn quota_number(&self, number: Option<f64>) -> Option<f64> {
-        number.filter(|&n| !self.partial_quota_numbers || aac_num::view::string_admitted(n))
+        number.filter(|&n| !self.partial_quota_numbers || aac_num::view::reading_admitted(n))
     }
 
     fn quota_arithmetic_text(&self, number: f64) -> R<String> {

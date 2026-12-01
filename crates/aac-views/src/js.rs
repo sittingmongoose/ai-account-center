@@ -496,7 +496,7 @@ impl Fmt {
 // ---------------------------------------------------------------- numbers
 
 /// `new Intl.NumberFormat('en-US', {maximumFractionDigits: 2}).format(x)` (`aac_num::intl::decimal2`), or a decline
-/// outside the proven view domain.
+/// outside the reading domain.
 pub fn nf2(x: f64) -> R<String> {
     aac_num::intl::decimal2(x).ok_or(Decline("number"))
 }
@@ -508,13 +508,13 @@ pub fn nf2_any(x: f64) -> R<String> {
 }
 
 /// `new Intl.NumberFormat('en-US', {style:'currency', currency:'USD', maximumFractionDigits: 2}).format(x)`
-/// (`aac_num::intl::usd`), or a decline outside the proven view domain.
+/// (`aac_num::intl::usd`), or a decline outside the reading domain.
 pub fn money(x: f64) -> R<String> {
     aac_num::intl::usd(x).ok_or(Decline("number"))
 }
 
 /// `new Intl.NumberFormat('en-US', {notation:'compact', maximumFractionDigits: 2}).format(x)`
-/// (`aac_num::intl::compact`), or a decline outside the proven view domain.
+/// (`aac_num::intl::compact`), or a decline outside the reading domain.
 pub fn compact(x: f64) -> R<String> {
     aac_num::intl::compact(x).ok_or(Decline("number"))
 }
@@ -578,36 +578,54 @@ mod tests {
         }
     }
 
-    /// Big review M4/L4: Rust's shortest digits break ties differently from ECMAScript (JS writes
-    /// 140737488355327.12 and 2251799813685247.2; Rust's formatter wrote .13 and .3). Only the
-    /// domain Status's `js_number` proves is formatted; these and their neighbouring doubles decline.
+    /// The reading domain (release 60): every count a provider reports — the trillions of a token budget included —
+    /// formats exactly as Node writes it, integer or not; only a value above the reading bound (or below the low one)
+    /// declines, keeping an honest unavailable. `String(x)` keeps its own narrower proof: there a long fraction is a
+    /// word the view does not mean to print.
     #[test]
-    fn numbers_outside_the_proved_domain_decline() {
-        let mut witnesses = vec![1e21, 1e15, 1.5e18, 9_007_199_254_740_992.0, 1e12 + 0.5];
-        for x in [
-            100000000000000.12_f64,
-            140737488355327.12,
-            2251799813685247.2,
+    fn readings_through_the_reading_bound_format_and_the_rest_decline() {
+        let ok = |s: &str| Ok(s.to_string());
+        for (x, want) in [
+            (1e15, "1,000,000,000,000,000"),
+            (1e12 + 0.5, "1,000,000,000,000.5"),
+            (100000000000000.12, "100,000,000,000,000.12"),
+            (140737488355327.12, "140,737,488,355,327.12"),
+            (33.333333333333336, "33.33"),
+            (0.1 + 0.2, "0.3"),
+            (58.333333333333336, "58.33"),
+            (4.8e12, "4,800,000,000,000"),
         ] {
-            witnesses.extend([
-                f64::from_bits(x.to_bits() - 1),
-                x,
-                f64::from_bits(x.to_bits() + 1),
-            ]);
+            assert_eq!(nf2(x), ok(want), "nf2 {x}");
+            assert_eq!(nf2(-x), ok(&format!("-{want}")), "nf2 {}", -x);
         }
-        witnesses.extend([33.333333333333336, 0.1 + 0.2, 1e-23]);
+        assert_eq!(money(100000000000000.12), ok("$100,000,000,000,000.12"));
+        for (x, want) in [(4.8e12, "4.8T"), (1e14, "100T"), (1e15, "1000T")] {
+            assert_eq!(compact(x), ok(want), "compact {x}");
+        }
+        let mut witnesses = vec![1e21, 1.5e18, 9_007_199_254_740_992.0];
+        let tie = 2251799813685247.2_f64;
+        witnesses.extend([
+            f64::from_bits(tie.to_bits() - 1),
+            tie,
+            f64::from_bits(tie.to_bits() + 1),
+        ]);
+        witnesses.extend([f64::from_bits(1e15_f64.to_bits() + 1), 1e16, 1e-23]);
         for x in witnesses {
             for v in [x, -x] {
                 assert_eq!(nf2(v), Err(Decline("number")), "nf2 {v}");
                 assert_eq!(money(v), Err(Decline("number")), "money {v}");
                 assert_eq!(compact(v), Err(Decline("number")), "compact {v}");
-                assert_eq!(
-                    string_of(Some(&json!(v))),
-                    Err(Decline("number")),
-                    "String {v}"
-                );
             }
         }
+        // `String(x)` still needs its 10-significant-digit proof.
+        for v in [33.333333333333336, 0.1 + 0.2, 1e15] {
+            assert_eq!(
+                string_of(Some(&json!(v))),
+                Err(Decline("number")),
+                "String {v}"
+            );
+        }
+        assert_eq!(string_of(Some(&json!(1e12))), ok("1000000000000"));
     }
 
     /// The meter's `value` is written by aac-api's serializer (`aac_num::ecma::to_string`, all of binary64); Home only

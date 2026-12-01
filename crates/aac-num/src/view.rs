@@ -1,20 +1,34 @@
-//! The bounded number domain the M3 views were proven on: Status, Scoreboard and Home (their goldens, the
-//! 120,992 forms of `tests/spec/read-numbers.json`, the Home spec table and fuzz).
+//! The bounded number domains the M3 views were proven on: Status, Scoreboard and Home (their goldens, the
+//! 120,992 forms of `tests/spec/read-numbers.json`, the Home spec table and fuzz), and live readings (release 60).
 //!
-//! The [`crate::ecma`] and [`crate::intl`] operations are exact well beyond it (the L3 corpus covers all of
-//! binary64), but every view's decline counts were recorded against this domain, so it is the admitted one.
-//! Widening it is a separate change: it serves values that decline today and moves those counts.
+//! The [`crate::ecma`] and [`crate::intl`] operations are exact well beyond them (the L3 corpus covers all of
+//! binary64), but every view's decline counts were recorded against these domains, so they are the admitted ones.
+//! Widening one is a separate change: it serves values that decline today and moves those counts.
 use crate::{abs, ecma, is_integral};
 use alloc::string::String;
 
 /// The smallest nonzero magnitude admitted.
 pub const LOW: f64 = 1e-22;
-/// The largest magnitude admitted.
+/// The largest magnitude [`in_domain`] admits.
 pub const HIGH: f64 = 1e12;
+/// The largest magnitude a live reading is formatted on (release 60): a provider's token budget, usage or balance
+/// count. Every plan is under it, and a count above it is more likely corrupt than real, so it keeps an honest
+/// unavailable instead of a number. [`crate::intl`] is exact far past it.
+pub const READING_HIGH: f64 = 1e15;
 
 /// Zero, or a magnitude in `[1e-22, 1e12]`.
 pub fn in_domain(x: f64) -> bool {
     x == 0.0 || (LOW..=HIGH).contains(&abs(x))
+}
+
+/// Whether a live reading formats ([`crate::intl`]'s words): zero, or a magnitude in `[LOW, READING_HIGH]`, integer
+/// or not.
+///
+/// A reading needs no 10-significant-digit proof: `Intl` rounds the shortest round-trip digits to its display
+/// precision (half expand), so 58.333333333333336 writes `58.33` exactly as the page's own formatter wrote it before
+/// the port. [`string_admitted`] keeps that proof where the exact `String(x)` word is what the view means.
+pub fn reading_admitted(x: f64) -> bool {
+    x == 0.0 || (LOW..=READING_HIGH).contains(&abs(x))
 }
 
 /// Whether [`string`] admits `x`: in the domain, and an integer or the nearest double to its own 10-significant-digit
@@ -87,5 +101,38 @@ mod tests {
         assert_eq!(fixed(-0.0, 1).as_deref(), Some("0.0"));
         assert_eq!(round_word(-0.49999999999999994).as_deref(), Some("0"));
         assert_eq!(round_word(1e30), None);
+    }
+
+    /// Release 60: a live reading reaches 1e15 (token budgets in the trillions are real), integer or not; beyond it
+    /// the honest unavailable stays.
+    #[test]
+    fn the_reading_domain_reaches_the_trillions_and_still_bounds_a_corrupt_count() {
+        for x in [
+            0.0,
+            -0.0,
+            4.6e3,
+            58.333333333333336,
+            1.6e12,
+            4.8e12,
+            1e14,
+            1e15,
+            -1e15,
+            LOW,
+        ] {
+            assert!(reading_admitted(x), "{x}");
+        }
+        for x in [
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            1e-23,
+            1e16,
+            2251799813685247.2,
+        ] {
+            assert!(!reading_admitted(x), "{x}");
+        }
+        // The exact `String(x)` word keeps its own narrower proof.
+        assert!(!string_admitted(58.333333333333336));
+        assert!(string_admitted(1e12));
     }
 }

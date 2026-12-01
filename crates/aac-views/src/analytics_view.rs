@@ -467,11 +467,12 @@ mod tests {
         );
     }
 
-    /// A value outside the proven layer says nothing rather than a guessed word; the caller writes
+    /// A value outside the reading domain says nothing rather than a guessed word; the caller writes
     /// [`UNAVAILABLE`] only when the reading itself is missing.
     #[test]
     fn readings_outside_the_proven_layer_say_nothing() {
-        assert_eq!(tok_compact(1e13), None);
+        assert_eq!(tok_compact(1e13).as_deref(), Some("10T"));
+        assert_eq!(tok_compact(1e16), None);
         assert_eq!(money(f64::INFINITY), None);
         assert_eq!(int_text(f64::NAN), None);
         assert_eq!(share1(f64::NAN), None);

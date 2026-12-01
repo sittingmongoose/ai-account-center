@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 /**
- * L3 numeric corpus from the real JavaScript engine: writes ecma.json, intl.json, dates.json and collation.json
- * beside this script. `crates/aac-num/tests/corpus.rs` checks every row against aac-num. Deterministic (seeded);
- * rerun after changing it, under the Node the dashboard runs (the files record `process.version`):
+ * L3 numeric corpus from the real JavaScript engine: writes ecma.json, intl.json, dates.json, collation.json and
+ * readings.json beside this script. `crates/aac-num/tests/corpus.rs` checks every row against aac-num.
+ * Deterministic (seeded); rerun after changing it, under the Node the dashboard runs (the files record
+ * `process.version`):
  *
  *   node tests/spec/num/make-node-corpus.mjs
  *
@@ -312,4 +313,118 @@ write('collation.json', {
   order: order.join(''),
   primaryEqual: primaryEqual.join(''),
   pairs: pairs.map(([a, b]) => [a, b, Math.sign(a.localeCompare(b))]),
+});
+
+// Readings (release 60): the live quota numbers Home and Details format — token limits and usage in the trillions,
+// remaining counts in the thousands, whole percentages with float noise. `crates/aac-num/tests/corpus.rs` proves the
+// reading domain (`view::reading_admitted`: zero, or a magnitude in [1e-22, 1e15], integer or not) and every Intl word
+// on it. Its own generator state keeps the four files above byte-identical.
+let readingState = 0x5eed6001;
+const readingRandom = () => {
+  readingState = (readingState + 0x6d2b79f5) >>> 0;
+  let t = readingState;
+  t = Math.imul(t ^ (t >>> 15), t | 1);
+  t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+};
+// A live reading formats when it is zero or in [1e-22, 1e15]; NaN and the infinities always write their ICU word.
+const readingAdmitted = (x) =>
+  !Number.isFinite(x) || x === 0 || (Math.abs(x) >= 1e-22 && Math.abs(x) <= 1e15);
+const readings = [];
+const addReading = (x) => {
+  for (const v of [x, -x]) {
+    readings.push([
+      bitsOf(v),
+      readingAdmitted(v),
+      nf2.format(v),
+      usd.format(v),
+      compact.format(v),
+      nf0.format(v),
+      nf1.format(v),
+      usd0.format(v),
+      compactSig3.format(v),
+    ]);
+  }
+};
+const between = (lo, hi) => lo + readingRandom() * (hi - lo);
+const fraction = (lo, hi, places) => Number(between(lo, hi).toFixed(places));
+// The production evidence's classes (FIN-aac-hotfix-views.md).
+for (let i = 0; i < 400; i++) addReading(Math.round(between(1.6e12, 4.8e12)));
+for (let i = 0; i < 200; i++) addReading(fraction(1.6e12, 4.8e12, 1 + (i % 8)));
+for (let i = 0; i < 300; i++) addReading(Math.round(between(2.9e12, 4.8e12)));
+for (let i = 0; i < 200; i++) addReading(fraction(2.9e12, 4.8e12, 1 + (i % 8)));
+for (let i = 0; i < 400; i++) addReading(Math.round(between(4.6e3, 8.4e4)));
+for (let i = 0; i < 200; i++) addReading(fraction(4.6e3, 8.4e4, 1 + (i % 8)));
+for (let i = 0; i < 200; i++) addReading(Math.round(between(1.15e5, 1.25e5)));
+for (let i = 0; i < 100; i++) addReading(fraction(1.15e5, 1.25e5, 1 + (i % 8)));
+for (let i = 0; i < 400; i++) {
+  const x = between(0, 100);
+  addReading(
+    i % 4 === 0 ? x / 3 : i % 4 === 1 ? x / 7 : i % 4 === 2 ? x / 10 : Math.round(x * 100) / 100
+  );
+}
+// Whole counts across every magnitude the domain admits.
+for (let e = 0; e < 16; e++)
+  for (let i = 0; i < 10; i++) addReading(Math.round(between(1, 10) * 10 ** e));
+// Float noise the reference writes as a rounded word.
+for (const x of [
+  58.333333333333336,
+  100 / 3,
+  200 / 3,
+  1 / 7,
+  2 / 7,
+  0.1 + 0.2,
+  1.005,
+  2.675,
+  4.85,
+  58.5,
+  58.45,
+  99.999999,
+  79.99999,
+  12.345,
+  0.005,
+  0.000001,
+  1e-7,
+  1.2345678901234567,
+  4.611686018427388e4,
+  4.799999999999999e12,
+  123456.78901234567,
+  4623.123456789,
+])
+  addReading(x);
+// The domain's edges and the values beyond it (declined: the view keeps an honest unavailable).
+for (const x of [
+  0,
+  1e15,
+  999999999999999,
+  1e16,
+  2 ** 47,
+  2 ** 51,
+  4.8e12,
+  1.6e12,
+  1e-22,
+  1e-23,
+  Number.MIN_VALUE,
+]) {
+  addReading(x);
+  addReading(Number(x.toFixed(0)) === x ? x + 1 : x + 0.5);
+}
+for (const x of [NaN, Infinity, -Infinity]) {
+  readings.push([
+    bitsOf(x),
+    readingAdmitted(x),
+    nf2.format(x),
+    usd.format(x),
+    compact.format(x),
+    nf0.format(x),
+    nf1.format(x),
+    usd0.format(x),
+    compactSig3.format(x),
+  ]);
+}
+write('readings.json', {
+  icu: process.versions.icu,
+  low: 1e-22,
+  high: 1e15,
+  rows: readings,
 });

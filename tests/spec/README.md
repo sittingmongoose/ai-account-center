@@ -51,6 +51,11 @@ The corpora in `num/` are written by the reference runtimes themselves and check
 `crates/aac-num/tests/corpus.rs`. Both scripts are seeded and deterministic; rerun them after changing them:
 
 ```
-node tests/spec/num/make-node-corpus.mjs      # ecma.json, intl.json, dates.json, collation.json (records Node and ICU)
+node tests/spec/num/make-node-corpus.mjs      # ecma.json, intl.json, dates.json, collation.json, readings.json (records Node and ICU)
 python3 tests/spec/num/make-python-corpus.py  # python.json (records the Python version)
 ```
+
+`num/readings.json` is the live quota readings' corpus (`the_reading_classes_match_node_intl`): the production
+classes FIN-aac-hotfix-views.md named (token limits and usage in the trillions, remaining counts in the thousands, a
+whole percentage with float noise) plus the domain's edges, each row's `admitted` flag being
+`aac_num::view::reading_admitted` (zero or any magnitude through 1e15, NaN and the infinities always words).
