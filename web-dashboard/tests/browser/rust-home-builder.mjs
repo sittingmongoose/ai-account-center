@@ -16,6 +16,11 @@ import { randomBytes } from 'node:crypto';
 /** Starts `binary` (aac-http) on a private socket; `repo` is the checkout whose front-door code builds envelopes. */
 export async function startRustBuilder(binary, repo) {
 	const helper = path.join(repo, 'tests', 'spec', 'views', 'home', 'envelope.ts');
+	if (!fs.existsSync(helper)) {
+		throw new Error(
+			`the Rust Home builder needs ${helper}; it was retired with src/ (b30b40a19) and the served view no longer supplies it. Run the kit without --set rustHome=1, or restore the recorder.`
+		);
+	}
 	const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'aacr-')));
 	const bootId = randomBytes(12).toString('hex');
 	const secret = randomBytes(32).toString('hex');
