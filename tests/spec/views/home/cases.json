@@ -38763,6 +38763,144 @@
    "facts": "no-dates"
   },
   {
+   "name": "edge/extra-usage-percent",
+   "dashboard": {
+    "accounts": [
+     {
+      "id": "cursor:one",
+      "provider": "cursor",
+      "providerLabel": "Cursor",
+      "email": "one@example.test",
+      "plan": "plus",
+      "status": "ok",
+      "source": "Cursor desktop",
+      "sampledAt": "2026-10-14T12:00:00.000Z",
+      "platform": "windows",
+      "windows": [
+       {
+        "key": "grok-shared-weekly",
+        "label": "Grok and Composer",
+        "kind": "rate_limit",
+        "windowMinutes": 10080,
+        "usedPercent": 25,
+        "remainingPercent": 75,
+        "used": null,
+        "limit": null,
+        "remaining": null,
+        "resetAt": "2026-10-16T12:00:00.000Z"
+       },
+       {
+        "key": "extra_usage",
+        "label": "Extra usage",
+        "kind": "extra_usage",
+        "usedPercent": 112.25,
+        "remainingPercent": 0,
+        "resetAt": null,
+        "expiresAt": "2026-10-16T12:00:00.000Z",
+        "windowMinutes": null,
+        "used": null,
+        "limit": null,
+        "remaining": null,
+        "unit": null,
+        "enabled": true
+       }
+      ]
+     }
+    ],
+    "settings": {},
+    "updatedAt": "2026-10-14T12:00:00.000Z"
+   },
+   "profiles": [],
+   "antigravity": null,
+   "ctx": {
+    "now": 1791979200000,
+    "timeZone": "America/New_York",
+    "platform": "mac",
+    "intervalSeconds": 60,
+    "username": "",
+    "host": "",
+    "formatProbe": [
+     "-1,234.57",
+     "1.23M",
+     "-$1,234.50",
+     "Jan 5, 12:07 AM",
+     "1:07 PM",
+     "Mon, Jan 5, 1:07 PM",
+     "Jan 5",
+     "_abB"
+    ],
+    "zone": {
+     "from": 1781568000000,
+     "to": 1826496000000,
+     "offsets": [
+      [
+       1781568000000,
+       -240
+      ],
+      [
+       1793512800000,
+       -300
+      ],
+      [
+       1805007600000,
+       -240
+      ],
+      [
+       1825567200000,
+       -300
+      ]
+     ]
+    }
+   },
+   "presentation": {
+    "dates": {
+     "1791979200000": {
+      "iso": "2026-10-14T12:00:00.000Z",
+      "clock": "8:00 AM",
+      "day": "Oct 14"
+     },
+     "1781568000000": {
+      "iso": "2026-06-16T00:00:00.000Z",
+      "clock": "8:00 PM",
+      "day": "Jun 15"
+     },
+     "1826496000000": {
+      "iso": "2027-11-18T00:00:00.000Z",
+      "clock": "7:00 PM",
+      "day": "Nov 17"
+     },
+     "1793512800000": {
+      "iso": "2026-11-01T06:00:00.000Z",
+      "clock": "1:00 AM",
+      "day": "Nov 1"
+     },
+     "1805007600000": {
+      "iso": "2027-03-14T07:00:00.000Z",
+      "clock": "3:00 AM",
+      "day": "Mar 14"
+     },
+     "1825567200000": {
+      "iso": "2027-11-07T06:00:00.000Z",
+      "clock": "1:00 AM",
+      "day": "Nov 7"
+     },
+     "1792152000000": {
+      "iso": "2026-10-16T12:00:00.000Z",
+      "clock": "8:00 AM",
+      "day": "Oct 16"
+     }
+    },
+    "epochs": {
+     "2026-10-14T12:00:00.000Z": 1791979200000,
+     "2026-10-16T12:00:00.000Z": 1792152000000
+    },
+    "order": {
+     "cursor:one": 0
+    }
+   },
+   "expected": "{\"version\":3,\"sections\":[{\"id\":\"claude\",\"kind\":\"claude\",\"label\":\"Claude\",\"longLabel\":\"Claude\",\"meta\":\"0 accounts · desktop profiles\",\"metaRuns\":[{\"text\":\"0\",\"strong\":true,\"tone\":\"\"},{\"text\":\" accounts · desktop profiles\",\"strong\":false,\"tone\":\"\"}],\"metaWords\":[{\"text\":\"0\",\"strong\":true,\"tone\":\"\"},{\"text\":\"accounts\",\"strong\":false,\"tone\":\"\"},{\"text\":\"·\",\"strong\":false,\"tone\":\"\"},{\"text\":\"desktop\",\"strong\":false,\"tone\":\"\"},{\"text\":\"profiles\",\"strong\":false,\"tone\":\"\"}],\"foot\":{\"shown\":false,\"warn\":false,\"runs\":[],\"words\":[],\"when\":\"\"},\"empty\":\"No Claude accounts are reported yet.\",\"columns\":[],\"rows\":[]},{\"id\":\"codex\",\"kind\":\"accounts\",\"label\":\"Codex\",\"longLabel\":\"Codex\",\"meta\":\"0 accounts\",\"metaRuns\":[{\"text\":\"0\",\"strong\":true,\"tone\":\"\"},{\"text\":\" accounts\",\"strong\":false,\"tone\":\"\"}],\"metaWords\":[{\"text\":\"0\",\"strong\":true,\"tone\":\"\"},{\"text\":\"accounts\",\"strong\":false,\"tone\":\"\"}],\"foot\":{\"shown\":false,\"warn\":false,\"runs\":[],\"words\":[],\"when\":\"\"},\"empty\":\"No Codex accounts are reported yet.\",\"columns\":[{\"key\":\"weekly\",\"label\":\"Weekly\"}],\"rows\":[]}],\"cards\":[{\"id\":\"cursor:one\",\"provider\":\"cursor\",\"accountId\":\"cursor:one\",\"label\":\"Cursor\",\"identity\":\"one@example.test\",\"identitySub\":\"\",\"plan\":\"X Plus\",\"status\":\"Live\",\"source\":\"Live · Cursor desktop\",\"flag\":\"\",\"sampled\":\"sampled just now\",\"platform\":\"Windows\",\"planNote\":\"Weekly Grok usage is shared across Cursor, Grok and X.\",\"packsNote\":\"\",\"note\":\"\",\"meters\":[{\"key\":\"cursor:one|grok-shared-weekly\",\"label\":\"Grok and Composer\",\"fullLabel\":\"Grok and Composer\",\"hasValue\":true,\"value\":25,\"valueText\":\"25\",\"overText\":\"\",\"reset\":\"resets in 2d 0h\",\"resetExact\":\"Resets Oct 16, 8:00 AM\",\"resetSoon\":false,\"naText\":\"\",\"naSub\":\"\",\"amount\":\"\",\"left\":\"\",\"sampled\":\"Oct 14, 8:00 AM · just now\",\"source\":\"Cursor desktop · Windows · Live\",\"caption\":\"\",\"captionTip\":\"\"}],\"amounts\":[{\"key\":\"cursor:one|extra_usage\",\"label\":\"Extra usage\",\"value\":\"112.25% used\",\"unit\":\"\",\"sub\":\"Expires Oct 16, 8:00 AM\",\"icon\":\"zap\",\"spent\":false}]}],\"registry\":[{\"id\":\"claude\",\"label\":\"Claude\",\"longLabel\":\"Claude\",\"signIn\":\"Desktop profile\",\"multi\":true,\"visible\":true,\"count\":0},{\"id\":\"codex\",\"label\":\"Codex\",\"longLabel\":\"Codex\",\"signIn\":\"Device-code sign-in\",\"multi\":true,\"visible\":true,\"count\":0},{\"id\":\"antigravity\",\"label\":\"Antigravity\",\"longLabel\":\"Google Antigravity CLI\",\"signIn\":\"Supervised CLI login\",\"multi\":true,\"visible\":true,\"count\":0},{\"id\":\"cursor\",\"label\":\"Cursor\",\"longLabel\":\"Cursor\",\"signIn\":\"Desktop app session\",\"multi\":false,\"visible\":true,\"count\":1},{\"id\":\"muse\",\"label\":\"Muse Code\",\"longLabel\":\"Muse Code\",\"signIn\":\"Desktop app session\",\"multi\":false,\"visible\":true,\"count\":0},{\"id\":\"kimi-code\",\"label\":\"Kimi Code\",\"longLabel\":\"Kimi Code\",\"signIn\":\"API key\",\"multi\":false,\"visible\":true,\"count\":0},{\"id\":\"qwen\",\"label\":\"Qwen Token Plan\",\"longLabel\":\"Qwen Token Plan\",\"signIn\":\"API key, web extras by browser extension\",\"multi\":false,\"visible\":true,\"count\":0},{\"id\":\"zai\",\"label\":\"Z.ai Coding Plan\",\"longLabel\":\"Z.ai Coding Plan\",\"signIn\":\"API key\",\"multi\":false,\"visible\":true,\"count\":0},{\"id\":\"opencode-go\",\"label\":\"OpenCode Go\",\"longLabel\":\"OpenCode Go\",\"signIn\":\"API key, console wallet by browser session\",\"multi\":true,\"visible\":true,\"count\":0},{\"id\":\"mistral\",\"label\":\"Mistral Vibe\",\"longLabel\":\"Mistral Vibe\",\"signIn\":\"API key\",\"multi\":false,\"visible\":true,\"count\":0}],\"chrome\":{\"statusLead\":\"Updated\",\"statusStrong\":\"just now\",\"statusMore\":\"live\",\"statusTip\":\"Last refresh Oct 14, 8:00 AM · live · every 1 min\",\"refreshing\":false,\"username\":\"\",\"host\":\"\"}}"
+  },
+  {
    "name": "probe/narrow",
    "dashboard": {
     "schemaVersion": 1,

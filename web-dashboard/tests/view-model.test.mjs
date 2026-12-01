@@ -503,6 +503,47 @@ test('meters keep raw overage and at most two decimals; packs, balances and spen
   assert.equal(rolled.packsNote, '');
 });
 
+test('a percentage-only extra usage keeps its percentage and its own expiration, never a reset', () => {
+  // The case the deleted accounts-data fixture covered (main web-dashboard/tests/data.test.mjs:48): a reading that
+  // reports utilization only, with an expiration and no reset. It stays visible as the percentage it reported, and
+  // the expiration is not printed as (or mistaken for) a reset.
+  const percentOnly = {
+    key: 'extra_usage',
+    label: 'Extra usage',
+    kind: 'extra_usage',
+    usedPercent: 112.25,
+    remainingPercent: 0,
+    resetAt: null,
+    expiresAt: at(60 * 24 * 19),
+    windowMinutes: null,
+    used: null,
+    limit: null,
+    remaining: null,
+    unit: null,
+    enabled: true,
+  };
+  const view = amountView(account(), percentOnly, now);
+  assert.equal(view.label, 'Extra usage');
+  assert.equal(view.value, '112.25% used');
+  assert.equal(view.unit, '');
+  assert.match(view.sub, /^Expires Oct 20, /);
+  assert.doesNotMatch(view.sub, /Resets/);
+  // An already-passed expiration says so, and still no reset appears.
+  const passed = amountView(account(), { ...percentOnly, expiresAt: at(-60) }, now);
+  assert.match(passed.sub, /^Reported expiry passed /);
+  assert.doesNotMatch(passed.sub, /Resets/);
+  // Unlimited and switched-off readings report no percentage; a reading with an amount still shows the amount.
+  assert.equal(amountView(account(), { ...percentOnly, unlimited: true }, now).value, 'Unavailable');
+  assert.equal(
+    amountView(account(), { ...percentOnly, enabled: false, limit: 50, unit: 'USD' }, now).value,
+    'Off'
+  );
+  const amount = amountView(account(), { ...percentOnly, used: 32, limit: 500, unit: 'requests' }, now);
+  assert.equal(amount.value, '32 requests');
+  assert.equal(amount.unit, 'used');
+  assert.equal(amount.sub, 'of 500 requests');
+});
+
 test('codex rows summarise credits and banked resets of that account only', () => {
   const row = section(
     dashboardViewModel(

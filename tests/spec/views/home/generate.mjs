@@ -77,6 +77,10 @@ export function presentations() {
 }
 
 export async function build(recorded) {
+  // The pages read their tables (Cursor plans, model rates, words) from the wasm runtime; a Node build without the
+  // seam throws for every case whose view touches one, and `expected` would be null. Serve the canonical files.
+  const { installWasmSeam } = await import('../../../../web-dashboard/tests/wasm-seam-stub.mjs');
+  installWasmSeam();
   const { dashboardViewModel, homeFormatProbe, homeZoneFacts } = await import('../../../../web-dashboard/public/view-model.mjs');
   const { setDisplayTimeZone } = await import('../../../../web-dashboard/public/time-format.mjs');
   const locale = new Intl.NumberFormat().resolvedOptions().locale;
@@ -85,14 +89,19 @@ export async function build(recorded) {
   const cases = [];
   const counts = new Map();
   const names = new Set();
+  // A case whose inputs are a recorded case's with one window added carries that case's envelope facts: the
+  // recorder that computed them retired with src/, and the added window only reads a timestamp the base already
+  // has, so no fact is new. Keyed by the same input key `seen` dedupes on.
+  const presentationOf = new Map();
+  const keyOf = (input) => JSON.stringify([input.dashboard, input.profiles, input.antigravity, input.ctx, input.probe, input.facts]);
   for (const input of [...recorded, ...synthetic(recorded)]) {
-    const key = JSON.stringify([input.dashboard, input.profiles, input.antigravity, input.ctx, input.probe, input.facts]);
+    const key = keyOf(input);
     if (seen.has(key)) continue;
     seen.add(key);
+    if (!setDisplayTimeZone(input.ctx.timeZone)) throw new Error(`Bad zone ${input.ctx.timeZone}`);
     const source = input.source || 'synthetic';
     const n = (counts.get(source) || 0) + 1;
     counts.set(source, n);
-    if (!setDisplayTimeZone(input.ctx.timeZone)) throw new Error(`Bad zone ${input.ctx.timeZone}`);
     let expected = null;
     try {
       expected = JSON.stringify(
@@ -115,6 +124,10 @@ export async function build(recorded) {
     names.add(name);
     cases.push({
       name,
+      // Resolved below, once the base case's own facts are known: `presentationFrom` names the input those facts
+      // belong to, and the base is recorded before any case derived from it.
+      inputKey: key,
+      presentationFrom: input.presentationFrom ? keyOf(input.presentationFrom) : undefined,
       dashboard: input.dashboard,
       profiles: input.profiles,
       antigravity: input.antigravity,
@@ -141,13 +154,17 @@ export async function build(recorded) {
   const skipped = [];
   const kept = [];
   for (const c of cases) {
-    if (!frozen.has(c.name)) {
+    const facts =
+      (c.presentationFrom ? presentationOf.get(c.presentationFrom) : undefined) ?? frozen.get(c.name);
+    if (facts === undefined) {
       skipped.push(c.name);
       continue;
     }
-    const facts = frozen.get(c.name);
+    presentationOf.set(c.inputKey, facts);
     // `facts: 'no-dates'` (decline/facts): the envelope without its clock and day words; Rust must refuse.
     c.presentation = c.facts === 'no-dates' ? { ...facts, dates: {} } : facts;
+    delete c.inputKey;
+    delete c.presentationFrom;
     kept.push(c);
   }
   if (skipped.length)

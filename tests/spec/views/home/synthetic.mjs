@@ -313,6 +313,59 @@ export function synthetic(recorded) {
   // the envelope without its display-zone clock and day words: a missing fact refuses
   out.push(variant(rich, 'decline/facts', (input) => (input.facts = 'no-dates')));
 
+  // The deleted accounts-data fixture (main web-dashboard/tests/data.test.mjs:48): a percentage-only extra-usage
+  // reading that carries an expiration and no reset. Home draws extra usage as an amount on a provider card, so a
+  // card provider's account is where it shows. The case's envelope facts are its base recording's: it adds one
+  // window whose expiration is a timestamp the base already carries (the next one after the page's clock), so no
+  // date word, account or rank is new.
+  const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/;
+  const stampsOf = (input) => {
+    const stamps = [];
+    const walk = (value) => {
+      if (typeof value === 'string') {
+        if (ISO.test(value)) stamps.push(value);
+      } else if (Array.isArray(value)) value.forEach(walk);
+      else if (value && typeof value === 'object') Object.values(value).forEach(walk);
+    };
+    walk(input.dashboard);
+    return [...new Set(stamps)];
+  };
+  const nextStamp = (input) =>
+    stampsOf(input)
+      .map((stamp) => [Date.parse(stamp), stamp])
+      .filter(([ms]) => Number.isFinite(ms) && ms > input.ctx.now)
+      .sort((a, b) => a[0] - b[0])[0]?.[1];
+  // The first card-provider recording that carries a timestamp after its own clock: that expiration prints as
+  // "Expires ..." rather than "Reported expiry passed ...".
+  const cardBases = usable.filter((input) =>
+    accountsOf(input).some((a) => a?.provider === 'cursor' && Array.isArray(a?.windows))
+  );
+  const cardBase = cardBases.find(nextStamp) ?? cardBases[0];
+  if (cardBase) {
+    const expiresAt = nextStamp(cardBase) ?? stampsOf(cardBase).sort()[0];
+    if (!expiresAt) throw new Error('edge/extra-usage-percent: the base recording carries no timestamp');
+    out.push({
+      ...variant(cardBase, 'edge/extra-usage-percent', (input) => {
+        firstOf(input, 'cursor').windows.push({
+          key: 'extra_usage',
+          label: 'Extra usage',
+          kind: 'extra_usage',
+          usedPercent: 112.25,
+          remainingPercent: 0,
+          resetAt: null,
+          expiresAt,
+          windowMinutes: null,
+          used: null,
+          limit: null,
+          remaining: null,
+          unit: null,
+          enabled: true,
+        });
+      }),
+      presentationFrom: cardBase,
+    });
+  }
+
   for (const style of ['narrow', 'safari'])
     for (const [base, suffix] of [[rich, ''], [antigravity, '#ag'], [claude, '#claude']].filter(([b]) => b))
       out.push(

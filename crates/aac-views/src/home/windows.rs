@@ -986,19 +986,35 @@ pub fn amount_view(cx: &Ctx, account: Acc, w: &Win, no_expiry: bool) -> R<Amount
                 _ => String::new(),
             };
         } else {
-            value = match num("used") {
-                Some(u) => unit_amount(Some(u), unit_opt)?,
-                None => "Unavailable".into(),
+            // A percentage-only reading (utilization, no credits or requests figure) keeps the percentage it
+            // reported and its own expiration: an amount row that printed "Unavailable" hid a reading the provider
+            // sent, and the expiration is not a reset - nothing resets this row.
+            let percent = if num("used").is_none() && !is_true(w.get("unlimited")) {
+                used_percent(w)
+            } else {
+                None
+            };
+            value = match (num("used"), percent) {
+                (Some(u), _) => unit_amount(Some(u), unit_opt)?,
+                (None, Some(p)) => format!("{}% used", cx.nf2(p)?),
+                _ => "Unavailable".into(),
             };
             suffix = if num("used").is_some() {
                 "used".into()
             } else {
                 String::new()
             };
-            sub = match num("limit") {
-                Some(l) => format!("of {}", unit_amount(Some(l), unit_opt)?),
-                None => String::new(),
-            };
+            sub = joined(&[
+                match num("limit") {
+                    Some(l) => format!("of {}", unit_amount(Some(l), unit_opt)?),
+                    None => String::new(),
+                },
+                if percent.is_some() {
+                    expires.clone()
+                } else {
+                    String::new()
+                },
+            ]);
         }
     } else if unit == "resets" {
         icon = "rotate";

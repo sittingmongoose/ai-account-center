@@ -573,9 +573,22 @@ export function amountView(account, w, now = Date.now(), { noExpiry = false } = 
           ? `${unitAmount(w?.used, unit)} used`
           : '';
     } else {
-      value = finite(w?.used) ? unitAmount(w?.used, unit) : 'Unavailable';
+      // A percentage-only reading (utilization, no credits or requests figure) keeps the percentage it reported and
+      // its own expiration: an amount row that printed "Unavailable" hid a reading the provider sent, and the
+      // expiration is not a reset - nothing resets this row.
+      const percent = finite(w?.used) || w?.unlimited === true ? null : usedPercent(w);
+      value = finite(w?.used)
+        ? unitAmount(w?.used, unit)
+        : percent !== null
+          ? `${nf2.format(percent)}% used`
+          : 'Unavailable';
       suffix = finite(w?.used) ? 'used' : '';
-      sub = finite(w?.limit) ? `of ${unitAmount(w?.limit, unit)}` : '';
+      sub = [
+        finite(w?.limit) ? `of ${unitAmount(w?.limit, unit)}` : '',
+        percent !== null ? expires : '',
+      ]
+        .filter(Boolean)
+        .join(' · ');
     }
   } else if (unit === 'resets') {
     icon = 'rotate';
