@@ -152,6 +152,7 @@ pub fn renew_one(
         &cfg.agent_desktop,
     );
     browser.waits = deps.waits;
+    // `authorize` takes the dashboard clock in milliseconds and converts for Mail.app (R20-4).
     let outcome = browser.authorize(&email, &link, deps.now);
     drop(link);
     match outcome {

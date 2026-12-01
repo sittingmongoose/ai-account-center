@@ -64,21 +64,16 @@ pub fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-/// Replaces anything shaped like a link, a code or a token before text reaches a log.
+/// Replaces anything shaped like a link, a code, a token or an account address before text
+/// reaches a log (R20-5: renew.log must not carry email addresses).
 pub fn scrub(text: &str) -> String {
     static SECRETISH: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(
-            r"https?://\S+|[A-Za-z0-9_-]{20,}#[A-Za-z0-9_-]{20,}|sk-ant\S*|[A-Za-z0-9_+/=-]{32,}",
+            r"https?://\S+|[A-Za-z0-9_-]{20,}#[A-Za-z0-9_-]{20,}|sk-ant\S*|[A-Za-z0-9_+/=-]{32,}|[A-Za-z0-9._%+'-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}",
         )
         .expect("static regex")
     });
     SECRETISH.replace_all(text, "<hidden>").into_owned()
-}
-
-/// Replaces anything shaped like a link, a code, a token or an account address before text
-/// reaches a log (R20-5: renew.log must not carry email addresses).
-pub fn scrub_mail(text: &str) -> String {
-    scrub(text)
 }
 
 #[cfg(test)]
@@ -96,7 +91,9 @@ mod tests {
     fn the_renewal_log_keeps_no_address_and_names_the_phase() {
         let dir = tempfile::tempdir().expect("dir");
         let log = crate::service::logger(dir.path(), false);
-        log("party.person@example.invalid: its Chrome profile is signed out of claude.ai; asking for a sign-in link");
+        log(
+            "party.person@example.invalid: its Chrome profile is signed out of claude.ai; asking for a sign-in link",
+        );
         log("party.person@example.invalid: browser_mail_link_missing");
         let text = std::fs::read_to_string(dir.path().join("renew.log")).expect("renew.log");
         assert!(!text.contains("party.person@example.invalid"), "{text}");

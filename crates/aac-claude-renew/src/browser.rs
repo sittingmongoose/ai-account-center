@@ -460,7 +460,10 @@ sqlite3 "file:$D/Default/Cookies?immutable=1" "select max(expires_utc) from cook
     /// that is already signed in can still be sent through that page, so the login page is never
     /// taken as "signed out" on its own: only a sign-in that went through and still left the
     /// login page on screen is.
-    pub fn authorize(&self, email: &str, url: &str, now_secs: impl Fn() -> i64) -> Authorize {
+    pub fn authorize(&self, email: &str, url: &str, now_ms: impl Fn() -> i64) -> Authorize {
+        // R20-4: the mail search's cut-off is epoch SECONDS (Mail.app); this path's clock is the
+        // dashboard's milliseconds. The unit is converted once, here, at the mail boundary.
+        let mail_secs = || now_ms() / 1000;
         if !self.open(email, url) {
             return Authorize::Failed("browser_open_failed");
         }
@@ -489,7 +492,7 @@ sqlite3 "file:$D/Default/Cookies?immutable=1" "select max(expires_utc) from cook
             }
             if login_page && !asked_by_mail {
                 asked_by_mail = true;
-                match self.sign_in_by_mail_here(email, &now_secs) {
+                match self.sign_in_by_mail_here(email, &mail_secs) {
                     SignInByMail::SignedIn => {
                         // The profile is signed in now: ask for the flow page again so the
                         // authorize step can answer on it.
