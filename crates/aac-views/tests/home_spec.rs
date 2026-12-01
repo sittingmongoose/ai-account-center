@@ -328,17 +328,32 @@ fn every_home_case_is_equal_or_declined_through_the_fed_path() -> Result<(), Str
     Ok(())
 }
 
-/// `HOME_SPEC_FUZZ=<file>` (tests/spec/views/home/fuzz.mjs): any decline is allowed, but a built view must be the JS
-/// view byte for byte, and the JS must not have thrown for it. Without the variable this test has nothing to read,
-/// and nothing in the tree sets it - so it reported a pass in every run while asserting nothing. It is ignored,
-/// with the reason in the summary, until the harness runs `fuzz.mjs` into a temporary table itself.
+/// The seeded Home fuzz pass needs Node and Bun for its independently recorded oracle.
 #[test]
-#[ignore = "needs HOME_SPEC_FUZZ (run tests/spec/views/home/fuzz.mjs into a table); nothing sets it"]
+#[ignore = "requires Node and Bun to generate the seeded Home inputs"]
 fn fuzzed_cases_are_equal_or_declined() -> Result<(), String> {
-    let path = std::env::var_os("HOME_SPEC_FUZZ")
-        .expect("HOME_SPEC_FUZZ must name the fuzz table for this case");
+    let fixture = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let path = fixture.path().join("fuzz.json");
+    let run = std::process::Command::new("node")
+        .arg(spec_dir().join("fuzz.mjs"))
+        .arg(&path)
+        .args(["--seed", "1", "--per-case", "1"])
+        .output()
+        .map_err(|e| format!("start the Home fuzz recorder: {e}"))?;
+    assert!(
+        run.status.success(),
+        "Home fuzz recorder {}: {}",
+        run.status,
+        String::from_utf8_lossy(&run.stderr)
+    );
     let text = std::fs::read_to_string(&path).map_err(|e| format!("{path:?}: {e}"))?;
     let table: Table = serde_json::from_str(&text).map_err(|e| format!("fuzz table: {e}"))?;
+    assert_eq!(table.version, 1);
+    assert!(
+        table.cases.len() >= 150,
+        "the Home fuzz recorder returned only {} inputs",
+        table.cases.len()
+    );
     let mut failures = Vec::new();
     let mut words: BTreeMap<&str, usize> = BTreeMap::new();
     let mut fed_words: BTreeMap<&str, usize> = BTreeMap::new();
@@ -387,6 +402,10 @@ fn fuzzed_cases_are_equal_or_declined() -> Result<(), String> {
     println!(
         "fed: {fed_built} of {} fuzzed cases built equal; declines {fed_words:?}",
         table.cases.len()
+    );
+    assert!(
+        built > 0 && fed_built > 0,
+        "both Home builders must accept some fuzz inputs"
     );
     assert!(
         failures.is_empty(),
