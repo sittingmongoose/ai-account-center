@@ -30,13 +30,31 @@ pub(crate) fn service_roots() -> FileRoots {
     }
 }
 
-/// The root a base belongs to: `share…` is the mounted share, everything else is the reports share.
-fn root_for<'a>(roots: &'a FileRoots, base: &str) -> &'a Path {
-    if base == "share" || base.starts_with("share/") {
-        &roots.share
-    } else {
-        &roots.reports
+/// Resolve a validated deliverable path against its service-owned namespace.
+fn deliverable_location<'a, 'b>(
+    roots: &'a FileRoots,
+    path: &'b str,
+) -> Option<(&'a Path, String, &'b str)> {
+    if path.starts_with("share/") {
+        return Some((&roots.share, "share".into(), path));
     }
+    let relative = path.strip_prefix("agent-reports/")?;
+    let parts: Vec<_> = relative.splitn(5, '/').collect();
+    if parts.len() != 5
+        || parts[..2] != ["v1", "writers"]
+        || parts[3] != "media"
+        || parts[2].len() > 128
+        || !parts[2]
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphanumeric)
+        || !parts[2]
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+    {
+        return None;
+    }
+    Some((&roots.reports, parts[..4].join("/"), relative))
 }
 
 #[cfg(unix)]
@@ -147,23 +165,8 @@ fn legacy(route: &str, roots: &FileRoots, bytes: &[u8]) -> Option<Value> {
         if input.writer.is_some() {
             return None;
         }
-        let parts: Vec<_> = input.path.split('/').collect();
-        let base = if parts.first() == Some(&"share") && parts.len() > 1 {
-            "share".to_owned()
-        } else if parts.len() > 5
-            && parts[..3] == ["agent-reports", "v1", "writers"]
-            && parts[4] == "media"
-            && parts[3].len() <= 128
-            && parts[3].as_bytes()[0].is_ascii_alphanumeric()
-            && parts[3]
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-        {
-            parts[..5].join("/")
-        } else {
-            return None;
-        };
-        let (file, size) = confined(root_for(roots, &base), &base, &input.path)?;
+        let (root, base, relative) = deliverable_location(roots, &input.path)?;
+        let (file, size) = confined(root, &base, relative)?;
         if size > 100 * 1024 * 1024 {
             return None;
         }
@@ -175,7 +178,7 @@ fn legacy(route: &str, roots: &FileRoots, bytes: &[u8]) -> Option<Value> {
         }
         let base = format!("v1/writers/{writer}");
         let relative = format!("{base}/{}", input.path);
-        let (file, size) = confined(root_for(roots, &base), &base, &relative)?;
+        let (file, size) = confined(&roots.reports, &base, &relative)?;
         if size > 50 * 1024 * 1024 {
             return None;
         }
@@ -365,37 +368,17 @@ fn open_file(route: &str, roots: &FileRoots, input: FileInput) -> Option<Result<
             json!({}),
         )
     };
-    let (base, relative) = if media {
+    let deliverable = if media {
         let writer = input.writer.as_deref()?;
         if !writer_ok(writer) || !media_path(&input.path) {
             return Some(Err(not_found()));
         }
-        let base = format!("v1/writers/{writer}");
-        (base.clone(), format!("{base}/{}", input.path))
+        None
     } else {
-        if !plain(&input.path) {
-            return Some(Err(refusal(
-                false,
-                400,
-                "invalid_path",
-                "Use a share-relative file path.",
-                headers,
-            )));
-        }
-        let parts: Vec<_> = input.path.split('/').collect();
-        let base = if parts[0] == "share" && parts.len() > 1 {
-            "share".to_owned()
-        } else if parts.len() > 5
-            && parts[..3] == ["agent-reports", "v1", "writers"]
-            && parts[4] == "media"
-            && parts[3].len() <= 128
-            && parts[3].as_bytes()[0].is_ascii_alphanumeric()
-            && parts[3]
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-        {
-            parts[..5].join("/")
-        } else {
+        let Some(location) = plain(&input.path)
+            .then(|| deliverable_location(roots, &input.path))
+            .flatten()
+        else {
             return Some(Err(refusal(
                 false,
                 400,
@@ -404,7 +387,7 @@ fn open_file(route: &str, roots: &FileRoots, input: FileInput) -> Option<Result<
                 headers,
             )));
         };
-        (base, input.path.clone())
+        Some(location)
     };
     let deliverable_type = if media {
         None
@@ -422,10 +405,10 @@ fn open_file(route: &str, roots: &FileRoots, input: FileInput) -> Option<Result<
             }
         }
     };
-    let opened = if media {
-        confined_media(&roots.reports, input.writer.as_deref()?, &input.path)
+    let opened = if let Some((root, base, relative)) = deliverable {
+        confined(root, &base, relative)
     } else {
-        confined(root_for(roots, &base), &base, &relative)
+        confined_media(&roots.reports, input.writer.as_deref()?, &input.path)
     };
     let Some((mut file, size)) = opened else {
         return Some(Err(not_found()));
@@ -557,6 +540,7 @@ mod tests {
     use super::*;
 
     /// F16: the confinement roots come from the service, never from the request body.
+    #[cfg(unix)]
     fn roots_at(dir: &Path) -> FileRoots {
         FileRoots {
             reports: dir.join("reports"),
@@ -565,7 +549,6 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
     fn plant(path: &Path, bytes: &[u8]) {
         std::fs::create_dir_all(path.parent().expect("parent")).expect("dirs");
         std::fs::write(path, bytes).expect("write");
@@ -649,6 +632,104 @@ mod tests {
         .expect("an answer");
         assert_eq!(reply["status"], 200, "{reply}");
         assert_eq!(reply["bytes"], STANDARD.encode(b"# notes\n"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reports_deliverables_use_the_configured_root_in_both_readers() {
+        let service = tempfile::tempdir().expect("service");
+        let caller = tempfile::tempdir().expect("caller");
+        let path = "agent-reports/v1/writers/vm.fixture/media/notes.md";
+        let relative = "v1/writers/vm.fixture/media/notes.md";
+        let route = "/api/status/deliverable";
+        plant(&caller.path().join(path), b"caller");
+        plant(&caller.path().join(relative), b"caller");
+
+        for reports in [
+            service.path().join("agent-reports"),
+            service.path().join("custom"),
+        ] {
+            let roots = FileRoots {
+                reports,
+                share: service.path().to_path_buf(),
+            };
+            let structured = json!({
+                "kind": "deliverable", "root": caller.path(), "path": path, "writer": null,
+                "range": null, "head": false
+            });
+            let legacy_input = json!({
+                "root": caller.path(), "path": path, "writer": null, "start": 0,
+                "length": 6, "head": false
+            });
+            let reply = answer(
+                route,
+                &roots,
+                &serde_json::to_vec(&structured).expect("input"),
+            )
+            .expect("answer");
+            assert_eq!(reply["status"], 404);
+            assert!(
+                legacy(
+                    route,
+                    &roots,
+                    &serde_json::to_vec(&legacy_input).expect("input")
+                )
+                .is_none()
+            );
+
+            plant(&roots.reports.join(relative), b"report");
+            let reply = answer(
+                route,
+                &roots,
+                &serde_json::to_vec(&structured).expect("input"),
+            )
+            .expect("answer");
+            assert_eq!(reply["status"], 200);
+            assert_eq!(reply["bytes"], STANDARD.encode(b"report"));
+            let reply = legacy(
+                route,
+                &roots,
+                &serde_json::to_vec(&legacy_input).expect("input"),
+            )
+            .expect("legacy answer");
+            assert_eq!(reply["bytes"], STANDARD.encode(b"report"));
+        }
+    }
+
+    #[test]
+    fn pin_image_has_the_same_bytes_as_the_status_media_route() {
+        let service = tempfile::tempdir().expect("service");
+        let roots = FileRoots {
+            reports: service.path().join("agent-reports"),
+            share: service.path().to_path_buf(),
+        };
+        let png = [137u8, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3, 4];
+        plant(
+            &roots.reports.join("v1/writers/vm.fixture/media/poster.png"),
+            &png,
+        );
+        let media = json!({
+            "kind": "media", "root": roots.share, "writer": "vm.fixture",
+            "path": "media/poster.png", "range": null, "head": false
+        });
+        let deliverable = json!({
+            "kind": "deliverable", "root": roots.share, "writer": null,
+            "path": "agent-reports/v1/writers/vm.fixture/media/poster.png",
+            "range": null, "head": false
+        });
+        for (route, input) in [
+            ("/api/status/files/poster.png", media),
+            ("/api/status/deliverable", deliverable),
+        ] {
+            let body = serde_json::to_vec(&input).expect("input");
+            let (reply, opened) = prepare(route, &roots, &body).expect("response");
+            assert_eq!(reply["status"], 200, "{route}");
+            let (mut file, length) = opened.expect("open response body");
+            assert_eq!(length, png.len() as u64);
+            let mut bytes = Vec::new();
+            file.read_to_end(&mut bytes).expect("read body");
+            assert_eq!(bytes, png);
+        }
     }
 
     #[test]
