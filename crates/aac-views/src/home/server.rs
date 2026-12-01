@@ -70,7 +70,7 @@ fn validate_accounts(data: &Value) -> R<&[Value]> {
     }
 }
 
-fn computers() -> R<Vec<(String, String)>> {
+pub(super) fn computers() -> R<Vec<(String, String)>> {
     // Parsed once: the fed path builds a view per request.
     static COMPUTERS: std::sync::OnceLock<Option<Vec<(String, String)>>> =
         std::sync::OnceLock::new();

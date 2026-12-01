@@ -360,6 +360,23 @@ fn write_dashboard(w: &mut Writer, dashboard: &Dashboard, updated_at: &str, now:
     }
 }
 
+/// One account's Details view from this request's facts, or the reason it declines (`open-progress`: the page draws
+/// its own then, as for Home).
+pub fn details(request: Request<'_>, id: &str) -> Result<aac_api::details::DetailsView, Decline> {
+    let Some(ctx) = request.context else {
+        return Err(Decline::Shape);
+    };
+    super::details_view::build_fed(super::details_view::DetailsInput {
+        ctx,
+        dashboard: &request.dashboard.value,
+        profiles: request.profiles,
+        antigravity: request.antigravity,
+        ranks: request.dashboard.ranks.clone(),
+        id,
+    })
+    .map_err(Decline::from)
+}
+
 /// The finished answer of one Home request (the bytes `res.json` would write), or the reason it declines. Its
 /// `ETag` is the caller's: a digest of everything these bytes are a function of.
 pub fn respond(request: Request) -> Result<Vec<u8>, Decline> {

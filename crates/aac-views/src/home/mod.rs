@@ -13,6 +13,8 @@
 mod antigravity;
 pub mod details;
 #[cfg(feature = "server")]
+pub mod details_view;
+#[cfg(feature = "server")]
 pub mod fed;
 pub mod memo;
 #[cfg(feature = "server")]
