@@ -291,8 +291,12 @@ fn watch_lock(
 /// A short maintenance transaction using the provider's existing directory lock.
 pub struct AntigravityMaintenanceLease {
     marker: PathBuf,
-    lease: LegacyLease,
-    holder: File,
+    /// `None` only while the lease is being released: Windows refuses to delete a folder that
+    /// still has an open handle.
+    lease: Option<LegacyLease>,
+    /// `None` only while the lease is being released: on Windows a file with an open handle is
+    /// delete-pending, and the folder keeps it as an entry until the handle closes.
+    holder: Option<File>,
 }
 
 impl AntigravityMaintenanceLease {
@@ -330,30 +334,54 @@ impl AntigravityMaintenanceLease {
         set_private(&holder).map_err(|_| refused())?;
         holder.write_all(holder_record)?;
         holder.sync_all()?;
-        let directory = open_leaf(stage.path(), true)?;
         // Every legitimate hold has a holder file already staged, so rename
         // cannot replace a competing holder's nonempty directory.
-        #[cfg(target_os = "linux")]
-        rustix::fs::renameat_with(
-            rustix::fs::CWD,
-            stage.path(),
-            rustix::fs::CWD,
-            &marker,
-            rustix::fs::RenameFlags::NOREPLACE,
-        )?;
-        #[cfg(not(target_os = "linux"))]
-        fs::rename(stage.path(), &marker)?;
+        #[cfg(windows)]
+        let (directory, holder) = {
+            // Windows refuses to rename a directory that has an open handle, and a move cannot
+            // carry an open child handle either (both answer Access denied). Prove the staged
+            // folder and its holder by identity, close both, rename, then reopen the marker and
+            // require the same volume and file ids before trusting either name.
+            let staged = file_key(&open_leaf(stage.path(), true)?)?;
+            let staged_holder = file_key(&holder)?;
+            drop(holder);
+            fs::rename(stage.path(), &marker)?;
+            let directory = open_leaf(&marker, true)?;
+            if file_key(&directory)? != staged {
+                return Err(refused());
+            }
+            let reopened = open_leaf(&marker.join("holder.json"), false)?;
+            if file_key(&reopened)? != staged_holder {
+                return Err(refused());
+            }
+            (directory, reopened)
+        };
+        #[cfg(not(windows))]
+        let directory = {
+            let directory = open_leaf(stage.path(), true)?;
+            #[cfg(target_os = "linux")]
+            rustix::fs::renameat_with(
+                rustix::fs::CWD,
+                stage.path(),
+                rustix::fs::CWD,
+                &marker,
+                rustix::fs::RenameFlags::NOREPLACE,
+            )?;
+            #[cfg(not(target_os = "linux"))]
+            fs::rename(stage.path(), &marker)?;
+            directory
+        };
         let lease = LegacyLease::verify(&marker, directory)?;
         Ok(Self {
             marker,
-            lease,
-            holder,
+            lease: Some(lease),
+            holder: Some(holder),
         })
     }
 
     /// The verified descriptor used by the existing provider writer.
     pub fn writer(&self) -> &LegacyLease {
-        &self.lease
+        self.lease.as_ref().expect("the lease is released only in Drop")
     }
 
     /// Whether `.transaction-lock` exists and is held by a live (non-stale) process.
@@ -439,7 +467,7 @@ impl AntigravityMaintenanceLease {
         let _claim_guard = ClaimDropGuard {
             path: claim_path,
             dir: claim_dir,
-            holder: claim_holder,
+            holder: Some(claim_holder),
         };
         // Re-verify the judged lock identity and staleness under the takeover claim.
         if !matches_named(&judged, &marker, true).unwrap_or(false)
@@ -467,7 +495,7 @@ impl AntigravityMaintenanceLease {
 struct ClaimDropGuard {
     path: PathBuf,
     dir: Option<File>,
-    holder: File,
+    holder: Option<File>,
 }
 
 impl Drop for ClaimDropGuard {
@@ -477,13 +505,25 @@ impl Drop for ClaimDropGuard {
         };
         let file = self.path.join("holder.json");
         if matches_named(dir, &self.path, true).unwrap_or(false)
-            && matches_named(&self.holder, &file, false).unwrap_or(false)
+            && self
+                .holder
+                .as_ref()
+                .is_some_and(|holder| matches_named(holder, &file, false).unwrap_or(false))
         {
             #[cfg(unix)]
-            let _ = rustix::fs::unlinkat(dir, "holder.json", rustix::fs::AtFlags::empty());
+            {
+                let _ = rustix::fs::unlinkat(dir, "holder.json", rustix::fs::AtFlags::empty());
+                if matches_named(dir, &self.path, true).unwrap_or(false) {
+                    let _ = fs::remove_dir(&self.path);
+                }
+            }
             #[cfg(windows)]
-            let _ = fs::remove_file(&file);
-            if matches_named(dir, &self.path, true).unwrap_or(false) {
+            {
+                // Windows: release both handles before removing the folder, or the takeover
+                // marker outlives its holder and stays to be judged by the next recovery.
+                drop(self.holder.take());
+                drop(self.dir.take());
+                let _ = fs::remove_file(&file);
                 let _ = fs::remove_dir(&self.path);
             }
         }
@@ -604,17 +644,32 @@ fn discard_stale_lock_dir(aside: &Path) {
 impl Drop for AntigravityMaintenanceLease {
     fn drop(&mut self) {
         let file = self.marker.join("holder.json");
-        if self.lease.check(&self.marker).is_ok()
-            && matches_named(&self.holder, &file, false).unwrap_or(false)
+        let ours = self
+            .holder
+            .as_ref()
+            .is_some_and(|holder| matches_named(holder, &file, false).unwrap_or(false));
+        let lease = self.lease.as_ref().expect("the lease is released only in Drop");
+        if !ours || lease.check(&self.marker).is_err() {
+            return;
+        }
+        #[cfg(unix)]
         {
-            #[cfg(unix)]
-            let _ =
-                rustix::fs::unlinkat(&self.lease.0, "holder.json", rustix::fs::AtFlags::empty());
-            #[cfg(windows)]
-            let _ = fs::remove_file(&file);
-            if self.lease.check(&self.marker).is_ok() {
+            // Unlink through the verified directory descriptor: the marker this lease holds is
+            // unlinked by identity, never by a name another process could have replaced.
+            let _ = rustix::fs::unlinkat(&lease.0, "holder.json", rustix::fs::AtFlags::empty());
+            if lease.check(&self.marker).is_ok() {
                 let _ = fs::remove_dir(&self.marker);
             }
+        }
+        #[cfg(windows)]
+        {
+            // Windows refuses to delete a folder while a handle to it, or a delete-pending child
+            // it holds, is open; either would leave `.transaction-lock` behind and every later
+            // `claim` would answer Busy. Release both handles first.
+            drop(self.holder.take());
+            drop(self.lease.take());
+            let _ = fs::remove_file(&file);
+            let _ = fs::remove_dir(&self.marker);
         }
     }
 }
