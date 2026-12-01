@@ -73,10 +73,22 @@ elif mode == "shipping":
         if windows:
             # prepare writes the swap script beside the agent from stdin and names both paths.
             (root / "swap.ps1").write_bytes(sys.stdin.buffer.read())
+            if "partPath" in scenario:
+                # Raw reply, for the cases that assert the transport refuses a path it did not derive.
+                part = scenario["partPath"]
+            else:
+                # Mirrors the launcher: Join-Path $env:LOCALAPPDATA 'ai-account-center\bin' then
+                # Join-Path $d 'aac-agent-<hash>.part', with backslashes.
+                part = (
+                    scenario["localAppData"]
+                    + "\\ai-account-center\\bin\\aac-agent-"
+                    + scenario["hash"]
+                    + ".part"
+                )
             print(
                 json.dumps(
                     {
-                        "partPath": scenario["partPath"],
+                        "partPath": part,
                         "scriptPath": scenario.get(
                             "scriptPath", "C:/redirected-cache/ai-account-center/bin/aac-agent-swap.ps1"
                         ),
