@@ -62,6 +62,8 @@ elif mode == "shipping":
     stage = match[1]
     if stage == "prepare":
         if windows:
+            if "[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false)" not in script:
+                raise RuntimeError("the Windows prepare reply is not explicitly UTF-8")
             if "partPath" in scenario:
                 # Raw reply, for the cases that assert the transport refuses a path it did
                 # not derive.
@@ -75,7 +77,7 @@ elif mode == "shipping":
                     + scenario["hash"]
                     + ".part"
                 )
-            print(json.dumps({"partPath": reply}))
+            print(json.dumps({"partPath": reply}, ensure_ascii=False))
         sys.exit(0)
     if stage == "commit":
         part = root / "upload.part"

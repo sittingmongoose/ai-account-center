@@ -676,24 +676,28 @@ async fn every_handshake_dimension_is_checked() {
 
 #[tokio::test]
 async fn windows_shipping_uses_the_reported_localappdata_path() {
-    let fixture = Fixture::for_os(OperatingSystem::Windows);
-    let (artifact, mut scenario) = fixture.artifact();
-    let hash = scenario["hash"].as_str().unwrap().to_owned();
-    // The fake prepare step derives the part path from LOCALAPPDATA the way the launcher does;
-    // the test only says where LOCALAPPDATA points, so the expectation is the transport's own.
-    scenario["localAppData"] = json!("R:\\redirected-cache");
-    fixture.scenario(scenario);
-    let client = AgentClient::new(fixture.computer.clone(), artifact);
-    client.ensure(&fixture.options()).await.unwrap();
-    let traces = fixture.traces();
-    let upload = traces.iter().find(|trace| trace["tool"] == "scp").unwrap();
-    let target = upload["argv"].as_array().unwrap().last().unwrap();
-    assert_eq!(
-        target.as_str().unwrap(),
-        format!(
-            "fixture@fixture.invalid:R:/redirected-cache/ai-account-center/bin/aac-agent-{hash}.part"
-        )
-    );
+    for local_app_data in ["R:\\redirected-cache", "R:\\redirected-cache-λ-"] {
+        let fixture = Fixture::for_os(OperatingSystem::Windows);
+        let (artifact, mut scenario) = fixture.artifact();
+        let hash = scenario["hash"].as_str().unwrap().to_owned();
+        // The fake prepare step derives the part path from LOCALAPPDATA the way the launcher does;
+        // the test only says where LOCALAPPDATA points, so the expectation is the transport's own.
+        // The second root keeps characters outside the legacy Windows code pages in the reply.
+        scenario["localAppData"] = json!(local_app_data);
+        fixture.scenario(scenario);
+        let client = AgentClient::new(fixture.computer.clone(), artifact);
+        client.ensure(&fixture.options()).await.unwrap();
+        let traces = fixture.traces();
+        let upload = traces.iter().find(|trace| trace["tool"] == "scp").unwrap();
+        let target = upload["argv"].as_array().unwrap().last().unwrap();
+        assert_eq!(
+            target.as_str().unwrap(),
+            format!(
+                "fixture@fixture.invalid:{}/ai-account-center/bin/aac-agent-{hash}.part",
+                local_app_data.replace('\\', "/")
+            )
+        );
+    }
 }
 
 #[tokio::test]
