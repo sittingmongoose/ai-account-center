@@ -1,4 +1,5 @@
 //! Portable HTTP DTOs for the strangler routes. No filesystem or runtime dependencies.
+pub mod details;
 pub mod home;
 pub mod login_delivery;
 pub mod logins;

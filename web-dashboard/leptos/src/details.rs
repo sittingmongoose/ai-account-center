@@ -7,165 +7,15 @@
 //! dashboard forgets it and consumes its Back entry; Back closes it from the dashboard's side.
 
 use crate::Page;
-use crate::dash::nullable;
 use crate::frame::FrameCtx;
-use crate::resets::{ReadingRow, ResetCtx, ResetDialog, ResetHistory, ResetsGroup};
+use crate::resets::{ResetCtx, ResetDialog, ResetHistory, ResetsGroup};
 use crate::status::{SheetGrab, sheet_drag_style};
 use crate::ui::*;
 use leptos::prelude::*;
-use serde::Deserialize;
 use wasm_bindgen::JsCast;
 
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
-#[serde(default, rename_all = "camelCase")]
-pub struct MeterView {
-    #[serde(deserialize_with = "nullable")]
-    pub key: String,
-    #[serde(deserialize_with = "nullable")]
-    pub label: String,
-    #[serde(deserialize_with = "nullable")]
-    pub full_label: String,
-    pub has_value: bool,
-    pub value: f64,
-    #[serde(deserialize_with = "nullable")]
-    pub value_text: String,
-    #[serde(deserialize_with = "nullable")]
-    pub over_text: String,
-    #[serde(deserialize_with = "nullable")]
-    pub reset: String,
-    #[serde(deserialize_with = "nullable")]
-    pub reset_exact: String,
-    pub reset_soon: bool,
-    #[serde(deserialize_with = "nullable")]
-    pub na_text: String,
-    #[serde(deserialize_with = "nullable")]
-    pub na_sub: String,
-    #[serde(deserialize_with = "nullable")]
-    pub amount: String,
-    #[serde(deserialize_with = "nullable")]
-    pub left: String,
-    #[serde(deserialize_with = "nullable")]
-    pub sampled: String,
-    #[serde(deserialize_with = "nullable")]
-    pub source: String,
-}
-
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
-#[serde(default, rename_all = "camelCase")]
-pub struct AmountView {
-    #[serde(deserialize_with = "nullable")]
-    pub key: String,
-    #[serde(deserialize_with = "nullable")]
-    pub label: String,
-    #[serde(deserialize_with = "nullable")]
-    pub value: String,
-    #[serde(deserialize_with = "nullable")]
-    pub unit: String,
-    #[serde(deserialize_with = "nullable")]
-    pub sub: String,
-    pub spent: bool,
-}
-
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
-#[serde(default, rename_all = "camelCase")]
-pub struct FactView {
-    #[serde(deserialize_with = "nullable")]
-    pub label: String,
-    #[serde(deserialize_with = "nullable")]
-    pub value: String,
-    pub mono: bool,
-}
-
-/// A fact group's words: the head's end, the answer (bold lead, then the rest) and label/value rows.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
-#[serde(default, rename_all = "camelCase")]
-pub struct FactGroup {
-    #[serde(deserialize_with = "nullable")]
-    pub head: String,
-    #[serde(deserialize_with = "nullable")]
-    pub lead: String,
-    #[serde(deserialize_with = "nullable")]
-    pub rest: String,
-    #[serde(deserialize_with = "nullable")]
-    pub rows: Vec<FactView>,
-}
-
-/// One sign-in: `claudeSignInGroup` in claude-signins.mjs.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
-#[serde(default, rename_all = "camelCase")]
-pub struct SignInRow {
-    #[serde(deserialize_with = "nullable")]
-    pub computer: String,
-    #[serde(deserialize_with = "nullable")]
-    pub profile: String,
-    #[serde(deserialize_with = "nullable")]
-    pub ends: String,
-    #[serde(deserialize_with = "nullable")]
-    pub renews: String,
-    #[serde(deserialize_with = "nullable")]
-    pub problem: String,
-}
-
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
-#[serde(default, rename_all = "camelCase")]
-pub struct SignInGroup {
-    #[serde(deserialize_with = "nullable")]
-    pub head: String,
-    #[serde(deserialize_with = "nullable")]
-    pub lead: String,
-    #[serde(deserialize_with = "nullable")]
-    pub rest: String,
-    #[serde(deserialize_with = "nullable")]
-    pub rows: Vec<SignInRow>,
-    #[serde(deserialize_with = "nullable")]
-    pub browser_session: String,
-}
-
-/// `detailsViewModel` in view-model.mjs.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
-#[serde(default, rename_all = "camelCase")]
-pub struct DetailsView {
-    #[serde(deserialize_with = "nullable")]
-    pub id: String,
-    #[serde(deserialize_with = "nullable")]
-    pub provider: String,
-    #[serde(deserialize_with = "nullable")]
-    pub title: String,
-    #[serde(deserialize_with = "nullable")]
-    pub sub_lead: String,
-    #[serde(deserialize_with = "nullable")]
-    pub state: String,
-    #[serde(deserialize_with = "nullable")]
-    pub profile: String,
-    pub can_mac: bool,
-    pub can_windows: bool,
-    #[serde(deserialize_with = "nullable")]
-    pub note: String,
-    #[serde(deserialize_with = "nullable")]
-    pub meters: Vec<MeterView>,
-    #[serde(deserialize_with = "nullable")]
-    pub amounts: Vec<AmountView>,
-    #[serde(deserialize_with = "nullable")]
-    pub facts: Vec<FactView>,
-    /// "claim" (Claude, Codex), "zai" (local inventory or provider link), "qwen" (none on the plan) or "".
-    #[serde(deserialize_with = "nullable")]
-    pub resets_mode: String,
-    /// The resets the usage reading lists (shown until, or unless, the reset inventory is read).
-    #[serde(deserialize_with = "nullable")]
-    pub reset_rows: Vec<ReadingRow>,
-    /// Every other balance, pack and credit, as label/value pairs.
-    #[serde(deserialize_with = "nullable")]
-    pub balances: Vec<AmountView>,
-    pub reading: Option<FactGroup>,
-    pub sign_ins: Option<SignInGroup>,
-}
-
-impl DetailsView {
-    /// The private inventory is authoritative even when the public reading has no reset rows yet.
-    pub fn reads_resets(&self) -> bool {
-        matches!(self.resets_mode.as_str(), "claim" | "zai")
-    }
-}
+use aac_api::details::{DetailsView, FactGroup, SignInGroup};
+use aac_api::home::MeterView;
 
 /// Details as the dashboard sent it; `None` while closed (or unreadable).
 pub fn parse(json: &str) -> Option<DetailsView> {
@@ -181,9 +31,9 @@ pub fn parse(json: &str) -> Option<DetailsView> {
 fn severity(view: &MeterView) -> &'static str {
     if !view.has_value {
         "na"
-    } else if view.value >= 95.0 {
+    } else if view.value.unwrap_or(0.0) >= 95.0 {
         "crit"
-    } else if view.value >= 80.0 {
+    } else if view.value.unwrap_or(0.0) >= 80.0 {
         "warn"
     } else {
         ""
@@ -200,7 +50,7 @@ fn DetailMeter(m: MeterView) -> impl IntoView {
     } else {
         m.full_label.clone()
     };
-    let width = m.value.clamp(0.0, 100.0);
+    let width = m.value.unwrap_or(0.0).clamp(0.0, 100.0);
     let value_tone = match sev {
         "crit" => "w-crit",
         "warn" => "w-warn",

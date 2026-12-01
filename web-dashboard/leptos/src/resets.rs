@@ -152,21 +152,9 @@ pub struct HistoryDetails {
     pub idempotency_hash: String,
 }
 
-/// A reset row the usage reading lists (`resetRows` from view-model.mjs): no key, so it can't be used.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
-#[serde(default, rename_all = "camelCase")]
-pub struct ReadingRow {
-    #[serde(deserialize_with = "nullable")]
-    pub key: String,
-    #[serde(deserialize_with = "nullable")]
-    pub refills: String,
-    /// ready, saved, used or expired
-    #[serde(deserialize_with = "nullable")]
-    pub state: String,
-    pub left: u32,
-    pub count: u32,
-    pub expires_at_ms: Option<f64>,
-}
+/// A reset row the usage reading lists (`resetRows` from view-model.mjs): no key, so it can't be used. The wire type
+/// is `aac-api`'s, so the page parses exactly what the composer writes.
+pub use aac_api::details::ResetRow as ReadingRow;
 
 // ---- the view logic (pure: unit tested) ---------------------------------------------------------------------------
 
@@ -1812,7 +1800,7 @@ pub fn ResetsGroup(
     rc: ResetCtx,
     mode: String,
     reading_rows: Vec<ReadingRow>,
-    balances: Vec<crate::details::AmountView>,
+    balances: Vec<aac_api::home::AmountView>,
 ) -> impl IntoView {
     let mode_c = mode.clone();
     let no_reading_rows = reading_rows.is_empty();

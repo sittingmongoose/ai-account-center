@@ -11,76 +11,7 @@ use crate::js::*;
 use serde_json::{Map, Value};
 use std::collections::BTreeSet;
 
-/// One label/value line (`{label, value, mono}`), the shape the page's fact tables draw.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Fact {
-    /// The row's label.
-    pub label: String,
-    /// The row's value.
-    pub value: String,
-    /// A monospaced value (a profile id).
-    pub mono: bool,
-}
-
-/// A fact group: the head's end, the answer (bold lead, then the rest) and its rows.
-#[derive(Clone, Debug, PartialEq)]
-pub struct FactGroup {
-    /// The group head's trailing words.
-    pub head: String,
-    /// The one-sentence answer's bold lead.
-    pub lead: String,
-    /// The answer's rest.
-    pub rest: String,
-    /// Label/value rows.
-    pub rows: Vec<Fact>,
-}
-
-/// One sign-in (`claudeSignInGroup(...).rows[]`).
-#[derive(Clone, Debug, PartialEq)]
-pub struct SignInRow {
-    /// The computer's word.
-    pub computer: String,
-    /// The profile on it.
-    pub profile: String,
-    /// When it ends, or "Not reported".
-    pub ends: String,
-    /// When it renews from, "Now", or "Not automatic".
-    pub renews: String,
-    /// What is wrong with it, in two or three words; "" when nothing is.
-    pub problem: String,
-}
-
-/// The Details "Sign-ins" fact group.
-#[derive(Clone, Debug, PartialEq)]
-pub struct SignInGroup {
-    /// "3 of 3 good".
-    pub head: String,
-    /// The bold lead.
-    pub lead: String,
-    /// The rest of the sentence.
-    pub rest: String,
-    /// One row per computer and profile.
-    pub rows: Vec<SignInRow>,
-    /// The browser session that approves renewals, or "".
-    pub browser_session: String,
-}
-
-/// One reset the reading lists (`resetRowsOf`): `state` is ready, saved, used or expired.
-#[derive(Clone, Debug, PartialEq)]
-pub struct ResetRow {
-    /// `<account id>|<window key>` (the used Z.ai row adds `|used`).
-    pub key: String,
-    /// What the grant refills.
-    pub refills: String,
-    /// `ready`, `saved`, `used` or `expired`.
-    pub state: &'static str,
-    /// How many uses the row still has.
-    pub left: f64,
-    /// How many the row stands for.
-    pub count: f64,
-    /// When it expires, when the reading says.
-    pub expires_at_ms: Option<i64>,
-}
+use aac_api::details::{Fact, FactGroup, ResetRow, SignInGroup, SignInRow};
 
 /// The services Google keeps separate limits for; a failed read names its own.
 const SERVICE_NAMES: [(&str, &str); 2] = [
@@ -325,6 +256,11 @@ fn millis(v: Option<&Value>) -> R<Option<i64>> {
     }
 }
 
+/// reset-rows.mjs `ms(...)` as the row's `expiresAtMs`: a parsed time, else `None`.
+fn expires(v: Option<&Value>) -> R<Option<f64>> {
+    Ok(millis(v)?.map(|t| t as f64))
+}
+
 /// reset-rows.mjs `refillWords`: a grant's `clears`, as one capitalised phrase.
 fn refill_words(w: &Win) -> R<String> {
     let words = clears_text(w)?;
@@ -353,10 +289,10 @@ pub fn reset_rows_of(account: Acc, windows: &[Win]) -> R<Vec<ResetRow>> {
             rows.push(ResetRow {
                 key: format!("{id}|{key}"),
                 refills: refill_words(w)?,
-                state,
-                left,
-                count: 1.0_f64.max(left).max(count(w.get("limit")).unwrap_or(0.0)),
-                expires_at_ms: millis(w.get("expiresAt"))?,
+                state: state.into(),
+                left: left as u32,
+                count: 1.0_f64.max(left).max(count(w.get("limit")).unwrap_or(0.0)) as u32,
+                expires_at_ms: expires(w.get("expiresAt"))?,
             });
         } else if provider == "codex" && codex_banked(key) {
             let Some(left) = count(w.get("remaining")) else {
@@ -368,10 +304,10 @@ pub fn reset_rows_of(account: Acc, windows: &[Win]) -> R<Vec<ResetRow>> {
             rows.push(ResetRow {
                 key: format!("{id}|{key}"),
                 refills: "Eligible Codex usage windows".into(),
-                state: "ready",
-                left,
-                count: left,
-                expires_at_ms: millis(w.get("expiresAt"))?,
+                state: "ready".into(),
+                left: left as u32,
+                count: left as u32,
+                expires_at_ms: expires(w.get("expiresAt"))?,
             });
         } else if provider == "zai" {
             let Some(kind) = zai_pack(key) else {
@@ -388,19 +324,19 @@ pub fn reset_rows_of(account: Acc, windows: &[Win]) -> R<Vec<ResetRow>> {
                 rows.push(ResetRow {
                     key: format!("{id}|{key}"),
                     refills: refills.into(),
-                    state: "ready",
-                    left,
-                    count: left,
-                    expires_at_ms: millis(w.get("expiresAt"))?,
+                    state: "ready".into(),
+                    left: left as u32,
+                    count: left as u32,
+                    expires_at_ms: expires(w.get("expiresAt"))?,
                 });
             }
             if let Some(used) = used.filter(|u| *u > 0.0) {
                 rows.push(ResetRow {
                     key: format!("{id}|{key}|used"),
                     refills: refills.into(),
-                    state: "used",
-                    left: 0.0,
-                    count: used,
+                    state: "used".into(),
+                    left: 0,
+                    count: used as u32,
                     expires_at_ms: None,
                 });
             }
@@ -1147,23 +1083,23 @@ mod tests {
         let account: Value = serde_json::from_str(&text).expect("account");
         let wins = wins(&account);
         let rows = reset_rows_of(acc(&account), &wins).expect("rows");
-        let seen: Vec<(&str, &str, f64)> = rows
+        let seen: Vec<(&str, &str, u32)> = rows
             .iter()
-            .map(|r| (r.state, r.refills.as_str(), r.left))
+            .map(|r| (r.state.as_str(), r.refills.as_str(), r.left))
             .collect();
         assert_eq!(
             seen,
             vec![
-                ("ready", "Weekly, Fable included usage", 1.0),
-                ("used", "Fable included usage", 0.0),
-                ("saved", "", 1.0),
+                ("ready", "Weekly, Fable included usage", 1),
+                ("used", "Fable included usage", 0),
+                ("saved", "", 1),
             ],
             "a grant with no count is left out, never shown as zero"
         );
         assert_eq!(rows[0].key, "claude:party|reset_credit_available_grant_1");
-        assert_eq!(rows[0].expires_at_ms, Some(1_796_914_020_000));
+        assert_eq!(rows[0].expires_at_ms, Some(1_796_914_020_000.0));
         assert_eq!(rows[2].expires_at_ms, None);
-        assert_eq!(rows[0].count, 1.0);
+        assert_eq!(rows[0].count, 1);
         assert!(is_reset_window(acc(&account), &wins[0]));
         assert!(!is_reset_window(acc(&account), &wins[5]));
     }
@@ -1180,11 +1116,11 @@ mod tests {
         let rows = reset_rows_of(acc(&codex), &wins(&codex)).expect("rows");
         assert_eq!(rows.len(), 1);
         assert_eq!(
-            (rows[0].state, rows[0].left, rows[0].count),
-            ("ready", 2.0, 2.0)
+            (rows[0].state.as_str(), rows[0].left, rows[0].count),
+            ("ready", 2, 2)
         );
         assert_eq!(rows[0].refills, "Eligible Codex usage windows");
-        assert_eq!(rows[0].expires_at_ms, Some(1_794_840_420_000));
+        assert_eq!(rows[0].expires_at_ms, Some(1_794_840_420_000.0));
 
         let zai: Value = serde_json::from_str(
             r#"{"id":"zai:a","provider":"zai","windows":[
@@ -1194,16 +1130,13 @@ mod tests {
         )
         .expect("zai");
         let rows = reset_rows_of(acc(&zai), &wins(&zai)).expect("rows");
-        let seen: Vec<(&str, &str, f64)> = rows
+        let seen: Vec<(&str, &str, u32)> = rows
             .iter()
-            .map(|r| (r.refills.as_str(), r.state, r.count))
+            .map(|r| (r.refills.as_str(), r.state.as_str(), r.count))
             .collect();
         assert_eq!(
             seen,
-            vec![
-                ("5-hour quota", "ready", 2.0),
-                ("5-hour quota", "used", 1.0)
-            ]
+            vec![("5-hour quota", "ready", 2), ("5-hour quota", "used", 1)]
         );
         assert!(rows.iter().all(|r| r.key.starts_with("zai:a|reset-packs-")));
         // The pack keys are windows; a plain usage window is not.
