@@ -658,9 +658,7 @@ pub fn walk_t3_files(
             // A link whose resolved home lies in or under a checkout is a fixture, even when the
             // candidate folder beside it holds a real log: the marker is checked on the resolved
             // ancestors, before anything is read or descended into (REVIEW-r17b-2).
-            if is_link(&path)
-                && link_inside(&path, &start).is_some_and(|real| in_checkout(&real, &start))
-            {
+            if is_link(&path) && link_inside(&path, &start).is_some_and(|real| in_checkout(&real, &start)) {
                 continue;
             }
             if accept(&name) && !same_or_inside(&path, exclude) && collector.skip_settled(kind, &start, &path) {
