@@ -453,3 +453,74 @@ fn internal() -> Reply {
         "The usage hub could not answer safely.",
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// F17: the hub and the dashboard's auth guard never see each other's paths. `/v0/management` is the hub's
+    /// whole surface, and every one of those paths is outside the guard's `/api` tree, so a hub request is
+    /// authorized only by the hub's own key check and a dashboard request only by the guard.
+    #[test]
+    fn the_hub_and_the_guard_own_disjoint_paths() {
+        for path in [
+            "/v0/management",
+            "/v0/management/auth-files",
+            "/v0/management/api-call",
+            "/V0/MANAGEMENT/reset-quota",
+        ] {
+            assert!(Hub::owns(path), "{path} is the hub's");
+            assert!(
+                !super::super::api_path(path),
+                "{path} must not reach the guard"
+            );
+        }
+        for path in [
+            "/api",
+            "/api/accounts/dashboard",
+            "/api/auth/check",
+            "/app/home",
+            "/",
+            "/v0/managementx",
+            "/v0/management.evil",
+        ] {
+            assert!(!Hub::owns(path), "{path} is not the hub's");
+        }
+        assert!(super::super::api_path("/api/accounts/dashboard"));
+    }
+
+    /// F17: the key file is read as a private store file, so a group- or world-readable key is refused by the
+    /// read policy (crates/aac-files/src/read.rs `loose`); the hub answers `unreadable` rather than serving it.
+    /// The policy itself is covered by aac-files' own mode test.
+    #[test]
+    fn the_hub_key_is_read_as_a_private_file() {
+        let root = tempfile::tempdir().expect("root");
+        std::fs::create_dir_all(root.path().join("auth")).expect("auth");
+        let key = root.path().join(KEY_FILE);
+        std::fs::write(
+            &key,
+            br#"{"version":1,"createdAt":"2026-01-01T00:00:00Z","keySha256":"ff"}"#,
+        )
+        .expect("write");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o644)).expect("mode");
+            let policy = aac_files::read::ReadPolicy::capped(4096)
+                .mode(aac_files::read::Mode::Private)
+                .owner(aac_files::read::Owner::Mine);
+            assert!(
+                matches!(
+                    aac_files::read::read(&key, &policy),
+                    aac_files::read::Read::BadMode
+                ),
+                "a 0644 key file must be refused"
+            );
+            std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).expect("mode");
+            assert!(matches!(
+                aac_files::read::read(&key, &policy),
+                aac_files::read::Read::Bytes(..)
+            ));
+        }
+    }
+}

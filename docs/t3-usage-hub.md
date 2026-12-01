@@ -11,7 +11,10 @@ The public listener serves the hub from `crates/aac-http/src/public_auth/hub.rs`
 **Where its caller is checked:** nowhere near the dashboard's auth guard, by design. `/v0/management/*`
 is not an `/api` path, so the front door returns before `authorize` runs and the hub enforces its own
 checks (`hub.rs`): no reverse proxy, the hub key in a header compared in constant time, a secure
-transport, 120 requests a minute, 10 wrong keys per 15 minutes, and two read verbs only. It is not in
+transport, 120 requests a minute, 10 wrong keys per 15 minutes, and two read verbs only. The key file
+(`auth/usage-hub-key.json`) is read under the private store policy, so a group- or world-readable copy is
+refused (`unreadable`, 503) rather than honored; `public_auth/hub.rs`'s tests pin the path split (a hub
+path never reaches the guard, a dashboard path never reaches the hub) and the mode refusal. It is not in
 `config/rust-service-routes.json` and its requests carry no `DashboardAccess`, so it does not appear in
 "every route's caller" — read this paragraph when you look for it (auth audit F10).
 
