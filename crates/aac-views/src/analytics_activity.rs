@@ -1241,12 +1241,27 @@ fn coverage_of(sources_state: &Value) -> R<Value> {
             let gap = arr(Some(gap))?;
             gap_rows.push(json!([iso(num(gap.first())?)?, iso(num(gap.get(1))?)?]));
         }
+        // History-L3: the same gaps per tool, so a reader can name the tool that left a hole.
+        // Absent from an older store's answer, which keeps the union only.
+        let mut tool_gap_rows: Vec<Value> = Vec::new();
+        if let Some(tool_gaps) = computer.get("toolGaps").filter(|v| !v.is_null()) {
+            for entry in arr(Some(tool_gaps))? {
+                let entry = obj(entry)?;
+                let mut pairs: Vec<Value> = Vec::new();
+                for gap in arr(Some(entry.get("gaps").ok_or(Decline::Shape)?))? {
+                    let gap = arr(Some(gap))?;
+                    pairs.push(json!([iso(num(gap.first())?)?, iso(num(gap.get(1))?)?]));
+                }
+                tool_gap_rows.push(json!({"tool": text(entry.get("tool"))?, "gaps": pairs}));
+            }
+        }
         computer_rows.push(json!({
             "host": text(computer.get("computer"))?,
             "oldestAt": at(computer.get("oldestMs"))?,
             "newestAt": at(computer.get("newestMs"))?,
             "lastReadAt": at(computer.get("lastReadMs"))?,
             "gaps": gap_rows,
+            "toolGaps": tool_gap_rows,
         }));
     }
     let mut source_rows: Vec<Value> = Vec::new();

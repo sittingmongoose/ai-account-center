@@ -2433,6 +2433,9 @@ pub fn sources(engine: &Engine, q: &SourcesQuery) -> Result<Json> {
         let scan_t = read.open_table(ACT_SCAN)?;
         let mut out = Vec::new();
         let mut per_computer: BTreeMap<String, (Option<u32>, Option<u32>, Option<u64>, Vec<(u32, u32)>)> = BTreeMap::new();
+        // History-L3: each tool's own first hour and covered spans, so a computer with one failing
+        // tool can name it instead of the union saying only "this computer has a gap".
+        let mut per_tool: BTreeMap<(String, String), (Option<u32>, Vec<(u32, u32)>)> = BTreeMap::new();
         let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
         for item in source_t.iter()? {
             let (k, v) = item?;
@@ -2467,6 +2470,12 @@ pub fn sources(engine: &Engine, q: &SourcesQuery) -> Result<Json> {
             };
             entry.2 = entry.2.max(last_read);
             entry.3.extend(covers.iter().copied());
+            let tool = per_tool.entry((cn.clone(), tn.clone())).or_default();
+            tool.0 = match (tool.0, src.first_h) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
+            tool.1.extend(covers.iter().copied());
             let current = live.clone().or(src.read.clone());
             let mut historical = src.backfill_read;
             // A database built before the source projection was added still has
@@ -2528,34 +2537,23 @@ pub fn sources(engine: &Engine, q: &SourcesQuery) -> Result<Json> {
         let mut computers = Vec::new();
         for (cn, (first, last, last_read, mut covers)) in per_computer {
             covers.sort();
-            let mut merged: Vec<(u32, u32)> = Vec::new();
-            for (a, b) in covers {
-                match merged.last_mut() {
-                    Some(m) if a <= m.1 => m.1 = m.1.max(b),
-                    _ => merged.push((a, b)),
-                }
-            }
-            // History starts at the oldest stored hour or covered span; nothing before it is a gap.
+            let merged = merge_spans(covers);
+            let gaps = gaps_between(first, &merged, from_h, to_h);
             let start = [first, merged.first().map(|m| m.0)].into_iter().flatten().min();
-            let mut gaps = Vec::new();
-            if let Some(start) = start {
-                let mut at = from_h.max(start);
-                for (a, b) in &merged {
-                    if *b <= at {
-                        continue;
-                    }
-                    if *a > at {
-                        gaps.push((at, (*a).min(to_h)));
-                    }
-                    at = at.max(*b);
-                    if at >= to_h {
-                        break;
-                    }
+            // History-L3: the same gaps computed per tool, so the page can say which tool left
+            // them. Only tools with a gap inside the range are listed; the union above stays for
+            // older readers.
+            let mut tool_gaps: Vec<(String, Vec<(u32, u32)>)> = Vec::new();
+            for ((tcn, tn), (tfirst, tcovers)) in &per_tool {
+                if tcn != &cn {
+                    continue;
                 }
-                if at < to_h {
-                    gaps.push((at, to_h));
+                let mut tcovers = tcovers.clone();
+                tcovers.sort();
+                let gaps = gaps_between(*tfirst, &merge_spans(tcovers), from_h, to_h);
+                if !gaps.is_empty() {
+                    tool_gaps.push((tn.clone(), gaps));
                 }
-                gaps.retain(|(a, b)| a < b);
             }
             computers.push(json!({
                 "computer": cn,
@@ -2564,10 +2562,54 @@ pub fn sources(engine: &Engine, q: &SourcesQuery) -> Result<Json> {
                 "lastReadMs": last_read,
                 "covered": !merged.is_empty(),
                 "gaps": gaps.iter().map(|(a, b)| json!([*a as u64 * HOUR_MS, *b as u64 * HOUR_MS])).collect::<Vec<_>>(),
+                "toolGaps": tool_gaps.iter().map(|(tool, gaps)| json!({
+                    "tool": tool,
+                    "gaps": gaps.iter().map(|(a, b)| json!([*a as u64 * HOUR_MS, *b as u64 * HOUR_MS])).collect::<Vec<_>>(),
+                })).collect::<Vec<_>>(),
             }));
         }
         Ok(json!({ "sources": out, "computers": computers }))
     })
+}
+
+/// Sorted, overlapping-or-touching spans merged into one list (hour bounds, inclusive start).
+fn merge_spans(mut spans: Vec<(u32, u32)>) -> Vec<(u32, u32)> {
+    let mut merged: Vec<(u32, u32)> = Vec::new();
+    for (a, b) in spans.drain(..) {
+        match merged.last_mut() {
+            Some(m) if a <= m.1 => m.1 = m.1.max(b),
+            _ => merged.push((a, b)),
+        }
+    }
+    merged
+}
+
+/// The hours with no reading inside `from_h..to_h`, from a tool's or computer's oldest stored hour
+/// and its merged covered spans. History starts at the oldest stored hour or covered span; nothing
+/// before that is a gap.
+fn gaps_between(first: Option<u32>, merged: &[(u32, u32)], from_h: u32, to_h: u32) -> Vec<(u32, u32)> {
+    let mut gaps = Vec::new();
+    let Some(start) = [first, merged.first().map(|m| m.0)].into_iter().flatten().min() else {
+        return gaps;
+    };
+    let mut at = from_h.max(start);
+    for (a, b) in merged {
+        if *b <= at {
+            continue;
+        }
+        if *a > at {
+            gaps.push((at, (*a).min(to_h)));
+        }
+        at = at.max(*b);
+        if at >= to_h {
+            break;
+        }
+    }
+    if at < to_h {
+        gaps.push((at, to_h));
+    }
+    gaps.retain(|(a, b)| a < b);
+    gaps
 }
 
 /// The oldest stored hour (ms), or null: bounds "All" and the picker.

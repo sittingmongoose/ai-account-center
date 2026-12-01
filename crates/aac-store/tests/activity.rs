@@ -854,11 +854,7 @@ fn a_single_tool_gap_is_named_beside_the_computers_union() {
     let day1 = T0 + 40 * D;
     // Codex read through day1, Claude through day1 + 12 h: the union covers the query, so the
     // computer has no gap, but Codex's own history stops at day1.
-    let mut codex = complete(
-        "mac",
-        day1,
-        vec![cell(day1 - 5 * H, Some(SESSION_A), "gpt-6", 5)],
-    );
+    let mut codex = complete("mac", day1, vec![cell(day1 - 5 * H, Some(SESSION_A), "gpt-6", 5)]);
     codex["tool"] = json!("codex");
     let mut claude = complete(
         "mac",
