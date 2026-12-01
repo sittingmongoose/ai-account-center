@@ -26,11 +26,11 @@ fn node(code: &str, args: &[&str]) -> Value {
 }
 #[test]
 fn native_source_hashes_match_node() {
-    for (kind, file) in [
-        (Kind::Agent, "agent"),
-        (Kind::Usage, "usage-scan"),
-        (Kind::Cursor, "cursor-account"),
-    ] {
+    // Only the kinds that still have a Node builder have an oracle here. The Cursor reader's builder
+    // is `aac-xtask` itself since `scripts/build-cursor-account.js` was deleted with its port
+    // (`54c0eb5d8`); its walk is pinned by
+    // `cursor_reader_hash_tracks_its_own_and_each_dependency_source`.
+    for (kind, file) in [(Kind::Agent, "agent"), (Kind::Usage, "usage-scan")] {
         let expected = node(
             "console.log(JSON.stringify(require('./scripts/build-'+process.argv[1]+'.js').sourceHash()))",
             &[file],
@@ -566,4 +566,62 @@ fn agent_source_hash_ignores_unrelated_lock_edits_and_tracks_closure_changes() {
     let after_secret_change = build::source_hash(r, Kind::Agent).expect("secret policy");
     assert_ne!(after_secret_change, baseline);
     assert_eq!(json!(after_secret_change), node_hash());
+}
+
+/// The Cursor reader's builder is `aac-xtask`: `scripts/build-cursor-account.js` was deleted with its
+/// port, so the Node-oracle test has no file to load for this kind. The walk that script defined is
+/// pinned here instead - the reader's own sources, its three dependency crates and its manifests all
+/// move the hash, and a crate outside that closure does not.
+#[test]
+fn cursor_reader_hash_tracks_its_own_and_each_dependency_source() {
+    let fixture = tempfile::tempdir().expect("fixture");
+    let r = fixture.path();
+    for rel in [
+        "native/aac-cursor-account/Cargo.toml",
+        "native/aac-cursor-account/Cargo.lock",
+        "native/aac-cursor-account/rust-toolchain.toml",
+        "native/aac-cursor-account/.cargo/config.toml",
+        "native/aac-cursor-account/src/main.rs",
+        "native/aac-cursor-account/src/reader/mod.rs",
+        "crates/aac-files/Cargo.toml",
+        "crates/aac-files/src/lib.rs",
+        "crates/aac-core/Cargo.toml",
+        "crates/aac-core/src/lib.rs",
+        "crates/aac-num/Cargo.toml",
+        "crates/aac-num/src/lib.rs",
+        "crates/aac-views/Cargo.toml",
+        "crates/aac-views/src/lib.rs",
+    ] {
+        let path = r.join(rel);
+        fs::create_dir_all(path.parent().expect("parent")).expect("dirs");
+        fs::write(&path, "// fixture\n").expect("write");
+    }
+    let baseline = build::source_hash(r, Kind::Cursor).expect("baseline");
+    for rel in [
+        "native/aac-cursor-account/src/main.rs",
+        "native/aac-cursor-account/src/reader/mod.rs",
+        "crates/aac-files/src/lib.rs",
+        "crates/aac-core/src/lib.rs",
+        "crates/aac-num/src/lib.rs",
+    ] {
+        fs::write(r.join(rel), "// changed\n").expect("change");
+        assert_ne!(
+            build::source_hash(r, Kind::Cursor).expect("changed"),
+            baseline,
+            "{rel} changed but the Cursor reader's pin did not"
+        );
+        fs::write(r.join(rel), "// fixture\n").expect("restore");
+        assert_eq!(
+            build::source_hash(r, Kind::Cursor).expect("restored"),
+            baseline,
+            "{rel} restored but the pin stayed moved"
+        );
+    }
+    // A crate the reader does not link is outside its walk: editing it keeps the pin.
+    fs::write(r.join("crates/aac-views/src/lib.rs"), "// changed\n").expect("outside");
+    assert_eq!(
+        build::source_hash(r, Kind::Cursor).expect("outside"),
+        baseline,
+        "a crate outside the reader's closure must not move its pin"
+    );
 }
