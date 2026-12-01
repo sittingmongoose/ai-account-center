@@ -1190,6 +1190,13 @@
       ]
     },
     {
+      "file": "crates/aac-http/src/public_auth/hub.rs",
+      "kind": "safety",
+      "evidence": [
+        "safety"
+      ]
+    },
+    {
       "file": "crates/aac-http/src/public_auth/lifecycle.rs",
       "kind": "safety",
       "evidence": [
