@@ -235,9 +235,7 @@ pub fn antigravity_plan_note(account: Acc) -> String {
     if let Some(Value::String(class)) = plan.get("class")
         && ["pro", "ultra", "ultra-5x", "ultra-20x"].contains(&class.as_str())
     {
-        paragraphs.push(
-            "Family members sharing this plan may share one quota pool.".into(),
-        );
+        paragraphs.push("Family members sharing this plan may share one quota pool.".into());
     }
     let mut lines: Vec<String> = Vec::new();
     for paragraph in paragraphs {
@@ -280,7 +278,8 @@ fn codex_banked(key: &str) -> bool {
     let chars: Vec<char> = key.chars().collect();
     ci_at(&chars, 0, "banked")
         && (ci_at(&chars, 6, "resets")
-            || ((chars.get(6) == Some(&'_') || chars.get(6) == Some(&'-')) && ci_at(&chars, 7, "resets")))
+            || ((chars.get(6) == Some(&'_') || chars.get(6) == Some(&'-'))
+                && ci_at(&chars, 7, "resets")))
 }
 
 /// `^reset-packs-(5h|weekly)$`, as the pack's kind.
@@ -414,7 +413,10 @@ pub fn reset_rows_of(account: Acc, windows: &[Win]) -> R<Vec<ResetRow>> {
 const READING_WORDS: [(&str, &str); 5] = [
     ("Live", "Read from the provider at the last refresh."),
     ("Cached", "This is the last successful reading."),
-    ("Sign-in needed", "Sign in again so AAC can read this account."),
+    (
+        "Sign-in needed",
+        "Sign in again so AAC can read this account.",
+    ),
     ("Refresh failed", "The last refresh failed."),
     ("Unavailable", "AAC has no reading for this account."),
 ];
@@ -497,8 +499,8 @@ fn renewal(data: &Value) -> Option<&Map<String, Value>> {
 }
 
 /// `String(email || '').trim().toLowerCase()`, proven for ASCII only.
-fn address(email: Option<&str>) -> R<String> {
-    let t = trim(email.unwrap_or(""));
+fn address(email: &str) -> R<String> {
+    let t = trim(email);
     if !t.is_ascii() {
         return Err(Decline("case-map"));
     }
@@ -555,13 +557,14 @@ pub fn sign_ins_for<'a>(cx: &Ctx, data: &'a Value, email: Option<&str>) -> R<Vec
         keyed.push((rank(row), string_of(get(Some(row), "profile"))?, row));
     }
     keyed.sort_by(|a, b| {
-        a.0.cmp(&b.0).then_with(|| match cx.fmt.compare(&a.1, &b.1) {
-            Ok(o) => o,
-            Err(d) => {
-                failed = Some(d);
-                std::cmp::Ordering::Equal
-            }
-        })
+        a.0.cmp(&b.0)
+            .then_with(|| match cx.fmt.compare(&a.1, &b.1) {
+                Ok(o) => o,
+                Err(d) => {
+                    failed = Some(d);
+                    std::cmp::Ordering::Equal
+                }
+            })
     });
     if let Some(d) = failed {
         return Err(d);
@@ -616,8 +619,14 @@ fn result_word(value: Option<&Value>) -> R<String> {
 
 const NEED_WORDS: [(&str, &str); 5] = [
     ("captcha", "A CAPTCHA in its Chrome window"),
-    ("mail_link_missing", "Sign in to claude.ai in its Chrome window"),
-    ("browser_signin_failed", "Sign in to claude.ai in its Chrome window"),
+    (
+        "mail_link_missing",
+        "Sign in to claude.ai in its Chrome window",
+    ),
+    (
+        "browser_signin_failed",
+        "Sign in to claude.ai in its Chrome window",
+    ),
     ("wrong_account", "Its Chrome profile is on another account"),
     ("renewal_failing", "Renewal keeps failing"),
 ];
@@ -652,9 +661,10 @@ fn row_problem(row: &Value, now: i64) -> R<String> {
         return Ok("Ended".into());
     }
     match get(Some(row), "lastResult") {
-        Some(Value::String(result)) if result != "renewed" => {
-            Ok(format!("Last try: {}", result_word(Some(&Value::String(result.clone())))?))
-        }
+        Some(Value::String(result)) if result != "renewed" => Ok(format!(
+            "Last try: {}",
+            result_word(Some(&Value::String(result.clone())))?
+        )),
         _ => Ok(String::new()),
     }
 }
@@ -780,11 +790,7 @@ pub fn claude_sign_in_facts(cx: &Ctx, data: &Value, email: Option<&str>) -> R<Ve
 /// claude-signins.mjs `claudeSignInGroup`: the count that is good, the answer as one sentence, one table row per
 /// computer and profile (problems first, then the soonest end) and the browser session. `None` without a runner or
 /// sign-ins.
-pub fn claude_sign_in_group(
-    cx: &Ctx,
-    data: &Value,
-    email: Option<&str>,
-) -> R<Option<SignInGroup>> {
+pub fn claude_sign_in_group(cx: &Ctx, data: &Value, email: Option<&str>) -> R<Option<SignInGroup>> {
     let Some(r) = renewal(data) else {
         return Ok(None);
     };
@@ -826,12 +832,18 @@ pub fn claude_sign_in_group(
         ));
     }
     rows.sort_by(|a, b| {
-        a.0.problem.is_empty().cmp(&b.0.problem.is_empty()).then_with(|| {
-            let inf = i64::MAX;
-            a.1.unwrap_or(inf).cmp(&b.1.unwrap_or(inf))
-        })
+        a.0.problem
+            .is_empty()
+            .cmp(&b.0.problem.is_empty())
+            .then_with(|| {
+                let inf = i64::MAX;
+                a.1.unwrap_or(inf).cmp(&b.1.unwrap_or(inf))
+            })
     });
-    let good = rows.iter().filter(|(row, _)| row.problem.is_empty()).count();
+    let good = rows
+        .iter()
+        .filter(|(row, _)| row.problem.is_empty())
+        .count();
     let needs: Vec<String> = needs_for(data, email)?
         .into_iter()
         .map(|need| need_word(get(Some(need), "reason")))
@@ -866,7 +878,11 @@ pub fn claude_sign_in_group(
                 "{} of {} {} a look.",
                 rows.len() - good,
                 rows.len(),
-                if rows.len() - good == 1 { "needs" } else { "need" }
+                if rows.len() - good == 1 {
+                    "needs"
+                } else {
+                    "need"
+                }
             ),
             format!("The runner on the {runner} renews the others automatically."),
         )
@@ -970,22 +986,46 @@ mod tests {
         });
         assert_eq!(
             facts(&ultra),
-            vec![("Models".to_string(), "Gemini; Orchestrator; Claude 5.5; GPT-OSS".to_string())]
+            vec![(
+                "Models".to_string(),
+                "Gemini; Orchestrator; Claude 5.5; GPT-OSS".to_string()
+            )]
         );
-        let gemini = json!({"provider": "antigravity", "antigravityPlan": {"models": ["Gemini 3.8 Flash"]}});
-        assert_eq!(facts(&gemini), vec![("Models".to_string(), "Gemini only".to_string())]);
+        let gemini =
+            json!({"provider": "antigravity", "antigravityPlan": {"models": ["Gemini 3.8 Flash"]}});
+        assert_eq!(
+            facts(&gemini),
+            vec![("Models".to_string(), "Gemini only".to_string())]
+        );
         let empty = json!({"provider": "antigravity", "antigravityPlan": {"models": []}});
-        assert_eq!(facts(&empty), vec![("Models".to_string(), "None".to_string())]);
+        assert_eq!(
+            facts(&empty),
+            vec![("Models".to_string(), "None".to_string())]
+        );
         // No plan, another provider, or a plan without a model list: no row.
         assert!(facts(&json!({"provider": "antigravity"})).is_empty());
-        assert!(facts(&json!({"provider": "claude", "antigravityPlan": {"models": ["Gemini 4 Neon"]}})).is_empty());
-        assert!(facts(&json!({"provider": "antigravity", "antigravityPlan": {"models": "Gemini 4 Neon"}})).is_empty());
+        assert!(
+            facts(&json!({"provider": "claude", "antigravityPlan": {"models": ["Gemini 4 Neon"]}}))
+                .is_empty()
+        );
+        assert!(
+            facts(
+                &json!({"provider": "antigravity", "antigravityPlan": {"models": "Gemini 4 Neon"}})
+            )
+            .is_empty()
+        );
         // Two Claude versions sort and join with "/".
         let two = json!({"provider": "antigravity", "antigravityPlan": {"models": ["Claude Opus 5.5", "Claude Sonnet 5.4"]}});
-        assert_eq!(facts(&two), vec![("Models".to_string(), "Claude 5.4/5.5".to_string())]);
+        assert_eq!(
+            facts(&two),
+            vec![("Models".to_string(), "Claude 5.4/5.5".to_string())]
+        );
         // A model the groups do not name keeps its own words, in order.
         let extra = json!({"provider": "antigravity", "antigravityPlan": {"models": ["Gemini 4 Neon", "Llama 7"]}});
-        assert_eq!(facts(&extra), vec![("Models".to_string(), "Gemini; Llama 7".to_string())]);
+        assert_eq!(
+            facts(&extra),
+            vec![("Models".to_string(), "Gemini; Llama 7".to_string())]
+        );
     }
 
     #[test]
@@ -1012,14 +1052,20 @@ mod tests {
         // A pro plan gets no family line; no plan keeps the note empty.
         let pro = json!({"provider": "antigravity", "antigravityPlan": {"class": "pro", "models": ["Gemini 4 Neon"]}});
         assert!(!antigravity_plan_note(&pro).contains("Family members"));
-        assert_eq!(antigravity_plan_note(&json!({"provider": "antigravity"})), "");
+        assert_eq!(
+            antigravity_plan_note(&json!({"provider": "antigravity"})),
+            ""
+        );
         // A line reaching 40 keeps its last word; the next word moves to its own line.
         let exact = json!({"provider": "antigravity", "antigravityPlan": {"summary": "1234567890123456789012345678901234 56789"}});
         let lines: Vec<&str> = antigravity_plan_note(&exact).split('\n').collect();
         assert_eq!(lines, vec!["", "1234567890123456789012345678901234 56789"]);
         let over = json!({"provider": "antigravity", "antigravityPlan": {"summary": "12345678901234567890123456789012345 56789"}});
         let lines: Vec<&str> = antigravity_plan_note(&over).split('\n').collect();
-        assert_eq!(lines, vec!["", "12345678901234567890123456789012345", "56789"]);
+        assert_eq!(
+            lines,
+            vec!["", "12345678901234567890123456789012345", "56789"]
+        );
     }
 
     #[test]
@@ -1044,10 +1090,18 @@ mod tests {
             "provider": "antigravity",
             "windows": [{"key": "cli-x", "status": "unavailable"}, {"key": "gemini-x", "status": "unavailable"}]
         });
-        let words: Vec<String> = antigravity_service_facts(&both).into_iter().map(|f| f.value).collect();
+        let words: Vec<String> = antigravity_service_facts(&both)
+            .into_iter()
+            .map(|f| f.value)
+            .collect();
         assert_eq!(words.len(), 2);
         assert!(words[1].starts_with("The Antigravity app quota could not be read this time;"));
-        assert!(antigravity_service_facts(&json!({"provider": "antigravity", "windows": [{"key": "cli-x", "status": "ok"}]})).is_empty());
+        assert!(
+            antigravity_service_facts(
+                &json!({"provider": "antigravity", "windows": [{"key": "cli-x", "status": "ok"}]})
+            )
+            .is_empty()
+        );
         assert!(antigravity_service_facts(&json!({"provider": "claude", "windows": [{"key": "cli-x", "status": "unavailable"}]})).is_empty());
     }
 
@@ -1077,7 +1131,10 @@ mod tests {
         let account: Value = serde_json::from_str(&text).expect("account");
         let wins = wins(&account);
         let rows = reset_rows_of(&account, &wins).expect("rows");
-        let seen: Vec<(&str, &str, f64)> = rows.iter().map(|r| (r.state, r.refills.as_str(), r.left)).collect();
+        let seen: Vec<(&str, &str, f64)> = rows
+            .iter()
+            .map(|r| (r.state, r.refills.as_str(), r.left))
+            .collect();
         assert_eq!(
             seen,
             vec![
@@ -1106,7 +1163,10 @@ mod tests {
         .expect("codex");
         let rows = reset_rows_of(&codex, &wins(&codex)).expect("rows");
         assert_eq!(rows.len(), 1);
-        assert_eq!((rows[0].state, rows[0].left, rows[0].count), ("ready", 2.0, 2.0));
+        assert_eq!(
+            (rows[0].state, rows[0].left, rows[0].count),
+            ("ready", 2.0, 2.0)
+        );
         assert_eq!(rows[0].refills, "Eligible Codex usage windows");
         assert_eq!(rows[0].expires_at_ms, Some(1_794_840_420_000));
 
@@ -1118,15 +1178,24 @@ mod tests {
         )
         .expect("zai");
         let rows = reset_rows_of(&zai, &wins(&zai)).expect("rows");
-        let seen: Vec<(&str, &str, f64)> = rows.iter().map(|r| (r.refills.as_str(), r.state, r.count)).collect();
+        let seen: Vec<(&str, &str, f64)> = rows
+            .iter()
+            .map(|r| (r.refills.as_str(), r.state, r.count))
+            .collect();
         assert_eq!(
             seen,
-            vec![("5-hour quota", "ready", 2.0), ("5-hour quota", "used", 1.0)]
+            vec![
+                ("5-hour quota", "ready", 2.0),
+                ("5-hour quota", "used", 1.0)
+            ]
         );
         assert!(rows.iter().all(|r| r.key.starts_with("zai:a|reset-packs-")));
         // The pack keys are windows; a plain usage window is not.
         assert!(is_reset_window(&zai, &wins(&zai)[0]));
-        assert!(!is_reset_window(&json!({"id":"z","provider":"zai"}), &wins(&json!({"windows":[{"key":"5h"}]}))[0]));
+        assert!(!is_reset_window(
+            &json!({"id":"z","provider":"zai"}),
+            &wins(&json!({"windows":[{"key":"5h"}]}))[0]
+        ));
     }
 
     #[test]
@@ -1139,12 +1208,22 @@ mod tests {
         });
         let g = reading_group(&ctx(), &account, "party").expect("group");
         assert_eq!(g.lead, "Cached.");
-        assert_eq!(g.rest, "Showing the last successful reading; live usage is unavailable.");
+        assert_eq!(
+            g.rest,
+            "Showing the last successful reading; live usage is unavailable."
+        );
         assert_eq!(g.head, "Nov 11, 2:46 PM, 1m ago");
-        let rows: Vec<(&str, &str)> = g.rows.iter().map(|r| (r.label.as_str(), r.value.as_str())).collect();
+        let rows: Vec<(&str, &str)> = g
+            .rows
+            .iter()
+            .map(|r| (r.label.as_str(), r.value.as_str()))
+            .collect();
         assert_eq!(
             rows,
-            vec![("Read from", "Verified quota, on Windows"), ("Profile", "party")]
+            vec![
+                ("Read from", "Verified quota, on Windows"),
+                ("Profile", "party")
+            ]
         );
         assert!(g.rows[1].mono);
 
@@ -1160,7 +1239,8 @@ mod tests {
         let labels: Vec<&str> = apart.rows.iter().map(|r| r.label.as_str()).collect();
         assert_eq!(labels, vec!["Read from", "Fetched"]);
         // A reading with no message says the word for its status; no sample is said, not invented.
-        let bare = reading_group(&ctx(), &json!({"status": "ok", "host": "mac"}), "").expect("group");
+        let bare =
+            reading_group(&ctx(), &json!({"status": "ok", "host": "mac"}), "").expect("group");
         assert_eq!(bare.rest, "Read from the provider at the last refresh.");
         assert_eq!(bare.head, "Never sampled");
         assert_eq!(bare.rows[0].value, "On Mac");
@@ -1200,9 +1280,18 @@ mod tests {
     fn sign_ins_list_the_runner_and_each_computer() {
         let d = data(renewal(
             json!([
-                sign_in("nas1", "default", "2026-12-01T14:47:00Z", json!({"renewFrom": "2026-11-27T14:47:00Z"})),
-                sign_in("mac", "gmail", "2026-11-21T14:47:00Z",
-                    json!({"renewFrom": "2026-11-17T14:47:00Z", "lastResult": "renewed", "lastRenewAt": "2026-11-10T14:47:00Z"}))
+                sign_in(
+                    "nas1",
+                    "default",
+                    "2026-12-01T14:47:00Z",
+                    json!({"renewFrom": "2026-11-27T14:47:00Z"})
+                ),
+                sign_in(
+                    "mac",
+                    "gmail",
+                    "2026-11-21T14:47:00Z",
+                    json!({"renewFrom": "2026-11-17T14:47:00Z", "lastResult": "renewed", "lastRenewAt": "2026-11-10T14:47:00Z"})
+                )
             ]),
             json!({}),
         ));
@@ -1210,24 +1299,47 @@ mod tests {
         let labels: Vec<&str> = facts.iter().map(|f| f.label.as_str()).collect();
         assert_eq!(
             labels,
-            vec!["Sign-in renewal", "Browser session", "Sign-in · Mac gmail", "Sign-in · Nas1"]
+            vec![
+                "Sign-in renewal",
+                "Browser session",
+                "Sign-in · Mac gmail",
+                "Sign-in · Nas1"
+            ]
         );
         assert_eq!(facts[0].value, "Automatic, by the runner on the Mac");
         assert!(facts[1].value.starts_with("Signed in until "));
-        assert_eq!(facts[2].value, "ends Nov 21, 2:47 PM · renewed Nov 10 · renews from Nov 17");
+        assert_eq!(
+            facts[2].value,
+            "ends Nov 21, 2:47 PM · renewed Nov 10 · renews from Nov 17"
+        );
         assert_eq!(facts[3].value, "ends Dec 1, 2:47 PM · renews from Nov 27");
         // Mac first is signInsFor's order, not the DTO's.
         assert_eq!(facts[2].label, "Sign-in · Mac gmail");
 
         // A missing end is said, never invented.
-        let missing = data(renewal(json!([{ "host": "mac", "profile": "gmail", "email": "a@example.com",
-            "state": "ok", "signInEndsAt": null }]), json!({})));
+        let missing = data(renewal(
+            json!([{ "host": "mac", "profile": "gmail", "email": "a@example.com",
+            "state": "ok", "signInEndsAt": null }]),
+            json!({}),
+        ));
         let facts = claude_sign_in_facts(&ctx(), &missing, Some("a@example.com")).expect("facts");
         assert_eq!(facts.last().expect("row").value, "end not reported");
 
         // No runner, no new words.
-        assert!(claude_sign_in_facts(&ctx(), &json!({}), Some("a@example.com")).expect("facts").is_empty());
-        assert!(claude_sign_in_facts(&ctx(), &data(renewal(json!([]), json!({}))), Some("a@example.com")).expect("facts").is_empty());
+        assert!(
+            claude_sign_in_facts(&ctx(), &json!({}), Some("a@example.com"))
+                .expect("facts")
+                .is_empty()
+        );
+        assert!(
+            claude_sign_in_facts(
+                &ctx(),
+                &data(renewal(json!([]), json!({}))),
+                Some("a@example.com")
+            )
+            .expect("facts")
+            .is_empty()
+        );
     }
 
     #[test]
@@ -1254,14 +1366,21 @@ mod tests {
             json!({"stale": true}),
         ));
         let facts = claude_sign_in_facts(&ctx(), &stopped, Some("a@example.com")).expect("facts");
-        assert_eq!(facts[0].value, "Stopped: the runner on the Mac last reported Nov 11, 2:46 PM");
+        assert_eq!(
+            facts[0].value,
+            "Stopped: the runner on the Mac last reported Nov 11, 2:46 PM"
+        );
         // A stale runner with no readable report says "long ago", never a made-up time.
         let unreadable = data(renewal(
             json!([sign_in("mac", "party", "2026-11-21T14:47:00Z", json!({}))]),
             json!({"stale": true, "generatedAt": null}),
         ));
-        let facts = claude_sign_in_facts(&ctx(), &unreadable, Some("a@example.com")).expect("facts");
-        assert_eq!(facts[0].value, "Stopped: the runner on the Mac last reported long ago");
+        let facts =
+            claude_sign_in_facts(&ctx(), &unreadable, Some("a@example.com")).expect("facts");
+        assert_eq!(
+            facts[0].value,
+            "Stopped: the runner on the Mac last reported long ago"
+        );
     }
 
     #[test]
@@ -1271,8 +1390,14 @@ mod tests {
             json!({"browserSessions": [{"email": "a@example.com", "signedIn": false, "sessionEndsAt": null}]}),
         ));
         let facts = claude_sign_in_facts(&ctx(), &out, Some("a@example.com")).expect("facts");
-        let session = facts.iter().find(|f| f.label == "Browser session").expect("session");
-        assert_eq!(session.value, "Signed out: the next renewal needs one CAPTCHA");
+        let session = facts
+            .iter()
+            .find(|f| f.label == "Browser session")
+            .expect("session");
+        assert_eq!(
+            session.value,
+            "Signed out: the next renewal needs one CAPTCHA"
+        );
 
         for error in [
             "Node.js executable not found on the renewal runner.",
@@ -1284,7 +1409,9 @@ mod tests {
             ));
             let facts = claude_sign_in_facts(&ctx(), &d, Some("a@example.com")).expect("facts");
             assert_eq!(facts[0].value, error);
-            let group = claude_sign_in_group(&ctx(), &d, Some("a@example.com")).expect("group").expect("some");
+            let group = claude_sign_in_group(&ctx(), &d, Some("a@example.com"))
+                .expect("group")
+                .expect("some");
             assert_eq!(group.rest, error);
         }
     }
@@ -1293,13 +1420,30 @@ mod tests {
     fn the_sign_in_table_lists_the_soonest_end_first() {
         let d = data(renewal(
             json!([
-                sign_in("nas1", "party", "2026-12-02T14:47:00Z", json!({"renewFrom": "2026-11-28T14:47:00Z"})),
-                sign_in("windows", "party", "2026-11-30T14:47:00Z", json!({"renewFrom": "2026-11-26T14:47:00Z"})),
-                sign_in("mac", "party", "2026-12-01T02:47:00Z", json!({"renewFrom": "2026-11-27T02:47:00Z"}))
+                sign_in(
+                    "nas1",
+                    "party",
+                    "2026-12-02T14:47:00Z",
+                    json!({"renewFrom": "2026-11-28T14:47:00Z"})
+                ),
+                sign_in(
+                    "windows",
+                    "party",
+                    "2026-11-30T14:47:00Z",
+                    json!({"renewFrom": "2026-11-26T14:47:00Z"})
+                ),
+                sign_in(
+                    "mac",
+                    "party",
+                    "2026-12-01T02:47:00Z",
+                    json!({"renewFrom": "2026-11-27T02:47:00Z"})
+                )
             ]),
             json!({}),
         ));
-        let g = claude_sign_in_group(&ctx(), &d, Some("A@example.com")).expect("group").expect("some");
+        let g = claude_sign_in_group(&ctx(), &d, Some("A@example.com"))
+            .expect("group")
+            .expect("some");
         assert_eq!(g.head, "3 of 3 good");
         assert_eq!(g.lead, "Renewed automatically");
         assert_eq!(
@@ -1308,7 +1452,11 @@ mod tests {
         );
         let rows: Vec<&str> = g.rows.iter().map(|r| r.computer.as_str()).collect();
         assert_eq!(rows, vec!["Windows", "Mac", "Nas1"]);
-        assert!(g.rows.iter().all(|r| r.problem.is_empty() && r.profile == "party"));
+        assert!(
+            g.rows
+                .iter()
+                .all(|r| r.problem.is_empty() && r.profile == "party")
+        );
         assert!(g.browser_session.starts_with("Signed in until "));
         assert_eq!(g.rows[0].ends, "Nov 30, 2:47 PM");
         assert_eq!(g.rows[0].renews, "Nov 26");
@@ -1319,39 +1467,80 @@ mod tests {
         let d = data(renewal(
             json!([
                 sign_in("windows", "party", "2026-11-30T14:47:00Z", json!({})),
-                sign_in("mac", "party", "2026-12-06T14:47:00Z", json!({"state": "logged_out"})),
-                sign_in("nas1", "default", "2026-12-01T14:47:00Z", json!({"autoRenew": false}))
+                sign_in(
+                    "mac",
+                    "party",
+                    "2026-12-06T14:47:00Z",
+                    json!({"state": "logged_out"})
+                ),
+                sign_in(
+                    "nas1",
+                    "default",
+                    "2026-12-01T14:47:00Z",
+                    json!({"autoRenew": false})
+                )
             ]),
             json!({}),
         ));
-        let g = claude_sign_in_group(&ctx(), &d, Some("a@example.com")).expect("group").expect("some");
+        let g = claude_sign_in_group(&ctx(), &d, Some("a@example.com"))
+            .expect("group")
+            .expect("some");
         assert_eq!(g.head, "2 of 3 good");
         assert_eq!(g.lead, "1 of 3 needs a look.");
-        assert_eq!(g.rest, "The runner on the Mac renews the others automatically.");
-        let rows: Vec<(&str, &str)> = g.rows.iter().map(|r| (r.computer.as_str(), r.problem.as_str())).collect();
-        assert_eq!(rows, vec![("Mac", "Logged out"), ("Windows", ""), ("Nas1", "")]);
+        assert_eq!(
+            g.rest,
+            "The runner on the Mac renews the others automatically."
+        );
+        let rows: Vec<(&str, &str)> = g
+            .rows
+            .iter()
+            .map(|r| (r.computer.as_str(), r.problem.as_str()))
+            .collect();
+        assert_eq!(
+            rows,
+            vec![("Mac", "Logged out"), ("Windows", ""), ("Nas1", "")]
+        );
         assert_eq!(g.rows[2].renews, "Not automatic");
         assert_eq!(g.rows[2].profile, "default");
         // Two needing a look says "need".
         let two = data(renewal(
             json!([
-                sign_in("mac", "party", "2026-12-06T14:47:00Z", json!({"state": "logged_out"})),
-                sign_in("windows", "party", "2026-12-06T14:47:00Z", json!({"state": "unreadable"})),
+                sign_in(
+                    "mac",
+                    "party",
+                    "2026-12-06T14:47:00Z",
+                    json!({"state": "logged_out"})
+                ),
+                sign_in(
+                    "windows",
+                    "party",
+                    "2026-12-06T14:47:00Z",
+                    json!({"state": "unreadable"})
+                ),
                 sign_in("nas1", "party", "2026-11-30T14:47:00Z", json!({}))
             ]),
             json!({}),
         ));
-        let g = claude_sign_in_group(&ctx(), &two, Some("a@example.com")).expect("group").expect("some");
+        let g = claude_sign_in_group(&ctx(), &two, Some("a@example.com"))
+            .expect("group")
+            .expect("some");
         assert_eq!(g.lead, "2 of 3 need a look.");
         // No runner, no group.
-        assert!(claude_sign_in_group(&ctx(), &json!({}), Some("a@example.com")).expect("group").is_none());
+        assert!(
+            claude_sign_in_group(&ctx(), &json!({}), Some("a@example.com"))
+                .expect("group")
+                .is_none()
+        );
     }
 
     #[test]
     fn an_open_in_progress_is_the_note() {
         let mut progress = serde_json::Map::new();
         progress.insert("party".into(), json!({"text": "Copying history 3 of 18"}));
-        assert_eq!(open_line(Some(&progress), "party"), "Copying history 3 of 18");
+        assert_eq!(
+            open_line(Some(&progress), "party"),
+            "Copying history 3 of 18"
+        );
         assert_eq!(open_line(Some(&progress), "other"), "");
         assert_eq!(open_line(Some(&progress), ""), "");
         assert_eq!(open_line(None, "party"), "");
