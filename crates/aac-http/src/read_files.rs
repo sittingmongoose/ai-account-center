@@ -10,10 +10,41 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// The roots the Status file routes may read. The service derives them; the request body's `root` is accepted
+/// for wire compatibility and ignored (auth audit F16).
+#[derive(Clone, Debug)]
+pub(crate) struct FileRoots {
+    /// The agent-reports share: card media under `v1/writers/<writer>/…` and the reports half of deliverables.
+    pub reports: PathBuf,
+    /// The mounted Cursor share: deliverable files under `share/…`.
+    pub share: PathBuf,
+}
+
+/// The roots this install serves from, from its own environment.
+pub(crate) fn service_roots() -> FileRoots {
+    FileRoots {
+        reports: aac_status::share::agent_reports_root(
+            std::env::var("AAC_AGENT_REPORTS_DIR").ok().as_deref(),
+        ),
+        share: aac_status::share::machine_share_root().to_path_buf(),
+    }
+}
+
+/// The root a base belongs to: `share…` is the mounted share, everything else is the reports share.
+fn root_for<'a>(roots: &'a FileRoots, base: &str) -> &'a Path {
+    if base == "share" || base.starts_with("share/") {
+        &roots.share
+    } else {
+        &roots.reports
+    }
+}
+
 #[cfg(unix)]
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Input {
+    /// Accepted for wire compatibility; the service's own roots decide (F16).
+    #[allow(dead_code)]
     root: PathBuf,
     writer: Option<String>,
     path: String,
@@ -103,7 +134,7 @@ fn media_path(path: &str) -> bool {
 }
 
 #[cfg(unix)]
-fn legacy(route: &str, bytes: &[u8]) -> Option<Value> {
+fn legacy(route: &str, roots: &FileRoots, bytes: &[u8]) -> Option<Value> {
     let input: Input = crate::json_object::from_slice(
         bytes,
         &["root", "writer", "path", "start", "length", "head"],
@@ -132,7 +163,7 @@ fn legacy(route: &str, bytes: &[u8]) -> Option<Value> {
         } else {
             return None;
         };
-        let (file, size) = confined(&input.root, &base, &input.path)?;
+        let (file, size) = confined(root_for(roots, &base), &base, &input.path)?;
         if size > 100 * 1024 * 1024 {
             return None;
         }
@@ -144,7 +175,7 @@ fn legacy(route: &str, bytes: &[u8]) -> Option<Value> {
         }
         let base = format!("v1/writers/{writer}");
         let relative = format!("{base}/{}", input.path);
-        let (file, size) = confined(&input.root, &base, &relative)?;
+        let (file, size) = confined(root_for(roots, &base), &base, &relative)?;
         if size > 50 * 1024 * 1024 {
             return None;
         }
@@ -172,6 +203,8 @@ fn legacy(route: &str, bytes: &[u8]) -> Option<Value> {
 #[serde(deny_unknown_fields)]
 struct FileInput {
     kind: String,
+    /// Accepted for wire compatibility; the service's own roots decide (F16).
+    #[allow(dead_code)]
     root: PathBuf,
     writer: Option<String>,
     path: String,
@@ -272,15 +305,15 @@ fn range(raw: Option<&str>, size: u64) -> Range {
     Range::Part(start as u64, end as u64)
 }
 #[cfg(unix)]
-pub fn answer(route: &str, bytes: &[u8]) -> Option<Value> {
+pub fn answer(route: &str, roots: &FileRoots, bytes: &[u8]) -> Option<Value> {
     if serde_json::from_slice::<Value>(bytes)
         .ok()?
         .get("kind")
         .is_none()
     {
-        return legacy(route, bytes);
+        return legacy(route, roots, bytes);
     }
-    let (reply, body) = prepare(route, bytes)?;
+    let (reply, body) = prepare(route, roots, bytes)?;
     let Some((file, length)) = body else {
         return Some(reply);
     };
@@ -301,11 +334,11 @@ pub fn answer(route: &str, bytes: &[u8]) -> Option<Value> {
 type FileReply = (Value, Option<(File, u64)>);
 
 /// Prepare a public file reply and, for GET, its verified handle positioned at the range start.
-pub(crate) fn prepare(route: &str, bytes: &[u8]) -> Option<FileReply> {
+pub(crate) fn prepare(route: &str, roots: &FileRoots, bytes: &[u8]) -> Option<FileReply> {
     let input: FileInput =
         crate::json_object::from_slice(bytes, &["kind", "root", "writer", "path", "range", "head"])
             .ok()?;
-    match open_file(route, input)? {
+    match open_file(route, roots, input)? {
         Ok((headers, status, body)) => Some((
             json!({"status":status,"headers":headers,"json":null,"bytes":""}),
             body,
@@ -316,7 +349,7 @@ pub(crate) fn prepare(route: &str, bytes: &[u8]) -> Option<FileReply> {
 
 type Opened = (Value, u16, Option<(File, u64)>);
 
-fn open_file(route: &str, input: FileInput) -> Option<Result<Opened, Value>> {
+fn open_file(route: &str, roots: &FileRoots, input: FileInput) -> Option<Result<Opened, Value>> {
     let media = match input.kind.as_str() {
         "media" if route.starts_with("/api/status/files/") => true,
         "deliverable" if route == "/api/status/deliverable" => false,
@@ -390,9 +423,9 @@ fn open_file(route: &str, input: FileInput) -> Option<Result<Opened, Value>> {
         }
     };
     let opened = if media {
-        confined_media(&input.root, input.writer.as_deref()?, &input.path)
+        confined_media(&roots.reports, input.writer.as_deref()?, &input.path)
     } else {
-        confined(&input.root, &base, &relative)
+        confined(root_for(roots, &base), &base, &relative)
     };
     let Some((mut file, size)) = opened else {
         return Some(Err(not_found()));
@@ -522,6 +555,101 @@ fn confined_media(root: &Path, writer: &str, path: &str) -> Option<(File, u64)> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// F16: the confinement roots come from the service, never from the request body.
+    fn roots_at(dir: &Path) -> FileRoots {
+        FileRoots {
+            reports: dir.join("reports"),
+            // The mounted share's root, where `share/` is a child (machine_share_root()).
+            share: dir.to_path_buf(),
+        }
+    }
+
+    #[cfg(unix)]
+    fn plant(path: &Path, bytes: &[u8]) {
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("dirs");
+        std::fs::write(path, bytes).expect("write");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_body_root_cannot_steer_a_media_read() {
+        let service = tempfile::tempdir().expect("service");
+        let hostile = tempfile::tempdir().expect("hostile");
+        let png = [137u8, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 0];
+        plant(&hostile.path().join("v1/writers/vm.fixture/evil.png"), &png);
+        let body = format!(
+            r#"{{"kind":"media","root":"{}","writer":"vm.fixture","path":"evil.png","range":null,"head":false}}"#,
+            hostile.path().display()
+        );
+        let reply = answer(
+            "/api/status/files/evil.png",
+            &roots_at(service.path()),
+            body.as_bytes(),
+        )
+        .expect("an answer");
+        assert_eq!(reply["status"], 404, "{reply}");
+        assert!(reply["bytes"].is_null(), "{reply}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_body_root_cannot_steer_a_deliverable_read() {
+        let service = tempfile::tempdir().expect("service");
+        let hostile = tempfile::tempdir().expect("hostile");
+        plant(&hostile.path().join("share/folder/hidden.md"), b"secret\n");
+        let body = format!(
+            r#"{{"kind":"deliverable","root":"{}","writer":null,"path":"share/folder/hidden.md","range":null,"head":false}}"#,
+            hostile.path().display()
+        );
+        let reply = answer(
+            "/api/status/deliverable",
+            &roots_at(service.path()),
+            body.as_bytes(),
+        )
+        .expect("an answer");
+        assert_eq!(reply["status"], 404, "{reply}");
+        assert!(reply["bytes"].is_null(), "{reply}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_services_own_roots_are_the_ones_read() {
+        let service = tempfile::tempdir().expect("service");
+        let hostile = tempfile::tempdir().expect("hostile");
+        let png = [137u8, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3, 4];
+        plant(
+            &service
+                .path()
+                .join("reports/v1/writers/vm.fixture/image.png"),
+            &png,
+        );
+        plant(&service.path().join("share/folder/notes.md"), b"# notes\n");
+        let media = format!(
+            r#"{{"kind":"media","root":"{}","writer":"vm.fixture","path":"image.png","range":null,"head":false}}"#,
+            hostile.path().display()
+        );
+        let reply = answer(
+            "/api/status/files/image.png",
+            &roots_at(service.path()),
+            media.as_bytes(),
+        )
+        .expect("an answer");
+        assert_eq!(reply["status"], 200, "{reply}");
+        assert_eq!(reply["bytes"], STANDARD.encode(png));
+        let deliverable = format!(
+            r#"{{"kind":"deliverable","root":"{}","writer":null,"path":"share/folder/notes.md","range":null,"head":false}}"#,
+            hostile.path().display()
+        );
+        let reply = answer(
+            "/api/status/deliverable",
+            &roots_at(service.path()),
+            deliverable.as_bytes(),
+        )
+        .expect("an answer");
+        assert_eq!(reply["status"], 200, "{reply}");
+        assert_eq!(reply["bytes"], STANDARD.encode(b"# notes\n"));
+    }
 
     #[test]
     fn media_writers_are_the_computer_tables_machines() {

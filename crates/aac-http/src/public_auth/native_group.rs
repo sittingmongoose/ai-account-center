@@ -1171,7 +1171,12 @@ async fn card_media(
         "range": facts.range.as_deref(),
         "head": facts.head,
     });
-    read_file("/api/status/files/{*path}", input).await
+    read_file(
+        "/api/status/files/{*path}",
+        crate::read_files::service_roots(),
+        input,
+    )
+    .await
 }
 
 /// The share route's own headers, on every reply including refusals.
@@ -1226,7 +1231,8 @@ async fn deliverable(
         "range": facts.range.as_deref(),
         "head": facts.head,
     });
-    share_headers(read_file("/api/status/deliverable", input).await)
+    let roots = crate::read_files::service_roots();
+    share_headers(read_file("/api/status/deliverable", roots, input).await)
 }
 
 /// The share route's query: exactly `path`, a safe relative path under one allowed base.
@@ -1284,11 +1290,12 @@ fn percent_decode(value: &str) -> Option<String> {
 }
 
 /// Serve the checked descriptor directly, including ranges larger than the private JSON cap.
-async fn read_file(route: &'static str, input: Json) -> Reply {
+async fn read_file(route: &'static str, roots: crate::read_files::FileRoots, input: Json) -> Reply {
     let body = input.to_string();
-    let Ok(Some((prepared, file))) =
-        tokio::task::spawn_blocking(move || crate::read_files::prepare(route, body.as_bytes()))
-            .await
+    let Ok(Some((prepared, file))) = tokio::task::spawn_blocking(move || {
+        crate::read_files::prepare(route, &roots, body.as_bytes())
+    })
+    .await
     else {
         return super::service_error();
     };
@@ -1404,7 +1411,11 @@ mod tests {
             std::fs::write(file, &bytes)?;
             let mut input = json!({"root": root.path(), "kind": kind, "writer": writer,
                 "path": relative, "head": false, "range": "bytes=1-1200000"});
-            let response = read_file(route, input.clone()).await;
+            let roots = crate::read_files::FileRoots {
+                reports: root.path().to_path_buf(),
+                share: root.path().to_path_buf(),
+            };
+            let response = read_file(route, roots.clone(), input.clone()).await;
             assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
             assert_eq!(response.headers()["content-length"], "1200000");
             assert_eq!(
@@ -1416,7 +1427,7 @@ mod tests {
                 .expect("range");
             assert_eq!(&streamed[..], &bytes[1..1_200_001]);
             input["head"] = Json::Bool(true);
-            let head = read_file(route, input).await;
+            let head = read_file(route, roots, input).await;
             assert_eq!(head.headers()["content-length"], "1200000");
             assert!(
                 to_bytes(head.into_body(), 0)

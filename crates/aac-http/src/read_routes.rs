@@ -58,7 +58,8 @@ pub(crate) fn answer(
             if query {
                 return Err(Decline::Unsupported);
             }
-            crate::read_files::answer(path, bytes).ok_or(Decline::Unsupported)
+            crate::read_files::answer(path, &crate::read_files::service_roots(), bytes)
+                .ok_or(Decline::Unsupported)
         }
         // Status and Scoreboard take the presentation envelope (compose) or the reader snapshot.
         Handler::Status | Handler::Scoreboard => {
