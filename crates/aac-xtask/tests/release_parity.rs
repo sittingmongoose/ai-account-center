@@ -354,7 +354,8 @@ fn bundle_complete_fixture_oracle() {
     fs::write(dir.join("app/app.css"), b"body{}").expect("fixture");
     fs::write(dir.join("sw.js"), original_sw.clone()).expect("fixture");
     // The shell file the frame head links keeps its own gzipped cap (32 KiB).
-    for (file, bytes) in [("status-bar.css", 40 * 1024usize)] {
+    {
+        let (file, bytes) = ("status-bar.css", 40 * 1024usize);
         fs::write(dir.join("status-bar.css"), b"body{}").expect("fixture");
         let mut seed = 987_654_321u32;
         let big = (0..bytes)
