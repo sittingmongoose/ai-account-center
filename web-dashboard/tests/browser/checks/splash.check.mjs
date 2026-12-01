@@ -191,7 +191,7 @@ export const tests = {
 
 	async 'splash analytics failed first read: banner, no splash'(t) {
 		await pageFirstLoad(t, { tab: 'analytics', api: '/api/views/analytics', label: 'analytics failed', fail: FAILED.json.error });
-		await t.app.provokedRequests([/\/api\/accounts\/analytics\?/], 'the stubbed failed first read (500)');
+		await t.app.provokedRequests([/\/api\/views\/analytics\?/], 'the stubbed failed first read (500)');
 	},
 
 	async 'splash scoreboard failed first read: banner, no splash'(t) {
