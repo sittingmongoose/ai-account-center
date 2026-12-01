@@ -133,7 +133,7 @@ impl DashboardAccess {
         }
     }
 
-    #[cfg(all(test, unix))]
+    #[cfg(test)]
     pub(super) fn test_browser() -> Self {
         Self {
             auth_enabled: true,
