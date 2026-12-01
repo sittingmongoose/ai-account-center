@@ -15,6 +15,11 @@ import { writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+// The corpus records the engine's answer for strings with no zone (`Date.parse("2026-01-05T00:07:00")`
+// is local), so it must not depend on where it runs. The committed files are the UTC run; pinning TZ
+// keeps a rerun on an Eastern host byte-identical to one on the UTC VM (TOOL-ISSUES num/dates drift).
+process.env.TZ = 'UTC';
+
 const here = path.dirname(fileURLToPath(import.meta.url));
 const buffer = new DataView(new ArrayBuffer(8));
 const bitsOf = (x) => {
