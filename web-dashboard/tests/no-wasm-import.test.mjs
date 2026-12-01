@@ -4,7 +4,9 @@
 // all, which is the strictest version of the rule: a table read at module body fails here, naming the file.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readdirSync } from 'node:fs';
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const dir = new URL('../public/', import.meta.url);
@@ -32,15 +34,15 @@ test('every page module loads with no wasm seam published', async () => {
 test('a module body that reads a table is named, not silently accepted', async () => {
   // The rule is only worth a test if the test can see a violation: the same loop over a module that reads the seam
   // at body must fail, and the message must name it.
-  const probe = new URL('../public/__seam_probe.mjs', import.meta.url);
-  const { writeFileSync, rmSync } = await import('node:fs');
+  const probeDir = mkdtempSync(path.join(os.tmpdir(), 'aac-seam-probe-'));
+  const probe = path.join(probeDir, 'seam-probe.mjs');
   writeFileSync(
     probe,
     "export const labels = globalThis.aacWasm.exports.hostLabels();\n"
   );
   try {
-    await assert.rejects(import(pathToFileURL(probe.pathname).href), /aacWasm|undefined/);
+    await assert.rejects(import(pathToFileURL(probe).href), /aacWasm|undefined/);
   } finally {
-    rmSync(probe, { force: true });
+    rmSync(probeDir, { recursive: true, force: true });
   }
 });
