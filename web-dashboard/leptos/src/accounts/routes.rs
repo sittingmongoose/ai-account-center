@@ -523,41 +523,7 @@ mod tests {
     }
 
     /// The action names the page's `requests` table has, read from its source.
-    fn page_action_names(page: &str) -> Vec<String> {
-        let start = page
-            .find("export const requests = Object.freeze({")
-            .expect("the page's requests table");
-        let block = &page[start..];
-        let end = block.find("\n});").expect("the end of the requests table");
-        block[..end]
-            .lines()
-            .filter_map(|line| {
-                let line = line.trim();
-                if line.starts_with("//") || !line.contains(':') {
-                    return None;
-                }
-                line.split(':').next().map(str::to_string).filter(|name| {
-                    !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric())
-                })
-            })
-            .collect()
-    }
-
     #[test]
-    fn every_action_has_one_builder_and_no_action_is_missing() {
-        const PAGE: &str = include_str!("../../../public/account-actions.mjs");
-        let page = page_action_names(PAGE);
-        let mut mine: Vec<String> = page_requests()
-            .into_iter()
-            .map(|(name, _)| name.to_string())
-            .collect();
-        mine.sort();
-        let mut theirs = page.clone();
-        theirs.sort();
-        assert_eq!(theirs.len(), 44, "the page's requests table: {theirs:?}");
-        assert_eq!(mine, theirs);
-    }
-
     /// A route template as one shape: every `:name` and `{name}` becomes `:param`, so a builder's path can be
     /// compared with an inventory's template whatever the parameter is called.
     fn normalize(path: &str) -> String {

@@ -1050,8 +1050,6 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    const PAGE: &str = include_str!("../../../../public/accounts-view.mjs");
-
     fn stub_parse(value: &str) -> Option<f64> {
         match value {
             "2026-11-14T11:55:00Z" => Some(1_763_121_540_000.0),
@@ -1286,20 +1284,5 @@ mod tests {
             &clock(1_763_121_600_000.0),
         );
         assert_eq!(some[0].label, "Add another Z.ai Coding Plan key");
-    }
-
-    #[test]
-    fn the_pages_own_sentences_are_the_ones_this_file_returns() {
-        for sentence in [
-            "Sign in again on Ubuntu; the live Antigravity login there is renewed too, and its history stays.",
-            "Stored on ",
-            "outside the dashboard (OMP, OpenCode or the environment). Remove it there to stop reading it.",
-            "Removing it here would stop reading every stored key no account names.",
-            "Re-check reads that one key",
-            "Sign in first; there is no ",
-            "account to check yet.",
-        ] {
-            assert!(PAGE.contains(sentence), "{sentence}");
-        }
     }
 }

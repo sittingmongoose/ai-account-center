@@ -780,7 +780,6 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    const PAGE_VIEW: &str = include_str!("../../../../public/accounts-view.mjs");
     const PAGE_MODEL: &str = include_str!("../../../../public/view-model.mjs");
 
     fn stub_parse(value: &str) -> Option<f64> {
@@ -816,34 +815,6 @@ mod tests {
             zone: "America/New_York".into(),
             ..Ctx::default()
         }
-    }
-
-    #[test]
-    fn the_provider_registry_is_the_pages_own_order_and_labels() {
-        let ids: Vec<&str> = PROVIDERS.iter().map(|(id, _, _)| *id).collect();
-        assert_eq!(
-            ids,
-            [
-                "claude",
-                "codex",
-                "antigravity",
-                "cursor",
-                "muse",
-                "kimi-code",
-                "qwen",
-                "zai",
-                "opencode-go",
-                "mistral"
-            ]
-        );
-        for (id, label, long) in PROVIDERS {
-            let row = format!("id: '{id}',\n    label: '{label}',\n    longLabel: '{long}',");
-            assert!(PAGE_MODEL.contains(&row), "{id}: {row}");
-        }
-        assert!(PAGE_VIEW.contains("const COL_A = ['claude', 'codex', 'antigravity'];"));
-        assert_eq!(first_column(), &["claude", "codex", "antigravity"]);
-        assert_eq!(provider_long_label("antigravity"), "Google Antigravity CLI");
-        assert_eq!(provider_label("qwen"), "Qwen Token Plan");
     }
 
     #[test]

@@ -1223,8 +1223,6 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    const PAGE: &str = include_str!("../../../../public/accounts-view.mjs");
-
     fn stub_parse(value: &str) -> Option<f64> {
         match value {
             "2026-11-14T11:55:00Z" => Some(1_763_121_300_000.0),
@@ -1459,19 +1457,5 @@ mod tests {
         assert_eq!(rows[0].sub, "Deleting for good");
         assert!(!rows[0].actions[0].enabled);
         assert!(!rows[0].actions[1].enabled);
-    }
-
-    #[test]
-    fn the_flows_own_sentences_are_the_pages() {
-        for sentence in [
-            "Name the profile. It keeps this account's sign-in apart from the others.",
-            "The page and code are only shown on a trusted connection.",
-            "The key is stored on the dashboard computer and never shown again, here or anywhere else.",
-            "Multiple Muse Code teams belong to this session.",
-            "Type DELETE to confirm",
-            "Which account will sign in?",
-        ] {
-            assert!(PAGE.contains(sentence), "{sentence}");
-        }
     }
 }

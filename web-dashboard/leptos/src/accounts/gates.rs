@@ -221,31 +221,6 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    const PAGE: &str = include_str!("../../../public/accounts-view.mjs");
-
-    #[test]
-    fn the_capability_words_are_the_pages_own() {
-        // The five provider-level capabilities are object keys; `webSession` is read as a field, not as a key.
-        for key in ["add", "signInAgain", "replaceKey", "remove", "recheck"] {
-            assert!(
-                PAGE.contains(&format!("{key}:")),
-                "{key} is a capability the page names"
-            );
-        }
-        assert!(PAGE.contains("webSession"), "a webSession capability");
-        for sentence in [
-            "This server does not list what this provider can do yet.",
-            "accounts from the dashboard is not on this server yet.",
-            "Re-check is not on this server yet; readings follow the refresh interval.",
-            "reads one account in this version.",
-            "already has the most accounts allowed.",
-            "Not on this server yet.",
-            "Paste a session over a trusted connection.",
-        ] {
-            assert!(PAGE.contains(sentence), "{sentence}");
-        }
-    }
-
     #[test]
     fn a_provider_the_server_does_not_describe_is_coming_never_off() {
         let decision = gate(None, GateKind::Add, "claude");

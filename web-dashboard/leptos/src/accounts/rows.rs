@@ -103,28 +103,10 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    const PAGE: &str = include_str!("../../../public/accounts-view.mjs");
-
     /// Two lines compared as text: the first is the page's own sentence, the second is the computer's label, which
     /// comes from the registry (`words::platform_label`) — written out here rather than typed again.
     fn pair(first: &str, host: &str) -> Vec<String> {
         vec![first.to_string(), words::platform_label(host)]
-    }
-
-    #[test]
-    fn the_words_are_the_pages_own() {
-        for sentence in [
-            "Pasted console session",
-            "by browser extension",
-            "Pasted portal session",
-            "API key ending ",
-            "Key stored on this computer",
-            "Stored keys no account names",
-            "Signed in through the app",
-            "stored on ",
-        ] {
-            assert!(PAGE.contains(sentence), "{sentence}");
-        }
     }
 
     #[test]

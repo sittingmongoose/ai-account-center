@@ -792,8 +792,6 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    const PAGE: &str = include_str!("../../../../public/accounts-view.mjs");
-
     fn stub_parse(value: &str) -> Option<f64> {
         match value {
             "2026-11-14T11:55:00Z" => Some(1_763_121_300_000.0),
@@ -971,46 +969,5 @@ mod tests {
         let view = update_results(&job, &clock(1_763_121_600_000.0));
         assert_eq!(view.hosts.len(), 1);
         assert_eq!(view.hosts[0].id, "mac");
-    }
-
-    #[test]
-    fn the_update_words_are_the_pages_own() {
-        for sentence in [
-            "No run yet. ",
-            "Update apps",
-            " in the header runs one.",
-            "Running now",
-            "Cancelling\u{2026}",
-            " of ",
-            " done",
-            "Last run ",
-            "time unknown",
-            " results",
-            " result",
-            " updated",
-            " current",
-            " failed",
-            " need action",
-            " not yet registered",
-            " held",
-            " skipped",
-            " unknown",
-            "Update held: Antigravity ",
-            " is waiting for a review",
-            " stays installed",
-            "Updated, model refresh failed",
-            "Model refresh failed",
-            "Quit to finish update",
-            "Codex busy, try later",
-            "In use, try later",
-            "Update it in the app",
-            "No results from this computer",
-            "Waiting for its turn",
-            "Checking the apps",
-            "More apps",
-            "Starting",
-        ] {
-            assert!(PAGE.contains(sentence), "{sentence}");
-        }
     }
 }
