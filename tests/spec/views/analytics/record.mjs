@@ -18,6 +18,7 @@ import {
 import { usageView, usageHead, trendPaths } from '../../../../web-dashboard/public/analytics-usage.mjs';
 import { quotaView, agendaView } from '../../../../web-dashboard/public/analytics-quota.mjs';
 import { analyticsSlintModel } from '../../../../web-dashboard/public/analytics-data.mjs';
+import { homeFormatProbe, homeZoneFacts } from '../../../../web-dashboard/public/view-model.mjs';
 
 // A fixed instant, so every "read 2m ago", sample point and seeded fixture row is the same on every run.
 // 2026-12-01T00:00:00Z is a Tuesday, 19:00 Monday evening in the default display zone (America/New_York).
@@ -130,7 +131,14 @@ const cases = PAGE_STATES.map((state) => {
 	};
 });
 
-const record = { version: 1, now: NOW, timeZone: 'America/New_York', cases };
+// The seam carries facts, not formatters (PORT-SEAM-DESIGN §2.1): the page's own format probe and its zone offsets
+// over a window that covers every instant these cases write. A Rust composer proves both before it writes a word.
+const record = {
+	version: 1, now: NOW, timeZone: 'America/New_York',
+	probe: homeFormatProbe(),
+	zone: homeZoneFacts('America/New_York', NOW),
+	cases,
+};
 const text = `${JSON.stringify(record)}\n`;
 const here = new URL('./cases.json', import.meta.url);
 if (process.argv.includes('--write')) {
