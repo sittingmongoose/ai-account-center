@@ -91,7 +91,10 @@ preparing state, and one that names a reason shows the server's line. The servic
 the front door's native path — the three Home answers become its held generations (`/internal/home-inputs`), the
 composed Claude profiles become the manifest it reads, and the page's context header plus the feed ids answer
 `GET /api/views/home` and `GET /api/views/details`. `t.app.rustHome()` and the run folder's `rust-home.json` count
-what it built and refused.
+what it built and refused (the last refusal's `x-aac-decline` word included). A check that stubs Home's answers for
+its own purposes builds the served view with `t.app.homeView({ dashboard, profiles, antigravity, contextHeader,
+platform })` and answers `GET /api/views/home` with it; the inventory envelope it passes must be the shape the
+composer proves (`{ schemaVersion: 1, hostId, profiles }`), and Home's refresh reads only that route.
 `checks/home-server-view.check.mjs` covers the switch, the real front-door wiring, the fixture Home drawn from Rust
 (the JSON this browser's `view-model.mjs` builds from the same answers, and that view's DOM at two sizes), the
 refusal edges at 402x874 and 1920x1080 (no generation prepares, a decline draws the server's line, Refresh recovers),
