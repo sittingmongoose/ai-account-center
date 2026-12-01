@@ -456,13 +456,22 @@ mod tests {
             .join("../../web-dashboard/public/accounts-view.mjs")
             .canonicalize()
             .expect("accounts-view.mjs");
+        // The page reads its words from the runtime's exports; a Node run of the page installs the
+        // same seam the JavaScript tests use, so the view is checked without a built dashboard.
+        let seam_module = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../web-dashboard/tests/wasm-seam-stub.mjs")
+            .canonicalize()
+            .expect("wasm-seam-stub.mjs");
         let script = format!(
-            "import {{ accountsViewModel }} from {:?}; \
+            "import {{ installWasmSeam }} from {:?}; \
+             import {{ accountsViewModel }} from {:?}; \
+             installWasmSeam(); \
              import fs from 'node:fs'; \
              const input = JSON.parse(fs.readFileSync(0, 'utf8')); \
              const vm = accountsViewModel(input.dashboard, {{ now: Date.parse('2026-11-21T17:01:00.000Z'), registry: input.registry }}); \
              const provider = [...vm.colA, ...vm.colB].find(p => p.id === 'opencode-go'); \
              process.stdout.write(JSON.stringify(provider.rows));",
+            seam_module.display().to_string(),
             view_module.display().to_string()
         );
         let mut child = Command::new("node")
