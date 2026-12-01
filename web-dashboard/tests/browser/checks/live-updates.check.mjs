@@ -140,7 +140,8 @@ async function stubChanging(t) {
 		const json = await t.app.homeView({
 			dashboard: answer(),
 			profiles: homeProfiles().profiles,
-			antigravity: null,
+			// The composer proves the inventory envelope it is handed: the front door's empty Ubuntu one.
+			antigravity: { schemaVersion: 1, hostId: 'ubuntu', profiles: [] },
 			contextHeader: request.headers()['x-aac-home-context'],
 			platform: new URL(request.url()).searchParams.get('platform') ?? 'mac',
 		});
