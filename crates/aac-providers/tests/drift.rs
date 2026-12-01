@@ -1022,12 +1022,15 @@ fn scan_crate_sources(
 #[test]
 fn workspace_crates_hold_no_table_list_literals() {
     let words = table_words();
-    // aac-store and aac-status joined the workspace in R3 as the NAPI crates they were in
-    // native/; their hand lists stay checked for equality instead (aac-store's
-    // `tests/provider_table.rs` pins `secret::ACCOUNT_PROVIDERS`, the Status corpora),
-    // as Leptos's are. aac-store's provider *alias* tables (`collect.rs`, `run_identity.rs`)
-    // are still hand copies, so the crate cannot leave this list until they are derived: L4.
-    const CHECKED_NOT_SCANNED: [&str; 3] = ["aac-providers", "aac-store", "aac-status"];
+    // Status has its own corpus comparisons. Provider tables are defined in aac-providers.
+    const CHECKED_NOT_SCANNED: [&str; 2] = ["aac-providers", "aac-status"];
+    // Store's account provider order is checked against the registry in provider_table.rs.
+    // Admit one copy of each existing Store list until its legacy aliases can be derived.
+    let mut store_lists = BTreeSet::from([
+        "collect.rs: antigravity,claude,codex,qwen",
+        "run_identity.rs: muse,muse,zai,zai,qwen",
+        "secret.rs: codex,claude,antigravity,muse,cursor,kimi-code,qwen,zai,opencode-go,mistral",
+    ]);
     let mut scanned_files = 0usize;
     let mut offenders = Vec::new();
     for entry in fs::read_dir(root().join("crates")).expect("crates") {
@@ -1046,11 +1049,18 @@ fn workspace_crates_hold_no_table_list_literals() {
                 let rel = file.strip_prefix(&src_dir).expect("relative").to_path_buf();
                 sources.insert(rel, fs::read_to_string(&file).expect("source"));
             }
-            offenders.extend(scan_crate_sources(
-                &src_dir.display().to_string(),
-                &sources,
-                &words,
-            ));
+            let label = src_dir.display().to_string();
+            let found = scan_crate_sources(&label, &sources, &words);
+            if path.ends_with("aac-store") {
+                let prefix = format!("{label}/");
+                offenders.extend(found.into_iter().filter(|offender| {
+                    !offender
+                        .strip_prefix(&prefix)
+                        .is_some_and(|list| store_lists.remove(list))
+                }));
+            } else {
+                offenders.extend(found);
+            }
         }
     }
     assert!(scanned_files > 20, "found {scanned_files} files");
