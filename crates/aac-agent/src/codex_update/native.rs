@@ -1,42 +1,87 @@
-use super::*;
+use super::{Error, Identity, Result};
+use crate::codex_update::ownership::{FileIdentity, LaunchRecord};
+use crate::launch::LaunchSpec;
 use fs2::FileExt;
 use futures_util::{SinkExt, StreamExt};
+use ring::rand::{SecureRandom, SystemRandom};
 use std::{
+    collections::BTreeSet,
     fs::{self, File},
-    io::{Read, Seek, SeekFrom},
-    os::unix::fs::{FileTypeExt, MetadataExt},
+    io,
+    path::{Path, PathBuf},
     process::Stdio,
     time::{Duration, Instant},
 };
-use tokio::{io::AsyncReadExt, net::UnixStream};
+use tokio::net::UnixStream;
 use tokio_tungstenite::{
     WebSocketStream,
     tungstenite::{Message, protocol::WebSocketConfig},
 };
 
-/// Linux process operations for the Codex update runtime.
-/// Construct only for an explicitly authorized update job, never for collection.
-pub struct Native {
+const RECORD: &str = "codex-app-server-launch.json";
+const WAIT_READY: Duration = Duration::from_secs(30);
+
+/// Linux operations for the app-server helper started by this updater.
+pub(crate) struct Native {
+    user_home: PathBuf,
     home: PathBuf,
     executable: PathBuf,
+    state: PathBuf,
     locks: Vec<File>,
-    native_lock: Option<PathBuf>,
-    epoch: Instant,
 }
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(crate) enum Started {
+    Ready,
+    Launched,
+    Manual,
+}
+
 impl Native {
-    /// Use this Codex home and updated CLI executable for relaunches.
-    pub fn new(home: PathBuf, executable: PathBuf) -> Self {
+    pub(crate) fn new(
+        user_home: PathBuf,
+        home: PathBuf,
+        executable: PathBuf,
+        state: PathBuf,
+    ) -> Self {
         Self {
-            home,
+            user_home,
+            home: fs::canonicalize(&home).unwrap_or(home),
             executable,
-            locks: vec![],
-            native_lock: None,
-            epoch: Instant::now(),
+            state,
+            locks: Vec::new(),
         }
     }
+
     fn socket(&self) -> PathBuf {
         self.home.join("app-server-control/app-server-control.sock")
     }
+
+    fn record(&self) -> Option<LaunchRecord> {
+        LaunchRecord::read(&self.state, RECORD, &self.home)
+    }
+
+    pub(crate) fn restart_pending(&self) -> bool {
+        self.record()
+            .is_some_and(|record| !record.matches() || !record.uses_executable(&self.executable))
+    }
+
+    pub(crate) fn identity(&self) -> Option<Identity> {
+        let record = self.record().filter(LaunchRecord::matches)?;
+        Some(Identity {
+            pid: record.pid() as u32,
+            start_time: record.start_ticks().to_string(),
+        })
+    }
+
+    pub(crate) async fn verify(&self) -> Result<Option<Identity>> {
+        let Some(before) = self.identity() else {
+            return Ok(None);
+        };
+        ready(&self.socket(), before.pid as i32).await?;
+        Ok(self.identity().filter(|after| *after == before))
+    }
+
     async fn acquire(&mut self, path: &Path) -> Result<()> {
         let file = aac_files::kernel::open_lock(path).map_err(|_| Error::RestartFailed)?;
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -46,7 +91,7 @@ impl Native {
                     self.locks.push(file);
                     return Ok(());
                 }
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
                 Err(_) => return Err(Error::RestartFailed),
             }
             if Instant::now() >= deadline {
@@ -55,373 +100,294 @@ impl Native {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     }
-}
-impl Backend for Native {
-    async fn scan(&mut self) -> Result<Vec<Process>> {
-        read_processes()
-    }
+
     async fn lock(&mut self) -> Result<()> {
-        if !self.locks.is_empty() {
-            return Ok(());
-        }
         let directory = self.home.join("app-server-control");
-        fs::create_dir_all(&directory).map_err(|_| Error::RestartFailed)?;
         self.acquire(&directory.join("app-server-startup.lock"))
             .await?;
-        let result = async {
-            if self.native_lock.is_none() {
-                match fs::symlink_metadata(self.socket()) {
-                    Ok(m) if m.file_type().is_symlink() => {
-                        let target =
-                            fs::canonicalize(self.socket()).map_err(|_| Error::RestartFailed)?;
-                        self.native_lock =
-                            Some(PathBuf::from(format!("{}.lock", target.display())));
-                    }
-                    Ok(_) => {}
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(_) => return Err(Error::RestartFailed),
-                }
-            }
-            if let Some(path) = self.native_lock.clone() {
-                self.acquire(&path).await?;
-            }
-            Ok(())
+        let socket = self.socket();
+        if fs::symlink_metadata(&socket).is_ok_and(|m| m.file_type().is_symlink())
+            && let Ok(target) = fs::canonicalize(&socket)
+        {
+            let mut native_lock = target.into_os_string();
+            native_lock.push(".lock");
+            self.acquire(Path::new(&native_lock)).await?;
         }
-        .await;
-        if result.is_err() {
-            self.locks.clear();
+        Ok(())
+    }
+
+    pub(crate) fn release(&mut self) {
+        self.locks.clear();
+    }
+
+    /// Stop exactly what this install launched. No process inventory or descendant wait.
+    pub(crate) async fn stop(&mut self) -> Result<(bool, u32)> {
+        let result = self.stop_owned().await;
+        if !matches!(result, Ok((true, _))) {
+            self.release();
         }
         result
     }
-    async fn release(&mut self) {
-        self.locks.clear();
-    }
-    async fn assert_idle(&mut self, all: &[Process]) -> Result<()> {
-        for p in all.iter().filter(|p| p.daemon() && p.on_home(&self.home)) {
-            daemon_idle(p, &self.home).await?;
-        }
-        for p in all.iter().filter(|p| {
-            p.desktop()
-                && descendants(p, all)
-                    .iter()
-                    .any(|n| n.codex() && n.on_home(&self.home) && !n.proxy())
-        }) {
-            desktop_idle(p, all, &self.home)?;
-        }
-        Ok(())
-    }
-    async fn signal(&mut self, p: &Process, kill: bool) -> Result<()> {
-        use nix::{
-            sys::signal::{Signal, kill as send},
-            unistd::Pid,
+
+    async fn stop_owned(&mut self) -> Result<(bool, u32)> {
+        let Some(record) = self.record().filter(LaunchRecord::matches) else {
+            return Ok((false, 0));
         };
-        let current = read_processes()?
-            .into_iter()
-            .find(|n| n.same(p) && n.alive());
-        if let Some(n) = current {
-            if n.fingerprint() != p.fingerprint() {
-                return Err(Error::RestartFailed);
-            }
-            match send(
-                Pid::from_raw(i32::try_from(p.pid).map_err(|_| Error::RestartFailed)?),
-                if kill {
-                    Signal::SIGKILL
-                } else {
-                    Signal::SIGTERM
-                },
-            ) {
-                Ok(()) | Err(nix::errno::Errno::ESRCH) => {}
-                Err(_) => return Err(Error::RestartFailed),
-            }
-        }
-        Ok(())
-    }
-    async fn launch(&mut self, p: &Process, desktop: bool) -> Result<Launch> {
-        let exe = if desktop {
-            PathBuf::from(&p.exe)
-        } else {
-            self.executable.clone()
+        self.lock().await?;
+        let Some(target) = record.target().map_err(|_| Error::RestartFailed)? else {
+            return Ok((false, 0));
         };
-        let env: Vec<_> = p
-            .env
-            .iter()
-            .filter(|(k, _)| {
-                let k = k.to_ascii_uppercase();
-                k != "CCS_SESSION_SECRET"
-                    && !k.starts_with("CCS_DASHBOARD_")
-                    && !k.ends_with("_PASSWORD_HASH")
-            })
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect();
-        let log = if desktop {
-            None
-        } else {
-            let path = self.home.join("app-server-control/app-server.log");
-            prepare_log(&path)?;
-            Some(path.to_string_lossy().into_owned())
-        };
-        let spec = crate::launch::LaunchSpec {
-            app: if desktop {
-                "codex-desktop"
-            } else {
-                "codex-app-server"
-            }
-            .into(),
-            exe: exe.to_string_lossy().into_owned(),
-            args: p.args.iter().skip(1).cloned().collect(),
-            cwd: Some(p.cwd.clone()),
-            env: Some(env),
-            log_file: log,
-        };
-        if !inside_service_cgroup(
-            &aac_files::kernel::read_text(Path::new("/proc/self/cgroup"), PROC_CAP)
-                .unwrap_or_default(),
-        ) {
-            let mut command = tokio::process::Command::new(&spec.exe);
-            command
-                .args(&spec.args)
-                .current_dir(&p.cwd)
-                .env_clear()
-                .envs(
-                    spec.env
-                        .as_ref()
-                        .expect("captured environment")
-                        .iter()
-                        .map(|(k, v)| (k, v)),
-                )
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .process_group(0);
-            let child = command.spawn().map_err(|_| Error::RestartFailed)?;
-            let identity = child.id().and_then(|pid| {
-                aac_files::kernel::read_text(Path::new(&format!("/proc/{pid}/stat")), PROC_CAP)
-                    .ok()
-                    .and_then(|stat| {
-                        stat.rfind(')').and_then(|at| {
-                            stat[at + 2..].split(' ').nth(19).map(|s| Identity {
-                                pid,
-                                start_time: s.into(),
-                            })
-                        })
-                    })
-            });
-            return Ok(Launch {
-                identity,
-                unit: None,
-            });
-        }
-        let unit = format!(
-            "aac-launch-{}-{}-{}",
-            spec.app,
-            std::process::id(),
-            self.epoch.elapsed().as_nanos()
-        );
-        let args = crate::launch::build_systemd_run_args(&spec, &unit);
-        let mut command = tokio::process::Command::new("/usr/bin/systemd-run");
-        command
-            .args(args)
-            .env_clear()
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .kill_on_drop(true);
-        if let Some(env) = crate::launch::systemd_run_environment(
-            &spec,
-            std::env::var("XDG_RUNTIME_DIR").ok().as_deref(),
-        ) {
-            command.envs(env);
-        }
-        let status = tokio::time::timeout(Duration::from_secs(10), command.status())
-            .await
-            .map_err(|_| Error::RestartFailed)?
-            .map_err(|_| Error::RestartFailed)?;
-        if !status.success() {
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            check_idle(&self.socket(), record.pid()),
+        )
+        .await
+        .map_err(|_| Error::Busy)??;
+        if self.record().as_ref() != Some(&record) {
             return Err(Error::RestartFailed);
         }
-        Ok(Launch {
-            identity: None,
-            unit: Some(unit),
-        })
+        target
+            .signal(libc::SIGTERM)
+            .map_err(|_| Error::RestartFailed)?;
+        if target
+            .exited(Duration::from_secs(10))
+            .await
+            .map_err(|_| Error::RestartFailed)?
+        {
+            return Ok((true, 0));
+        }
+        if self.record().as_ref() != Some(&record) {
+            return Err(Error::RestartFailed);
+        }
+        target
+            .signal(libc::SIGKILL)
+            .map_err(|_| Error::RestartFailed)?;
+        if target
+            .exited(Duration::from_secs(5))
+            .await
+            .map_err(|_| Error::RestartFailed)?
+        {
+            return Ok((true, 1));
+        }
+        Err(Error::RestartFailed)
     }
-    async fn verify_daemon(&mut self, p: &Process) -> Result<()> {
-        let end = Instant::now() + Duration::from_secs(30);
+
+    pub(crate) async fn start(&mut self) -> Result<Started> {
+        // Codex binds with its own startup lock. Leave socket creation and stale
+        // socket cleanup to it, including if another process wins the launch race.
+        self.release();
+        let socket = self.socket();
+        if let Some(identity) = self.identity() {
+            ready(&socket, identity.pid as i32).await?;
+            return Ok(Started::Ready);
+        }
+        match tokio::time::timeout(Duration::from_secs(2), UnixStream::connect(&socket)).await {
+            Ok(Err(error))
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+                ) => {}
+            Ok(Ok(_)) => return Ok(Started::Manual),
+            _ => return Err(Error::RestartFailed),
+        }
+
+        let executable = fs::canonicalize(&self.executable).map_err(|_| Error::RestartFailed)?;
+        self.start_helper(LaunchSpec {
+            app: "codex-app-server".into(),
+            exe: executable
+                .into_os_string()
+                .into_string()
+                .map_err(|_| Error::RestartFailed)?,
+            args: ["app-server", "--listen", "unix://"]
+                .map(str::to_owned)
+                .into(),
+            cwd: Some(self.user_home.to_str().ok_or(Error::RestartFailed)?.into()),
+            env: Some(vec![
+                (
+                    "HOME".into(),
+                    self.user_home.to_str().ok_or(Error::RestartFailed)?.into(),
+                ),
+                (
+                    "CODEX_HOME".into(),
+                    self.home.to_str().ok_or(Error::RestartFailed)?.into(),
+                ),
+                (
+                    "PATH".into(),
+                    std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".into()),
+                ),
+            ]),
+            log_file: None,
+        })
+        .await
+    }
+
+    async fn start_helper(&self, spec: LaunchSpec) -> Result<Started> {
+        let socket = self.socket();
+        let record = self.launch(spec).await?;
+        let until = Instant::now() + WAIT_READY;
         loop {
-            let mut command = tokio::process::Command::new(&self.executable);
-            command
-                .args(["app-server", "daemon", "version"])
-                .current_dir(&p.cwd)
-                .env_clear()
-                .envs(&p.env)
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .kill_on_drop(true);
-            let check = async {
-                let mut child = command.spawn().map_err(|_| Error::RestartFailed)?;
-                let mut out = vec![];
-                child
-                    .stdout
-                    .take()
-                    .ok_or(Error::RestartFailed)?
-                    .take(1_048_577)
-                    .read_to_end(&mut out)
-                    .await
-                    .map_err(|_| Error::RestartFailed)?;
-                let status = child.wait().await.map_err(|_| Error::RestartFailed)?;
-                if out.len() > 1_048_576 || !status.success() {
-                    return Err(Error::RestartFailed);
-                }
-                let v: serde_json::Value =
-                    serde_json::from_slice(&out).map_err(|_| Error::RestartFailed)?;
-                if v["status"] == "running" {
-                    Ok(())
-                } else {
-                    Err(Error::RestartFailed)
-                }
-            };
-            let remaining = end.saturating_duration_since(Instant::now());
-            if tokio::time::timeout(remaining.min(Duration::from_secs(10)), check)
-                .await
-                .is_ok_and(|v| v.is_ok())
-            {
-                return Ok(());
-            }
-            if Instant::now() >= end {
+            if !record.matches() || Instant::now() >= until {
                 return Err(Error::RestartFailed);
+            }
+            if ready(&socket, record.pid()).await.is_ok() && record.matches() {
+                return Ok(Started::Launched);
             }
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
     }
-    async fn remove_socket(&mut self) -> Result<()> {
-        let path = self.socket();
-        let target = match fs::symlink_metadata(&path) {
-            Ok(m) if m.file_type().is_symlink() => fs::read_link(&path)
-                .map(|p| {
-                    if p.is_absolute() {
-                        p
-                    } else {
-                        path.parent().expect("socket parent").join(p)
-                    }
-                })
-                .map_err(|_| Error::RestartFailed)?,
-            Ok(_) => path,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(_) => return Err(Error::RestartFailed),
-        };
-        match fs::symlink_metadata(&target) {
-            Ok(m) if m.file_type().is_socket() => {
-                fs::remove_file(target).map_err(|_| Error::RestartFailed)
+
+    async fn launch(&self, mut spec: LaunchSpec) -> Result<LaunchRecord> {
+        let mut nonce = [0u8; 16];
+        SystemRandom::new()
+            .fill(&mut nonce)
+            .map_err(|_| Error::RestartFailed)?;
+        let launch_id = format!("{:032x}", u128::from_be_bytes(nonce));
+        spec.env
+            .get_or_insert_with(Vec::new)
+            .push(("AAC_CODEX_HELPER_LAUNCH".into(), launch_id.clone()));
+        // Prepare the state directory before creating a process.
+        crate::apps::updater::common::private_dir(&self.state).map_err(|_| Error::RestartFailed)?;
+        let executable =
+            FileIdentity::read(Path::new(&spec.exe)).map_err(|_| Error::RestartFailed)?;
+        if inside_service_cgroup(
+            &aac_files::kernel::read_text(Path::new("/proc/self/cgroup"), 64 * 1024)
+                .unwrap_or_default(),
+        ) {
+            let (pid, unit) = launch_service(&spec, &launch_id).await?;
+            let record =
+                LaunchRecord::capture(pid, executable, &self.home, &launch_id, Some(&unit))
+                    .map_err(|_| Error::RestartFailed)?;
+            if record.write(&self.state, RECORD).is_err() {
+                if let Ok(Some(target)) = record.target() {
+                    let _ = target.signal(libc::SIGTERM);
+                }
+                return Err(Error::RestartFailed);
             }
-            Ok(_) => Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(_) => Err(Error::RestartFailed),
+            return Ok(record);
         }
-    }
-    fn now(&self) -> u64 {
-        self.epoch
-            .elapsed()
-            .as_millis()
-            .try_into()
-            .unwrap_or(u64::MAX)
-    }
-    async fn sleep(&mut self, d: Duration) {
-        tokio::time::sleep(d).await;
+        let mut command = tokio::process::Command::new(&spec.exe);
+        command
+            .args(&spec.args)
+            .current_dir(spec.cwd.as_deref().ok_or(Error::RestartFailed)?)
+            .env_clear()
+            .envs(spec.env.iter().flatten().map(|(k, v)| (k, v)))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0);
+        let mut child = command.spawn().map_err(|_| Error::RestartFailed)?;
+        let record = child
+            .id()
+            .and_then(|pid| i32::try_from(pid).ok())
+            .and_then(|pid| {
+                LaunchRecord::capture(pid, executable, &self.home, &launch_id, None).ok()
+            });
+        if let Some(record) = record
+            && record.write(&self.state, RECORD).is_ok()
+        {
+            return Ok(record);
+        }
+        // A failed record write must not leave an untracked direct child behind.
+        let _ = child.kill().await;
+        Err(Error::RestartFailed)
     }
 }
-fn prepare_log(path: &Path) -> Result<()> {
-    aac_files::kernel::prepare_log(path, 5 * 1024 * 1024).map_err(|_| Error::RestartFailed)
-}
-/// Cap for one `/proc` text file (stat, cgroup, cmdline): far above any real one.
-const PROC_CAP: usize = 8 * 1024 * 1024;
-/// Same-user Linux inventory. Errors on unreadable relevant context; never returns partial success.
-pub fn read_processes() -> Result<Vec<Process>> {
-    let mut all = vec![];
-    for entry in fs::read_dir("/proc").map_err(|_| Error::RestartFailed)? {
-        let entry = entry.map_err(|_| Error::RestartFailed)?;
-        let name = entry.file_name();
-        let Some(pid) = name.to_str().and_then(|s| s.parse::<u32>().ok()) else {
-            continue;
-        };
-        let path = entry.path();
-        let capture = || -> std::io::Result<Option<Process>> {
-            if fs::metadata(&path)?.uid() != nix::unistd::getuid().as_raw() {
-                return Ok(None);
-            }
-            let stat = aac_files::kernel::read_text(&path.join("stat"), PROC_CAP)?;
-            let fields: Vec<_> = stat[stat
-                .rfind(')')
-                .ok_or_else(|| std::io::Error::other("stat"))?
-                + 2..]
-                .split(' ')
-                .collect();
-            if fields.len() < 20 {
-                return Err(std::io::Error::other("stat"));
-            }
-            let args: Vec<String> = aac_files::kernel::read_text(&path.join("cmdline"), PROC_CAP)?
-                .split('\0')
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-                .collect();
-            let exe = match fs::read_link(path.join("exe")) {
-                Ok(p) => p.to_string_lossy().trim_end_matches(" (deleted)").into(),
-                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
-                    args.first().cloned().unwrap_or_default()
-                }
-                Err(e) => return Err(e),
-            };
-            let relevant = Path::new(&exe).file_name().is_some_and(|n| n == "codex")
-                || exe == "/usr/lib/chatgpt/ChatGPT";
-            let mut env = BTreeMap::new();
-            if relevant {
-                let raw = aac_files::kernel::read_text(&path.join("environ"), 1_048_576).map_err(
-                    |e| match e.kind() {
-                        std::io::ErrorKind::Other => std::io::Error::other("context"),
-                        _ => e,
-                    },
-                )?;
-                for item in raw.split('\0') {
-                    if let Some((k, v)) = item.split_once('=')
-                        && !k.is_empty()
-                    {
-                        env.insert(k.into(), v.into());
-                    }
-                }
-            }
-            let cwd = if relevant {
-                fs::read_link(path.join("cwd"))?
-                    .to_string_lossy()
-                    .into_owned()
-            } else {
-                String::new()
-            };
-            let unit = aac_files::kernel::read_text(&path.join("cgroup"), PROC_CAP)
-                .ok()
-                .and_then(|s| systemd_unit_of(&s));
-            Ok(Some(Process {
-                pid,
-                ppid: fields[1]
-                    .parse()
-                    .map_err(|_| std::io::Error::other("stat"))?,
-                start_time: fields[19].into(),
-                state: fields[0].into(),
-                args,
-                exe,
-                cwd,
-                env,
-                unit,
-            }))
-        };
-        match capture() {
-            Ok(Some(p)) => all.push(p),
-            Ok(None) => {}
-            Err(e)
-                if e.kind() == std::io::ErrorKind::NotFound
-                    || e.raw_os_error() == Some(libc::ESRCH) => {}
-            Err(_) => return Err(Error::RestartFailed),
-        }
+
+async fn launch_service(spec: &LaunchSpec, launch_id: &str) -> Result<(i32, String)> {
+    let unit = format!("aac-codex-app-server-{launch_id}.service");
+    let mut args = crate::launch::build_systemd_run_args(spec, &unit);
+    args.insert(1, "--property=Type=exec".into());
+    let mut command = tokio::process::Command::new("/usr/bin/systemd-run");
+    command
+        .args(args)
+        .env_clear()
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    let env = crate::launch::systemd_run_environment(
+        spec,
+        std::env::var("XDG_RUNTIME_DIR").ok().as_deref(),
+    )
+    .ok_or(Error::RestartFailed)?;
+    command.envs(env);
+    let status = tokio::time::timeout(Duration::from_secs(10), command.status())
+        .await
+        .map_err(|_| Error::RestartFailed)?
+        .map_err(|_| Error::RestartFailed)?;
+    if !status.success() {
+        return Err(Error::RestartFailed);
     }
-    Ok(all)
+    let mut command = tokio::process::Command::new("/usr/bin/systemctl");
+    command
+        .args(["--user", "show", "--property=MainPID", "--value", &unit])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    let output = tokio::time::timeout(Duration::from_secs(5), command.output())
+        .await
+        .map_err(|_| Error::RestartFailed)?
+        .map_err(|_| Error::RestartFailed)?;
+    let pid = std::str::from_utf8(&output.stdout)
+        .ok()
+        .and_then(|s| s.trim().parse::<i32>().ok())
+        .filter(|pid| *pid > 0 && output.status.success())
+        .ok_or(Error::RestartFailed)?;
+    Ok((pid, unit))
+}
+
+fn inside_service_cgroup(text: &str) -> bool {
+    text.lines().any(|line| {
+        let mut parts = line.trim().split('/');
+        parts.any(|part| {
+            part.strip_prefix("user@")
+                .and_then(|id| id.strip_suffix(".service"))
+                .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+        }) && parts.any(|part| part.ends_with(".service"))
+    })
+}
+
+async fn connect(socket: &Path, pid: i32) -> Result<WebSocketStream<UnixStream>> {
+    let handshake = async {
+        let stream = UnixStream::connect(socket).await.map_err(|_| Error::Busy)?;
+        // A competing process could have taken over this path. The handshake may
+        // only check readiness or idleness for the actual recorded process.
+        if stream.peer_cred().ok().and_then(|cred| cred.pid()) != Some(pid) {
+            return Err(Error::Busy);
+        }
+        tokio_tungstenite::client_async_with_config(
+            "ws://localhost/",
+            stream,
+            Some(
+                WebSocketConfig::default()
+                    .max_message_size(Some(1024 * 1024))
+                    .max_frame_size(Some(1024 * 1024)),
+            ),
+        )
+        .await
+        .map(|(ws, _)| ws)
+        .map_err(|_| Error::Busy)
+    };
+    tokio::time::timeout(Duration::from_secs(5), handshake)
+        .await
+        .map_err(|_| Error::Busy)?
+}
+
+async fn initialize(ws: &mut WebSocketStream<UnixStream>) -> Result<()> {
+    rpc(ws,1,"initialize",serde_json::json!({"clientInfo":{"name":"ccs-activation","version":"1.0.0"},"capabilities":{"experimentalApi":true}})).await?;
+    ws.send(Message::Text(
+        serde_json::json!({"method":"initialized","params":{}})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .map_err(|_| Error::Busy)?;
+    Ok(())
+}
+
+async fn ready(socket: &Path, pid: i32) -> Result<()> {
+    let mut ws = connect(socket, pid).await?;
+    initialize(&mut ws).await
 }
 
 async fn rpc(
@@ -470,44 +436,9 @@ async fn rpc(
         .await
         .map_err(|_| Error::Busy)?
 }
-async fn daemon_idle(p: &Process, home: &Path) -> Result<()> {
-    let index = p
-        .args
-        .iter()
-        .position(|s| s == "--listen")
-        .ok_or(Error::Busy)?;
-    let endpoint = p.args.get(index + 1).ok_or(Error::Busy)?;
-    let socket = if endpoint == "unix://" {
-        home.join("app-server-control/app-server-control.sock")
-    } else {
-        PathBuf::from(endpoint.strip_prefix("unix://").ok_or(Error::Busy)?)
-    };
-    let connect = async {
-        let stream = UnixStream::connect(socket).await.map_err(|_| Error::Busy)?;
-        tokio_tungstenite::client_async_with_config(
-            "ws://localhost/",
-            stream,
-            Some(
-                WebSocketConfig::default()
-                    .max_message_size(Some(1024 * 1024))
-                    .max_frame_size(Some(1024 * 1024)),
-            ),
-        )
-        .await
-        .map(|v| v.0)
-        .map_err(|_| Error::Busy)
-    };
-    let mut ws = tokio::time::timeout(Duration::from_secs(5), connect)
-        .await
-        .map_err(|_| Error::Busy)??;
-    rpc(&mut ws,1,"initialize",serde_json::json!({"clientInfo":{"name":"ccs-activation","version":"1.0.0"},"capabilities":{"experimentalApi":true}})).await?;
-    ws.send(Message::Text(
-        serde_json::json!({"method":"initialized","params":{}})
-            .to_string()
-            .into(),
-    ))
-    .await
-    .map_err(|_| Error::Busy)?;
+async fn check_idle(socket: &Path, pid: i32) -> Result<()> {
+    let mut ws = connect(socket, pid).await?;
+    initialize(&mut ws).await?;
     let mut cursor: Option<String> = None;
     let mut seen = BTreeSet::new();
     let mut id = 1;
@@ -548,167 +479,7 @@ async fn daemon_idle(p: &Process, home: &Path) -> Result<()> {
     }
     Ok(())
 }
-/// Last recognized rollout lifecycle event, scanning backwards without loading the rollout.
-pub fn rollout_lifecycle(file: &mut File) -> Result<&'static str> {
-    let mut position = file.metadata().map_err(|_| Error::Busy)?.len();
-    let mut carry = vec![];
-    while position > 0 {
-        let len = position.min(65_536) as usize;
-        position -= len as u64;
-        file.seek(SeekFrom::Start(position))
-            .map_err(|_| Error::Busy)?;
-        let mut bytes = vec![0; len];
-        file.read_exact(&mut bytes).map_err(|_| Error::Busy)?;
-        bytes.extend_from_slice(&carry);
-        let mut lines: Vec<_> = bytes.split(|b| *b == b'\n').collect();
-        carry = if position > 0 {
-            lines.remove(0).to_vec()
-        } else {
-            vec![]
-        };
-        for line in lines.into_iter().rev() {
-            let Ok(v) = serde_json::from_slice::<serde_json::Value>(line) else {
-                continue;
-            };
-            if v["type"] != "event_msg" {
-                continue;
-            }
-            match v["payload"]["type"].as_str() {
-                Some("task_complete" | "task_aborted" | "turn_aborted") => return Ok("idle"),
-                Some("task_started") => return Ok("busy"),
-                _ => {}
-            }
-        }
-        if carry.len() > 1024 * 1024 {
-            return Ok("unknown");
-        }
-    }
-    Ok("unknown")
-}
-fn desktop_idle(p: &Process, all: &[Process], home: &Path) -> Result<()> {
-    let servers: Vec<_> = descendants(p, all)
-        .into_iter()
-        .filter(|p| p.codex() && p.args.iter().any(|s| s == "app-server") && !p.proxy())
-        .collect();
-    if servers.is_empty() {
-        return Err(Error::Busy);
-    }
-    let roots: Vec<_> = ["sessions", "archived_sessions"]
-        .map(|s| {
-            let p = home.join(s);
-            fs::canonicalize(&p).unwrap_or(p)
-        })
-        .into();
-    for server in servers {
-        let directory = PathBuf::from(format!("/proc/{}/fd", server.pid));
-        for fd in fs::read_dir(directory).map_err(|_| Error::Busy)? {
-            let fd = fd.map_err(|_| Error::Busy)?;
-            let target = match fs::read_link(fd.path()) {
-                Ok(p) => PathBuf::from(p.to_string_lossy().trim_end_matches(" (deleted)")),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(_) => return Err(Error::Busy),
-            };
-            if roots.iter().any(|r| target.starts_with(r))
-                && target.extension().is_some_and(|s| s == "jsonl")
-                && rollout_lifecycle(
-                    &mut aac_files::kernel::open_held(&fd.path()).map_err(|_| Error::Busy)?,
-                )? != "idle"
-            {
-                return Err(Error::Busy);
-            }
-        }
-    }
-    Ok(())
-}
-
-fn inside_service_cgroup(text: &str) -> bool {
-    text.lines().any(|line| {
-        let parts: Vec<_> = line.trim().split('/').collect();
-        parts.iter().enumerate().any(|(i, p)| {
-            p.strip_prefix("user@")
-                .and_then(|s| s.strip_suffix(".service"))
-                .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
-                && parts.iter().skip(i + 1).any(|s| s.ends_with(".service"))
-        })
-    })
-}
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    #[tokio::test]
-    async fn daemon_idle_rpc_rejects_busy_unknown_and_repeating_pages() {
-        for (status, repeat, expected) in [
-            ("idle", false, Ok(())),
-            ("active", false, Err(Error::Busy)),
-            ("missing", false, Err(Error::Busy)),
-            ("idle", true, Err(Error::Busy)),
-        ] {
-            let dir = tempfile::tempdir().expect("dir");
-            let socket = dir.path().join("socket");
-            let listener = tokio::net::UnixListener::bind(&socket).expect("listen");
-            let server = tokio::spawn(async move {
-                let (stream, _) = listener.accept().await.expect("accept");
-                let mut ws = tokio_tungstenite::accept_async(stream)
-                    .await
-                    .expect("websocket");
-                while let Some(Ok(Message::Text(text))) = ws.next().await {
-                    let v: serde_json::Value = serde_json::from_str(&text).expect("request");
-                    let result = match v["method"].as_str().expect("method") {
-                        "initialized" => continue,
-                        "initialize" => serde_json::json!({}),
-                        "thread/loaded/list" => {
-                            serde_json::json!({"data":["fixture"],"nextCursor":if repeat{Some("again")}else{None}})
-                        }
-                        "thread/read" => {
-                            assert_eq!(v["params"]["includeTurns"], false);
-                            serde_json::json!({"thread":{"status":{"type":status}}})
-                        }
-                        _ => panic!("unexpected method"),
-                    };
-                    if ws
-                        .send(Message::Text(
-                            serde_json::json!({"id":v["id"],"result":result})
-                                .to_string()
-                                .into(),
-                        ))
-                        .await
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
-            });
-            let p = Process {
-                args: vec![
-                    "codex".into(),
-                    "app-server".into(),
-                    "--listen".into(),
-                    format!("unix://{}", socket.display()),
-                ],
-                ..Default::default()
-            };
-            assert_eq!(daemon_idle(&p, dir.path()).await, expected);
-            server.abort();
-            let _ = server.await;
-        }
-    }
-    #[tokio::test]
-    async fn startup_locks_cover_native_socket_and_release_on_drop() {
-        let dir = tempfile::tempdir().expect("dir");
-        let control = dir.path().join("app-server-control");
-        fs::create_dir(&control).expect("control");
-        let socket = dir.path().join("native.sock");
-        let _listener = std::os::unix::net::UnixListener::bind(&socket).expect("socket");
-        std::os::unix::fs::symlink(&socket, control.join("app-server-control.sock")).expect("link");
-        let mut n = Native::new(dir.path().into(), "/fixture/codex".into());
-        n.lock().await.expect("locks");
-        let native = File::open(dir.path().join("native.sock.lock")).expect("native lock");
-        let legacy = File::open(control.join("app-server-startup.lock")).expect("legacy");
-        assert!(native.try_lock_exclusive().is_err());
-        assert!(legacy.try_lock_exclusive().is_err());
-        drop(n);
-        assert!(native.try_lock_exclusive().is_ok());
-        assert!(legacy.try_lock_exclusive().is_ok());
-    }
-}
+#[path = "native_tests.rs"]
+mod tests;

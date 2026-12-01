@@ -1,22 +1,16 @@
-//! The Ubuntu Codex update bridge (`scripts/app-updates/app_update_codex.cjs`): one
-//! Codex CLI or Codex Desktop update around the shared Codex process runtime
-//! ([`crate::codex_update`], lane P2). Runtime snapshots and their environments stay
-//! in memory; the only file written is the desktop's pending-restart marker.
-//!
-//! The CLI (owner decision 2026-11-08): each click stands alone. It runs the updater
-//! and, only if the installed version changed, restarts the shared daemon now and
-//! checks it came up; nothing is carried to a later click. Codex Desktop: the
-//! desktops a run closed are owed until AAC's own relaunch of each is seen coming up,
-//! kept in the marker for the next click.
-// The bridge drives the Ubuntu Codex runtime (lane P2); other systems compile it unused.
+//! Ubuntu Codex package updates and the updater's owned app-server helper.
 #![cfg_attr(not(target_os = "linux"), allow(dead_code))]
 use crate::apps::updater::{AppRow, Context, Platform, Status, common::write_private_json};
 use serde_json::{Map, Value, json};
-use std::{path::PathBuf, sync::LazyLock, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    sync::LazyLock,
+    time::Duration,
+};
 
+use crate::codex_update::{Identity, RestartPlan};
 #[cfg(target_os = "linux")]
-use crate::codex_update::{Backend, Launch, Native, Runtime};
-use crate::codex_update::{Identity, RestartPlan, RestartState};
+use crate::codex_update::{Native, Started};
 
 /// Which Codex the bridge updates (`--operation`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,7 +25,6 @@ pub(crate) enum BridgeMode {
 /// stalls Update all; a busy Codex becomes an honest `codex_busy` row instead.
 const IDLE_WAIT_SECONDS: u64 = 60;
 const LOCK_WAIT_SECONDS: u64 = 30;
-const RESTART_SETTLE_MS: u64 = 10_000;
 /// proper-lockfile's `stale` and `update` for `~/.codex/.ccs-activation.lock`.
 const LOCK_STALE: Duration = Duration::from_secs(120);
 const LOCK_UPDATE: Duration = Duration::from_secs(5);
@@ -117,24 +110,23 @@ pub(super) trait Deps {
     fn marked(&self) -> Option<Map<String, Value>>;
     /// Apply a marker change; `false` when the write failed.
     fn change(&mut self, change: &MarkerChange) -> bool;
-    /// CLI only: replace old supervised `app-server proxy` processes; the forced stops.
-    async fn restart_proxies(&mut self) -> Result<u32, ()>;
-    /// CLI only: whether an old proxy is still up after the restart (and how many fresh ones came).
-    async fn has_old_proxies(&mut self) -> (bool, u32);
-    /// [`crate::codex_update::Runtime::stop`]: `record` names the marker change to apply
-    /// under the runtime's lock, before any signal; a failed write closes nothing.
+    /// A previous run left an owned helper to bring back.
+    fn restart_pending(&self) -> bool;
+    /// Apply the legacy desktop marker before changing runtime state.
     async fn stop(
         &mut self,
         record: &(dyn Fn(RestartPlan) -> MarkerChange + Sync),
     ) -> Result<(), StopError>;
     fn stop_plan(&self) -> RestartPlan;
     async fn retired_plan(&mut self) -> Result<RestartPlan, ()>;
-    async fn restart_state(&mut self) -> Result<RestartState, ()>;
+    fn identity(&self) -> Option<Identity>;
     async fn verify_running_daemon(&mut self) -> Result<Option<Identity>, ()>;
-    async fn start(&mut self) -> Result<(), ()>;
+    /// Return true when a different helper owns the control socket.
+    async fn start(&mut self) -> Result<bool, ()>;
     async fn dispose(&mut self);
     /// How many processes the runtime relaunched so far.
     fn launches(&self) -> u32;
+    fn forced(&self) -> u32;
 }
 
 /// The bridge's `output`.
@@ -190,32 +182,21 @@ pub(super) struct Request {
     pub seconds: u64,
     /// Seconds to wait for idle; [`IDLE_WAIT_SECONDS`] unless a test shortens it.
     pub idle_seconds: u64,
-    pub settle_ms: u64,
 }
 
 fn counted(plan: RestartPlan) -> (bool, usize) {
     (plan.daemon, plan.desktops)
 }
 
-/// The bridge's `verifiedState`: what runs now, with a daemon that owes readiness held
-/// to the runtime's own bounded check, judged on a scan taken after it. A daemon that
-/// replaced the checked one gets one more check; one that keeps being replaced is not ready.
+/// Compare readiness with the identity still recorded after the handshake.
 async fn verified_daemon(deps: &mut impl Deps, owed_daemon: bool) -> Result<bool, ()> {
-    let mut after = deps.restart_state().await?;
-    if !owed_daemon || after.daemon.is_none() {
-        return Ok(after.daemon.is_some());
+    if !owed_daemon {
+        return Ok(true);
     }
-    for _ in 0..2 {
-        let checked = deps.verify_running_daemon().await?;
-        after = deps.restart_state().await?;
-        let (Some(checked), Some(now)) = (checked, after.daemon.as_ref()) else {
-            return Ok(false);
-        };
-        if checked == *now {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+    let Some(checked) = deps.verify_running_daemon().await? else {
+        return Ok(false);
+    };
+    Ok(deps.identity() == Some(checked))
 }
 
 /// The bridge's `execute(deps)`: one Codex update, always an [`Output`].
@@ -227,6 +208,7 @@ pub(super) async fn execute(deps: &mut impl Deps, request: &Request) -> Output {
         recover(deps, request, &mut output, &mut state).await;
     }
     if state.runtime {
+        output.forced = deps.forced();
         deps.dispose().await;
     }
     output
@@ -351,7 +333,7 @@ async fn attempt(
         if expected.is_some() && version(output.version.as_deref()) != version(expected) {
             return Err(());
         }
-        if !state.changed() {
+        if !state.changed() && !deps.restart_pending() {
             output.status = Status::Current;
             output.code = "current";
             return Ok(());
@@ -410,27 +392,17 @@ async fn attempt(
             return Err(());
         }
     }
-    output.forced += deps.restart_proxies().await?;
     let started = deps.start().await;
     output.restarted = deps.launches();
-    started?;
+    let manual = started?;
     state.stopped = false;
-    let (old, fresh) = deps.has_old_proxies().await;
-    if old {
-        return Err(());
+    if manual {
+        output.status = Status::RestartFailed;
+        output.code = "restart_not_running";
+        return Ok(());
     }
-    output.restarted += fresh;
-    // The daemon must be ready on a scan taken now. A desktop is back only once start()
-    // relaunched it and saw the process it started come up, so what an earlier desktop
-    // run closed stays owed: a retry says so once and clears it.
     let left = deps.retired_plan().await?.desktops;
     let (owed_daemon, owed_desktops) = (closed.0, state.prior + left);
-    let settle_by = deps.now() + request.settle_ms;
-    let mut live = deps.restart_state().await?;
-    while owed_daemon && live.daemon.is_none() && live.proxy && deps.now() < settle_by {
-        deps.sleep(250).await;
-        live = deps.restart_state().await?;
-    }
     let daemon_down = owed_daemon && !verified_daemon(deps, owed_daemon).await?;
     if daemon_down || owed_desktops > 0 {
         let written = if state.prior > 0 {
@@ -449,8 +421,11 @@ async fn attempt(
     if !record(deps, request, output, 0, false) {
         return Err(());
     }
-    output.status = Status::Updated;
-    output.code = "updated";
+    (output.status, output.code) = if desktop || state.changed() {
+        (Status::Updated, "updated")
+    } else {
+        (Status::Current, "current")
+    };
     Ok(())
 }
 
@@ -507,8 +482,7 @@ async fn recover(deps: &mut impl Deps, request: &Request, output: &mut Output, s
         output.status = Status::Failed;
     } else if !desktop {
         // Installed but not restarted, or not installed: either way the old daemon keeps running.
-        let restart_phase =
-            state.changed() && (state.stop_failed || state.stopped || state.closed.is_some());
+        let restart_phase = state.stop_failed || state.stopped || state.closed.is_some();
         (output.status, output.code) = if restart_phase {
             (Status::RestartFailed, "restart_failed")
         } else {
@@ -589,6 +563,7 @@ impl Drop for ActivationLock {
 pub(crate) async fn codex_bridge(
     cx: &Context,
     mode: BridgeMode,
+    executable: Option<&Path>,
     expected: Option<&str>,
     restart_only: bool,
     seconds: u64,
@@ -599,114 +574,48 @@ pub(crate) async fn codex_bridge(
         restart_only,
         seconds: seconds.clamp(30, 900),
         idle_seconds: IDLE_WAIT_SECONDS,
-        settle_ms: RESTART_SETTLE_MS,
     };
-    native(cx, &request).await.row(mode)
+    native(cx, &request, executable).await.row(mode)
 }
 
 #[cfg(not(target_os = "linux"))]
-async fn native(_cx: &Context, _request: &Request) -> Output {
+async fn native(_cx: &Context, _request: &Request, _executable: Option<&Path>) -> Output {
     Output::default()
 }
 
 #[cfg(target_os = "linux")]
-async fn native(cx: &Context, request: &Request) -> Output {
-    let executable = cx.host.home.join(".local/bin/codex");
-    if !executable.exists() {
-        return Output::default();
-    }
+async fn native(cx: &Context, request: &Request, executable: Option<&Path>) -> Output {
     let codex_home = cx.host.home.join(".codex");
-    let Some(lock) = ActivationLock::acquire(&codex_home, request.seconds).await else {
-        // Another Codex update holds the lock: come back when it is done.
-        return Output {
-            status: Status::ActionRequired,
-            code: "codex_busy",
-            ..Output::default()
+    let lock = if codex_home.is_dir() {
+        let Some(lock) = ActivationLock::acquire(&codex_home, request.seconds).await else {
+            return Output {
+                status: Status::ActionRequired,
+                code: "codex_busy",
+                ..Output::default()
+            };
         };
+        Some(lock)
+    } else {
+        None
     };
-    let Some(mut deps) = NativeDeps::new(cx, request.mode, executable, codex_home) else {
-        return Output::default();
-    };
+    let mut deps = NativeDeps::new(cx, request.mode, executable, codex_home);
     let output = execute(&mut deps, request).await;
     drop(lock);
     output
 }
 
-/// [`Native`] with a count of its relaunches (the bridge's `restartedProcesses++`).
-#[cfg(target_os = "linux")]
-pub(super) struct Counting {
-    inner: Native,
-    launches: std::sync::Arc<std::sync::atomic::AtomicU32>,
-}
-
-#[cfg(target_os = "linux")]
-impl Backend for Counting {
-    async fn scan(&mut self) -> crate::codex_update::Result<Vec<crate::codex_update::Process>> {
-        self.inner.scan().await
-    }
-    async fn lock(&mut self) -> crate::codex_update::Result<()> {
-        self.inner.lock().await
-    }
-    async fn release(&mut self) {
-        self.inner.release().await;
-    }
-    async fn assert_idle(
-        &mut self,
-        processes: &[crate::codex_update::Process],
-    ) -> crate::codex_update::Result<()> {
-        self.inner.assert_idle(processes).await
-    }
-    async fn signal(
-        &mut self,
-        process: &crate::codex_update::Process,
-        kill: bool,
-    ) -> crate::codex_update::Result<()> {
-        self.inner.signal(process, kill).await
-    }
-    async fn launch(
-        &mut self,
-        process: &crate::codex_update::Process,
-        desktop: bool,
-    ) -> crate::codex_update::Result<Launch> {
-        let launch = self.inner.launch(process, desktop).await?;
-        self.launches
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        Ok(launch)
-    }
-    async fn verify_daemon(
-        &mut self,
-        process: &crate::codex_update::Process,
-    ) -> crate::codex_update::Result<()> {
-        self.inner.verify_daemon(process).await
-    }
-    async fn remove_socket(&mut self) -> crate::codex_update::Result<()> {
-        self.inner.remove_socket().await
-    }
-    fn now(&self) -> u64 {
-        self.inner.now()
-    }
-    async fn sleep(&mut self, duration: Duration) {
-        self.inner.sleep(duration).await;
-    }
-}
-
-/// The real host behind [`Deps`] (the bridge's `bridgeDeps`).
+/// The real host behind [`Deps`]. Desktop updates leave existing apps running.
 #[cfg(target_os = "linux")]
 pub(super) struct NativeDeps<'a> {
     cx: &'a Context,
     mode: BridgeMode,
-    executable: PathBuf,
+    executable: Option<PathBuf>,
     marker: PathBuf,
-    runtime: Runtime<Counting>,
-    launches: std::sync::Arc<std::sync::atomic::AtomicU32>,
-    old_proxies: Vec<crate::codex_update::Process>,
-    supervised: Vec<crate::codex_update::Process>,
+    helper: Option<Native>,
+    plan: RestartPlan,
+    launches: u32,
+    forced: u32,
     epoch: std::time::Instant,
-}
-
-#[cfg(target_os = "linux")]
-fn same(left: &crate::codex_update::Process, right: &crate::codex_update::Process) -> bool {
-    left.pid == right.pid && left.start_time == right.start_time
 }
 
 #[cfg(target_os = "linux")]
@@ -714,76 +623,29 @@ impl<'a> NativeDeps<'a> {
     fn new(
         cx: &'a Context,
         mode: BridgeMode,
-        executable: PathBuf,
+        executable: Option<&Path>,
         codex_home: PathBuf,
-    ) -> Option<Self> {
-        let initial = crate::codex_update::read_processes().ok()?;
-        let releases = cx.host.home.join(".codex/packages/standalone/releases");
-        let old_proxies: Vec<_> = initial
-            .iter()
-            .filter(|item| {
-                item.args.iter().any(|arg| arg == "app-server")
-                    && item.args.iter().any(|arg| arg == "proxy")
-                    && (std::path::Path::new(&item.exe) == executable
-                        || std::path::Path::new(&item.exe).starts_with(&releases))
-            })
-            .cloned()
-            .collect();
-        // OpenSSH's same-user session helper is deliberately non-dumpable; its kernel-owned
-        // name and ancestry still show a proxy the desktop's SSH transport supervises.
-        let supervised = old_proxies
-            .iter()
-            .filter(|item| {
-                let mut visited = std::collections::HashSet::new();
-                let mut parent = item.ppid;
-                while parent != 0 && visited.insert(parent) {
-                    let Some(process) = initial.iter().find(|row| row.pid == parent) else {
-                        break;
-                    };
-                    let name = std::path::Path::new(&process.exe)
-                        .file_name()
-                        .map(|name| name.to_string_lossy().into_owned())
-                        .unwrap_or_default();
-                    let rest = name
-                        .strip_prefix("sshd-session")
-                        .or_else(|| name.strip_prefix("sshd"));
-                    if rest.is_some_and(|rest| {
-                        rest.is_empty()
-                            || rest
-                                .strip_prefix(':')
-                                .is_some_and(|tail| tail.starts_with(char::is_whitespace))
-                    }) {
-                        return true;
-                    }
-                    parent = process.ppid;
-                }
-                false
-            })
-            .cloned()
-            .collect();
-        let app = match mode {
-            BridgeMode::Desktop => "codex-desktop",
-            BridgeMode::Cli => "codex-cli",
-        };
-        let launches = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
-        Some(Self {
+    ) -> Self {
+        Self {
             cx,
             mode,
-            marker: super::restart_marker(cx, app),
-            runtime: Runtime::new(
-                codex_home.clone(),
-                cx.host.home.clone(),
-                Counting {
-                    inner: Native::new(codex_home, executable.clone()),
-                    launches: launches.clone(),
-                },
-            ),
-            launches,
-            executable,
-            old_proxies,
-            supervised,
+            executable: executable.map(Path::to_owned),
+            marker: super::restart_marker(cx, "codex-desktop"),
+            helper: executable.and_then(|executable| {
+                codex_home.is_dir().then(|| {
+                    Native::new(
+                        cx.host.home.clone(),
+                        codex_home,
+                        executable.to_owned(),
+                        cx.state.clone(),
+                    )
+                })
+            }),
+            plan: RestartPlan::default(),
+            launches: 0,
+            forced: 0,
             epoch: std::time::Instant::now(),
-        })
+        }
     }
 
     async fn run(&self, argv: &[&std::ffi::OsStr], seconds: u64) -> Result<String, ()> {
@@ -796,15 +658,6 @@ impl<'a> NativeDeps<'a> {
             .await
             .map(|output| output.stdout)
             .map_err(drop)
-    }
-
-    fn alive(&self, targets: &[crate::codex_update::Process]) -> Vec<crate::codex_update::Process> {
-        let current = crate::codex_update::read_processes().unwrap_or_default();
-        targets
-            .iter()
-            .filter(|target| current.iter().any(|item| same(item, target)))
-            .cloned()
-            .collect()
     }
 }
 
@@ -829,7 +682,7 @@ impl Deps for NativeDeps<'_> {
                 .await
             }
             BridgeMode::Cli => {
-                let executable = self.executable.clone();
+                let executable = self.executable.as_ref().ok_or(())?;
                 self.run(
                     &[executable.as_os_str(), std::ffi::OsStr::new("--version")],
                     10,
@@ -858,7 +711,7 @@ impl Deps for NativeDeps<'_> {
                 .await
                 .map(drop),
             BridgeMode::Cli => {
-                let executable = self.executable.clone();
+                let executable = self.executable.as_ref().ok_or(())?;
                 self.run(
                     &[executable.as_os_str(), std::ffi::OsStr::new("update")],
                     180,
@@ -880,118 +733,72 @@ impl Deps for NativeDeps<'_> {
         apply(&self.marker, change)
     }
 
-    async fn restart_proxies(&mut self) -> Result<u32, ()> {
-        if self.mode != BridgeMode::Cli {
-            return Ok(0);
-        }
-        // The installed desktop SSH-WebSocket transport reconnects and creates a new fixed
-        // `codex app-server proxy` whenever this one exits.
-        let signal = |item: &crate::codex_update::Process, kill: bool| {
-            if let Ok(pid) = i32::try_from(item.pid) {
-                let _ = nix::sys::signal::kill(
-                    nix::unistd::Pid::from_raw(pid),
-                    if kill {
-                        nix::sys::signal::Signal::SIGKILL
-                    } else {
-                        nix::sys::signal::Signal::SIGTERM
-                    },
-                );
-            }
-        };
-        for target in self.alive(&self.supervised) {
-            signal(&target, false);
-        }
-        let limit = std::time::Instant::now() + Duration::from_secs(5);
-        while std::time::Instant::now() < limit && !self.alive(&self.supervised).is_empty() {
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-        let mut forced = 0;
-        for target in self.alive(&self.supervised) {
-            signal(&target, true);
-            forced += 1;
-        }
-        Ok(forced)
-    }
-
-    async fn has_old_proxies(&mut self) -> (bool, u32) {
-        if self.mode != BridgeMode::Cli {
-            return (false, 0);
-        }
-        let real = crate::apps::real(&self.executable);
-        let limit = std::time::Instant::now() + Duration::from_secs(30);
-        loop {
-            let current = crate::codex_update::read_processes().unwrap_or_default();
-            let old = self
-                .old_proxies
-                .iter()
-                .any(|target| current.iter().any(|item| same(item, target)));
-            let fresh = current
-                .iter()
-                .filter(|item| {
-                    std::path::Path::new(&item.exe) == real
-                        && item.args.iter().any(|arg| arg == "app-server")
-                        && item.args.iter().any(|arg| arg == "proxy")
-                })
-                .count();
-            if !old && fresh >= self.supervised.len() {
-                return (
-                    false,
-                    u32::try_from(self.supervised.len()).unwrap_or(u32::MAX),
-                );
-            }
-            tokio::time::sleep(Duration::from_millis(250)).await;
-            if std::time::Instant::now() >= limit {
-                return (true, 0);
-            }
-        }
+    fn restart_pending(&self) -> bool {
+        self.helper.as_ref().is_some_and(Native::restart_pending)
     }
 
     async fn stop(
         &mut self,
         record: &(dyn Fn(RestartPlan) -> MarkerChange + Sync),
     ) -> Result<(), StopError> {
-        let marker = self.marker.clone();
-        self.runtime
-            .stop(|plan| {
-                if apply(&marker, &record(plan)) {
-                    Ok(())
-                } else {
-                    Err(crate::codex_update::Error::RestartFailed)
-                }
-            })
-            .await
-            .map_err(|error| match error {
+        if !apply(&self.marker, &record(self.plan)) {
+            return Err(StopError::Failed);
+        }
+        if let Some(helper) = &mut self.helper {
+            let (stopped, forced) = helper.stop().await.map_err(|error| match error {
                 crate::codex_update::Error::Busy => StopError::Busy,
                 crate::codex_update::Error::RestartFailed => StopError::Failed,
-            })
+            })?;
+            self.plan.daemon = stopped;
+            self.forced = forced;
+        }
+        Ok(())
     }
 
     fn stop_plan(&self) -> RestartPlan {
-        self.runtime.stop_plan()
+        self.plan
     }
 
     async fn retired_plan(&mut self) -> Result<RestartPlan, ()> {
-        self.runtime.retired_plan().await.map_err(drop)
+        Ok(RestartPlan::default())
     }
 
-    async fn restart_state(&mut self) -> Result<RestartState, ()> {
-        self.runtime.restart_state().await.map_err(drop)
+    fn identity(&self) -> Option<Identity> {
+        self.helper.as_ref().and_then(Native::identity)
     }
 
     async fn verify_running_daemon(&mut self) -> Result<Option<Identity>, ()> {
-        self.runtime.verify_running_daemon().await.map_err(drop)
+        match &self.helper {
+            Some(helper) => helper.verify().await.map_err(drop),
+            None => Ok(None),
+        }
     }
 
-    async fn start(&mut self) -> Result<(), ()> {
-        self.runtime.start().await.map_err(drop)
+    async fn start(&mut self) -> Result<bool, ()> {
+        let Some(helper) = &mut self.helper else {
+            return Ok(false);
+        };
+        let replacing = self.plan.daemon || helper.restart_pending();
+        match helper.start().await.map_err(drop)? {
+            Started::Launched if replacing => self.launches += 1,
+            Started::Manual => return Ok(true),
+            Started::Launched | Started::Ready => {}
+        }
+        Ok(false)
     }
 
     async fn dispose(&mut self) {
-        self.runtime.dispose().await;
+        if let Some(helper) = &mut self.helper {
+            helper.release();
+        }
     }
 
     fn launches(&self) -> u32 {
-        self.launches.load(std::sync::atomic::Ordering::SeqCst)
+        self.launches
+    }
+
+    fn forced(&self) -> u32 {
+        self.forced
     }
 }
 

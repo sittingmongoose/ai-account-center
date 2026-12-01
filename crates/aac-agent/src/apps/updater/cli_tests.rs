@@ -4,7 +4,7 @@
 //! readiness and the native update flow. Every path lives under a temporary root.
 use super::*;
 use crate::apps::updater::{
-    Downloaded, Fingerprint, Shared, System,
+    Downloaded, Fingerprint, ProcessTable, Shared, System,
     common::{CommandOutput, Diagnostics},
 };
 use std::{

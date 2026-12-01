@@ -190,6 +190,7 @@ async fn flow(
         return Ok(super::bridge::codex_bridge(
             cx,
             super::bridge::BridgeMode::Desktop,
+            None,
             Some(expected),
             restart_only,
             seconds,
