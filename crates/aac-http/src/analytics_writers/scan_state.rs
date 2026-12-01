@@ -2355,6 +2355,20 @@ mod tests {
         let recovered = scan();
         assert_eq!(events(&recovered), 2);
         apply(&recovered, true, 2, "fixture-replacement");
+
+        // An unreadable store does not suppress its readable neighbor or retain older rows.
+        let neighbor = db("c");
+        let neighbor_writer = open(&neighbor);
+        schema(&neighbor_writer);
+        insert(&neighbor_writer, 9, "fixture-neighbor", USAGE);
+        drop(neighbor_writer);
+        fs::remove_file(&wal).expect("remove fixture WAL");
+        fs::remove_file(&shm).expect("remove fixture shared memory");
+        fs::write(&b, b"not a Cursor database").expect("damage only the fixture");
+        let mixed = scan();
+        assert_eq!(mixed["kinds"]["cursor"]["readFailures"], 1);
+        assert_eq!(events(&mixed), 1);
+        apply(&mixed, false, 1, "fixture-neighbor");
     }
 
     #[test]
