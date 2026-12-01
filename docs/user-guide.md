@@ -372,11 +372,10 @@ that pass gets the single refresh, as before). One sign-in per instance needs a
 change in T3 or Antigravity, not here; until it lands, signing in to one
 instance again signs the other in as that account.
 
-On Ubuntu, Codex updates leave the desktop, terminal sessions, SSH proxies and
-hand-started app servers running. The standalone CLI updater can start a local
-app-server helper when the control socket is free. Later updates restart that
-helper after checking that it is idle and matches the recorded launch. If a
-different helper is already running, the row asks you to reopen it yourself.
+On Linux the updater checks for a running app from each relaunch. This also
+works when a wrapper exits before the app or the app runs in a nested systemd
+cgroup. If the updater cannot verify the relaunch, the row reads
+**Updated, restart failed** and you can open the installed app yourself.
 
 **Computers run at the same time.** Each computer runs up to four independent
 updates together, with live progress. Shared installers and Codex runtime work
