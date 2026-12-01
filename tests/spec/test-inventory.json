@@ -3088,6 +3088,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "tests/unit/foundation/stale-requires.test.ts",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "tests/unit/foundation/to-posix.test.ts",
       "kind": "internal",
       "evidence": [],
