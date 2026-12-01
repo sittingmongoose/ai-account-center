@@ -146,6 +146,12 @@ macOS 26 or later and Xcode 26 or later (the build Mac uses Xcode 27, Swift 6.4)
 `swift-tools-version:6.2` with the Swift 5 language mode. No npm/CCS CLI is needed on the Mac because this edition
 connects to the existing dashboard.
 
+The [packaging workflow](../.github/workflows/bar-release.yml) runs this same script on GitHub's hosted
+`macos-latest` image rather than on a machine someone prepared by hand. Because that image is clean on every run and
+ships several Xcodes, the job selects the newest installed Xcode 26 or later, stops with a named error on an image
+older than macOS 26, ad-hoc signs the app (no secret and no Apple account), and verifies the signature, the bundled
+version and the zip before it uploads the archive.
+
 ```sh
 swift build -c release
 swift build                                              # debug: ccs-bar-check runs the view checks from it

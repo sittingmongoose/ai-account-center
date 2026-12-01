@@ -26,8 +26,19 @@ are retired.
   keeps the tarball for local reinstall/rollback.
 - [Docker](../docker/README.md) builds the local dashboard-only image.
 - [Mac packaging workflow](../.github/workflows/bar-release.yml) runs manually
-  against the repository's current default branch and uploads a source-built
-  app artifact. It does not write a GitHub release. The lane is restricted to
+  against the repository's current default branch on a GitHub-hosted macOS
+  image (`macos-latest`) and uploads a source-built app artifact. It does not
+  write a GitHub release. This repository has no self-hosted runner, so no lane
+  may name one. A hosted image is clean on every run and ships several Xcodes,
+  so the job selects the newest installed Xcode 26 or later (the package builds
+  against macOS 26) and stops with a named error on an older image. The package
+  is ad-hoc signed: the lane reads no repository secret and holds no Apple
+  credential. A Developer ID and notarized launch would add these encrypted
+  secrets, read only by that job, never committed or echoed:
+  `CCS_BAR_SIGN_IDENTITY`, the signing certificate and its password
+  (`MACOS_CERTIFICATE_P12`, `MACOS_CERTIFICATE_PASSWORD`), and one notarization
+  credential set (`APPLE_ID`, `APPLE_TEAM_ID`, `APPLE_APP_PASSWORD`, or
+  `AC_KEY_ID`, `AC_ISSUER_ID`, `AC_KEY_P8`). The lane is restricted to
   the default branch; use the local Mac build if that branch does not yet contain
   the reviewed product source.
 
@@ -36,7 +47,10 @@ are retired.
 [CI](../.github/workflows/ci.yml) and
 [Push CI](../.github/workflows/push-ci.yml) validate current product source and
 pinned Leptos inputs. Trusted-PR checks and read-only token restrictions remain;
-build/unit jobs use GitHub-hosted Ubuntu runners. Linux runs source/unit checks,
+build/unit jobs use GitHub-hosted Ubuntu runners, the Windows job uses
+`windows-latest`, and the Mac packaging lane uses a GitHub-hosted macOS image;
+no workflow needs a self-hosted machine.
+Linux runs source/unit checks,
 while dashboard browser verification is scoped to Mac and Windows.
 Cache inputs are root `bun.lock` and `web-dashboard/Cargo.lock`.
 

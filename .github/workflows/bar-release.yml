@@ -1,8 +1,12 @@
 name: AI Account Center macOS package
 
-# Package the native app from this repository on demand. This workflow retains
-# the Mac build inputs without publishing a floating release or invoking an
-# upstream installer. macos-bar/VERSION is the app's version source.
+# Package the native app from this repository on demand, on a GitHub-hosted
+# macOS image: this repository has no self-hosted runner, so a self-hosted label
+# is a lane that never starts. The workflow retains the Mac build inputs without
+# publishing a floating release or invoking an upstream installer.
+# macos-bar/VERSION is the app's version source, and the package is ad-hoc
+# signed, so the job needs no Apple credential and no repository secret;
+# docs/release-process.md lists the secrets a Developer ID/notarized run adds.
 
 on:
   workflow_dispatch:
@@ -18,13 +22,62 @@ jobs:
   package:
     name: Build AI Account Center for macOS
     if: github.repository == 'sittingmongoose/ai-account-center' && github.ref_name == github.event.repository.default_branch
-    runs-on: [self-hosted, macos, ccs-bar]
+    # A hosted image is clean on every run and ships several Xcodes, so the job
+    # states what macos-bar/Package.swift needs (macOS 26, Xcode 26 or later)
+    # instead of inheriting it from a machine someone set up by hand.
+    runs-on: macos-latest
+    timeout-minutes: 45
+    env:
+      CCS_BAR_SIGNING: adhoc
+      MACOS_MINIMUM_MAJOR: '26'
+      XCODE_MINIMUM_MAJOR: '26'
     steps:
       - name: Checkout source
         uses: actions/checkout@v4
         with:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
+
+      - name: Select an Xcode the package can build with
+        run: |
+          set -euo pipefail
+          newest=""
+          newest_major=0
+          for app in /Applications/Xcode*.app; do
+            [ -d "$app" ] || continue
+            version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' \
+              "$app/Contents/Info.plist" 2>/dev/null || true)"
+            major="${version%%.*}"
+            case "$major" in
+              ''|*[!0-9]*) continue ;;
+            esac
+            if [ "$major" -lt "$XCODE_MINIMUM_MAJOR" ]; then
+              continue
+            fi
+            if [ "$major" -gt "$newest_major" ]; then
+              newest="$app"
+              newest_major="$major"
+            fi
+          done
+          if [ -z "$newest" ]; then
+            echo "::error::No Xcode $XCODE_MINIMUM_MAJOR or later in /Applications; macos-bar/Package.swift builds against macOS $MACOS_MINIMUM_MAJOR"
+            exit 1
+          fi
+          sudo xcode-select --switch "$newest"
+          echo "[i] Selected $newest"
+
+      - name: Check the image the build needs
+        run: |
+          set -euo pipefail
+          sw_vers
+          macos_major="$(sw_vers -productVersion | cut -d. -f1)"
+          if [ "$macos_major" -lt "$MACOS_MINIMUM_MAJOR" ]; then
+            echo "::error::This image runs macOS $macos_major; macos-bar/Package.swift needs macOS $MACOS_MINIMUM_MAJOR or later, so the job needs the macos-$MACOS_MINIMUM_MAJOR image or newer"
+            exit 1
+          fi
+          xcodebuild -version
+          swift --version
+          echo "[i] Xcode at $(xcode-select -p)"
 
       - name: Read app version
         id: ver
@@ -39,6 +92,20 @@ jobs:
       - name: Package AI Account Center.app
         working-directory: macos-bar
         run: ./Scripts/package_app.sh "${{ steps.ver.outputs.version }}"
+
+      - name: Verify the packaged app
+        working-directory: macos-bar
+        run: |
+          set -euo pipefail
+          app="dist/AI Account Center.app"
+          test -x "$app/Contents/MacOS/CCSBar"
+          codesign --verify --deep --strict "$app"
+          signed="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")"
+          if [ "$signed" != "${{ steps.ver.outputs.version }}" ]; then
+            echo "::error::Info.plist version $signed does not match macos-bar/VERSION ${{ steps.ver.outputs.version }}"
+            exit 1
+          fi
+          unzip -l dist/AI-Account-Center.app.zip | tail -n 5
 
       - name: Upload app archive
         uses: actions/upload-artifact@v4

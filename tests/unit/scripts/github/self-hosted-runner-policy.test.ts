@@ -5,6 +5,10 @@ import * as path from 'node:path';
 const workflowDirectory = path.resolve(import.meta.dir, '../../../../.github/workflows');
 // This pure Compose diff check must cover fork PRs without executing their source.
 const forkSafeWorkflows = new Set(['breaking-change-guard.yml']);
+// There is no self-hosted runner for this repository, so a self-hosted label is a lane that never
+// starts. Row 112: the Mac packaging lane named one (`[self-hosted, macos, ccs-bar]`) and never ran.
+const hostedRunner = /^\s*runs-on: (ubuntu|windows)-latest\s*$/m;
+const hostedMacRunner = /^\s*runs-on: macos-(?:latest|\d+)\s*$/m;
 
 function readWorkflow(file: string) {
   return fs.readFileSync(path.join(workflowDirectory, file), 'utf8');
@@ -26,7 +30,7 @@ function jobBlocks(workflow: string) {
 }
 
 describe('workflow execution safety', () => {
-  test('uses runnable hosted Linux CI and preserves the existing manual Mac runner', () => {
+  test('runs every job on a GitHub-hosted runner', () => {
     const workflowFiles = activeWorkflowFiles();
     expect(workflowFiles.length).toBeGreaterThan(0);
 
@@ -34,19 +38,19 @@ describe('workflow execution safety', () => {
       const workflow = withoutComments(readWorkflow(file));
       const jobs = jobBlocks(workflow);
       expect(jobs.length, `${file} must expose its jobs to the safety check`).toBeGreaterThan(0);
+      expect(workflow, `${file} must not need a self-hosted machine`).not.toContain('self-hosted');
 
       for (const { name, source } of jobs) {
         if (file === 'bar-release.yml') {
-          expect(source, `${file}:${name} must keep the existing Mac packaging runner`).toMatch(
-            /^\s*runs-on:.*\bself-hosted\b.*\bmacos\b/m
+          expect(source, `${file}:${name} must run on a GitHub-hosted macOS image`).toMatch(
+            hostedMacRunner
           );
           continue;
         }
         // Hosted runners only: ubuntu-latest everywhere, and windows-latest for the Windows job.
         expect(source, `${file}:${name} must have an available hosted runner`).toMatch(
-          /^\s*runs-on: (ubuntu|windows)-latest\s*$/m
+          hostedRunner
         );
-        expect(source).not.toContain('self-hosted');
       }
     }
   });
@@ -114,5 +118,25 @@ describe('workflow execution safety', () => {
     );
     expect(workflow).toContain('uses: actions/upload-artifact@v4');
     expect(workflow).toContain('path: macos-bar/dist/AI-Account-Center.app.zip');
+  });
+
+  test('the hosted Mac packaging job states the toolchain it needs and holds no credentials', () => {
+    const workflow = withoutComments(readWorkflow('bar-release.yml'));
+    const packageJob = jobBlocks(workflow).find(({ name }) => name === 'package');
+
+    expect(packageJob).toBeDefined();
+    const jobSettings = packageJob!.source.split('\n    steps:')[0];
+    const steps = packageJob!.source.split('\n    steps:')[1] ?? '';
+
+    // A hosted image is clean every run and ships several Xcodes, so the job selects one that
+    // macos-bar/Package.swift can build with (macOS 26, Xcode 26 or later) and names the image it
+    // needs when the runner is older, instead of inheriting the Mac someone set up by hand.
+    expect(jobSettings).toContain('timeout-minutes:');
+    expect(steps).toContain('xcode-select --switch');
+    expect(steps).toContain('XCODE_MINIMUM_MAJOR');
+    expect(steps).toContain('MACOS_MINIMUM_MAJOR');
+    // The package is ad-hoc signed, so the lane holds no Apple credential and no notarization key.
+    expect(workflow).toContain('CCS_BAR_SIGNING: adhoc');
+    expect(workflow).not.toMatch(/notarytool|CCS_BAR_SIGN_IDENTITY|MACOS_CERTIFICATE/);
   });
 });
