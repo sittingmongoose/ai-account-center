@@ -10,6 +10,9 @@ use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
+#[cfg(windows)]
+pub mod windows_acl;
+
 pub mod antigravity_store;
 pub mod auth_owner;
 pub mod codex_identity;

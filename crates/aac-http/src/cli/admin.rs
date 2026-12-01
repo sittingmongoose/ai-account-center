@@ -112,8 +112,8 @@ fn read_private(file: &Path, max: u64) -> Option<Value> {
     serde_json::from_slice(&bytes).ok()
 }
 
-/// Atomic 0600 replacement: random temporary name created exclusively, fsync, rename.
-fn write_private(file: &Path, value: &Value) -> Result<(), ()> {
+/// Atomic private replacement: random temporary name created exclusively, fsync, rename.
+fn write_private(file: &Path, value: &Value, owner_only: bool) -> Result<(), ()> {
     let directory = file.parent().ok_or(())?;
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true);
@@ -136,7 +136,17 @@ fn write_private(file: &Path, value: &Value) -> Result<(), ()> {
         options.mode(0o600);
     }
     let result = (|| -> io::Result<()> {
-        let mut handle = options.open(&temporary)?;
+        #[cfg(windows)]
+        let mut handle = if owner_only {
+            aac_files::windows_acl::create_owner_only(&temporary)?
+        } else {
+            options.open(&temporary)?
+        };
+        #[cfg(not(windows))]
+        let mut handle = {
+            let _ = owner_only;
+            options.open(&temporary)?
+        };
         handle.write_all(body.as_bytes())?;
         handle.sync_all()?;
         drop(handle);
@@ -221,15 +231,17 @@ fn parse_hub_record(value: &Value) -> Option<HubRecord> {
 
 fn hub_state(ccs: &Path) -> HubState {
     let file = hub_key_path(ccs);
-    if !file.exists() {
-        return HubState::Off;
-    }
-    match read_private(&file, HUB_KEY_MAX) {
-        Some(value) => match parse_hub_record(&value) {
-            Some(record) => HubState::On(record),
-            None => HubState::Invalid,
-        },
-        None => HubState::Invalid,
+    use aac_files::read::{Ancestors, Mode, Read, ReadPolicy, read};
+    let policy = ReadPolicy::capped(HUB_KEY_MAX)
+        .mode(Mode::OwnerOnly)
+        .ancestors(Ancestors::NoLinkBelow(ccs));
+    match read(&file, &policy) {
+        Read::Bytes(bytes, _) => serde_json::from_slice(&bytes)
+            .ok()
+            .and_then(|value| parse_hub_record(&value))
+            .map_or(HubState::Invalid, HubState::On),
+        Read::Absent => HubState::Off,
+        _ => HubState::Invalid,
     }
 }
 
@@ -254,7 +266,7 @@ fn write_hub_key(ccs: &Path, replace: bool) -> Result<String, bool> {
         "keySha256": hex(&Sha256::digest(key.as_bytes())),
         "createdAt": iso_now(),
     });
-    write_private(&hub_key_path(ccs), &record).map_err(|_| true)?;
+    write_private(&hub_key_path(ccs), &record, true).map_err(|_| true)?;
     Ok(key)
 }
 
@@ -601,7 +613,7 @@ fn write_snapshot_settings(ccs: &Path, value: Option<&SnapshotSettings>) -> Resu
     if body.len() > SNAPSHOT_SETTINGS_MAX as usize {
         return Err(());
     }
-    write_private(&file, &value)
+    write_private(&file, &value, false)
 }
 
 fn span(seconds: f64) -> String {
@@ -1116,6 +1128,19 @@ mod tests {
         assert!(key.starts_with("aacu_"));
         assert_eq!(key.len(), 5 + 43);
         assert_eq!(hex(&Sha256::digest(key.as_bytes())).len(), 64);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn generated_and_rotated_hub_records_are_owner_only() {
+        let root = tempfile::tempdir().expect("fixture root");
+        for replace in [false, true] {
+            let key = write_hub_key(root.path(), replace).expect("write fixture key");
+            let HubState::On(record) = hub_state(root.path()) else {
+                panic!("the dashboard could not read its own key file");
+            };
+            assert!(record.key_sha256 == hex(&Sha256::digest(key.as_bytes())));
+        }
     }
 
     #[test]

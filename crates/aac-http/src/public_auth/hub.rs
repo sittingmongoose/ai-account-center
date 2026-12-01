@@ -23,7 +23,7 @@ use std::{
 use subtle::ConstantTimeEq;
 
 const MOUNT: &str = "/v0/management";
-const KEY_FILE: &str = "auth/usage-hub-key.json";
+pub(super) const KEY_FILE: &str = "auth/usage-hub-key.json";
 const CACHE_LIMIT: u64 = 4 * 1024 * 1024;
 #[derive(Clone, Default)]
 /// Latest projection of the Mac and Windows dashboard cache, shared with the public router.
@@ -487,6 +487,67 @@ mod tests {
             assert!(!Hub::owns(path), "{path} is not the hub's");
         }
         assert!(super::super::api_path("/api/accounts/dashboard"));
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn windows_hub_refuses_a_key_readable_by_an_unrelated_group() {
+        let root = tempfile::tempdir().expect("root");
+        let auth = super::super::DashboardAuth::open(root.path().to_path_buf()).expect("auth");
+        let key_path = root.path().join(KEY_FILE);
+        std::fs::create_dir_all(root.path().join("auth")).expect("fixture auth folder");
+        let fixture_key = "fixture-management-key";
+        std::fs::write(
+            &key_path,
+            json!({"version":1,"createdAt":"2026-01-01T00:00:00Z","keySha256":sha(fixture_key)})
+                .to_string(),
+        )
+        .expect("fixture key file");
+        let set_acl = |broad| {
+            let script = r#"
+                $ErrorActionPreference = 'Stop'
+                $file = [System.IO.FileInfo]::new($env:AAC_TEST_HUB_KEY_PATH)
+                $owner = [Security.Principal.WindowsIdentity]::GetCurrent().User
+                $acl = [Security.AccessControl.FileSecurity]::new()
+                $acl.SetOwner($owner)
+                $acl.SetAccessRuleProtection($true, $false)
+                $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+                    $owner, 'FullControl', 'Allow'))
+                if ($env:AAC_TEST_HUB_BROAD -eq 'yes') {
+                    $group = [Security.Principal.SecurityIdentifier]::new('S-1-1-0')
+                    $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+                        $group, 'ReadData', 'Allow'))
+                }
+                $file.SetAccessControl($acl)
+            "#;
+            let status = std::process::Command::new("powershell.exe")
+                .args(["-NoProfile", "-NonInteractive", "-Command", script])
+                .env("AAC_TEST_HUB_KEY_PATH", &key_path)
+                .env("AAC_TEST_HUB_BROAD", if broad { "yes" } else { "no" })
+                .status()
+                .expect("set the fixture key ACL");
+            assert!(status.success());
+        };
+        let hub = Hub::new(auth.0, HubCache::default(), None);
+        let request = || {
+            axum::http::Request::builder()
+                .uri("http://127.0.0.1/v0/management/auth-files")
+                .header("x-management-key", fixture_key)
+                .extension(PublicPeer {
+                    address: "127.0.0.1:54321".parse().expect("loopback"),
+                    tls: false,
+                })
+                .body(Body::empty())
+                .expect("fixture request")
+        };
+        set_acl(false);
+        assert_eq!(hub.clone().handle(request()).await.status(), StatusCode::OK);
+        set_acl(true);
+        let reply = hub.handle(request()).await;
+        assert_eq!(reply.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let body = to_bytes(reply.into_body(), 4096).await.expect("error body");
+        let error: Value = serde_json::from_slice(&body).expect("error JSON");
+        assert_eq!(error["code"], "usage_hub_key_unreadable");
     }
 
     /// F17: the key file is read as a private store file, so a group- or world-readable key is refused by the

@@ -9,7 +9,8 @@
 //! caller admitted the folders (or the reference follows them) and the leaf is opened by path;
 //! the identity check still holds for the final name. Windows also opens each component relative
 //! to its parent's handle for [`Ancestors::NoLinkBelow`], refusing reparse points. Windows named
-//! reads retain the plain open and do not apply Unix owner, mode or inode checks.
+//! reads retain the plain open (no `O_NOFOLLOW`) and do not apply Unix mode or inode checks;
+//! `Mode::OwnerOnly` checks Windows ownership and the DACL on the opened file.
 //!
 //! The policy names the rules; [`Read`] names what was found. Each caller maps a [`Read`] to its
 //! own reference's meaning (absent, unseen, incomplete or a fallback): this module never decides
@@ -158,7 +159,7 @@ pub enum Owner {
     Mine,
 }
 
-/// Which permission bits the file may carry.
+/// Which permissions the file may grant.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     /// Any.
@@ -166,6 +167,9 @@ pub enum Mode {
     /// No group or other bit (`mode & 0o077 == 0`, TS `isPrivate`); [`Read::BadMode`] otherwise.
     /// Windows reports no POSIX bits, so every file passes there.
     Private,
+    /// The current user owns the file. Unix admits only owner mode bits. Windows admits
+    /// an ACL with grants only to the owner, verified on the opened descriptor.
+    OwnerOnly,
 }
 
 /// One reader's rules. Build it with [`ReadPolicy::capped`] and the setters.
@@ -763,6 +767,10 @@ fn opened_checks<B: Facts>(
     }
     // The descriptor is authoritative: the same inode may have grown or changed hands.
     admit(&opened, policy)?;
+    #[cfg(windows)]
+    if policy.mode == Mode::OwnerOnly {
+        crate::windows_acl::admit_owner_only(&file)?;
+    }
     Ok((file, opened))
 }
 
@@ -830,10 +838,10 @@ fn admit<S: Facts>(meta: &S, policy: &ReadPolicy) -> Result<(), Read> {
     if meta.size() > policy.cap {
         return Err(Read::TooLarge);
     }
-    if policy.owner == Owner::Mine && foreign_owner(meta) {
+    if (policy.owner == Owner::Mine || policy.mode == Mode::OwnerOnly) && foreign_owner(meta) {
         return Err(Read::Foreign);
     }
-    if policy.mode == Mode::Private && loose(meta) {
+    if policy.mode != Mode::Any && loose(meta) {
         return Err(Read::BadMode);
     }
     Ok(())

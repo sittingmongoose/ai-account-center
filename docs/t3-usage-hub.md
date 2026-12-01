@@ -12,9 +12,9 @@ The public listener serves the hub from `crates/aac-http/src/public_auth/hub.rs`
 is not an `/api` path, so the front door returns before `authorize` runs and the hub enforces its own
 checks (`hub.rs`): no reverse proxy, the hub key in a header compared in constant time, a secure
 transport, 120 requests a minute, 10 wrong keys per 15 minutes, and two read verbs only. The key file
-(`auth/usage-hub-key.json`) is read under the private store policy, so a group- or world-readable copy is
-refused (`unreadable`, 503) rather than honored; `public_auth/hub.rs`'s tests pin the path split (a hub
-path never reaches the guard, a dashboard path never reaches the hub) and the mode refusal. It is not in
+(`auth/usage-hub-key.json`) must be owned by the dashboard user and have owner-only permissions.
+Windows verifies the owner and access grants on the open file handle. Unsafe permissions return
+`usage_hub_key_unreadable` (503). It is not in
 `config/rust-service-routes.json` and its requests carry no `DashboardAccess`, so it does not appear in
 "every route's caller" — read this paragraph when you look for it (auth audit F10).
 
@@ -61,9 +61,10 @@ in pingdotgg/t3code (tag `v0.0.46-nightly.20261006.2735`, rechecked against
 - **Off until a key exists.** Without a key every request is 404
   `usage_hub_off`.
 - **The key.** `aacu_` plus 32 random bytes (base64url). Only its SHA-256 is
-  stored, in `~/.ccs/auth/usage-hub-key.json` (folder 0700, file 0600, atomic
-  writes through the dashboard's auth write gate), like paired-device token
-  hashes. The key is shown once, when it is made. The server reads the file on
+  stored in `~/.ccs/auth/usage-hub-key.json` with atomic writes. New files use
+  mode 0600 on Unix and an owner-only ACL on Windows. If an existing Windows
+  key file is refused because it inherited access grants, rotate the key as
+  the dashboard user and update T3. The key is shown once when it is made. The server reads the file on
   every request, so a new, rotated or removed key applies without a restart.
 - **Comparison.** The presented key is hashed and compared with
   `crypto.timingSafeEqual` against the stored 32-byte digest, so timing never

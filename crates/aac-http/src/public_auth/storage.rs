@@ -155,7 +155,11 @@ impl Files {
     fn bytes(&self, name: &str, cap: u64, private: bool) -> Result<Option<Vec<u8>>, StoreError> {
         let mut policy = ReadPolicy::capped(cap).ancestors(Ancestors::NoLinkBelow(&self.root));
         if private {
-            policy = policy.mode(Mode::Private).owner(Owner::Mine);
+            policy = if name == super::hub::KEY_FILE {
+                policy.mode(Mode::OwnerOnly)
+            } else {
+                policy.mode(Mode::Private).owner(Owner::Mine)
+            };
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
