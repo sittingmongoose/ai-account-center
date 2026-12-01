@@ -3,6 +3,7 @@
  * --cut exercises the shipped default. --cut-rust-only requires all selected native replies.
  * Unix cut modes require a parity-fixtures binary for the original synthetic app jobs.
  * --require-complete fails for any changed answer or explicit unmounted route.
+ * A replay difference must be listed in m6-known-differences.json, and a listed row must still differ.
  * --route-group=<name> selects one worker-removal lane and implies --require-complete.
  * --composed-golden applies the platform's existing recorder overrides.
  * --record-windows-registry=<path> writes the two native Windows registry replies after parity checks.
@@ -344,6 +345,8 @@ const owns = (route: string) =>
   ['/{*splat}', '/api/bar/auth', '/api/health', '/ws'].includes(route);
 const declined = new Set<string>();
 const different: string[] = [];
+/** One row per differing reply, keyed the way `m6-known-differences.json` names it. */
+const differing = new Map<string, string[]>();
 const expectedHeaders = [
   'content-type',
   'cache-control',
@@ -670,6 +673,7 @@ try {
             ),
           ].filter(Boolean);
           different.push(name + ' [' + role + '] ' + fields.join(', '));
+          differing.set(name + ' [' + role + ']', fields);
           if (process.argv.includes('--show-fixture-diff') && fields.includes('body')) {
             console.log(
               'M0 fixture body ' +
@@ -763,6 +767,32 @@ console.log('M0 declines: ' + [...declined].join(', '));
 if (different.length) console.log('M0 differences:\n' + different.join('\n'));
 assert.equal(owned.failed, 0, 'M6-owned M0 contract');
 assert.equal(resets.failed, 0, 'Rust reset M0 contract');
+// A replayed answer that differs from its recorded contract is drift, and the console line above only
+// names it: the full replay could report differences and still pass. The difference set is compared
+// with `m6-known-differences.json` in both directions — a new difference fails, and a repaired one
+// fails until its row is deleted — so the list of stale fixtures can only shrink. Rows outside the
+// selected route set do not count as repaired: a route-group replay never sees them. A recording run
+// reports what it captured instead, and a refused route still waits for --require-complete below.
+if (mode !== 'fixture' && !recording) {
+  const register = JSON.parse(
+    await fs.readFile(path.join(spec, 'm6-known-differences.json'), 'utf8')
+  ) as { differences: { key: string; why: string }[] };
+  const known = new Set(register.differences.map((entry) => entry.key));
+  const selectedKeys = new Set(
+    selectedRoutes.flatMap(([, route]) =>
+      route.roles.map((role) => `${route.method} ${route.path} [${role}]`)
+    )
+  );
+  const fresh = [...differing.keys()].filter((key) => !known.has(key)).sort();
+  const repaired = [...known]
+    .filter((key) => selectedKeys.has(key) && !differing.has(key))
+    .sort();
+  assert.deepEqual(
+    { fresh, repaired },
+    { fresh: [], repaired: [] },
+    'Rust M0 differences must match tests/spec/m6-known-differences.json'
+  );
+}
 if (
   !recording &&
   (mode === 'cut-rust-only' || group !== undefined || process.argv.includes('--require-complete'))
