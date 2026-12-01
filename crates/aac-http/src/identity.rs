@@ -8,7 +8,7 @@ use std::{
     fs::File,
     io,
     io::Read,
-    path::{Path, PathBuf},
+    path::PathBuf,
 };
 
 /// The private socket protocol. 1: M3; 2: L1 (table dispatch, named declines, feeds,

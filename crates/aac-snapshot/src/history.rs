@@ -1386,15 +1386,17 @@ mod watched_state_tests {
     /// unknown or measured, so a file written against an older store keeps its members.
     #[test]
     fn a_watched_long_span_names_itself_in_the_burn_object() {
-        let mut rates = BurnRate::default();
-        rates.long = Some(LongBurn {
-            last7_days: None,
-            last30_days: None,
-            coverage7_days: 0.9,
-            coverage30_days: 0.6,
-            last7_state: "watched",
-            last30_state: "unknown",
-        });
+        let rates = BurnRate {
+            long: Some(LongBurn {
+                last7_days: None,
+                last30_days: None,
+                coverage7_days: 0.9,
+                coverage30_days: 0.6,
+                last7_state: "watched",
+                last30_state: "unknown",
+            }),
+            ..BurnRate::default()
+        };
         let value = rates.value();
         assert_eq!(value["last7Days"], Value::Null);
         assert_eq!(value["last7DaysState"], "watched");
