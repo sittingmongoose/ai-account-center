@@ -314,23 +314,65 @@ export function createFrameDashboard({
     sessionHours = hours;
     rememberSessionHours(storage, hours);
   }
-  /** Accounts & Settings (version 3, accounts-view.mjs): built while the page is open. */
+  /** Accounts & Settings (version 4): built in Rust (`accountsView`) while the page is open. */
   function renderAccounts() {
     if (stopped || (!serverData && authCheck?.accessMode !== 'open') || currentPage !== 'accounts') return;
     const st = accounts.state;
     // Settings reads the session (GET /api/auth/session) and changes its lifetime: the sign-in page follows.
     learnSessionHours(st.signin?.session?.sessionTimeoutHours);
     try {
-      const vm = accountsViewModel(serverData || { accounts: [], providers: [] }, context({
+      // The page state the runtime needs, in the shape `accounts/view/mod.rs` reads: plain JSON, no Maps.
+      const ctx = {
+        now: now(),
+        zone: getDisplayTimeZone(),
+        profiles,
+        platform,
+        antigravityInventory,
+        refreshSeconds: refreshIntervalSeconds,
+        refreshKnown: refreshSettingsKnown,
+        updateJob,
+        username,
+        host,
+        origin,
+        transport,
+        sessionHours,
+        signedInAt: signedInAt(storage),
+        serverVersion: serverData?.server?.version,
+        registry: st.registry,
+        flows: st.flows,
+        lines: st.lines,
+        busyAct: st.busyAct,
+        visPending: st.visPending,
+        check: authCheck,
+        signin: st.signin,
+        prefs: st.prefs,
+        openProgress: Object.fromEntries([...openProgress(claudeOpen.views(), profiles)].map(([id, value]) => [id, value])),
+        install: installRow(),
+      };
+      const data = serverData || { accounts: [], providers: [] };
+      let vm = null;
+      let builtInRuntime = false;
+      const exports = globalThis.aacWasm?.exports;
+      if (exports?.accountsView) {
+        try {
+          const built = JSON.parse(exports.accountsView(JSON.stringify(data), JSON.stringify(ctx)));
+          // A view this page does not know is not drawn at all: fall back rather than half-draw it.
+          if (built?.version === 4) { vm = built; builtInRuntime = true; }
+        }
+        catch (error) { try { console.error('Accounts & Settings could not be built in the runtime.', error); } catch {} }
+      }
+      // An older runtime (or a page test with no wasm) draws the JS builder's view instead.
+      if (!vm) vm = accountsViewModel(data, context({
         refreshing: false,
         refreshSeconds: refreshIntervalSeconds, refreshKnown: refreshSettingsKnown, updateJob,
         serverVersion: serverData?.server?.version,
         origin, transport, sessionHours, signedInAt: signedInAt(storage),
         registry: st.registry, flows: st.flows, lines: st.lines, busyAct: st.busyAct, visPending: st.visPending, check: authCheck, signin: st.signin, prefs: st.prefs,
       }));
-      // the Settings "Home screen app" row state (device.mjs installRow); accounts-view.mjs does not compute it
-      vm.install = installRow();
-      if (onAccounts) onAccounts(vm);
+      // the Settings "Home screen app" row state (device.mjs installRow), carried in the context above
+      vm.install = ctx.install;
+      // ?e2e only (onAccounts is set by installFrameDashboard): which builder drew this view, for its kit row.
+      if (onAccounts) { vm.builtBy = builtInRuntime ? 'runtime' : 'page'; onAccounts(vm); }
       pushModel('accounts', JSON.stringify(vm));
     } catch (error) { try { console.error('Accounts & Settings could not be drawn.', error); } catch {} }
   }

@@ -176,6 +176,14 @@ function updateCellMismatches(m, want) {
 }
 
 export const tests = {
+	// Wave 3 step 11: the Accounts & Settings view is built by the runtime's `accountsView` export, not by the
+	// page's JS builder. `builtBy` is set on the e2e view only, so this fails if the export is missing or refuses.
+	async 'accounts: the view is built in the runtime'(t) {
+		const server = fakeServer();
+		await open(t, server);
+		const built = await t.page.evaluate(() => window.__aacLastAccounts?.builtBy || '');
+		await t.check('the Accounts view comes from the runtime, not the page fallback', built === 'runtime');
+	},
 	// Astra max M1 (post-landing fix): the frame's dashboard controller stays in the window after sign-out, unlike the
 	// old iframe, so a save queued behind a held reply must die with its session. Ordinary clicks; synthetic answers.
 	async 'accounts: a save queued before sign-out is never sent with the next session'(t) {
