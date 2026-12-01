@@ -1143,10 +1143,11 @@ mod zai_feature_code_tests {
 mod rounding_tests {
     // Exact binary ties and neighbours are written out in full on purpose.
     #![allow(clippy::excessive_precision)]
-    /// CPython's own answers (tests/spec/agent/make-round-table.py) through the window the collector builds: every
-    /// sampled exact tie at eight places, both neighbouring doubles of each, the review's Kimi witnesses and random
-    /// values. Scaling by 1e8 and rounding half away from zero missed 136 of these rows. The rounding itself is
-    /// `aac_num::py::round` (crates/aac-num/tests/corpus.rs holds the wider CPython corpus).
+    /// CPython's own answers (recorded when the Python collector still ran; the generator harness is retired) through
+    /// the window the collector builds: every sampled exact tie at eight places, both neighbouring doubles of each,
+    /// the review's Kimi witnesses and random values. Scaling by 1e8 and rounding half away from zero missed 136 of
+    /// these rows. The rounding itself is `aac_num::py::round` (crates/aac-num/tests/corpus.rs holds the wider
+    /// CPython corpus).
     #[test]
     fn remaining_percent_rounds_exactly_as_python_round() {
         let table: serde_json::Value = serde_json::from_str(include_str!(

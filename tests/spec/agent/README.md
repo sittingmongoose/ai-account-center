@@ -2,7 +2,8 @@
 
 The TypeScript references these sections compare against (`*.ts` harnesses here, `src/` and the
 `tests/unit/web-server` suites) were deleted with `src/` on 2026-11-27. Their recorded tables and
-goldens stay as data for the Rust tests; commands below that name a deleted `.ts` file are history.
+goldens stay as data for the Rust tests; commands below that name a deleted `.ts` file or a Python
+harness (including `run.py`, `part4.py` and the quota suites) are history.
 
 ## App inventory and update fixtures (M4d)
 
@@ -186,8 +187,7 @@ For a separate production-path witness, build without `parity-fixtures`, then ru
 `python3 tests/spec/agent/run.py target/debug/aac-agent --production-only`. These
 9 cases recreate real credential/settings files without injecting IO. The
 harness validates exit 0 plus terminal type, protocol and correlation id before
-comparing any value. `python3 tests/spec/agent/harness_test.py` rejects a matching
-value with wrong terminal metadata or a nonzero process exit.
+comparing any value.
 
 Coverage limits: the original 96 captures inject credential read outcomes and
 therefore do **not** prove production credential opens, races or permission
@@ -210,10 +210,9 @@ returns the whole-verb fixed fallback. Unicode-aware trimming, splitting and NFC
 normalization have been removed from verb parsing; lexical ASCII path resolution
 is retained. Non-ASCII profile names and paths now delegate to Python as well.
 
-`whitespace-controls.json` freezes Unicode whitespace plus Cc/Cf control points
-(254 points), positions, fields and allowlists. Regenerate with
-`python3 tests/spec/agent/make-whitespace-table.py`. It is a compact Cartesian
-property table rather than tens of thousands of duplicated golden objects.
+The Unicode whitespace plus Cc/Cf control-point table that froze the allowlists
+was removed with its generator when the Python agent retired; the Rust verb
+parses the allowlist directly.
 
 Run on the VM (synthetic text only):
 
@@ -242,20 +241,14 @@ at a time against fixture files, with one Tokio worker per process. `--baseline`
 table to demonstrate failure at `b23d68d38` without repeating the full corpus.
 These checks retain the filesystem/native/transport coverage limits above.
 
-## M2 plan quotas
+## M2 plan quotas (Python harness retired)
 
-`quota.py` ran one loopback HTTP fake and compared the unchanged Python
-`plan_usage.collect` against the agent on the same response queue (complete DTO
-equality or the exact whole-verb fallback, terminal protocol/id/type/exit, request
-headers, Qwen GET/POST sequence, numeric integer/float spellings by value). Its
-reference side is gone: the approved Python cut (`88e8f9856`) deleted
-`scripts/account-usage/plan_usage.py` and `plan_common.py`, so the harness, its
-`quota-review.py` round-1 companion and `quota_readers.py` (all three `import
-plan_usage`/`plan_common`, directly or through `quota`) were **dropped, not
-restored** (lead decision). What stays is what does not need that reference: the
-Rust unit tests over the frozen tables (`python-round8.json`, the `plan_common`
-M0 vectors) and `quota-review.json`, which is the round-1 record and is read by
-nothing.
+The Python quota harnesses (`quota.py`, `quota_readers.py`, `quota-review.py`,
+`deadline_review.py`, `slow-read.c` and the two table generators) were removed
+with the Python agent on 2026-11-27; quota-read is the Rust verb. Its parity is
+pinned by `crates/aac-agent/src/quota`'s tests over the recorded
+`python-round8.json` table, which stays as data. The recorded review DTOs went
+with the harness that read them.
 
 The table includes all four providers, HTTP 401/403/429/5xx, integer/date/invalid
 Retry-After, timeout, malformed/oversized bodies, fractional and Unicode grammar,
@@ -275,13 +268,8 @@ not covered. The artifact catalog stays empty pending authorized packaging.
 
 ### Quota fix round 1
 
-`quota-review.json` records the review's provider objects and the exact six-slice,
-one-second-interval HTTP stream schedule. Its runner `quota-review.py` is retired
-with the Python cut above (it loaded `quota.py` for the reference side), so the
-JSON is the record only: nothing reads it. It never held real credentials or
-provider responses.
-
-Qwen unwrapping now uses a typed Result instead of provider-controlled status
+The review rules below stay in the Rust collector; the harness that compared the
+Python helper against it is retired with the Python agent. Qwen unwrapping now uses a typed Result instead of provider-controlled status
 keys to distinguish internal errors. Unused upstream status/message fields are
 ignored. Every published textual DTO value passes `aac_core::scrub`; modified,
 redacted or uncheckable text is dropped in favor of the fixed word `error`.
@@ -364,8 +352,7 @@ The artifact catalog remains empty; this change does not ship or install agents.
 ## M2 part 4: failover inventory
 
 `python3 tests/spec/agent/run.py target/debug/aac-agent --part3 --part4` adds
-`failover-inventory` same-home tests to the existing M2 harness. The quota
-harnesses that ran beside it are retired with the Python cut (see above). Build with
+`failover-inventory` same-home tests to the existing M2 harness. Build with
 `--features parity-fixtures` after any `cargo test`; the latter rebuilds the
 agent without the fixture feature. `part4.py` also runs unchanged against a
 production binary, with no injected filesystem, clock, platform or native receipt.
@@ -411,16 +398,11 @@ an absent `homeDir` the way it normalizes an explicit one; the other verbs deleg
 spelling Python's pathlib would rewrite). Each verb still maps an outcome to its own
 reference. Witnesses:
 
-- Kimi rounding ties and their neighbours through the whole collector (CPython
-  `round(x, 8)` is half-even on the exact binary value), and plan credentials behind a
-  final link, a link below the home or a FIFO (fallback, no request sent). The retired
-  `quota-review.py` was the witness; the values it pinned stay in `python-round8.json`,
-  which `python3 tests/spec/agent/make-round-table.py` rewrites from CPython for the Rust
-  unit test.
-- `deadline_review.py <aac-agent>` (Linux, needs `cc`): `slow-read.c` is preloaded so the
-  first read of one fixture file sleeps 3 s. A 100 ms `deadlineMs` must answer a timeout or
-  the fallback within 1.5 s for signin-expiry and quota-read; the long-deadline control
-  proves the delay happened. `--baseline` expects the old late answer.
+- quota rounding: Kimi rounding ties and their neighbours through the whole collector
+  (CPython `round(x, 8)` is half-even on the exact binary value), and plan credentials
+  behind a final link, a link below the home or a FIFO (fallback, no request sent).
+  The Python and C harnesses that first showed these are retired; the recorded
+  `python-round8.json` table still drives the Rust unit test.
 - `part4.py`: `key-twins-*` (Python cuts slot names to 128 before deduplicating) and
   `default-home-*` (the environment's home spelled with `//`, `/.`, `/`, `/..`).
 - `inventory.json`: `review-big-L6-cpu-grouping` rows from the real TS parser.
@@ -521,15 +503,14 @@ Python helper, not the scanner). Object key order is the only normalization. Own
 2026-11-19: the 72 h shadow soaks are dropped — a family turns on once its parity suite passes;
 `shadow` stays available as an optional live comparison, not a required gate.
 
-Per-family fixture gates (fixture-enabled Nas1/Mac debug build, unchanged harnesses):
+Per-family fixture gates (fixture-enabled Nas1/Mac debug build):
 
 ```sh
 cargo build -p aac-agent --features parity-fixtures
 python3 tests/spec/agent/run.py target/debug/aac-agent                 # signin-expiry + inventory
 python3 tests/spec/agent/run.py target/debug/aac-agent --part3         # + t3-pins, keys, history
 python3 tests/spec/agent/run.py target/debug/aac-agent --part3 --part4 # + failover-inventory
-# scan-usage: build native/aac-usage's scanner, then
-python3 tests/spec/agent/run.py target/debug/aac-agent --scan-bin native/aac-usage/target/debug/aac-usage-scan
+# quota-read and scan-usage parity are the Rust tests; their Python harnesses are retired.
 ```
 
 `cargo test -p aac-agent` covers the family map, the ceiling cap,
@@ -540,26 +521,9 @@ Limits unchanged: no native Mac/Windows execution is proven by the Linux fixture
 Mac and Windows catalog entries land only after their own builds and native checks; the
 install scripts are lead-run, and no live computer is touched by this lane.
 
-## Plan quota reader parity
+## Plan quota reader parity (retired)
 
-Retired with the quota harnesses above: `quota.py` was the one place that chose
-between a production and a fixture binary (a fixture binary deliberately accepts
-loopback endpoint/time injection, so `quota.py --production` was the gate that
-proved a shipped binary refuses it), and `quota_readers.py` compared OMP SQLite
-discovery and Safari binarycookies against the same Python oracle. Both needed the
-deleted `plan_usage`/`plan_common` to answer. **Nothing in this repo now checks a
-production build's refusal of the fixture endpoint/clock overrides** — the feature
-gate is still `parity-fixtures` in `crates/aac-agent`, but the harness that ran a
-non-fixture binary against a live-looking injection is gone, and a replacement
-needs a native oracle or a request-capture test to stand on.
-
-On the Windows seat, run the CurrentUser DPAPI runtime check as the owning user:
-
-```powershell
-cargo build --locked -p aac-agent -j2
-py -3 tests/spec/agent/key_store_windows.py target/debug/aac-agent.exe
-```
-
-This checks three providers' key-store replies, decrypted byte parity with
-Python, rejection of wrong entropy, and absence of a plaintext JSON key file.
-It retains its printed fixture directory. It does not contact providers.
+The `--production`/fixture split and `quota_readers.py` are gone with the Python
+agent. The Rust verb keeps the production refusal of fixture endpoint/clock
+overrides; `crates/aac-agent/src/quota`'s tests pin the provider grammar and the
+recorded CPython rounding table.

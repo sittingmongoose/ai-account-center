@@ -1179,13 +1179,6 @@
       ]
     },
     {
-      "file": "crates/aac-http/src/public_auth/lifecycle_host.rs",
-      "kind": "safety",
-      "evidence": [
-        "safety"
-      ]
-    },
-    {
       "file": "crates/aac-http/src/public_auth/mod.rs",
       "kind": "safety",
       "evidence": [
@@ -1299,13 +1292,6 @@
       ]
     },
     {
-      "file": "crates/aac-http/src/public_auth/native_settings.rs",
-      "kind": "safety",
-      "evidence": [
-        "safety"
-      ]
-    },
-    {
       "file": "crates/aac-http/src/public_auth/owner_host.rs",
       "kind": "safety",
       "evidence": [
@@ -1341,13 +1327,6 @@
       ]
     },
     {
-      "file": "crates/aac-http/src/public_auth/routes/limits.rs",
-      "kind": "safety",
-      "evidence": [
-        "safety"
-      ]
-    },
-    {
       "file": "crates/aac-http/src/public_auth/tests/analytics.rs",
       "kind": "safety",
       "evidence": [
@@ -1363,12 +1342,6 @@
     },
     {
       "file": "crates/aac-http/src/read_files.rs",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
-    },
-    {
-      "file": "crates/aac-http/src/read_routes.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
@@ -2397,12 +2370,6 @@
       ]
     },
     {
-      "file": "crates/aac-store/tests/provider_table.rs",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
-    },
-    {
       "file": "crates/aac-store/tests/replay_memory.rs",
       "kind": "internal",
       "evidence": [],
@@ -2440,12 +2407,6 @@
       "evidence": [
         "table"
       ]
-    },
-    {
-      "file": "crates/aac-store/tests/store_docs.rs",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
     },
     {
       "file": "crates/aac-store/tests/store_packed.rs",
@@ -2499,13 +2460,6 @@
       ]
     },
     {
-      "file": "crates/aac-transport/tests/path_identity_windows.rs",
-      "kind": "safety",
-      "evidence": [
-        "safety"
-      ]
-    },
-    {
       "file": "crates/aac-transport/tests/ssh_loopback.rs",
       "kind": "helper",
       "evidence": [
@@ -2518,12 +2472,6 @@
       "evidence": [
         "helper"
       ]
-    },
-    {
-      "file": "crates/aac-transport/tests/windows_host.rs",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
     },
     {
       "file": "crates/aac-views/src/analytics.rs",
@@ -2767,12 +2715,6 @@
       "behaviourTest": "uncovered"
     },
     {
-      "file": "crates/aac-xtask/src/ui.rs",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
-    },
-    {
       "file": "crates/aac-xtask/tests/build_parity.rs",
       "kind": "helper",
       "evidence": [
@@ -2865,6 +2807,13 @@
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
+    },
+    {
+      "file": "native/aac-usage/tests/cross_platform_test.py",
+      "kind": "helper",
+      "evidence": [
+        "helper"
+      ]
     },
     {
       "file": "native/aac-usage/tests/discovery.rs",
@@ -2971,13 +2920,6 @@
       ]
     },
     {
-      "file": "tests/spec/agent/harness_test.py",
-      "kind": "helper",
-      "evidence": [
-        "helper"
-      ]
-    },
-    {
       "file": "tests/spec/tables.test.ts",
       "kind": "internal",
       "evidence": [],
@@ -3075,10 +3017,9 @@
     },
     {
       "file": "tests/unit/scripts/github/push-ci-workflow.test.ts",
-      "kind": "helper",
-      "evidence": [
-        "helper"
-      ]
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
     },
     {
       "file": "tests/unit/scripts/github/release-workflow.test.ts",
@@ -3147,19 +3088,6 @@
       ]
     },
     {
-      "file": "tests/unit/scripts/rust-home-builder.test.ts",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
-    },
-    {
-      "file": "tests/unit/scripts/scratch-space.test.ts",
-      "kind": "helper",
-      "evidence": [
-        "helper"
-      ]
-    },
-    {
       "file": "tests/unit/scripts/ui-build-lock.test.ts",
       "kind": "helper",
       "evidence": [
@@ -3167,23 +3095,11 @@
       ]
     },
     {
-      "file": "tests/unit/scripts/verify-agent-pins.test.ts",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
-    },
-    {
       "file": "tests/unit/shared/test-environment-cleanup.test.ts",
       "kind": "helper",
       "evidence": [
         "helper"
       ]
-    },
-    {
-      "file": "tests/unit/spec/agent-harness-imports.test.ts",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
     },
     {
       "file": "tests/unit/spec/inventory-needs-git.test.ts",
@@ -3213,20 +3129,6 @@
       "behaviourTest": "uncovered"
     },
     {
-      "file": "tests/unit/targets/ccsd-alias-integration.test.ts",
-      "kind": "helper",
-      "evidence": [
-        "helper"
-      ]
-    },
-    {
-      "file": "tests/unit/web-dashboard/device-fixture-proxy.test.ts",
-      "kind": "HTTP",
-      "evidence": [
-        "HTTP"
-      ]
-    },
-    {
       "file": "tests/unit/web-server/spec-run-captured.test.ts",
       "kind": "helper",
       "evidence": [
@@ -3246,25 +3148,7 @@
       "behaviourTest": "uncovered"
     },
     {
-      "file": "web-dashboard/leptos/src/accounts/checks.rs",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
-    },
-    {
       "file": "web-dashboard/leptos/src/accounts/flow.rs",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
-    },
-    {
-      "file": "web-dashboard/leptos/src/accounts/gates.rs",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
-    },
-    {
-      "file": "web-dashboard/leptos/src/accounts/kinds.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
@@ -3297,24 +3181,6 @@
     },
     {
       "file": "web-dashboard/leptos/src/accounts/provider.rs",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
-    },
-    {
-      "file": "web-dashboard/leptos/src/accounts/refusals.rs",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
-    },
-    {
-      "file": "web-dashboard/leptos/src/accounts/routes.rs",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
-    },
-    {
-      "file": "web-dashboard/leptos/src/accounts/rows.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
@@ -3621,12 +3487,6 @@
       "behaviourTest": "uncovered"
     },
     {
-      "file": "web-dashboard/leptos/src/words.rs",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
-    },
-    {
       "file": "web-dashboard/tests/account-actions.test.mjs",
       "kind": "internal",
       "evidence": [],
@@ -3916,6 +3776,13 @@
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
+    },
+    {
+      "file": "web-dashboard/tests/data.test.mjs",
+      "kind": "helper",
+      "evidence": [
+        "helper"
+      ]
     },
     {
       "file": "web-dashboard/tests/device-fixture-run.test.mjs",

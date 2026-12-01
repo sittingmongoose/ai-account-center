@@ -630,21 +630,7 @@ def main():
     else:
         gates(agent, service)
     if '--gates-only' in sys.argv: return
-    with tempfile.TemporaryDirectory(prefix='aac-l5-proxy-') as tmp:
-        wrapper = Path(tmp)/'agent-proxy'
-        wrapper.write_text('#!/usr/bin/python3\nimport sys\nsys.path.insert(0,'+repr(str(Path(__file__).parent))+')\nfrom transport import proxy\nsys.exit(proxy('+repr(agent)+','+repr(service)+','+repr(collection)+'))\n')
-        wrapper.chmod(0o700)
-        # `quota.py` and `quota-review.py` ran the retired Python reference (`plan_usage`/`plan_common`, deleted with
-        # the approved Python cut 88e8f9856), so only the deadline review is left to compare through the proxy.
-        for suite in [('deadline_review.py',)]:
-            outputs=[]
-            for binary in [agent,str(wrapper)]:
-                run=subprocess.run([sys.executable,str(Path(__file__).parent/suite[0]),binary,*suite[1:]], text=True, stdout=subprocess.PIPE,stderr=subprocess.STDOUT, cwd=ROOT)
-                print(run.stdout, end='', flush=True)
-                assert run.returncode==0, (suite,binary,run.returncode)
-                outputs.append(run.stdout)
-            # Deadline timings and temporary paths vary; all harness counts and result labels stay.
-            mask=lambda t: re.sub(r'in \d+\.\d+s', 'in <time>s', re.sub(r'after \d+\.\d+ s','after <time>',t))
-            assert mask(outputs[0])==mask(outputs[1]), ('harness counts changed',suite,outputs)
-            print('PASS identical harness counts in-place / ' + ('collection' if collection else 'service') + ':', suite[0], flush=True)
+    # The Python quota harnesses (quota.py, quota-review.py, deadline_review.py) this loop compared are gone:
+    # quota-read is Rust and its recorded tables pin it (crates/aac-agent/src/quota). Nothing follows, so a
+    # plain run measures the gates above; --gates-only stays accepted for existing commands.
 if __name__=='__main__': main()
