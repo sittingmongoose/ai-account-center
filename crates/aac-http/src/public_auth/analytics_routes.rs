@@ -1110,13 +1110,13 @@ mod tests {
     }
 
     /// The page's recorded context, in the header's shape.
-    fn recorded_context(case: &Value) -> Value {
+    fn recorded_context(record: &Value, case: &Value) -> Value {
         let page = &case["page"];
         json!({
-            "probe": case["probe"].clone(),
-            "zone": case["zone"].clone(),
-            "zoneName": case["zoneName"].clone(),
-            "now": case["now"].clone(),
+            "probe": record["probe"].clone(),
+            "zone": record["zone"].clone(),
+            "zoneName": record["zoneName"].clone(),
+            "now": record["now"].clone(),
             "page": {
                 "range": page["range"].clone(),
                 "from": page["from"].clone(),
@@ -1146,7 +1146,7 @@ mod tests {
         let case = &record["cases"][1];
         let body = json!({
             "payload": case["payload"].clone(),
-            "context": recorded_context(case).to_string(),
+            "context": recorded_context(&record, case).to_string(),
         })
         .to_string();
         let answer = compose_envelope(body.as_bytes()).expect("the fixture composer answers");
@@ -1179,7 +1179,7 @@ mod tests {
         ))
         .expect("the recorded cases parse");
         let case = &record["cases"][0];
-        let mut context = recorded_context(case);
+        let mut context = recorded_context(&record, case);
         context["headOnly"] = json!(true);
         let body = json!({ "payload": case["payload"].clone(), "context": context.to_string() })
             .to_string();
