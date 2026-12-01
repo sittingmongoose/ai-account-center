@@ -355,7 +355,7 @@ mod tests {
     /// with no bare discover parent row, and the real Accounts view enables Re-check on it
     /// with no destructive action enabled.
     #[test]
-    fn native_registry_gives_unnamed_stored_key_recheck_through_accounts_view() {
+    fn native_registry_gives_unnamed_stored_key_recheck() {
         let dir = tempfile::tempdir().expect("fixture root");
         let root = fs::canonicalize(dir.path()).expect("canonical root");
         set_mode(&root, 0o700);
@@ -451,111 +451,8 @@ mod tests {
         assert_eq!(accounts[1]["actions"]["replaceKey"], true);
         assert_eq!(accounts[1]["actions"]["remove"], true);
 
-        // Pass the exact native dashboard + native registry response through the real Accounts view.
-        let view_module = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../web-dashboard/public/accounts-view.mjs")
-            .canonicalize()
-            .expect("accounts-view.mjs");
-        // The page reads its words from the runtime's exports; a Node run of the page installs the
-        // same seam the JavaScript tests use, so the view is checked without a built dashboard.
-        let seam_module = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../web-dashboard/tests/wasm-seam-stub.mjs")
-            .canonicalize()
-            .expect("wasm-seam-stub.mjs");
-        // File URLs, not path literals: Node reads a bare specifier, and the verbatim `\\?\`
-        // spelling `canonicalize` answers on Windows is not a valid module specifier there.
-        fn module_arg(path: &Path) -> String {
-            let shown = path.to_string_lossy();
-            shown
-                .strip_prefix(r"\\?\UNC\")
-                .map(|rest| format!(r"\\{rest}"))
-                .or_else(|| shown.strip_prefix(r"\\?\").map(str::to_owned))
-                .unwrap_or_else(|| shown.to_string())
-        }
-        let view_arg = module_arg(&view_module);
-        let seam_arg = module_arg(&seam_module);
-        let script = "import { pathToFileURL } from 'node:url'; \
-             const { installWasmSeam } = await import(pathToFileURL(process.argv[2]).href); \
-             installWasmSeam(); \
-             const { accountsViewModel } = await import(pathToFileURL(process.argv[1]).href); \
-             import fs from 'node:fs'; \
-             const input = JSON.parse(fs.readFileSync(0, 'utf8')); \
-             const vm = accountsViewModel(input.dashboard, { now: Date.parse('2026-11-21T17:01:00.000Z'), registry: input.registry }); \
-             const provider = [...vm.colA, ...vm.colB].find(p => p.id === 'opencode-go'); \
-             process.stdout.write(JSON.stringify(provider.rows));";
-        let mut child = Command::new("node")
-            .args(["--input-type=module", "-e", script, &view_arg, &seam_arg])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("spawn node");
-        let payload = serde_json::to_vec(&json!({
-            "dashboard": sample.dashboard,
-            "registry": response,
-        }))
-        .expect("payload");
-        child
-            .stdin
-            .as_mut()
-            .expect("stdin")
-            .write_all(&payload)
-            .expect("write payload");
-        let output = child.wait_with_output().expect("wait node");
-        assert!(
-            output.status.success(),
-            "accounts-view.mjs failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let rows: Vec<Value> = serde_json::from_slice(&output.stdout).expect("parse rows");
-        assert_eq!(rows.len(), 3);
-        let per_key = rows
-            .iter()
-            .find(|r| r["id"] == "opencode-go:usage:cccccccc")
-            .expect("unnamed key row");
-        assert_eq!(per_key["src"], "Key stored on this computer");
-        let acts: Vec<(&str, &str, bool)> = per_key["actions"]
-            .as_array()
-            .expect("actions")
-            .iter()
-            .map(|a| {
-                (
-                    a["act"].as_str().unwrap_or(""),
-                    a["value"].as_str().unwrap_or(""),
-                    a["enabled"].as_bool().unwrap_or(false),
-                )
-            })
-            .collect();
-        assert_eq!(
-            acts,
-            [
-                ("replace-key", "opencode-go:usage:cccccccc", true),
-                // An unnamed stored key binds its own wallet by its pinned id:
-                // pasting one console session for it is non-destructive. Its wallet
-                // actions come before the key's Remove (r45 order: one trash, last).
-                ("paste-session", "opencode-go:usage:cccccccc", true),
-                ("remove", "opencode-go:usage:cccccccc", true),
-            ]
-        );
-        assert!(
-            !per_key["actions"][1]["tip"]
-                .as_str()
-                .unwrap_or("")
-                .contains("other stored keys")
-        );
-        let acct2 = rows
-            .iter()
-            .find(|r| r["id"] == "opencode-go:acct:52f3251b")
-            .expect("Account 2");
-        assert_eq!(acct2["actions"][0]["act"], "replace-key");
-        assert_eq!(acct2["actions"][0]["enabled"], true);
-        // r45 order: the key's Remove (its one trash) comes last, after any wallet action.
-        let last = acct2["actions"]
-            .as_array()
-            .and_then(|a| a.last())
-            .expect("actions");
-        assert_eq!(last["act"], "remove");
-        assert_eq!(last["enabled"], true);
+        // The view this response draws is the runtime's now (`web-dashboard/leptos/src/accounts/view/`); its own
+        // tests hold the words and actions, and the JS cross-check that ran here went with `accounts-view.mjs`.
 
         // Without a discover parent in the registry, a digest row does not get stored-key actions.
         fs::write(

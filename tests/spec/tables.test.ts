@@ -94,10 +94,10 @@ describe("the page's JS lists equal the table", () => {
   });
 
   it('labels, key-store providers and Analytics order', async () => {
-    const actions = await load('web-dashboard/public/account-actions.mjs');
-    expect(Object.entries(actions.PROVIDER_LABELS)).toEqual(dashboard.map((id) => [id, label(id)]));
-    const controller = read('web-dashboard/public/accounts-controller.mjs');
-    expect(literals(controller, 'const KEY_PROVIDERS = [', ']')).toEqual(
+    // The page's own provider labels are gone with account-actions.mjs: the Rust words read the table itself
+    // (`accounts/refusals.rs` `PROVIDERS`), so there is no hand list left to drift.
+    const controller = read('web-dashboard/leptos/src/accounts/controller/mod.rs');
+    expect(literals(controller, 'pub const KEY_PROVIDERS: &[&str] = &[', ']')).toEqual(
       ids((row) => row.keyStore)
     );
     // The Analytics page's own lists are the served view's (aac-views): the Rust constants are the hand list now.
@@ -114,8 +114,13 @@ describe("the page's JS lists equal the table", () => {
   });
 
   it('accounts lists: providers by label or long label, usage-log tools in order', async () => {
-    const accounts = await load('web-dashboard/public/accounts-view.mjs');
-    expect(accounts.LOG_SOURCE_TOOLS).toEqual(
+    // The Settings usage-log tools are the Rust page's (`accounts/view/panels.rs` `LOG_SOURCE_TOOLS`), in its order.
+    const panels = read('web-dashboard/leptos/src/accounts/view/panels.rs');
+    const tools = panels.slice(
+      panels.indexOf('pub const LOG_SOURCE_TOOLS: &[(&str, &str)] = &['),
+      panels.indexOf('];', panels.indexOf('pub const LOG_SOURCE_TOOLS'))
+    );
+    expect([...tools.matchAll(/\("([a-z0-9-]+)", "([^"]+)"\)/g)].map((m) => [m[1], m[2]])).toEqual(
       Object.entries(toolTable.usageLogTools).map(([id, row]) => [
         id,
         (row as { label: string }).label,

@@ -4,8 +4,17 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { installWasmSeam } from './wasm-seam-stub.mjs';
-import { MUTATING_ACTIONS } from '../public/accounts-controller.mjs';
 import { dashboardActionKinds } from '../public/frame-dashboard.mjs';
+
+// The controller's own lists are the runtime's (`accounts/controller/mod.rs`): read from their owner, as the seam stub
+// reads every other page table, so there is no JS copy to drift.
+const controller = readFileSync(new URL('../../web-dashboard/leptos/src/accounts/controller/mod.rs', import.meta.url), 'utf8');
+const constList = (anchor) => {
+  const from = controller.indexOf(anchor) + anchor.length;
+  return [...controller.slice(from, controller.indexOf('];', from)).matchAll(/"([a-z0-9-]+)"/g)].map((m) => m[1]);
+};
+const MUTATING_ACTIONS = constList('pub const MUTATING_ACTIONS: &[&str] = &[');
+const HANDLED_ACTIONS = constList('pub const HANDLED_ACTIONS: &[&str] = &[');
 
 // The list is the runtime's (`web-dashboard/leptos/src/page_actions.rs`): the page reads it through the seam, so a
 // kind added to the frame and not to the page — or the other way round — cannot happen any more.
@@ -41,10 +50,7 @@ test('the Analytics page controls are page actions; its refresh is the frame\'s 
 // Device pass r45: the OpenCode Go row's Remove wallet sent `remove-wallet`, which this list lacked, so the frame
 // dropped the tap before the controller ran it. Every kind the Accounts controller handles must be a page action.
 test('every action the Accounts controller handles is a page action, so no row control is dropped', () => {
-  const source = readFileSync(new URL('../public/accounts-controller.mjs', import.meta.url), 'utf8');
-  const body = source.slice(source.indexOf('async function handle(action, value)'), source.indexOf('function reset()'));
-  const kinds = [...body.matchAll(/case '([a-z-]+)':/g)].map((m) => m[1]);
-  assert.ok(kinds.length > 40, `found ${kinds.length} handled kinds`);
-  for (const kind of kinds) assert.ok(PAGE_ACTIONS.has(kind), `${kind} is a page action`);
+  assert.ok(HANDLED_ACTIONS.length > 40, `found ${HANDLED_ACTIONS.length} handled kinds`);
+  for (const kind of HANDLED_ACTIONS) assert.ok(PAGE_ACTIONS.has(kind), `${kind} is a page action`);
   assert.ok(PAGE_ACTIONS.has('remove-wallet'));
 });

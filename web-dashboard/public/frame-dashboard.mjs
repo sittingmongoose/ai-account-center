@@ -1,9 +1,10 @@
 // The app frame's Home, Accounts & Settings and Details (G5): the frame reads the dashboard itself, as
 // Analytics reads its own (frame-analytics.mjs), so no tab loads the Slint dashboard or its bridge any more. This is
 // bridge.js's content-mode path moved into the top window: the same server calls, timers and guards, the same pure
-// modules (view-model.mjs, accounts-view.mjs, accounts-controller.mjs, claude-open.mjs, account-actions.mjs,
-// auth-view.mjs) and the same views, keys and
-// action kinds as the seam (the runtime's page_actions.rs). Each function names the bridge.js one it
+// modules (view-model.mjs, claude-open.mjs, auth-view.mjs) and the same views, keys and
+// action kinds as the seam (the runtime's page_actions.rs). The Accounts & Settings controller, its view and its
+// action words are the runtime's (`accounts/controller/`, `accounts/view/`, `session/words.rs`); this file runs their
+// effects and owns nothing of theirs. Each function names the bridge.js one it
 // follows. The classic app (bridge.js) is unchanged. Pure apart from the injected fetch, storage, clock, timers and
 // sinks (tests/frame-dashboard.test.mjs).
 //
@@ -14,12 +15,9 @@
 // never zeros.
 import { dashboardViewModel, detailsViewModel, chromeView, intervalLabel, parseIntervalLabel, isCatalogPending, homeFormatProbe, homeZoneFacts } from './view-model.mjs';
 import { needToasts } from './claude-signins.mjs';
-import { accountsViewModel } from './accounts-view.mjs';
 import { transportOf } from './transport.mjs';
 import { pageTable } from './page-tables.mjs';
 import { rememberSessionHours, rememberedSessionHours, forgetSignIn, signedInAt, rememberSeen, lastSeenAt, endedReason } from './auth-view.mjs';
-import { createAccountsController } from './accounts-controller.mjs';
-import { signOutFailureText, copyText } from './account-actions.mjs';
 import { createClaudeOpen, openProgress } from './claude-open.mjs';
 import { setDisplayTimeZone, getDisplayTimeZone } from './time-format.mjs';
 import { installRow as installRowFor, isAppleMobile } from './device.mjs';
@@ -205,7 +203,7 @@ export function createFrameDashboard({
   }
   async function request(path, options = {}) { return (await send(path, options)).payload; }
   const mutation = (path, body, method = 'POST') => request(path, { method, body: JSON.stringify(body) });
-  /** One request built by account-actions.mjs `requests` ({ method, path, body }). */
+  /** One request built by the controller's own routes (`accounts/routes.rs`), as it hands them over. */
   const call = (req) => send(req.path, { method: req.method, ...(req.body !== undefined ? { body: JSON.stringify(req.body) } : {}) });
   function setOnline(value) {
     const next = value !== false;
@@ -294,6 +292,30 @@ export function createFrameDashboard({
       else if (f.type === 'later') { schedule(() => void accountsRun('later', { kind: f.kind }), f.ms); }
     }
   }
+  /** A failed sign-out's words: the runtime's own port (`session/words.rs` `sign_out_failure`). */
+  function signOutFailureText(error) {
+    const code = typeof error?.payload?.code === 'string' ? error.payload.code : '';
+    const status = Number.isFinite(error?.status) ? error.status : 0;
+    try {
+      const json = globalThis.aacWasm?.exports?.signOutFailure?.(error?.network === true, status, code);
+      if (json) return JSON.parse(json);
+    } catch {}
+    return { title: 'Not signed out', body: 'Sign-out failed on the dashboard. Try again.' };
+  }
+
+  /** Copy through the clipboard, or the old selection trick when it is not allowed (account-actions.mjs `copyText`). */
+  async function copyText(value, doc = globalThis.document, nav = globalThis.navigator) {
+    try { if (nav?.clipboard?.writeText) { await nav.clipboard.writeText(value); return true; } } catch {}
+    try {
+      const area = doc.createElement('textarea');
+      area.value = value; area.setAttribute('readonly', ''); area.style.position = 'fixed'; area.style.opacity = '0';
+      doc.body.appendChild(area); area.select();
+      const ok = doc.execCommand('copy');
+      area.remove();
+      return ok === true;
+    } catch { return false; }
+  }
+
   /** One command, queued behind the one before it: the controller's state has one owner, so two never interleave. */
   function accountsRun(name, arg = {}) {
     // one command at a time; a failure never leaves the queue broken or the caller with a rejection
@@ -303,59 +325,31 @@ export function createFrameDashboard({
     accountsQueue = run;
     return run;
   }
-  // The JS controller stays as the fallback for a runtime that predates the controller export (and for the Node page
-  // tests, which have no runtime): exactly one of the two owns the state, chosen by whether the export exists.
-  let pageAccounts = null;
-  const runtimeAccounts = () => typeof accountsExports()?.accountsCommand === 'function';
-  function fallbackAccounts() {
-    if (!pageAccounts) {
-      pageAccounts = createAccountsController({
-        call,
-        changed: () => renderAccounts(),
-        toast: (kind, title, body, ms) => toast(kind, title, body, ms),
-        refresh: () => refresh(true),
-        data: () => serverData,
-        setData: (next) => { applyAccountsData(next); pushAccountsDashboard(next); },
-        strength: (v) => view('accounts-strength', JSON.stringify(v)),
-        copy: (value) => copy(value),
-        open: (url) => { try { open(url); } catch {} },
-        storage,
-        schedule,
-        cancel: cancelLater,
-        now,
-        networkChanged: (net) => accountsNetworkChanged(net),
-      });
-    }
-    return pageAccounts;
-  }
-  /** The page's Sign-in block busy word ("logout"), in whichever controller owns the state. */
+  // The controller is the runtime's (`leptos/src/accounts/controller/`): it owns the page state, and every effect it
+  // returns is run here. The page and its runtime ship together, so there is no second owner to fall back to.
+  /** The page's Sign-in block busy word ("logout"). */
   function setSigninBusy(busy) {
-    if (runtimeAccounts()) { void accountsRun('signinBusy', { busy }).then(renderAccounts); return; }
-    fallbackAccounts().state.signin.busy = busy;
-    renderAccounts();
+    void accountsRun('signinBusy', { busy }).then(renderAccounts);
   }
   const accounts = {
     /** The page state, as the view's context reads it. */
-    get state() { return runtimeAccounts() ? accountsStateObject() : fallbackAccounts().state; },
+    get state() { return accountsStateObject(); },
     /** True when the controller ran the action (the frame's own commands fall through). */
     handle(action, value) {
-      if (!runtimeAccounts()) return fallbackAccounts().handle(action, value);
       if (!accountsHandles(action)) return Promise.resolve(false);
       return accountsRun('handle', { action, value }).then(() => true, () => true);
     },
-    loadRegistry: () => (runtimeAccounts() ? accountsRun('loadRegistry') : fallbackAccounts().loadRegistry()),
-    loadSignin: () => (runtimeAccounts() ? accountsRun('loadSignin') : fallbackAccounts().loadSignin()),
-    loadPrefs: () => (runtimeAccounts() ? accountsRun('loadPrefs') : fallbackAccounts().loadPrefs()),
-    loadAll: () => (runtimeAccounts() ? accountsRun('loadAll') : fallbackAccounts().loadAll()),
+    loadRegistry: () => accountsRun('loadRegistry'),
+    loadSignin: () => accountsRun('loadSignin'),
+    loadPrefs: () => accountsRun('loadPrefs'),
+    loadAll: () => accountsRun('loadAll'),
     /** The one-time move of an older build's local "Show on dashboard" list: the frame reads its storage. */
     migrateLocalHidden() {
-      if (!runtimeAccounts()) return fallbackAccounts().migrateLocalHidden();
       let arg = {};
       try { if (storage) arg = { storage: storage.getItem('aac-hidden-providers') }; } catch {}
       return accountsRun('migrate', arg);
     },
     reset() {
-      if (pageAccounts) pageAccounts.reset();
       for (const provider of [...accountsTimers.keys()]) disarmAccountsTimer(provider);
       void accountsRun('reset');
     },
@@ -467,29 +461,23 @@ export function createFrameDashboard({
         install: installRow(),
       };
       const data = serverData || { accounts: [], providers: [] };
-      let vm = null;
-      let builtInRuntime = false;
       const exports = globalThis.aacWasm?.exports;
-      if (exports?.accountsView) {
-        try {
-          const built = JSON.parse(exports.accountsView(JSON.stringify(data), JSON.stringify(ctx)));
-          // A view this page does not know is not drawn at all: fall back rather than half-draw it.
-          if (built?.version === 4) { vm = built; builtInRuntime = true; }
-        }
-        catch (error) { try { console.error('Accounts & Settings could not be built in the runtime.', error); } catch {} }
+      // The view is the runtime's (`accountsView`, accounts/view/mod.rs): a page whose runtime lacks it draws nothing
+      // rather than a second engine's copy.
+      if (typeof exports?.accountsView !== 'function') return;
+      let vm = null;
+      try {
+        const built = JSON.parse(exports.accountsView(JSON.stringify(data), JSON.stringify(ctx)));
+        // A view this page does not know is not drawn at all: never half-draw it.
+        if (built?.version === 4) vm = built;
       }
-      // An older runtime (or a page test with no wasm) draws the JS builder's view instead.
-      if (!vm) vm = accountsViewModel(data, context({
-        refreshing: false,
-        refreshSeconds: refreshIntervalSeconds, refreshKnown: refreshSettingsKnown, updateJob,
-        serverVersion: serverData?.server?.version,
-        origin, transport, sessionHours, signedInAt: signedInAt(storage),
-        registry: st.registry, flows: st.flows, lines: st.lines, busyAct: st.busyAct, visPending: st.visPending, check: authCheck, signin: st.signin, prefs: st.prefs,
-      }));
+      catch (error) { try { console.error('Accounts & Settings could not be built in the runtime.', error); } catch {} }
+      if (!vm) return;
+      // the Settings "Home screen app" row state (device.mjs installRow), carried in the context above
       vm.install = ctx.install;
       // which builder drew this view, for the kit's row only (window.__aacLastAccounts carries the delivered view):
       // the `?e2e` decision is the frame's (dash.rs `e2ePage`), so a golden or a person never sees this key.
-      if (globalThis.aacWasm?.exports?.e2ePage?.() === true) vm.builtBy = builtInRuntime ? 'runtime' : 'page';
+      if (globalThis.aacWasm?.exports?.e2ePage?.() === true) vm.builtBy = 'runtime';
       pushModel('accounts', JSON.stringify(vm));
     } catch (error) { try { console.error('Accounts & Settings could not be drawn.', error); } catch {} }
   }

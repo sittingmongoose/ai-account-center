@@ -17,6 +17,16 @@ use std::rc::Rc;
 use wasm_bindgen::prelude::Closure;
 use wasm_bindgen::{JsCast, JsValue};
 
+/// A failed sign-out's words, for the frame's toast (`words.rs` `sign_out_failure`, account-actions.mjs
+/// `signOutFailureText`). The frame asks; the words stay here.
+#[allow(dead_code)] // exported to the page through the seam; the browser calls it, Rust does not
+#[wasm_bindgen::prelude::wasm_bindgen(js_name = signOutFailure)]
+pub fn sign_out_failure_json(network: bool, status: f64, code: &str) -> String {
+    let status = (status.is_finite() && status > 0.0 && status < 65536.0).then_some(status as u16);
+    let banner = words::sign_out_failure(network, status, Some(code));
+    serde_json::json!({ "title": banner.title, "body": banner.body }).to_string()
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Strength {
