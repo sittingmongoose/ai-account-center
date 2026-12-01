@@ -1022,7 +1022,6 @@ fn scan_inner(mut request: Request, home: &Path, env: &Env, index: Option<&Path>
     // once, not listed again (seal.rs).
     if let Some(index) = index {
         collector.open_seals(&crate::seal::store_path(index));
-        collector.decoded = Some(read::decoded::Cache::beside(index));
     }
     // Network and FUSE mounts answer a probe first, or are never touched (FIX-ROUND-BIG 9). One under
     // home may hold logs a walk from home would have found: those kinds are partial.

@@ -163,7 +163,6 @@ pub struct Collector {
     /// Folders whose whole listing was settled logs the last time they were listed, so the walk can
     /// stat one folder where it listed a folder and stat'ed every entry.
     seals: crate::seal::Seals,
-    pub(crate) decoded: Option<crate::read::decoded::Cache>,
 }
 
 #[derive(Default)]
@@ -313,7 +312,6 @@ impl Collector {
             settled: BTreeMap::new(),
             settled_hits: HashMap::new(),
             seals: crate::seal::Seals::none(),
-            decoded: None,
         }
     }
 
@@ -330,17 +328,6 @@ impl Collector {
 
     pub fn deadline(&self) -> Instant {
         self.deadline
-    }
-
-    pub(crate) fn decoded_archive(
-        &mut self,
-        source: &mut std::fs::File,
-        path: &Path,
-        key: &str,
-    ) -> Option<crate::read::decoded::Copy> {
-        let (copy, spent) = self.decoded.as_mut()?.open(source, path, key);
-        self.deadline += spent;
-        copy
     }
 
     pub fn prior_print(&self, kind: &str, key: &str) -> Option<&PriorPrint> {
