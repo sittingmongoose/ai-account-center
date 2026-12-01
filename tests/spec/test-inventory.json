@@ -2728,6 +2728,13 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "crates/aac-xtask/tests/line_endings.rs",
+      "kind": "helper",
+      "evidence": [
+        "helper"
+      ]
+    },
+    {
       "file": "crates/aac-xtask/tests/perf_parity.rs",
       "kind": "helper",
       "evidence": [
@@ -2988,13 +2995,6 @@
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
-    },
-    {
-      "file": "tests/unit/scripts/check-line-endings.test.ts",
-      "kind": "helper",
-      "evidence": [
-        "helper"
-      ]
     },
     {
       "file": "tests/unit/scripts/deploy-lineage.test.ts",

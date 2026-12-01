@@ -10,7 +10,6 @@ X2 adds these commands; `scripts/dev-install.sh` now stages through `release sta
 | `scripts/stage-dashboard-package.js --verify-release-artifacts <package>` | `release stage --verify-release-artifacts <package>` |
 | `scripts/postinstall.js` core | `release postinstall` |
 | `scripts/postuninstall.js` | `release postuninstall` |
-| `scripts/check-line-endings.js` | `check line-endings` |
 | `scripts/personal-detail-guard.js` | `check personal` |
 | `tests/docs/documentation-freshness.js` | `check docs` |
 | `tests/docs/quickstart-parity.sh` | `check quickstart` |
