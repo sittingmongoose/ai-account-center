@@ -571,3 +571,39 @@ fn undated_cursor_usage_still_counts_as_unreadable_after_the_cutoff_moves() {
         "the fingerprint still applies"
     );
 }
+
+/// REVIEW-r15b M5: a checkout nested inside an experiment log folder is a project, never a source
+/// of usage. Its log-shaped fixtures stay unread while the real log beside it is read.
+#[cfg(unix)]
+#[test]
+fn a_checkout_nested_in_an_experiment_folder_never_supplies_rows() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    let candidate = h.join("lab/codex");
+    fs::create_dir_all(&candidate).unwrap();
+    fs::write(
+        candidate.join("rollout-2026-09-30T15-00-00-cccccccc-0000-0000-0000-000000000001.jsonl"),
+        rollout("real-log", 147),
+    )
+    .unwrap();
+    let repo = candidate.join("example-repo");
+    fs::create_dir_all(repo.join(".git")).unwrap();
+    fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    fs::write(
+        repo.join("rollout-2026-09-30T16-00-00-cccccccc-0000-0000-0000-000000000002.jsonl"),
+        rollout("fixture-log", 900),
+    )
+    .unwrap();
+    let roots = aac_usage::discover::experiment_roots(h, std::time::Duration::from_secs(5));
+    assert_eq!(
+        roots.found.get("codex").cloned().unwrap_or_default(),
+        vec![candidate.clone()]
+    );
+    let ask = request(&["codex"], false);
+    let answer = protocol::scan(&ask, h, &env(h));
+    assert_eq!(
+        sums(&answer, "codex")[0],
+        147,
+        "the checkout's fixture was read as usage"
+    );
+}

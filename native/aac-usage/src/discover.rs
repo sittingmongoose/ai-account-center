@@ -1070,6 +1070,11 @@ pub(crate) fn holds_logs(kind: &str, dir: &Path) -> (bool, bool) {
             };
             if meta.is_dir() {
                 if !fsx::skipped(&name) {
+                    // A checkout anywhere below the candidate is a project whose log-shaped files
+                    // are fixtures; the preflight never enters one (REVIEW-r15b M5, DESIGN 16.5).
+                    if fsx::exists(&path.join(".git")) {
+                        continue;
+                    }
                     if depth >= 3 {
                         return (true, failed);
                     }

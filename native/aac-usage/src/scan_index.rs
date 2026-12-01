@@ -67,6 +67,11 @@ fn stamp(path: &Path) -> std::io::Result<String> {
 fn excluded(name: &str) -> bool {
     name.starts_with('.') || fsx::skipped(name) || name == "PM-Experiments" || fsx::personal_or_cloud(name)
 }
+/// Whether the candidate folder is itself a checkout root: its log-shaped files are fixtures
+/// (DESIGN 16.5), including when an earlier build's index saved it before this check existed.
+fn is_checkout(path: &Path) -> bool {
+    fsx::exists(&path.join(".git"))
+}
 fn within_home(home: &Path, path: &Path) -> bool {
     let Ok(relative) = path.strip_prefix(home) else {
         return false;
@@ -217,7 +222,11 @@ impl Index {
             self.listings.retain(|path, _| self.used.contains(path));
         }
     }
-    fn result(&self) -> discover::ExperimentRoots {
+    /// The roots this walk may hand to the readers. A candidate saved by an earlier build is
+    /// checked again before it is returned: a resumed index can already hold a folder that has
+    /// since become a checkout, and `within_home` deliberately skips the candidate's own `.git`
+    /// (REVIEW-r15b M5).
+    fn result(&mut self) -> discover::ExperimentRoots {
         let mut result = discover::ExperimentRoots {
             optional_limited: !self.pending.is_empty(),
             found: Default::default(),
@@ -225,12 +234,14 @@ impl Index {
             limits: Default::default(),
         };
         for kind in KINDS {
+            if let Some(paths) = self.found.get_mut(kind) {
+                paths.retain(|path| within_home(&self.home, path) && !is_checkout(path));
+            }
             if let Some(paths) = self.found.get(kind) {
                 result.found.insert(
                     kind,
                     paths
                         .iter()
-                        .filter(|path| within_home(&self.home, path))
                         .take(discover::EXPERIMENT_MAX_ROOTS)
                         .cloned()
                         .collect(),

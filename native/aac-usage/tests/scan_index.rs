@@ -265,3 +265,64 @@ fn a_saved_candidate_never_follows_a_replaced_parent_symlink() {
             .is_some_and(|roots| roots.iter().any(|r| r.starts_with(&lab)))
     );
 }
+
+/// REVIEW-r15b M5: a checkout nested inside a candidate folder is never an experiment log folder,
+/// so a candidate whose only logs sit in such a checkout is not admitted at all.
+#[test]
+fn a_checkout_nested_in_an_experiment_folder_is_never_a_log_folder() {
+    let home = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let repo = home.path().join("lab/codex/example-repo");
+    fs::create_dir_all(repo.join(".git")).unwrap();
+    fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    fs::write(repo.join("rollout-fixture.jsonl"), "{}\n").unwrap();
+    let cold = discover::experiment_roots(home.path(), Duration::from_secs(5));
+    assert!(
+        cold.found.is_empty(),
+        "the preflight entered a nested checkout: {:?}",
+        cold.found
+    );
+    let indexed = discover::experiment_roots_indexed(home.path(), cache.path(), Duration::from_secs(5), 20_000);
+    assert!(
+        indexed.found.is_empty(),
+        "the durable index entered a nested checkout: {:?}",
+        indexed.found
+    );
+}
+
+/// REVIEW-r15b M5: an index saved by an earlier build can already name a folder that is a
+/// checkout. A resumed walk re-checks and drops it, in the answer and in the saved index.
+#[test]
+fn a_resumed_index_never_returns_a_checkout_saved_before_the_check() {
+    use serde_json::json;
+    let home = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let candidate = home.path().join("lab/codex");
+    fs::create_dir_all(candidate.join(".git")).unwrap();
+    fs::write(candidate.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    fs::write(candidate.join("rollout-fixture.jsonl"), "{}\n").unwrap();
+    let saved = json!({
+        "version": 1,
+        "home": home.path(),
+        "pending": [{"path": home.path().join("lab"), "depth": 0, "after": "codex"}],
+        "listings": {},
+        "used": [home.path()],
+        "found": {"codex": [candidate]},
+        "failed": {},
+    });
+    fs::write(cache.path().join("index.json"), saved.to_string()).unwrap();
+    let answer =
+        discover::experiment_roots_indexed(home.path(), cache.path(), Duration::from_secs(5), 20_000);
+    assert!(
+        answer.found.get("codex").is_none_or(|roots| roots.is_empty()),
+        "the resumed index returned a checkout: {:?}",
+        answer.found
+    );
+    let after: serde_json::Value =
+        serde_json::from_slice(&fs::read(cache.path().join("index.json")).unwrap()).unwrap();
+    assert!(
+        after["found"]["codex"].as_array().is_none_or(|roots| roots.is_empty()),
+        "the checkout stayed in the saved index: {}",
+        after["found"]["codex"]
+    );
+}

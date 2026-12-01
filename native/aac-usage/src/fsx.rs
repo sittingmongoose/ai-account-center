@@ -590,7 +590,11 @@ pub fn walk_t3_files(
 ) -> Vec<(PathBuf, (u64, u64))> {
     let mut found = Vec::new();
     let start = realpath(root);
-    if same_or_inside(&start, exclude) || !discovery_metadata(collector, kind, &start).is_some_and(|meta| meta.is_dir())
+    // A checkout is a project, never an experiment log folder: its log-shaped files are fixtures,
+    // so neither it nor anything below it is read (DESIGN 16.5, REVIEW-r15b M5).
+    if fs::symlink_metadata(start.join(".git")).is_ok()
+        || same_or_inside(&start, exclude)
+        || !discovery_metadata(collector, kind, &start).is_some_and(|meta| meta.is_dir())
     {
         return found;
     }
@@ -659,6 +663,11 @@ pub fn walk_t3_files(
                 continue;
             };
             if meta.is_dir() {
+                // Never descend into a checkout nested inside a candidate folder: its files are
+                // fixtures even when a log-shaped one sits at its root (REVIEW-r15b M5).
+                if fs::symlink_metadata(real.join(".git")).is_ok() {
+                    continue;
+                }
                 if depth < 64 {
                     pending.push((real, depth + 1));
                 } else if leaves_unread(&real) {
