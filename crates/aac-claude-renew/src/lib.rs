@@ -89,18 +89,29 @@ mod tests {
 
     #[test]
     fn scrub_covers_the_status_parsers_whole_address_grammar() {
-        // R21-1: `config::safe_email` (the status parser's guard) accepts a one-letter final
-        // label and the `._+-` alphabet; the scrubber must cover every shape it lets through.
+        // R21-1/R22-1: `config::safe_email` (the status parser's guard) accepts a one-letter
+        // final label, a trailing-dot domain and further `@`s after the first; the scrubber
+        // must cover every shape it lets through, in full: no part of the address may remain.
         for address in [
             "x@mx.a",
             "a+b@c.d",
             "one.two-three_four@mx.a",
             "first@second@third.d",
+            "worker@mx.",
+            "a@b.",
+            "alice@mx.a@relay",
+            "user@mx.@relay",
+            "first@second@third.",
         ] {
+            assert!(crate::config::safe_email(address), "{address}");
             let text = format!("{address}: renewing (logged_out)");
-            let out = scrub(&text);
-            assert!(!out.contains(address), "{address}: {out}");
-            assert!(out.contains("renewing"), "{address}: {out}");
+            assert_eq!(scrub(&text), "<hidden>: renewing (logged_out)", "{address}");
+        }
+        // Shapes the parser rejects today can still sit in a log an earlier release wrote;
+        // the scrubber hides anything address-shaped, not only what `safe_email` accepts.
+        for address in ["first@second@third", "o'neil+tag@mx.a"] {
+            let text = format!("{address}: renewing (logged_out)");
+            assert_eq!(scrub(&text), "<hidden>: renewing (logged_out)", "{address}");
         }
     }
 
