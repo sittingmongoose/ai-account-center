@@ -219,6 +219,10 @@ export default (ctx) => {
 			homeView(_t, { dashboard, profiles = null, antigravity = null, contextHeader = '', platform = 'mac' }) {
 				return builder ? builder.reply({ dashboard, profiles, antigravity, contextHeader, platform }) : Promise.resolve(null);
 			},
+			/** Compose Details for the requested account from the fixture's held dashboard answers. */
+			detailsView(_t, input) {
+				return builder ? builder.details(input) : Promise.resolve(null);
+			},
 			/** The served Analytics view for a made-up answer and the page's context header (null: refused). */
 			rustAnalytics(_t, payload, context) { return builder ? builder.analytics(payload, context) : Promise.resolve(null); },
 			/** What the kit's Rust service served for Analytics so far (null: no builder). */

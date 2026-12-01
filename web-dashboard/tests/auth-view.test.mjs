@@ -162,7 +162,7 @@ test('the sign-in screen states the remembered lifetime and words an unknown one
   const fs = await import('node:fs');
   const page = fs.readFileSync(new URL('../leptos/src/session/mod.rs', import.meta.url), 'utf8');
   const machine = fs.readFileSync(new URL('../leptos/src/session/machine.rs', import.meta.url), 'utf8');
-  const dashboard = fs.readFileSync(new URL('../public/frame-dashboard.mjs', import.meta.url), 'utf8');
+  const dashboard = fs.readFileSync(new URL('../leptos/src/dash/controller/accounts.rs', import.meta.url), 'utf8');
   // The frame's sign-in page (session mod.rs session_line, unit-tested there) words an unknown lifetime without a number.
   assert.match(page, /0 => "Session length is set in the dashboard's Settings"\.into\(\)/);
   assert.match(page, /session_line\(view\.with\(\|v\| v\.session_hours\)\)/);
@@ -171,7 +171,7 @@ test('the sign-in screen states the remembered lifetime and words an unknown one
   // it from Settings' session read, so the next sign-in page states it.
   assert.match(machine, /\(env\.store\.get\)\(words::LIFETIME_KEY\)/);
   assert.match(machine, /fn learn_session_hours/);
-  assert.match(dashboard, /learnSessionHours\(st\.signin\?\.session\?\.sessionTimeoutHours\)/);
+  assert.match(dashboard, /state\.accounts\.state\.signin\["session"\]\["sessionTimeoutHours"\]/);
   // Nothing of the sign-in is JavaScript any more: the state machine lives in Rust (`leptos/src/session`).
   assert.equal(fs.existsSync(new URL('../public/frame-session.mjs', import.meta.url)), false);
 });

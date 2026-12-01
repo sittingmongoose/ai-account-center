@@ -3,7 +3,7 @@
 //! The server answers every page address with this app (`/app/<page>`, and the classic app's `/`, `/analytics`,
 //! `/accounts/<provider>` and the rest, which open the same tabs: `page_from_location`). It is the app frame (PLAN step
 //! 4): the header, tab bar, Duo strip and band, sign-in, and all five tabs, every one drawn here and reading its own
-//! data: Home and Accounts the dashboard's (dash.rs, `public/frame-dashboard.mjs`). The Slint app it replaced was
+//! data: Home and Accounts the dashboard's (dash.rs). The Slint app it replaced was
 //! retired in Leptos finish (step 9). With `?embed=1` a Status or Scoreboard page is its content alone (it was shown in
 //! the retired Slint shell's iframe, which sent the theme as `{type: "aac-theme", mode}`).
 
@@ -30,7 +30,6 @@ mod analytics;
 pub mod api;
 mod blocks;
 mod cards;
-pub mod claude_open;
 pub mod dash;
 mod details;
 mod drafts;
@@ -183,7 +182,7 @@ impl Page {
         }
     }
 
-    /// Its data, actions and header line come from the dashboard controller (dash.rs, `public/frame-dashboard.mjs`),
+    /// Its data, actions and header line come from the dashboard controller (dash.rs),
     /// which the frame starts the first time such a tab is shown; until G5 these were the bridged tabs (`bridged()`).
     /// Analytics reads its own (analytics/feed.rs). Contract (analytics-native L2): the `dashboard` view these tabs
     /// draw also goes to `analytics::feed::dashboard_view` (dash.rs `deliver`), so Analytics follows an account hidden,

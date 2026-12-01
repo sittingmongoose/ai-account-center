@@ -87,7 +87,7 @@ async function openAccounts(t) {
 async function warmCopiesDone(t) {
 	await t.page.waitForFunction(() => performance.now() > 4300, null, { timeout: 15000 });
 	await t.page.evaluate(async () => {
-		await Promise.allSettled([window.aacLoadAnalytics?.(), window.aacLoadDashboard?.()]);
+		await Promise.allSettled([window.aacLoadAnalytics?.(), window.aacLoadTimeFormat?.()]);
 		const pages = ['/', '/app/home', '/app/analytics', '/app/accounts', '/app/status', '/app/scoreboard'];
 		for (let i = 0; i < 100 && !pages.every((p) => performance.getEntriesByName(location.origin + p).length); i++)
 			await new Promise((done) => setTimeout(done, 100));

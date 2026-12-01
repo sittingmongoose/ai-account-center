@@ -66,31 +66,20 @@ if (rustHome) {
 	ANSWERS['/api/accounts/dashboard'] = () => rustHome.offered(accounts());
 	for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => { rustHome.stop(); process.exit(0); });
 }
-// D7 device spec (with AAC_FIXTURE_RUST_HOME): /__d7/home-spec runs every case of tests/spec/views/home/cases.json
-// (and AAC_FIXTURE_HOME_FUZZ, a fuzz.mjs table, when set) through this browser's own view-model.mjs, and the proxy
-// builds each with Rust for this browser's format probe (time-format.mjs): equal bytes, a decline, or a named
-// difference. Test harness only (loopback, made-up data); the dashboard has no such route.
-const SPEC_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../../tests/spec/views/home');
-function specCases() {
-	const tables = [path.join(SPEC_DIR, 'cases.json'), ...(process.env.AAC_FIXTURE_HOME_FUZZ ? [process.env.AAC_FIXTURE_HOME_FUZZ] : [])];
-	return tables.flatMap((file) => JSON.parse(fs.readFileSync(file, 'utf8')).cases)
-		.map(({ name, dashboard, profiles, antigravity, ctx, presentation }) => ({ name, dashboard, profiles, antigravity, ctx, presentation }));
-}
+// The device's own browser probe is checked against the committed Home spec corpus.
+const specCases = () => JSON.parse(fs.readFileSync(
+	path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../../tests/spec/views/home/cases.json'), 'utf8'
+)).cases;
 const SPEC_PAGE = `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>D7 Home spec</title><body style="font:15px -apple-system,sans-serif;margin:16px"><h3>D7 Home spec in this browser</h3>
 <pre id="out" style="white-space:pre-wrap">running...</pre><script type="module">
 const out = document.getElementById('out');
 try {
-  const vm = await import('/view-model.mjs');
   const tf = await import('/time-format.mjs');
-  const cases = await (await fetch('/__d7/home-cases')).json();
-  const results = cases.map((c) => {
-    tf.setDisplayTimeZone(c.ctx.timeZone);
-    try {
-      return { name: c.name, json: JSON.stringify(vm.dashboardViewModel(c.dashboard, { now: c.ctx.now, profiles: c.profiles, platform: c.ctx.platform, antigravityInventory: c.antigravity, intervalSeconds: c.ctx.intervalSeconds, username: c.ctx.username, host: c.ctx.host })) };
-    } catch { return { name: c.name, json: null }; }
-  });
-  const answer = await (await fetch('/__d7/home-check', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ probe: tf.homeFormatProbe(), engine: navigator.userAgent, results }) })).json();
+  const answer = await (await fetch('/__d7/home-check', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ probe: tf.homeFormatProbe(), engine: navigator.userAgent })
+  })).json();
   out.textContent = JSON.stringify(answer, null, 1);
   document.title = answer.differ.length ? 'D7 spec: DIFFERENT' : 'D7 spec: EQUAL';
 } catch (e) { out.textContent = 'error: ' + e; }
@@ -223,26 +212,22 @@ const server = http.createServer((req, res) => {
 	}
 	if (rustHome && pathname.startsWith('/__d7/')) {
 		if (req.method === 'GET' && pathname === '/__d7/home-spec') { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' }); res.end(SPEC_PAGE); return; }
-		if (req.method === 'GET' && pathname === '/__d7/home-cases') { res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(JSON.stringify(specCases())); return; }
 		if (req.method === 'POST' && pathname === '/__d7/home-check') {
 			const chunks = [];
 			req.on('data', (d) => chunks.push(d)).on('end', async () => {
-				const { probe, engine, results } = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-				const byName = new Map(specCases().map((c) => [c.name, c]));
-				const summary = { engine, probe, cases: results.length, equal: 0, refused: 0, differ: [] };
-				for (const r of results) {
-					const c = byName.get(r.name);
-					if (!c) { summary.refused++; continue; }
-					// the stored envelope facts, with this browser's own probe as the page's context would carry it
+				const { probe, engine } = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+				const cases = specCases();
+				const summary = { engine, probe, cases: cases.length, equal: 0, refused: 0, differ: [] };
+				for (const c of cases) {
 					const data = { ctx: { ...c.ctx, formatProbe: probe }, dashboard: c.dashboard, profiles: c.profiles, antigravity: c.antigravity };
 					const view = await rustHome.build({ data, presentation: c.presentation });
 					if (!view) { summary.refused++; continue; }
 					const rust = JSON.stringify(view);
-					if (rust === r.json) { summary.equal++; continue; }
+					if (rust === c.expected) { summary.equal++; continue; }
 					let i = 0;
-					const js = r.json ?? '';
-					while (i < js.length && js[i] === rust[i]) i++;
-					summary.differ.push({ name: r.name, at: i, js: js.slice(Math.max(0, i - 40), i + 60), rust: rust.slice(Math.max(0, i - 40), i + 60) });
+					const expected = c.expected ?? '';
+					while (i < expected.length && expected[i] === rust[i]) i++;
+					summary.differ.push({ name: c.name, at: i, expected: expected.slice(Math.max(0, i - 40), i + 60), rust: rust.slice(Math.max(0, i - 40), i + 60) });
 				}
 				console.log(`home spec in ${engine.slice(0, 80)}: ${summary.equal} equal, ${summary.refused} refused, ${summary.differ.length} differ`);
 				res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
@@ -251,20 +236,27 @@ const server = http.createServer((req, res) => {
 			return;
 		}
 	}
-	if (rustHome && req.method === 'GET' && pathname === '/api/views/home') {
+	if (rustHome && req.method === 'GET' && ['/api/views/home', '/api/views/details'].includes(pathname)) {
 		const check = http.request({ host: '127.0.0.1', port: target, path: '/api/auth/check', headers: { cookie: req.headers.cookie || '', host: req.headers.host } }, (r) => {
 			let body = '';
 			r.on('data', (d) => (body += d)).on('end', async () => {
 				let signedIn = false;
 				try { const s = JSON.parse(body); signedIn = s.authenticated === true || s.authRequired === false; } catch {}
 				if (!signedIn) { res.writeHead(401, { 'content-type': 'application/json' }); res.end('{"error":"Sign in first.","code":"auth_required"}'); return; }
-				const reply = await rustHome.reply({
-					dashboard: ANSWERS['/api/accounts/dashboard'](url),
-					profiles: homeProfiles().profiles,
-					antigravity: await upstreamJson('/api/antigravity/profiles', req.headers.cookie),
+				const input = {
+					dashboard: rustHome.offered(DEEP ? deepDashboard() : richJson('GET', '/api/accounts/dashboard') ?? accounts()),
+					profiles: richJson('GET', '/api/claude/desktop-profiles')?.profiles ?? homeProfiles().profiles,
+					antigravity: DEEP ? deepAntigravity() : await upstreamJson('/api/antigravity/profiles', req.headers.cookie),
 					contextHeader: req.headers['x-aac-home-context'],
 					platform: url.searchParams.get('platform') ?? 'mac',
-				});
+				};
+				if (pathname === '/api/views/details') {
+					const view = await rustHome.details({ ...input, id: url.searchParams.get('id') ?? '' });
+					res.writeHead(view ? 200 : 404, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+					res.end(JSON.stringify(view ?? { error: 'No account view is available.' }));
+					return;
+				}
+				const reply = await rustHome.reply(input);
 				// a decline names what this browser's formatters wrote (fixed reference values, no account data)
 				let probe = null;
 				try { probe = JSON.parse(decodeURIComponent(req.headers['x-aac-home-context'] || '')).formatProbe; } catch {}

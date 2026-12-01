@@ -1,19 +1,9 @@
 // Body overlays follow the owning route and current Duo geometry. Synthetic fixtures only.
 import { readFileSync } from 'node:fs';
-import { fixture, open as pin } from './duo-poll.check.mjs';
+import { fixture, open as pin, openFixtureDetails } from './duo-poll.check.mjs';
 
 const read = (name) =>
   JSON.parse(readFileSync(new URL(`../../../leptos/fixtures/${name}`, import.meta.url)));
-async function bridge(t, key, view) {
-  // the view as the frame's dashboard controller sends it (public/frame-dashboard.mjs, an `aac-dash` event)
-  await t.page.evaluate(
-    ({ key, view }) =>
-      window.dispatchEvent(
-        new CustomEvent('aac-dash', { detail: { key, json: view ? JSON.stringify(view) : '' } })
-      ),
-    { key, view }
-  );
-}
 const frames = (t) =>
   t.page.evaluate(
     () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))
@@ -282,7 +272,7 @@ for (const kind of ['pin', 'viewer', 'details']) {
     if (kind === 'viewer')
       await t.page.locator('.c2-sheet-host [data-focus-role="media-enlarge"]').first().click();
     if (kind === 'details')
-      await bridge(t, kind, { id: 'fixture', title: 'Synthetic account', meters: [], amounts: [], facts: [] });
+      await openFixtureDetails(t, { id: 'fixture', title: 'Synthetic account', meters: [], amounts: [], facts: [] });
     const selector = {
       pin: '.c2-sheet-host .sheet',
       viewer: '.viewer',
@@ -306,6 +296,11 @@ for (const kind of ['pin', 'viewer', 'details']) {
       `${kind}: responsive surface keeps its lock`,
       await t.page.evaluate(() => document.body.style.position === 'fixed')
     );
+    if (kind === 'details') {
+      await t.page.goBack();
+      await t.page.waitForSelector('.details', { state: 'detached' });
+      await t.check('Back closes Details before leaving Status', new URL(t.page.url()).pathname === '/app/status');
+    }
     await retired(t, kind);
   };
 }

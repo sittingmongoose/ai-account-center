@@ -549,12 +549,8 @@ fn a_pasted_session_holds_its_cookie_while_a_workspace_is_chosen() {
         "qwen\nname=value; other=1\n",
     );
     assert_eq!(ctl.state.flows["qwen"]["step"], json!("choose"));
-    // the cookie is not in the state the view reads
-    assert!(
-        !serde_json::to_string(&ctl.state.json())
-            .unwrap()
-            .contains("name=value")
-    );
+    // The view reads State directly. The cookie stays in the reducer's private secrets.
+    assert!(!format!("{:?}", ctl.state).contains("name=value"));
     act(&mut ctl, &mut server, "web-session-pick", "qwen:w2");
     assert_eq!(server.calls[1].2["workspaceId"], json!("w2"));
     assert_eq!(ctl.state.flows["qwen"]["step"], json!("done"));

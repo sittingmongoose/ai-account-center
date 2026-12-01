@@ -279,7 +279,7 @@ impl Core {
     }
 
     /// How long a remembered sign-in lasts, from the server's lifetime in hours.
-    fn learn_session_hours(&mut self, hours: i64) {
+    pub(super) fn learn_session_hours(&mut self, hours: i64) {
         if hours <= 0 {
             return;
         }

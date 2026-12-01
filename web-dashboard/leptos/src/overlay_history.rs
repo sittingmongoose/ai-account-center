@@ -3,8 +3,7 @@
 //! but never a tab's entry: after a tab change the entry on top is the frame's, and Back would undo the tab.
 //!
 //! The rules are `Core`, plain data with the width and the current history state handed in, so they test on the host
-//! (the JS suite's two cases, by name). The browser half installs `window.aacFrameOverlay` for the dashboard controller
-//! (`push`, `consume`, `depth`) and answers the frame's own `popstate`.
+//! (the JS suite's two cases, by name). The dashboard controller calls this directly and the frame forwards `popstate`.
 
 use leptos::prelude::window;
 use wasm_bindgen::JsValue;
@@ -39,7 +38,8 @@ pub struct Core {
 }
 
 impl Core {
-    pub fn depth(&self) -> u32 {
+    #[cfg(test)]
+    fn depth(&self) -> u32 {
         self.depth
     }
 
@@ -103,53 +103,33 @@ fn state_is_ours() -> bool {
         .is_some_and(|aac| aac == "overlay")
 }
 
-/// Installs `window.aacFrameOverlay` for the dashboard controller (`push`, `consume`, `depth`). The controller calls it
-/// where it used to keep its own depth counter.
-pub fn install() {
-    let api = js_sys::Object::new();
-    let set = |name: &str, value: JsValue| {
-        let _ = js_sys::Reflect::set(&api, &name.into(), &value);
+/// Open one Details history entry on narrow screens.
+pub(crate) fn push() {
+    if !CORE.with(|core| core.borrow_mut().push(width())) {
+        return;
+    }
+    let Ok(history) = window().history() else {
+        return;
     };
+    let state = js_sys::Object::new();
+    let _ = js_sys::Reflect::set(&state, &"aac".into(), &"overlay".into());
+    let _ = history.push_state_with_url(&state, "", None);
+}
 
-    let push = wasm_bindgen::closure::Closure::<dyn Fn()>::new(move || {
-        let take = CORE.with(|core| core.borrow_mut().push(width()));
-        if !take {
-            return;
-        }
-        let Ok(history) = window().history() else {
-            return;
-        };
-        let state = js_sys::Object::new();
-        let _ = js_sys::Reflect::set(&state, &"aac".into(), &"overlay".into());
-        let _ = history.push_state_with_url(&state, "", None);
-    });
-    set("push", push.into_js_value());
-
-    let consume = wasm_bindgen::closure::Closure::<dyn Fn()>::new(move || {
-        let ours = state_is_ours();
-        let action = CORE.with(|core| core.borrow_mut().consume(width(), ours));
-        if action != Consume::Back {
-            return;
-        }
-        let Ok(history) = window().history() else {
-            return;
-        };
-        if history.back().is_err() {
-            // The entry could not be taken back: do not swallow the next person-pressed Back.
-            CORE.with(|core| {
-                let mut core = core.borrow_mut();
-                let _ = core.popped();
-            });
-        }
-    });
-    set("consume", consume.into_js_value());
-
-    let depth = wasm_bindgen::closure::Closure::<dyn Fn() -> JsValue>::new(move || {
-        CORE.with(|core| JsValue::from_f64(core.borrow().depth() as f64))
-    });
-    set("depth", depth.into_js_value());
-
-    let _ = js_sys::Reflect::set(&window(), &"aacFrameOverlay".into(), &api);
+/// Close the entry belonging to Details while preserving the tab's history.
+pub(crate) fn consume() {
+    let ours = state_is_ours();
+    let action = CORE.with(|core| core.borrow_mut().consume(width(), ours));
+    if action == Consume::Back
+        && window()
+            .history()
+            .and_then(|history| history.back())
+            .is_err()
+    {
+        CORE.with(|core| {
+            let _ = core.borrow_mut().popped();
+        });
+    }
 }
 
 /// A `popstate` reached the frame: true when it closed an open Details (the caller draws nothing more), false when the

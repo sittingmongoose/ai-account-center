@@ -49,7 +49,7 @@ async function open(t, view, folded = false, bridge = false) {
         url: new URL('/api/status/files/keyboard-controls.mp4', r.request().url()).href,
       })
   );
-  await t.goto(folded ? '/app/status?safe=0,84,34,0' : '/app/status?safe=82,0,34,0');
+  await t.goto(folded ? '/app/status?e2e&safe=0,84,34,0' : '/app/status?e2e&safe=82,0,34,0');
   await t.page.waitForSelector('.c2-row');
   if (bridge) {
     await t.page.locator('a[href="/app/home"]:visible').click();
@@ -61,15 +61,13 @@ async function open(t, view, folded = false, bridge = false) {
   await t.page.waitForSelector('.c2-sheet-host');
 }
 
-async function bridge(t, key, view) {
-  // the view as the frame's dashboard controller sends it (public/frame-dashboard.mjs, an `aac-dash` event)
-  await t.page.evaluate(
-    ({ key, view }) =>
-      window.dispatchEvent(
-        new CustomEvent('aac-dash', { detail: { key, json: view ? JSON.stringify(view) : '' } })
-      ),
-    { key, view }
+/** Supply a synthetic served Details response to the same browser path the dashboard uses. */
+export async function openFixtureDetails(t, view) {
+  await t.page.route(
+    (url) => url.pathname === '/api/views/details' && url.searchParams.get('id') === view.id,
+    (route) => route.fulfill({ json: view })
   );
+  await t.page.evaluate((id) => window.aacFrameDashboard.act('details', id), view.id);
 }
 
 async function remember(t) {
@@ -317,13 +315,7 @@ for (const kind of ['details']) {
     const view = fixture();
     await open(t, view, false, true);
     const selector = kind === 'details' ? '.details' : '.adialog';
-    await bridge(
-      t,
-      kind,
-      kind === 'details'
-        ? { id: 'fixture', title: 'Synthetic account', meters: [], amounts: [], facts: [] }
-        : { product: 'Codex', targetProfile: 'fixture', canConfirm: false, processes: [] }
-    );
+    await openFixtureDetails(t, { id: 'fixture', title: 'Synthetic account', meters: [], amounts: [], facts: [] });
     await t.page.waitForSelector(selector);
     const control = t.page
       .locator(kind === 'details' ? '[data-probe="details-close"]' : '.adialog .btn')
@@ -347,7 +339,6 @@ for (const kind of ['details']) {
     );
     await t.page.keyboard.press('Escape');
     // Approval close is acknowledged by the controller's view, just as in the other isolated frame checks.
-    if (kind === 'activation') await bridge(t, kind, null);
     const closed = await t.page
       .waitForSelector(selector, { state: 'detached', timeout: 1000 })
       .then(

@@ -4,7 +4,6 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { installWasmSeam } from './wasm-seam-stub.mjs';
-import { dashboardActionKinds } from '../public/frame-dashboard.mjs';
 
 // The controller's own lists are the runtime's (`accounts/controller/mod.rs`): read from their owner, as the seam stub
 // reads every other page table, so there is no JS copy to drift.

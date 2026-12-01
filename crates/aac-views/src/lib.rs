@@ -60,6 +60,7 @@ pub mod analytics_view;
 pub mod antigravity;
 #[cfg(feature = "server")]
 pub mod claude_desktop;
+pub mod claude_open;
 #[cfg(feature = "server")]
 pub mod codex_profiles;
 pub mod decline;

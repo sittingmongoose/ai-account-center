@@ -188,7 +188,7 @@ export async function startRustBuilder(binary, _repo) {
 			stats.lastDecline = '';
 			return answer.json;
 		},
-		/** GET /api/views/details' answer for one account, or null (the page keeps its own sheet). */
+		/** GET /api/views/details' answer for one account, or null when the service declines. */
 		async details({ id, ...input }) {
 			const made = await fed(input);
 			if (!made || typeof id !== 'string' || !id) {

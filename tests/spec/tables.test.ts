@@ -76,21 +76,11 @@ describe('the tables themselves', () => {
 });
 
 describe("the page's JS lists equal the table", () => {
-  it('view-model.mjs registry and card providers', async () => {
-    const view = await load('web-dashboard/public/view-model.mjs');
-    expect(view.PROVIDER_REGISTRY).toEqual(
-      rows
-        .filter(([, row]) => row.page)
-        .map(([id, row]) => ({
-          id,
-          label: row.label,
-          longLabel: row.longLabel,
-          signIn: row.page!.signIn,
-          multi: row.page!.multi,
-        }))
+  it('the Accounts view lists the providers and labels from the table', () => {
+    const source = read('web-dashboard/leptos/src/accounts/view/mod.rs');
+    expect(literals(source, 'pub const PROVIDERS: &[(&str, &str, &str)] = &[', '];')).toEqual(
+      rows.filter(([, row]) => row.page).flatMap(([id, row]) => [id, row.label, row.longLabel])
     );
-    const source = read('web-dashboard/public/view-model.mjs');
-    expect(literals(source, 'const CARD_PROVIDERS = [', ']')).toEqual(ids((row) => row.card));
   });
 
   it('labels, key-store providers and Analytics order', async () => {
@@ -140,32 +130,10 @@ describe('the Antigravity column table owns every copy', () => {
   }>;
   const cli = columns.filter((column) => column.service === 'cli');
 
-  it('antigravity-data.mjs labels come from the table through the runtime seam', () => {
-    const source = read('web-dashboard/public/antigravity-data.mjs');
-    // The labels are no longer carried in the page: the runtime compiles this table in and the module reads it
-    // through globalThis.aacWasm inside a memoised function (readonly/PORT-SEAM-DESIGN.md rule A1).
-    expect(source).toContain("pageTable('antigravityColumnsJson')");
-    expect(source).not.toContain('const ANTIGRAVITY_LABELS = [');
-    const subset = (pattern: RegExp) => {
-      const match = source.match(pattern);
-      expect(match).not.toBeNull();
-      return [...(match?.[1] ?? '').matchAll(/'([^']*)'/g)].map((m) => m[1]).sort();
-    };
-    expect(
-      subset(/if \(\[([^\]]*)\]\.includes\(key\) && plan\?\.thirdPartyModels === false\)/)
-    ).toEqual(columns.filter((column) => column.thirdParty).map((column) => column.key).sort());
-    expect(subset(/if \(\[([^\]]*)\]\.includes\(key\) && plan\?\.quotaPolicy === 'weekly'\)/)).toEqual(
-      columns.filter((column) => column.weeklyOnly).map((column) => column.key).sort()
-    );
-  });
-
-  it('view-model.mjs short column heads', () => {
-    const source = read('web-dashboard/public/view-model.mjs');
-    const from = source.indexOf('export function shortWindowLabel');
-    const body = source.slice(from, source.indexOf('}[w?.key]', from));
-    expect([...body.matchAll(/'([^']+)': '([^']+)'/g)].map((m) => [m[1], m[2]])).toEqual(
-      columns.map((column) => [column.key, column.short])
-    );
+  it('the Home composer uses the generated Antigravity policy lists', () => {
+    const source = read('crates/aac-views/src/home/antigravity.rs');
+    expect(source).toContain('ANTIGRAVITY_THIRD_PARTY.contains(&key)');
+    expect(source).toContain('ANTIGRAVITY_WEEKLY_ONLY.contains(&key)');
   });
 
   it('the Mac bar keys and captions', () => {

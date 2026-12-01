@@ -341,26 +341,4 @@ mod tests {
         );
         assert!(!run(7.to_string(), false, "").strong);
     }
-
-    #[test]
-    fn every_word_is_the_view_models_own() {
-        // `view-model.mjs` owns this vocabulary; the page crate is a copy of it until steps 7-15 delete the module,
-        // so the copy is pinned to the owner's own source at compile time.
-        const PAGE: &str = include_str!("../../public/view-model.mjs");
-        for word in [
-            "just now",
-            " ago",
-            "'Live'",
-            "'Cached'",
-            "'Sign-in needed'",
-            "'Refresh failed'",
-            "Unavailable",
-            "Unknown",
-            "Linux",
-            "not registered yet",
-            "UPDATE_APPS_PER_HOST = 12",
-        ] {
-            assert!(PAGE.contains(word), "not in view-model.mjs: {word}");
-        }
-    }
 }

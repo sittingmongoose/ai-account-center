@@ -73,7 +73,7 @@ const retainedPaths = [
   'web-dashboard/leptos/Cargo.toml',
   'web-dashboard/leptos/Cargo.lock',
   'web-dashboard/leptos/src/frame.rs',
-  'web-dashboard/public/frame-dashboard.mjs',
+  'web-dashboard/leptos/src/dash/controller.rs',
   'macos-bar/Package.swift',
   'macos-bar/Scripts/package_app.sh',
   'macos-bar/Scripts/install_user.sh',
@@ -107,7 +107,7 @@ requireText('LICENSE', 'Copyright (c) 2025 CCS Contributors');
 requireText('docs/README.md', '../web-dashboard/README.md');
 requireText('docs/release-process.md', '.github/workflows/bar-release.yml');
 requireText('docs/system-architecture/index.md', 'CCS_HOME');
-requireText('docs/system-architecture/index.md', 'web-dashboard/public/frame-dashboard.mjs');
+requireText('docs/system-architecture/index.md', 'web-dashboard/leptos/src/dash/controller.rs');
 requireText('web-dashboard/README.md', '=0.9.0-rc1');
 requireText('web-dashboard/README.md', 'THIRD-PARTY-NOTICES.txt');
 requireText('web-dashboard/README.md', 'dist/ui/');

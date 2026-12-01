@@ -182,7 +182,7 @@ function updateCellMismatches(m, want) {
 }
 
 export const tests = {
-	// Wave 3 step 11: the Accounts & Settings view is built by the runtime's `accountsView` export, not by the
+	// Wave 3 step 11: the Accounts & Settings view is built by the Rust page runtime, not by the
 	// page's JS builder. `builtBy` is set on the e2e view only, so this fails if the export is missing or refuses.
 	async 'accounts: the view is built in the runtime'(t) {
 		const server = fakeServer();

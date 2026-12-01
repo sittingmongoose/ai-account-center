@@ -164,8 +164,17 @@ export function fakeServer(over = {}) {
 			return json(200, d);
 		}],
 		['GET', /^\/api\/accounts\/registry$/, () => json(200, registry())],
-		// Accounts reads these two at entry; an empty fixture home has no native profile store.
-		['GET', /^\/api\/claude\/desktop-profiles$/, () => json(200, { profiles: [] })],
+		// These launchers are configured in the synthetic dashboard, not in the test server's empty home.
+		['GET', /^\/api\/claude\/desktop-profiles$/, () => json(200, {
+			profiles: dashboard({ rich: s.rich }).accounts
+				.filter((account) => !s.removed.has(account.id) && account.capabilities.claudeProfileId)
+				.map((account) => ({
+					id: account.capabilities.claudeProfileId,
+					email: account.email,
+					mac: { canOpen: account.capabilities.claudePlatforms.includes('mac') },
+					windows: { canOpen: account.capabilities.claudePlatforms.includes('windows') },
+				})),
+		})],
 		['GET', /^\/api\/antigravity\/profiles$/, () => json(200, { schemaVersion: 1, hostId: 'ubuntu', activationSupported: false, profiles: [] })],
 		// Details reads the account's reset inventory; these fixture accounts hold none.
 		['GET', /^\/api\/accounts\/[^/]+\/reset-claims$/, () => json(200, { status: 'ok', observedAtMs: Date.now(), grants: [], history: [], pendingAttempt: null })],
@@ -261,6 +270,28 @@ export async function serve(t, server) {
 	await t.page.route((u) => new URL(u).pathname.startsWith('/api/'), async (route) => {
 		const req = route.request();
 		const url = new URL(req.url());
+		if (req.method() === 'GET' && url.pathname === '/api/views/details') {
+			const read = (path) => {
+				const [, re, answer] = server.routes.find(([method, pattern]) => method === 'GET' && pattern.test(path));
+				return JSON.parse(answer({}, path.match(re)).body);
+			};
+			const dashboard = read('/api/accounts/dashboard');
+			const { schemaVersion, hostId, profiles: inventory } = read('/api/antigravity/profiles');
+			const view = url.searchParams.get('at') === dashboard.updatedAt
+				? await t.app.detailsView({
+					id: url.searchParams.get('id'),
+					dashboard,
+					profiles: read('/api/claude/desktop-profiles').profiles,
+					antigravity: { schemaVersion, hostId, profiles: inventory },
+					contextHeader: req.headers()['x-aac-home-context'],
+					platform: url.searchParams.get('platform'),
+				})
+				: null;
+			await route.fulfill(view ? { json: view } : {
+				status: 404, json: { error: 'No account view is available.' },
+			});
+			return;
+		}
 		let body = {};
 		try { body = req.postData() ? JSON.parse(req.postData()) : {}; } catch {}
 		for (const [method, re, answer] of server.routes) {

@@ -1472,7 +1472,7 @@ pub(crate) async fn send(
     url: &str,
     body: Option<String>,
 ) -> Result<(u16, String), FetchError> {
-    let reply = send_inner(method, url, body, false).await?;
+    let reply = send_inner(method, url, body, false, &[], None).await?;
     Ok((reply.status, reply.text))
 }
 
@@ -1482,7 +1482,18 @@ pub(crate) async fn send_raw(
     url: &str,
     body: Option<String>,
 ) -> Result<RawReply, FetchError> {
-    send_inner(method, url, body, true).await
+    send_inner(method, url, body, true, &[], None).await
+}
+
+/// A dashboard request: its view context or asynchronous Open preference, and the signed-in page's lifetime.
+pub(crate) async fn send_dashboard(
+    method: &str,
+    url: &str,
+    body: Option<String>,
+    headers: &[(&str, &str)],
+    lifetime: Option<&web_sys::AbortSignal>,
+) -> Result<RawReply, FetchError> {
+    send_inner(method, url, body, true, headers, lifetime).await
 }
 
 async fn send_inner(
@@ -1490,6 +1501,8 @@ async fn send_inner(
     url: &str,
     body: Option<String>,
     with_headers: bool,
+    headers: &[(&str, &str)],
+    lifetime: Option<&web_sys::AbortSignal>,
 ) -> Result<RawReply, FetchError> {
     let window = web_sys::window().ok_or(FetchError::Offline)?;
     let init = RequestInit::new();
@@ -1499,21 +1512,30 @@ async fn send_inner(
     if let Some(body) = body {
         init.set_body(&JsValue::from_str(&body));
     }
-    // A request that never answers must not stall every later read: give up and count it as offline.
-    let deadline = Deadline::start(
-        &window,
-        &init,
-        if method == "GET" {
+    let deadline = if let Some(lifetime) = lifetime {
+        // Dashboard reads may wait for collection and account writes for sign-in flows. The signed-in
+        // controller owns the lifetime of these requests, including aborting them when sign-out ends it.
+        init.set_signal(Some(lifetime));
+        None
+    } else {
+        let ms = if method == "GET" {
             READ_DEADLINE_MS
         } else {
             SEND_DEADLINE_MS
-        },
-    );
+        };
+        Some(Deadline::start(&window, &init, ms))
+    };
     let request = Request::new_with_str_and_init(url, &init).map_err(|_| FetchError::Malformed)?;
     if method != "GET" {
         request
             .headers()
             .set("Content-Type", "application/json")
+            .map_err(|_| FetchError::Malformed)?;
+    }
+    for (name, value) in headers {
+        request
+            .headers()
+            .set(name, value)
             .map_err(|_| FetchError::Malformed)?;
     }
     let result = async {

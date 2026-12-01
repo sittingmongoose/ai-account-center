@@ -2,9 +2,7 @@
 //! account id, exactly as view-model.mjs `detailsViewModel` builds it.
 //!
 //! Server-only: the page parses the view (`aac-api::details`) and draws it. The word groups live in `details.rs` and
-//! are wasm-safe; this module only assembles them from the same accounts the Home view reads. While a Claude Open is
-//! running the composer declines (`open-progress`) like Home's builder: that line belongs to the page, which draws
-//! its own view then.
+//! are wasm-safe. The composer includes the selected Claude profile's current Open progress from the job store.
 
 use super::details::{
     antigravity_plan_facts, antigravity_plan_note, antigravity_service_facts, claude_sign_in_facts,
@@ -112,22 +110,6 @@ fn build_envelope(envelope: Envelope, id: &str) -> R<DetailsView> {
     }
 }
 
-/// A Claude Open the server reports as running belongs to the page (`server::view`'s rule).
-fn open_running(profiles: &Value) -> bool {
-    for p in array(Some(profiles)) {
-        let op = get(Some(p), "openOperation");
-        if matches!(get(Some(p), "id"), Some(Value::String(_)))
-            && matches!(op, Some(Value::Object(_) | Value::Array(_)))
-            && !["opened", "failed", "blocked_uncertain"]
-                .iter()
-                .any(|t| is_str(get(op, "state"), t))
-        {
-            return true;
-        }
-    }
-    false
-}
-
 /// The hidden providers the Home view drops (`data.settings.hiddenProviders`).
 fn hidden_providers(data: &Value) -> Vec<&str> {
     array(get(
@@ -193,9 +175,6 @@ fn details(
     antigravity: &Value,
     id: &str,
 ) -> R<DetailsView> {
-    if open_running(profiles) {
-        return Err(Decline("open-progress"));
-    }
     if id.is_empty() {
         return Err(Decline("shape"));
     }
@@ -355,6 +334,14 @@ fn details(
     } else {
         (false, false)
     };
+    let progress = if provider == "claude" && !profile.is_empty() {
+        crate::claude_open::operation_of(array(Some(profiles)), &profile)
+            .filter(|op| !op.terminal())
+            .map(|op| op.text())
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
     let sign_ins = if provider == "claude" {
         claude_sign_in_group(cx, data, email)?
     } else {
@@ -373,7 +360,7 @@ fn details(
         note: joined(&[
             antigravity_plan_note(account),
             cursor_plan_note(account).to_string(),
-            String::new(),
+            progress,
             if provider == "claude" {
                 claude_sign_in_note(data, email)?
             } else {
@@ -512,6 +499,33 @@ mod tests {
     }
 
     #[test]
+    fn details_serves_only_the_selected_profiles_open_progress() {
+        let data = json!({"accounts": [
+            {"id":"claude:a","provider":"claude","status":"ok",
+             "capabilities":{"claudeProfileId":"party"},"windows":[]},
+            {"id":"codex:a","provider":"codex","status":"ok","windows":[]}
+        ]});
+        let profiles = json!([
+            {"id":"other","openOperation":{"id":"op_other","state":"opening","platform":"mac"}},
+            {"id":"party","openOperation":{"id":"op_party","state":"copying","platform":"windows",
+             "confirmedCount":3,"totalCount":18}}
+        ]);
+        let claude = details(
+            &cx(),
+            &context(),
+            &data,
+            &profiles,
+            &Value::Null,
+            "claude:a",
+        )
+        .expect("a served Details view while Open runs");
+        assert!(claude.note.contains("Copying history 3 of 18"));
+        let codex = details(&cx(), &context(), &data, &profiles, &Value::Null, "codex:a")
+            .expect("another profile can still open its Details");
+        assert!(!codex.note.contains("Copying history"));
+    }
+
+    #[test]
     fn an_unknown_account_declines() {
         let data = value(r#"{"accounts":[]}"#);
         assert!(
@@ -526,24 +540,5 @@ mod tests {
             .is_err()
         );
         assert!(details(&cx(), &context(), &data, &json!([]), &Value::Null, "").is_err());
-    }
-
-    #[test]
-    fn a_running_open_declines_and_a_finished_one_does_not() {
-        for (state, running) in [
-            ("copying", true),
-            ("opening", true),
-            ("opened", false),
-            ("failed", false),
-            ("blocked_uncertain", false),
-        ] {
-            let profiles =
-                serde_json::json!([{ "id": "p", "openOperation": { "id": "op", "state": state } }]);
-            assert_eq!(open_running(&profiles), running, "{state}");
-        }
-        assert!(!open_running(&serde_json::json!([])));
-        assert!(!open_running(
-            &serde_json::json!([{"id":"p","openOperation":null}])
-        ));
     }
 }

@@ -95,12 +95,10 @@ what it built and refused (the last refusal's `x-aac-decline` word included). A 
 its own purposes builds the served view with `t.app.homeView({ dashboard, profiles, antigravity, contextHeader,
 platform })` and answers `GET /api/views/home` with it; the inventory envelope it passes must be the shape the
 composer proves (`{ schemaVersion: 1, hostId, profiles }`), and Home's refresh reads only that route.
-`checks/home-server-view.check.mjs` covers the switch, the real front-door wiring, the fixture Home drawn from Rust
-(the JSON this browser's `view-model.mjs` builds from the same answers, and that view's DOM at two sizes), the
-refusal edges at 402x874 and 1920x1080 (no generation prepares, a decline draws the server's line, Refresh recovers),
-and the Details sheet served for the stubbed accounts. The
-device fixture proxy takes `AAC_FIXTURE_RUST_HOME=<aac-http>` for the same, and then serves `/__d7/home-spec`, which
-runs the Home spec in the device's own browser.
+`checks/home-server-view.check.mjs` covers the offer, the real front door, fixture Home on desktop and phone,
+and recovery from a server refusal. `checks/claude-signins.check.mjs` checks a 202 Open through completion and
+the resulting progress in served Details. The device fixture proxy takes `AAC_FIXTURE_RUST_HOME=<aac-http>` and
+serves `/__d7/home-spec`, which runs the committed Home cases with the device's format probe.
 
 `--set rustHomeFed=1` is a deprecated alias (the switch is on by default). Use `--set cut=1` for the native shipping
 launcher and the default Home fixtures.

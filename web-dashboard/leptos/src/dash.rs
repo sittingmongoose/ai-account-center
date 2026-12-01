@@ -1,33 +1,25 @@
-//! The dashboard's data for the frame's pages that take it (Home, Accounts & Settings and Details).
-//! The frame reads it itself (G5): `public/frame-dashboard.mjs` runs in this window the same server calls, timers,
-//! guards and pure modules bridge.js ran (the accounts controller and the one-use remove and restore tokens), and hands the same versioned views (tests/frame-dashboard-golden.test.mjs replays what
-//! bridge.js did). Analytics reads its own (analytics/feed.rs).
-//!
-//! `index.html` installs `window.aacLoadDashboard()` (a dynamic import, started early when the address
-//! opens Home or Accounts); it resolves to the module, and the page installs its controller (`installFrameDashboard`, which
-//! makes it `window.aacFrameDashboard` and numbers it) only if the page is still there. A page drives and stops only
-//! the controller it installed (as analytics/feed.rs does), never one a later sign-in installed. Its views arrive as `aac-dash`
-//! events (`{key, json}`) and the pages' actions go back through `aacFrameDashboard.act(kind, value)`, which runs only
-//! the seam's page action kinds (`frame-seam.mjs PAGE_ACTIONS`). An action is never sent twice.
-//!
-//! Contract with Analytics (perf/analytics-native fix round, L2): every `dashboard` view goes to
-//! `analytics::feed::dashboard_view` before Home draws it (`deliver`, `FOLLOW_DASHBOARD`). The Analytics controller
-//! relies on it to notice an account hidden, shown or removed on Home or Accounts and redraw while its tab is away.
-//! Bridged, the frame called it for the iframe's views; de-bridged, the views come from here.
+//! The signed-in frame's dashboard controller and signals for Home, Accounts & Settings and Details.
+
+mod controller;
 
 use crate::Page;
 use crate::refreshing::Done;
 use leptos::prelude::*;
 use std::cell::RefCell;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use wasm_bindgen::{JsCast, JsValue};
 
-// The frame's accounts-changed subscription, held for this page's lifetime (its socket is the frame's one `/ws`).
-// The `Subscription` is the browser's own (`Rc`), so it lives here rather than in a cleanup closure, which Leptos
-// requires to be `Send + Sync`.
 thread_local! {
-    static ACCOUNT_HINTS: RefCell<Option<crate::hints::Subscription>> = const { RefCell::new(None) };
+    static CURRENT: RefCell<Option<(u64, controller::Dashboard, crate::hints::Subscription)>> =
+        const { RefCell::new(None) };
+}
+
+fn current(id: u64) -> Option<controller::Dashboard> {
+    CURRENT.with(|slot| {
+        let slot = slot.borrow();
+        let (actual, dashboard, _) = slot.as_ref()?;
+        (*actual == id).then(|| dashboard.clone())
+    })
 }
 
 /// How many times a page asked for Details: a click outside the open panel that asked for another account swaps it
@@ -55,8 +47,7 @@ pub struct DashCtx {
     pub busy: RwSignal<bool>,
     /// `{"seconds": 60, "confirmed": true}` (`set_refresh_interval`).
     pub refresh_interval: RwSignal<String>,
-    /// The frame header's line for Home and Accounts (`{statusLead, statusStrong, statusMore}`, view-model.mjs
-    /// chromeView).
+    /// The frame header's line for Home and Accounts.
     pub chrome: RwSignal<String>,
     /// The controller has loaded and started: only then do actions go to it.
     pub(crate) live: RwSignal<bool>,
@@ -64,9 +55,6 @@ pub struct DashCtx {
     waiting: RwSignal<Vec<String>>,
     /// The held Refresh's presses, told when it has finished (refreshing.rs).
     held_done: RwSignal<Vec<Done>>,
-    /// The controller could not be loaded (`failed`): nothing held will ever run, so a Refresh finishes at once
-    /// (review L1). Cleared with the session.
-    broken: RwSignal<bool>,
     /// The id of the controller this page installed (0 until then): every call goes to that one only.
     controller: RwSignal<u64>,
 }
@@ -86,7 +74,6 @@ impl DashCtx {
             live: RwSignal::new(false),
             waiting: RwSignal::new(Vec::new()),
             held_done: RwSignal::new(Vec::new()),
-            broken: RwSignal::new(false),
             controller: RwSignal::new(0),
         }
     }
@@ -129,6 +116,7 @@ impl DashCtx {
     pub(crate) fn clear(&self) {
         for signal in [
             self.dashboard,
+            self.home_refusal,
             self.accounts,
             self.strength,
             self.details,
@@ -142,7 +130,6 @@ impl DashCtx {
         let _ = self.live.try_set(false);
         let _ = self.waiting.try_set(Vec::new());
         let _ = self.controller.try_set(0);
-        let _ = self.broken.try_set(false);
         // a held Refresh will not run now: its button stops spinning
         self.release_held();
     }
@@ -158,61 +145,28 @@ impl DashCtx {
         }
     }
 
-    /// The controller could not be loaded: the pages say so instead of waiting.
-    fn failed(&self) {
-        let _ = self.dashboard.try_set(NO_START.into());
-        let _ = self.accounts.try_set(NO_START.into());
-        let _ = self.broken.try_set(true);
-        self.release_held();
-    }
-
-    /// Runs one of the dashboard's page actions. False, and nothing run, while the controller has not started (the page
-    /// has no data to act on then either) or for a kind that isn't a page action.
+    /// Runs a dashboard page action on the signed-in frame's own controller.
     pub fn act(&self, kind: &str, value: &str) -> bool {
-        if !self.live.get_untracked() {
-            return false;
-        }
-        if kind == "details" {
-            DETAILS_ASKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        }
-        call_on(
-            self.controller.get_untracked(),
-            "act",
-            &[kind.into(), value.into()],
-        )
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false)
+        self.current()
+            .is_some_and(|dashboard| dashboard.act(kind, value))
     }
 
-    /// The server's accounts-changed hint (`hints::ACCOUNTS`, the frame's one `/ws`): the controller re-reads so Home
-    /// draws a key saved in another browser without a reload. Its own rules hold here: a burst coalesces into one read
-    /// and a read in flight is superseded. Nothing runs before the controller has started (it has no data to change).
-    pub fn accounts_changed(&self) {
-        call_on(self.controller.get_untracked(), "accountsChanged", &[]);
+    fn current(&self) -> Option<controller::Dashboard> {
+        current(self.controller.try_get_untracked()?)
     }
 
-    /// The header's Refresh or Update apps. Held until the controller has started, then run once.
+    /// The header's Refresh or Update apps. Held until the controller has started.
     pub fn command(&self, action: &str) {
         self.command_then(action, None);
     }
 
-    /// `command`, telling `done` once the command has finished (the header's Refresh spins until then). Held, it is
-    /// told when the held command has run.
+    /// Tell the header when a command finishes so its Refresh indicator stops.
     pub(crate) fn command_then(&self, action: &str, done: Option<Done>) {
-        if self.live.get_untracked() {
-            send(
-                self.controller.get_untracked(),
-                action,
-                done.into_iter().collect(),
-            );
+        if let Some(dashboard) = self.current() {
+            dashboard.command(action, done.into_iter().collect());
             return;
         }
         if let Some(done) = done {
-            // no controller will start to run it: it has finished, without a refresh
-            if self.broken.get_untracked() {
-                done.finished();
-                return;
-            }
             self.held_done.update(|all| all.push(done));
         }
         self.waiting.update(|all| {
@@ -222,73 +176,15 @@ impl DashCtx {
         });
     }
 
-    /// The frame's Back over an open Details: the controller closes it without touching history (the browser took the
-    /// entry already). False when nothing is open or the controller has not started.
+    /// Back has taken the Details history entry already.
     pub fn back(&self) -> bool {
-        call_on(self.controller.get_untracked(), "back", &[])
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false)
+        self.current()
+            .is_some_and(|dashboard| dashboard.close_details(false))
     }
 
-    /// Sign out through the controller (it words a failure). None while it has not started: the frame's session signs
-    /// out itself then.
     pub(crate) fn sign_out(&self) -> Option<()> {
-        if !self.live.get_untracked() {
-            return None;
-        }
-        call_on(self.controller.get_untracked(), "signOut", &[]).map(|_| ())
+        self.current().map(|dashboard| dashboard.sign_out())
     }
-}
-
-fn controller() -> Option<JsValue> {
-    js_sys::Reflect::get(&window(), &"aacFrameDashboard".into())
-        .ok()
-        .filter(|v| v.is_object())
-}
-
-/// A controller's id (`installFrameDashboard` numbers them from 1); 0 for anything else.
-fn id_of(controller: &JsValue) -> u64 {
-    js_sys::Reflect::get(controller, &"id".into())
-        .ok()
-        .and_then(|v| v.as_f64())
-        .filter(|v| *v >= 1.0 && v.fract() == 0.0)
-        .map(|v| v as u64)
-        .unwrap_or(0)
-}
-
-/// Calls one of the controller's methods only if it is the one with this id (this page's).
-fn call_on(id: u64, method: &str, args: &[JsValue]) -> Option<JsValue> {
-    let target = controller()?;
-    if id == 0 || id_of(&target) != id {
-        return None;
-    }
-    let f = js_sys::Reflect::get(&target, &method.into()).ok()?;
-    let f = f.dyn_ref::<js_sys::Function>()?;
-    let list = js_sys::Array::new();
-    for a in args {
-        list.push(a);
-    }
-    f.apply(&target, &list).ok()
-}
-
-/// Runs one of the frame's commands on the controller with this id. `done` are told once it has finished (the
-/// controller's `done` callback), or at once when it was refused.
-fn send(id: u64, action: &str, done: Vec<Done>) {
-    if done.is_empty() {
-        call_on(id, "command", &[action.into()]);
-        return;
-    }
-    crate::refreshing::hand_over(done, |callback| {
-        call_on(id, "command", &[action.into(), callback.clone()]).and_then(|v| v.as_bool())
-            == Some(true)
-    });
-}
-
-fn read_str(data: &JsValue, key: &str) -> String {
-    js_sys::Reflect::get(data, &key.into())
-        .ok()
-        .and_then(|v| v.as_string())
-        .unwrap_or_default()
 }
 
 /// What the controller says beside the views.
@@ -351,14 +247,6 @@ pub(crate) fn e2e() -> bool {
     *E2E.get_or_init(|| is_e2e(&address()))
 }
 
-/// The page's `?e2e` decision, for the frame: the kit's hooks are set here, and the view annotation they read
-/// (`builtBy`) is the frame's, so the frame asks this rather than reading the address a second time.
-#[allow(dead_code)] // exported to the page through the seam; the browser calls it, Rust does not
-#[wasm_bindgen::prelude::wasm_bindgen(js_name = e2ePage)]
-pub fn e2e_page() -> bool {
-    e2e()
-}
-
 /// The frame header's line (`view-model.mjs chromeView`), built in Rust (`aac-views::home::chrome_view`) from the
 /// dashboard answer and the page's own context (`X-AAC-Home-Context`'s shape, `homeContext()`), plus whether a refresh
 /// runs. Empty when the page's locale or zone facts are not ones this build proves: the caller keeps its last line.
@@ -408,13 +296,7 @@ fn facts_call(module: &JsValue, name: &str, args: &[JsValue]) -> Option<serde_js
 /// implementation. Empty when the facts refuse: the caller then reads no served view rather than send a context this
 /// build cannot prove.
 ///
-/// The module travels per call on purpose: a `JsValue` handed over by the page is released when the export returns, so
-/// nothing here may keep one for a later call.
-///
-/// Called from a function, never at a module body: page modules are evaluated before the instance is bound.
-#[allow(dead_code)] // exported to the page through the seam; the browser calls it, Rust does not
-#[wasm_bindgen::prelude::wasm_bindgen(js_name = homeContext)]
-pub fn home_context(json: &str, module: &JsValue) -> String {
+pub(crate) fn home_context(json: &str, module: &JsValue) -> String {
     #[derive(Default, serde::Deserialize)]
     #[serde(rename_all = "camelCase", default)]
     struct In {
@@ -538,110 +420,117 @@ pub(crate) fn deliver(dash: &DashCtx, key: &str, json: String, follow: fn(&str))
     dash.receive(key, json);
 }
 
-/// Loads the controller and follows its views. `route` is the tab on screen (Accounts & Settings reads its own blocks
-/// when it comes on screen); `noted` gets each toast and the end of the session. Everything stops with the owner
-/// (sign-out).
+/// Attach this controller to the signed-in frame and dispose its requests and timers with that frame.
 pub(crate) fn start(dash: DashCtx, route: Signal<Page>, noted: impl Fn(Note) + 'static) {
-    let ready = RwSignal::new(false);
-    // Whether the page is still there, and the controller it installed: read after its signals are gone (sign-out).
-    let alive = Arc::new(AtomicBool::new(true));
-    let own = Arc::new(AtomicU64::new(0));
-    let listener = window_event_listener_untyped("aac-dash", move |event| {
-        let Some(event) = event.dyn_ref::<web_sys::CustomEvent>() else {
-            return;
-        };
-        let detail = event.detail();
-        let key = read_str(&detail, "key");
-        let json = read_str(&detail, "json");
-        match note(&key, &json) {
-            Some(n) => {
-                if matches!(n, Note::SignedOut(..)) {
-                    let _ = dash.live.try_set(false);
-                }
-                if let Note::Toast(kind, title, body, _) = &n
-                    && e2e()
-                {
+    static IDS: AtomicU64 = AtomicU64::new(0);
+    let id = IDS.fetch_add(1, Ordering::Relaxed) + 1;
+    let noted = std::rc::Rc::new(noted);
+    let dashboard = controller::Dashboard::new(dash, route.get_untracked(), {
+        let noted = noted.clone();
+        move |note| noted(note)
+    });
+    let hints = crate::hints::subscribe(crate::hints::ACCOUNTS, move || {
+        if let Some(dashboard) = current(id) {
+            dashboard.accounts_changed();
+        }
+    });
+    CURRENT.with(|slot| {
+        if let Some((_, old, _)) = slot.replace(Some((id, dashboard.clone(), hints))) {
+            old.stop();
+        }
+    });
+    let focus = window_event_listener_untyped("focus", move |_| {
+        if let Some(dashboard) = current(id) {
+            dashboard.poll_updates();
+        }
+    });
+    let online = window_event_listener_untyped("online", move |_| {
+        if let Some(dashboard) = current(id) {
+            dashboard.online(true);
+        }
+    });
+    let offline = window_event_listener_untyped("offline", move |_| {
+        if let Some(dashboard) = current(id) {
+            dashboard.online(false);
+        }
+    });
+    let install = window_event_listener_untyped("aac-install", move |_| {
+        if let Some(dashboard) = current(id) {
+            dashboard.install_changed();
+        }
+    });
+    let probe = e2e().then(|| {
+        dashboard.install_test_hook(id);
+        window_event_listener_untyped("aac-dash", move |event| {
+            let Some(event) = event.dyn_ref::<web_sys::CustomEvent>() else {
+                return;
+            };
+            if current(id).is_none() {
+                return;
+            }
+            let field = |key: &str| {
+                js_sys::Reflect::get(&event.detail(), &key.into())
+                    .ok()
+                    .and_then(|v| v.as_string())
+                    .unwrap_or_default()
+            };
+            let key = field("key");
+            let json = field("json");
+            if let Some(note) = note(&key, &json) {
+                if let Note::Toast(kind, title, body, _) = &note {
                     hook_toast(kind, title, body);
                 }
-                noted(n);
+                noted(note);
             }
-            None => deliver(&dash, &key, json, FOLLOW_DASHBOARD),
-        }
+        })
     });
-    // The server's accounts-changed hint reaches the controller through the frame's one socket, not a second one.
-    let hints = crate::hints::subscribe(crate::hints::ACCOUNTS, move || dash.accounts_changed());
-    ACCOUNT_HINTS.with(|slot| {
-        *slot.borrow_mut() = Some(hints);
-    });
-    let load = js_sys::Reflect::get(&window(), &"aacLoadDashboard".into())
-        .ok()
-        .and_then(|f| f.dyn_into::<js_sys::Function>().ok())
-        .and_then(|f| f.call0(&JsValue::NULL).ok())
-        .and_then(|p| p.dyn_into::<js_sys::Promise>().ok());
-    match load {
-        Some(promise) => {
-            let (alive, own) = (alive.clone(), own.clone());
-            leptos::task::spawn_local(async move {
-                let module = wasm_bindgen_futures::JsFuture::from(promise).await;
-                // signed out while it loaded: this page is gone, and it installs nothing
-                if !alive.load(Ordering::Relaxed) {
-                    return;
-                }
-                let installed = module
-                    .ok()
-                    .and_then(|m| js_sys::Reflect::get(&m, &"installFrameDashboard".into()).ok())
-                    .and_then(|f| f.dyn_into::<js_sys::Function>().ok())
-                    .and_then(|f| f.call1(&JsValue::NULL, &window()).ok())
-                    .map(|c| id_of(&c))
-                    .filter(|id| *id != 0);
-                let Some(id) = installed else {
-                    dash.failed();
-                    return;
-                };
-                own.store(id, Ordering::Relaxed);
-                let _ = dash.controller.try_set(id);
-                let _ = ready.try_set(true);
-            });
-        }
-        None => dash.failed(),
+    dash.controller.set(id);
+    dash.live.set(true);
+    dashboard.start();
+    for action in dash.waiting.try_update(std::mem::take).unwrap_or_default() {
+        let done = if action == "refresh" {
+            dash.held_done
+                .try_update(std::mem::take)
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        dashboard.command(&action, done);
     }
-    Effect::new(move |started: Option<bool>| {
-        if !ready.get() {
-            return false;
+    Effect::new(move |_| {
+        let page = route.get();
+        if let Some(dashboard) = current(id) {
+            dashboard.page(page);
         }
-        let id = dash.controller.get_untracked();
-        call_on(id, "page", &[route.get().id().into()]);
-        if started != Some(true) {
-            call_on(id, "start", &[]);
-            dash.live.set(true);
-            for action in dash.waiting.try_update(std::mem::take).unwrap_or_default() {
-                let done = if action == "refresh" {
-                    dash.held_done
-                        .try_update(std::mem::take)
-                        .unwrap_or_default()
-                } else {
-                    Vec::new()
-                };
-                send(id, &action, done);
-            }
-        }
-        true
     });
     on_cleanup(move || {
-        // Dropping the subscription unsubscribes, and the frame's socket stops with its last subscriber.
-        ACCOUNT_HINTS.with(|slot| {
-            slot.borrow_mut().take();
+        let owned = CURRENT.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            if slot.as_ref().is_some_and(|(actual, _, _)| *actual == id) {
+                slot.take()
+            } else {
+                None
+            }
         });
-        alive.store(false, Ordering::Relaxed);
-        listener.remove();
-        call_on(own.load(Ordering::Relaxed), "stop", &[]);
-        dash.clear();
+        if let Some((_, dashboard, _)) = owned {
+            dashboard.close_details(true);
+            dashboard.stop();
+            dash.clear();
+        }
+        for listener in [
+            Some(focus),
+            Some(online),
+            Some(offline),
+            Some(install),
+            probe,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            listener.remove();
+        }
     });
 }
-
-/// Handed to Home and Accounts when the controller could not be loaded at all: each page refuses a view it can't
-/// read with its own sentence ("... could not be read. Reload the app."), never zeros.
-const NO_START: &str = "unavailable";
 
 /// Text that may arrive as `null` (NOTES.md: `default` is not enough for null).
 pub fn nullable<'de, D, T>(d: D) -> Result<T, D::Error>
@@ -734,50 +623,6 @@ mod tests {
     }
 
     #[test]
-    fn a_controller_that_never_loads_is_refused_in_words() {
-        let owner = Owner::new();
-        owner.set();
-        let dash = DashCtx::new();
-        dash.failed();
-        assert!(matches!(
-            crate::home::parse(
-                &dash.dashboard.get_untracked(),
-                &dash.home_refusal.get_untracked(),
-            ),
-            crate::home::HomeState::Refused(_)
-        ));
-        assert!(crate::accounts::model::parse(&dash.accounts.get_untracked()).is_err());
-    }
-
-    #[test]
-    fn a_refresh_pressed_after_the_controller_failed_to_load_finishes_at_once() {
-        use crate::refreshing::{self, CAP_MS, MIN_MS, Refreshing, test_clock};
-        let owner = Owner::new();
-        owner.set();
-        test_clock::NOW.with(|n| n.set(0.0));
-        // loading: the press is held, and spins until the controller runs it (the cap is all that is armed)
-        let dash = DashCtx::new();
-        let state = RwSignal::new(Refreshing::default());
-        dash.command_then("refresh", refreshing::press(state));
-        assert_eq!(state.get_untracked().ends_at(), Some(CAP_MS));
-        assert_eq!(dash.held_done.get_untracked().len(), 1);
-        // the controller fails to load: the held press finishes (after the minimum)
-        dash.failed();
-        assert_eq!(state.get_untracked().ends_at(), Some(MIN_MS));
-        assert!(dash.held_done.get_untracked().is_empty());
-        // review L1: a press after that finishes at once too, never held for the 60 s cap
-        let later = RwSignal::new(Refreshing::default());
-        dash.command_then("refresh", refreshing::press(later));
-        assert_eq!(later.get_untracked().ends_at(), Some(MIN_MS));
-        assert!(dash.held_done.get_untracked().is_empty());
-        // a new session starts clean: a press is held again while its controller loads
-        dash.clear();
-        let next = RwSignal::new(Refreshing::default());
-        dash.command_then("refresh", refreshing::press(next));
-        assert_eq!(next.get_untracked().ends_at(), Some(CAP_MS));
-    }
-
-    #[test]
     fn the_home_context_is_aac_apis_own_shape() {
         // The page's facts become the exact JSON `aac-api` `HomeContext` parses (the header the served reads carry):
         // same names, a whole-millisecond clock and the zone's `[start, minutes]` segments.
@@ -785,7 +630,7 @@ mod tests {
             1_764_000_000_000,
             "mac",
             60,
-            "jared",
+            "dashboard-user",
             "nas1",
             ContextFacts {
                 time_zone: "America/New_York",
@@ -799,7 +644,7 @@ mod tests {
         assert_eq!(ctx.time_zone, "America/New_York");
         assert_eq!(ctx.platform, "mac");
         assert_eq!(ctx.interval_seconds, 60);
-        assert_eq!(ctx.username, "jared");
+        assert_eq!(ctx.username, "dashboard-user");
         assert_eq!(ctx.host, "nas1");
         assert_eq!(ctx.format_probe, ["-1,234.57", "1.23M"]);
         assert_eq!(ctx.zone.offsets, vec![[1_759_000_000_000, -240]]);

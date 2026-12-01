@@ -71,7 +71,7 @@
     "web-dashboard/leptos/Cargo.toml",
     "web-dashboard/leptos/Cargo.lock",
     "web-dashboard/leptos/src/frame.rs",
-    "web-dashboard/public/frame-dashboard.mjs",
+    "web-dashboard/leptos/src/dash/controller.rs",
     "macos-bar/Package.swift",
     "macos-bar/Scripts/package_app.sh",
     "macos-bar/Scripts/install_user.sh",
@@ -101,7 +101,7 @@
     ],
     [
       "docs/system-architecture/index.md",
-      "web-dashboard/public/frame-dashboard.mjs"
+      "web-dashboard/leptos/src/dash/controller.rs"
     ],
     [
       "web-dashboard/README.md",

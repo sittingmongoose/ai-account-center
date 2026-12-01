@@ -1,4 +1,5 @@
 // Regressions from the installed Duo app. Synthetic design fixtures; no provider refresh or real accounts.
+import { openFixtureDetails } from './duo-poll.check.mjs';
 import { readFileSync } from 'node:fs';
 const SCREEN = { width: 466, height: 678 };
 async function open(t, width, height, safe, longPins = false) {
@@ -408,16 +409,6 @@ tests['duo interactions: pin Escape scrim fling and reopen'] = async (t) => {
     )
   );
 };
-async function bridge(t, key, view) {
-  // the view as the frame's dashboard controller sends it (public/frame-dashboard.mjs, an `aac-dash` event)
-  await t.page.evaluate(
-    ({ key, view }) =>
-      window.dispatchEvent(
-        new CustomEvent('aac-dash', { detail: { key, json: view ? JSON.stringify(view) : '' } })
-      ),
-    { key, view }
-  );
-}
 tests['duo interactions: Details and approval use body with nested locks'] = async (t) => {
   await open(t, 951, 669, '0,84,34,0');
   // The frame starts its dashboard controller on the first account-backed tab, then keeps it when returning to Status.
@@ -431,7 +422,7 @@ tests['duo interactions: Details and approval use body with nested locks'] = asy
     scrollTo(0, 1500);
   });
   const y = await t.page.evaluate(() => scrollY);
-  await bridge(t, 'details', {
+  await openFixtureDetails(t, {
     id: 'fixture',
     title: 'fixture@example.invalid',
     meters: [],

@@ -348,7 +348,7 @@ fn follow_history(ctx: FrameCtx) {
 }
 
 /// index.html's page-module loaders, warmed for the offline copy (`warm_offline_copies`).
-const WARMED_MODULES: &[&str] = &["aacLoadDashboard", "aacLoadAnalytics"];
+const WARMED_MODULES: &[&str] = &["aacLoadTimeFormat", "aacLoadAnalytics"];
 
 /// The installed app opens offline too: the service worker serves each tab's address once it has stored it, so the
 /// frame asks for every one while online (sw-route.js keeps an /app page's own copy only).
@@ -725,7 +725,6 @@ pub fn Frame(initial: Page) -> impl IntoView {
     provide_context(ctx.dash);
     push_history(initial.path(), true);
     let view_signal = session::start().view;
-    crate::overlay_history::install();
     Effect::new(move |_| {
         let name = view_signal.with(|v| v.username.clone());
         ctx.username.set(name);
@@ -907,7 +906,7 @@ fn AnalyticsRoute(ctx: FrameCtx) -> impl IntoView {
     }
 }
 
-/// The dashboard controller (dash.rs, `public/frame-dashboard.mjs`): loaded the first time a tab that takes its data is
+/// The dashboard controller (dash.rs): loaded the first time a tab that takes its data is
 /// shown (Home, Accounts) and kept for the signed-in frame. Nothing is drawn here.
 #[component]
 fn DashHost(ctx: FrameCtx) -> impl IntoView {

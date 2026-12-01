@@ -62,7 +62,7 @@ keep their schemas. See [provider usage flows](provider-flows.md).
 
 Server middleware owns session/origin/auth
 boundaries and the served `dist/ui/` runtime. The frame's controllers
-([dashboard](../../web-dashboard/public/frame-dashboard.mjs), sign-in session and Analytics) make same-origin
+([dashboard](../../web-dashboard/leptos/src/dash/controller.rs), sign-in session and Analytics) make same-origin
 requests and route explicit user actions; they do not collect credentials or render a
 second UI framework.
 

@@ -78,24 +78,30 @@ export const tests = {
 	async 'frame: Sign out while the dashboard is still loading ends the session'(t) {
 		await open(t, 'status');
 		await t.page.waitForSelector('.status-grid, .q-card');
-		// Hold the dashboard controller's module: Home asks for it but it cannot answer yet.
+		// Hold the first dashboard read until after sign-out.
 		let release;
 		let asked = false;
 		const gate = new Promise((resolve) => { release = resolve; });
-		await t.page.route((u) => new URL(u).pathname === '/frame-dashboard.mjs', async (route) => { asked = true; await gate; await route.continue(); });
+		const homeRead = (u) => ['/api/accounts/dashboard', '/api/views/home'].includes(new URL(u).pathname);
+		await t.page.route(homeRead, async (route) => {
+			asked = true;
+			await gate;
+			// A stopped controller aborts the browser's pending request.
+			await route.continue().catch(() => {});
+		});
 		await t.page.click('.chrome .nav a[href="/app/home"]');
 		await eventually(t, async () => asked, (a) => a === true, 5000);
-		await t.check('Home asked for the controller (held here)', asked);
+		await t.check('Home asked for its readings (held here)', asked);
 		await t.page.click(MENU);
 		await t.page.locator('.acct-menu .menu-item', { hasText: 'Sign out' }).click();
 		const ended = await eventually(t, () => serverSignedIn(t), (signedIn) => signedIn === false);
 		const state = await eventually(t, () => frameState(t), (s) => s.form, 3000);
 		release();
-		await t.check('Sign out ends the server session while the controller loads', ended === false, `server signed in: ${ended}`);
+		await t.check('Sign out ends the server session while the read is held', ended === false, `server signed in: ${ended}`);
 		await t.check('and the frame shows its sign-in, saying so', state.form && state.signedIn === false, JSON.stringify(state));
 		await t.page.waitForTimeout(1500);
-		await t.check('the session stays ended once the controller arrives', !(await serverSignedIn(t)));
-		await t.check('and the controller it brought is stopped, never started', await t.page.evaluate(() => { const s = window.aacFrameDashboard?.state?.(); return !s || (s.stopped || !s.started); }));
+		await t.check('the session stays ended once the read is released', !(await serverSignedIn(t)));
+		await t.check('the old controller is stopped', await t.page.evaluate(() => { const s = window.aacFrameDashboard?.state?.(); return !s || (s.stopped || !s.started); }));
 	},
 
 	async 'frame: the first Update apps click reaches the dashboard'(t) {

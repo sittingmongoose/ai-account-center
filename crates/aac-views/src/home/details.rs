@@ -413,21 +413,6 @@ pub fn reading_group(cx: &Ctx, account: Acc, profile: &str) -> R<FactGroup> {
     })
 }
 
-/// view-model.mjs `openLine`: a Claude Open in progress, if this profile has one (`openProgress` maps a profile id
-/// to `{text}`).
-pub fn open_line(progress: Option<&Map<String, Value>>, profile_id: &str) -> String {
-    if profile_id.is_empty() {
-        return String::new();
-    }
-    match progress.and_then(|p| p.get(profile_id)) {
-        Some(Value::Object(view)) => match view.get("text") {
-            Some(Value::String(text)) => text.clone(),
-            _ => String::new(),
-        },
-        _ => String::new(),
-    }
-}
-
 /// The renewal DTO (`data.claudeSignIns`) when it carries a sign-in list.
 fn renewal(data: &Value) -> Option<&Map<String, Value>> {
     let value = obj(data.get("claudeSignIns"))?;
@@ -462,6 +447,30 @@ fn needs_for<'a>(data: &'a Value, email: Option<&str>) -> R<Vec<&'a Value>> {
                 }
         })
         .collect())
+}
+
+/// A notice for each distinct renewal step that needs a person.
+pub fn sign_in_notices(data: &Value) -> impl Iterator<Item = (String, String, String)> + '_ {
+    needs_for(data, None)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|need| {
+            let email = need["email"].as_str()?;
+            let reason = need["reason"].as_str()?;
+            let since = need["since"].as_str().unwrap_or_default();
+            let body = need["how"]
+                .as_str()
+                .filter(|how| !how.is_empty())
+                .map(str::to_owned)
+                .unwrap_or_else(|| {
+                    result_word(need.get("reason")).unwrap_or_else(|_| reason.replace('_', " "))
+                });
+            Some((
+                format!("{email}|{reason}|{since}"),
+                format!("Claude sign-in needs you · {email}"),
+                body,
+            ))
+        })
 }
 
 /// This account's sign-ins on every computer, Mac first then the other computers in the registry's order.
@@ -1480,20 +1489,5 @@ mod tests {
                 .expect("group")
                 .is_none()
         );
-    }
-
-    #[test]
-    fn an_open_in_progress_is_the_note() {
-        let mut progress = serde_json::Map::new();
-        progress.insert("party".into(), json!({"text": "Copying history 3 of 18"}));
-        assert_eq!(
-            open_line(Some(&progress), "party"),
-            "Copying history 3 of 18"
-        );
-        assert_eq!(open_line(Some(&progress), "other"), "");
-        assert_eq!(open_line(Some(&progress), ""), "");
-        assert_eq!(open_line(None, "party"), "");
-        progress.insert("empty".into(), json!({"text": 3}));
-        assert_eq!(open_line(Some(&progress), "empty"), "");
     }
 }

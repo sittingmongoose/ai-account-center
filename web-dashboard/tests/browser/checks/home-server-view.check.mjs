@@ -1,15 +1,4 @@
-// The native Home route and the browser's view-model.mjs render the same inputs, and the page draws the route's
-// answer and nothing else: it composes no Home.
-// The fixture renderer is on by default (`--set rustHome=0` leaves the route alone: the real front door answers).
-//   - switch: off, the dashboard offers nothing and the route is the unknown-endpoint 404; on, it is offered and the
-//     real front door answers it with a view the real Rust service built (and names its decline when it has no view).
-//   - real wiring (on): a reload of a page that was offered the view reads only /api/views/home; the view is drawn,
-//     and this browser's own view-model.mjs builds the same JSON from the same answers and context (the oracle the
-//     Rust composer is pinned to).
-//   - fixture (on): every kind of row and card (home-fixture.mjs), built by the kit's Rust service from the stubbed
-//     data; the same JSON as this browser's JS view, and that JSON's Home, desktop and phone.
-//   - refusal edges (on): an answer with no view prepares; one with a reason draws the server's line; Refresh recovers.
-// Made-up data only; the page clock is fixed so both draws read the same "ago" words.
+// Home draws exactly the native route's view. The fixtures build their views with the same Rust service.
 import { homeAccounts, homeProfiles } from '../home-fixture.mjs';
 
 const NOW = Math.floor(Date.now() / 60_000) * 60_000;
@@ -32,22 +21,6 @@ function nextHomeView(t) {
 		body: await r.json().catch(() => null),
 		context: (() => { try { return JSON.parse(decodeURIComponent(r.request().headers()['x-aac-home-context'] || '')); } catch { return null; } })(),
 	}));
-}
-
-/** This browser's view-model.mjs on the same inputs and context (null when it throws). */
-function jsView(t, reply, context) {
-	return t.page.evaluate(async ({ reply, context }) => {
-		const vm = await import('/view-model.mjs');
-		const tf = await import('/time-format.mjs');
-		const zone = tf.getDisplayTimeZone();
-		try {
-			tf.setDisplayTimeZone(context.timeZone);
-			return JSON.stringify(vm.dashboardViewModel(reply.dashboard, {
-				now: context.now, profiles: reply.profiles, platform: context.platform, antigravityInventory: reply.antigravity,
-				intervalSeconds: context.intervalSeconds, username: context.username, host: context.host,
-			}));
-		} catch { return null; } finally { tf.setDisplayTimeZone(zone); }
-	}, { reply, context });
 }
 
 /** The drawn Home, for a draw-to-draw comparison. */
@@ -98,8 +71,9 @@ export const tests = {
 		const r = await reply;
 		await t.check('the real route answers 200 with a Rust view', r.status === 200 && r.body?.view?.version === 3, `${r.status} view=${JSON.stringify(r.body?.view)?.slice(0, 120)}`, { hard: true });
 		await t.check('the native view has a SHA-256 ETag', /^W\/"[a-f0-9]{64}"$/.test(r.etag ?? ''), String(r.etag));
-		const js = await jsView(t, r.body, r.context);
-		await t.check('this browser\'s view-model.mjs builds the same JSON', js === JSON.stringify(r.body.view), firstDifference(js, JSON.stringify(r.body.view)));
+		await t.check('the browser sent its proved view context',
+			Array.isArray(r.context?.formatProbe) && r.context.formatProbe.length > 0 &&
+			Array.isArray(r.context?.zone?.offsets) && r.context.zone.offsets.length > 0);
 		await t.until('Home is drawn', () => !!document.querySelector('.route:not([hidden]) .home'), null, { timeout: 30000, hard: true });
 		await t.audit('home server view (real wiring)');
 	},
@@ -109,8 +83,6 @@ export const tests = {
 		for (const [label, size] of [['desktop 1440', { width: 1440, height: 900, mobile: false }], ['phone 390', { width: 390, height: 844, mobile: true }]]) {
 			const r = await homeIn(t, size);
 			await t.check(`${label}: the kit's Rust service built the view`, r?.status === 200 && r.body?.view?.version === 3, JSON.stringify(t.app.rustHome()), { hard: true });
-			const js = await jsView(t, r.body, r.context);
-			await t.check(`${label}: this browser's view-model.mjs builds the same JSON`, js === JSON.stringify(r.body.view), firstDifference(js, JSON.stringify(r.body.view)));
 			const gravity = r.body.view.sections.find((section) => section.id === 'antigravity');
 			await t.equal(`${label}: Home renders only the T3 quota pools`, gravity.columns.map((column) => column.key), ['cli-gemini-5h', 'cli-gemini-weekly', 'cli-3p-5h', 'cli-3p-weekly']);
 			const rustDom = await homeDom(t);
@@ -168,12 +140,4 @@ async function pressRefresh(t, width) {
 	const idle = () => !document.querySelector('.refresh-btn.refreshing');
 	await t.until('the header Refresh has stopped', idle, null, { timeout: 20000, hard: true });
 	await t.page.click(width < 900 ? '.topbar .refresh-btn' : '.chrome .refresh-btn');
-}
-
-function firstDifference(a, b) {
-	if (a === b) return 'equal';
-	if (typeof a !== 'string' || typeof b !== 'string') return `${typeof a} vs ${typeof b}`;
-	let i = 0;
-	while (i < a.length && a[i] === b[i]) i++;
-	return `at ${i}: js ${JSON.stringify(a.slice(Math.max(0, i - 60), i + 80))} / rust ${JSON.stringify(b.slice(Math.max(0, i - 60), i + 80))}`;
 }

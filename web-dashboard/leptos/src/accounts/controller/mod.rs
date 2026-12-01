@@ -19,7 +19,6 @@
 
 mod flows;
 mod guarded;
-mod seam;
 mod settings;
 
 use super::checks;
@@ -388,48 +387,6 @@ pub enum Effect {
     Later { kind: &'static str, ms: u32 },
 }
 
-impl Effect {
-    pub fn json(&self) -> Value {
-        match self {
-            Effect::Call { id, request } => json!({
-                "type": "call",
-                "id": id,
-                "method": request.method,
-                "path": request.path,
-                "body": request.body.clone().unwrap_or(Value::Null),
-                "hasBody": request.body.is_some(),
-            }),
-            Effect::Toast {
-                kind,
-                title,
-                body,
-                ms,
-            } => json!({ "type": "toast", "kind": kind, "title": title, "body": body, "ms": ms }),
-            Effect::Changed => json!({ "type": "changed" }),
-            Effect::SetData(data) => json!({ "type": "setData", "data": data }),
-            Effect::Strength(view) => json!({ "type": "strength", "view": view }),
-            Effect::Copy { text, code } => json!({ "type": "copy", "text": text, "code": code }),
-            Effect::Open(url) => json!({ "type": "open", "url": url }),
-            Effect::Reload => json!({ "type": "reload" }),
-            Effect::Schedule { provider, ms } => {
-                json!({ "type": "schedule", "provider": provider, "ms": ms })
-            }
-            Effect::Cancel { provider } => json!({ "type": "cancel", "provider": provider }),
-            Effect::NetworkChanged(network) => {
-                json!({ "type": "networkChanged", "network": network })
-            }
-            Effect::StorageRemove => json!({ "type": "storageRemove", "key": LEGACY_HIDDEN_KEY }),
-            Effect::SetZone(zone) => json!({ "type": "setZone", "zone": zone }),
-            Effect::Later { kind, ms } => json!({ "type": "later", "kind": kind, "ms": ms }),
-        }
-    }
-}
-
-/// The effects' JSON, the seam's answer.
-pub fn effects(fx: Vec<Effect>) -> String {
-    serde_json::to_string(&fx.iter().map(Effect::json).collect::<Vec<_>>()).unwrap_or_default()
-}
-
 /// The page's state every card reads, in the shape `view::Ctx` parses.
 #[derive(Clone, Debug)]
 pub struct State {
@@ -468,22 +425,6 @@ impl Default for State {
             signin: blank_signin(),
             prefs: blank_prefs(),
         }
-    }
-}
-
-impl State {
-    /// The state as the view's context reads it (`registry`, `flows`, `lines`, `busyAct`, `visPending`, `signin`,
-    /// `prefs`).
-    pub fn json(&self) -> Value {
-        json!({
-            "registry": self.registry,
-            "flows": self.flows,
-            "lines": self.lines,
-            "busyAct": self.busy_act,
-            "visPending": self.vis_pending,
-            "signin": self.signin,
-            "prefs": self.prefs,
-        })
     }
 }
 
@@ -674,11 +615,6 @@ impl Controller {
             next_id: 0,
             copied_code: true,
         }
-    }
-
-    /// The page's state, for the seam (`accountsState`).
-    pub fn state_json(&self) -> String {
-        serde_json::to_string(&self.state.json()).unwrap_or_default()
     }
 
     /// The dashboard response as last received.

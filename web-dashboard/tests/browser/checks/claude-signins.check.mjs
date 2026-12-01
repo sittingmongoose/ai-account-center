@@ -92,4 +92,54 @@ export const tests = {
 			await t.until('Details closed', () => !document.querySelector('.details'), null, { timeout: 5000 });
 		}
 	},
+	async 'Claude Open: Details follows the served job and sends one POST'(t) {
+		for (const width of [402, 1920]) {
+			await t.newContext({
+				viewport: { width, height: width === 402 ? 874 : 1080 },
+				isMobile: width === 402, hasTouch: width === 402,
+				deviceScaleFactor: 1, serviceWorkers: 'block',
+			});
+			const dashboard = structuredClone(FIXTURE);
+			dashboard.accounts[0].capabilities.claudeProfileId = 'one';
+			const profile = {
+				id: 'one', email: 'one@example.invalid',
+				mac: { canOpen: true }, windows: { canOpen: false },
+				openOperation: null,
+			};
+			let posts = 0;
+			let polls = 0;
+			let finish = false;
+			const op = { id: 'op_fixture', platform: 'mac', state: 'copying', confirmedCount: 3, totalCount: 18 };
+			await t.app.stub('/api/accounts/dashboard', dashboard);
+			await t.app.stub('/api/antigravity/profiles', { schemaVersion: 1, hostId: 'ubuntu', profiles: [] });
+			await t.app.stub('/api/claude/desktop-profiles', { profiles: [profile] });
+			await t.page.route((u) => new URL(u).pathname === '/api/claude/desktop-profiles/one/open', async (route) => {
+				posts++;
+				await t.equal(`${width}: Open requests the asynchronous response`, route.request().headers().prefer, 'respond-async');
+				profile.openOperation = { ...op, state: 'checking', confirmedCount: null, totalCount: null };
+				await route.fulfill({ status: 202, json: { id: 'one', operationId: op.id, platform: 'mac', state: 'checking' } });
+			});
+			await t.page.route((u) => new URL(u).pathname === '/api/claude/desktop-profiles', async (route) => {
+				if (posts) {
+					polls++;
+					profile.openOperation = { ...op, state: finish ? 'opened' : 'copying' };
+				}
+				await route.fulfill({ json: { profiles: [profile] } });
+			});
+			await t.app.noResets();
+			await t.app.open({ page: 'accounts' });
+			await t.page.click('.route:not([hidden]) .acc-item[data-row="claude-1"] .acc-email');
+			const details = t.page.locator('.details');
+			await details.getByRole('button', { name: 'Open on Mac' }).click();
+			await t.until(`${width}: the served sheet shows the job's reported count`, () =>
+				document.querySelector('.details')?.textContent.includes('Copying history 3 of 18'),
+				null, { timeout: 12000, hard: true });
+			finish = true;
+			await t.until(`${width}: the completed job leaves the served sheet`, () =>
+				!!document.querySelector('.details') && !document.querySelector('.details').textContent.includes('Copying history'),
+				null, { timeout: 12000, hard: true });
+			await t.equal(`${width}: Open posted once`, posts, 1);
+			await t.check(`${width}: the operation was polled to completion`, polls >= 2, String(polls));
+		}
+	},
 };

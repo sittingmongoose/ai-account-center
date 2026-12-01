@@ -23,7 +23,7 @@ mod provider;
 pub mod refusals;
 pub mod routes;
 pub mod rows;
-mod settings;
+pub(crate) mod settings;
 pub(crate) mod update;
 pub mod view;
 

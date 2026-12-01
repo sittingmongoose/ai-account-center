@@ -3,11 +3,9 @@
 The production account dashboard is the app frame: a Leptos 0.9 app (client-side rendered, compiled to WebAssembly
 from `leptos/`) in the Daylight Atlas design, with Instrument Sans, Martian Mono, Lucide icons, the official provider
 marks and the Apex Soft logo. The server answers every page address with it (`/`, `/app/<tab>` and the older
-`/analytics`, `/accounts`, `/status`, `/scoreboard` addresses). Its sign-in is Rust (`leptos/src/session`). Its controllers in `public/`
-(`frame-dashboard.mjs`, `frame-analytics.mjs`) own the network, the timers and the server calls, and build each page's
-versioned view with the tested pure modules (`view-model.mjs`, `analytics-*.mjs` and the rest) or with the runtime's own
-builders (`accountsView`, `chrome`'s words);
-the pages draw those views and send their action kinds back.
+`/analytics`, `/accounts`, `/status`, `/scoreboard` addresses). Sign-in, dashboard reads, timers, Accounts & Settings actions and Claude Open polling run in the Rust page crate.
+The dashboard server builds Home and Details, including the selected Claude profile's reported Open progress.
+The Analytics controller uses the browser's format and size facts to request its served view.
 [README-ARCHITECTURE.md](README-ARCHITECTURE.md) is the map. Until 2026-11-14 a Slint 1.18.1 canvas app drew Home,
 Analytics and Accounts; it is retired (the git history holds it).
 
@@ -72,7 +70,7 @@ offline; unknown `/app/*` paths and assets do not get that fallback.
   "Opening on Mac", "Opened on Mac" or the server's fixed sentence; the result
   also appears as a toast. The POST is never sent again by the poller, a second
   click while an Open runs sends nothing, and nothing resumes after a reload or
-  a server restart (`public/claude-open.mjs`, `tests/claude-open.test.mjs`).
+  a server restart. Details draws the progress served by `GET /api/views/details`.
 - AI Account Center does not switch accounts (removed on 2026-11-14). The live
   Codex and Antigravity login on Ubuntu is marked Active.
 - Update apps is its own header button. It starts the allowlisted asynchronous
@@ -153,14 +151,9 @@ bun run ui:validate          # pins, cargo fmt, these tests, and that dist/ui is
 cargo test --locked          # in web-dashboard/leptos, on a build host
 ```
 
-The data tests cover unknown versus genuine zero, credit units/expiration, additional counters, complete
-details, the version 3 dashboard view models (sections, Fable, the live login, hidden providers) and the version 7 analytics model (rate mirror parity with `crates/aac-views/src/pricing/`, per-type
-cost reconciliation, unavailable activity and cost, ranges and local-time buckets, the provider filter, heatmap gaps,
-quota history, focus-chart label placement and the resets agenda), the version 3 Accounts & Settings model, the
-Accounts & Settings controller against a fake server, the frame's controllers (`frame-dashboard.test.mjs`, with
-`frame-dashboard-golden.test.mjs` replaying what bridge.js did; `frame-analytics.test.mjs`; the sign-in's own tests run
-in `web-dashboard/leptos` (`cargo test`) because the session is Rust)
-and the sign-in rules (strength hint, first-run checks, tries and pauses, ended and revoked sessions).
+The Rust tests cover Home's versioned corpus, the Details composer, Accounts & Settings rendering and actions,
+Claude Open progress and sign-in. The browser kit exercises the actual Wasm runtime with fixture accounts and
+tests the Home and Details routes, sign-in, changes in Accounts & Settings, and update and refresh controls.
 
 Browser checks run with browser-check: see [tests/browser/README.md](tests/browser/README.md).
 

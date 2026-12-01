@@ -221,11 +221,9 @@ progress, an unexpected shape) is the shared fallback, and `view` is null: the p
 line (`Decline::refusal`, frame-7) or, with no reason, its preparing state; it never composes one of its own. The page remembers the offer, so the first read after a reload asks
 too; while the switch is off nothing is stored.
 
-The spec is `tests/spec/views/home` (`cases.json` from the dashboard's own JS tests plus zone, edge,
-style and decline cases, each with its envelope facts; `declines.json`; `fuzz.mjs` for seeded runs),
-checked by `crates/aac-views/tests/home_spec.rs`, `web-dashboard/tests/home-view-spec.test.mjs` and
-`tests/unit/web-server/home-view-routes.test.ts`. `node tests/spec/views/home/generate.mjs [--check]`
-rewrites or checks it (Bun computes the envelopes, `envelope.ts`).
+The committed Home cases and decline expectations in `tests/spec/views/home` run through
+`crates/aac-views/tests/home_spec.rs`. Details uses the same browser context and dashboard generation,
+and takes Open progress from the server's current job for the requested Claude profile.
 
 ## Boundary and lifecycle
 

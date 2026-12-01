@@ -35,7 +35,7 @@ test('the seam publishes the glue namespace, not the compiled wasm module', () =
 });
 
 test('the fresh path installs the controllers before it starts the runtime', () => {
-  // Swapping these two is the failure with the worst symptom: a blank dashboard whose dash.failed() ran.
+  // Swapping these two is the failure with the worst symptom: a dashboard that cannot read its browser facts.
   assert.ok(freshInstall < freshInit, 'installControllers() must run before init()');
 });
 
@@ -59,7 +59,7 @@ test('ready resolves inside both init() calls and rejects only when the page can
 });
 
 test('no top-level await of ready: the two awaited modules would deadlock', () => {
-  for (const file of ['frame-dashboard.mjs', 'frame-analytics.mjs']) {
+  for (const file of ['time-format.mjs', 'frame-analytics.mjs']) {
     const source = readFileSync(new URL(`../public/${file}`, import.meta.url), 'utf8');
     for (const bad of ['await globalThis.aacWasm.ready', 'await aacWasm.ready']) {
       assert.ok(!source.includes(bad), `${file} must not await the seam at module body (${bad})`);

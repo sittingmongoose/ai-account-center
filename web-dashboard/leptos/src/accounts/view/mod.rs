@@ -15,24 +15,6 @@ pub use panels::{hosts_for_tool, log_source_hint, log_source_host_id, log_source
 mod results;
 mod rows;
 
-/// Build one Accounts & Settings view for the frame: the dashboard answer and the page state in, the view's JSON
-/// out. The frame parses it, sets the one field only the browser knows (the Home-screen app row) and pushes it.
-///
-/// Call it inside a function, never at a module body: page modules are evaluated before the instance is bound.
-#[wasm_bindgen::prelude::wasm_bindgen(js_name = accountsView)]
-pub fn accounts_view(data_json: &str, ctx_json: &str) -> String {
-    // An input this build cannot read is no view at all: the frame falls back to the JS builder rather than drawing
-    // an empty page (its check is the view's version).
-    let Ok(data) = serde_json::from_str::<Value>(data_json) else {
-        return String::new();
-    };
-    let Ok(ctx) = serde_json::from_str::<Ctx>(ctx_json) else {
-        return String::new();
-    };
-    let clock = Clock::browser(ctx.now, &ctx.zone);
-    serde_json::to_string(&view(&data, &ctx, &clock)).unwrap_or_default()
-}
-
 use super::gates;
 use super::model::*;
 use crate::words;

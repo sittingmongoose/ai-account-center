@@ -2671,6 +2671,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "crates/aac-views/src/claude_open.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "crates/aac-views/src/codex_profiles.rs",
       "kind": "internal",
       "evidence": [],
@@ -3492,13 +3498,19 @@
       "behaviourTest": "uncovered"
     },
     {
-      "file": "web-dashboard/leptos/src/claude_open.rs",
+      "file": "web-dashboard/leptos/src/dash.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
     },
     {
-      "file": "web-dashboard/leptos/src/dash.rs",
+      "file": "web-dashboard/leptos/src/dash/controller.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "web-dashboard/leptos/src/dash/controller/opens.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
@@ -3724,18 +3736,6 @@
     },
     {
       "file": "web-dashboard/leptos/src/words.rs",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
-    },
-    {
-      "file": "web-dashboard/tests/antigravity-data.test.mjs",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
-    },
-    {
-      "file": "web-dashboard/tests/antigravity-plan.test.mjs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
@@ -3985,43 +3985,13 @@
       "behaviourTest": "uncovered"
     },
     {
-      "file": "web-dashboard/tests/claude-open-words.test.mjs",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
-    },
-    {
-      "file": "web-dashboard/tests/claude-open.test.mjs",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
-    },
-    {
-      "file": "web-dashboard/tests/claude-signins.test.mjs",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
-    },
-    {
       "file": "web-dashboard/tests/cover-theme.test.mjs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
     },
     {
-      "file": "web-dashboard/tests/cursor-plans.test.mjs",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
-    },
-    {
       "file": "web-dashboard/tests/device-fixture-run.test.mjs",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
-    },
-    {
-      "file": "web-dashboard/tests/device.test.mjs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
@@ -4039,18 +4009,6 @@
       "behaviourTest": "uncovered"
     },
     {
-      "file": "web-dashboard/tests/frame-dashboard-golden.test.mjs",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
-    },
-    {
-      "file": "web-dashboard/tests/frame-dashboard.test.mjs",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
-    },
-    {
       "file": "web-dashboard/tests/frame-kit.test.mjs",
       "kind": "internal",
       "evidence": [],
@@ -4061,26 +4019,6 @@
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
-    },
-    {
-      "file": "web-dashboard/tests/guards.test.mjs",
-      "kind": "safety",
-      "evidence": [
-        "safety"
-      ]
-    },
-    {
-      "file": "web-dashboard/tests/home-server-view.test.mjs",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
-    },
-    {
-      "file": "web-dashboard/tests/home-view-spec.test.mjs",
-      "kind": "table",
-      "evidence": [
-        "table"
-      ]
     },
     {
       "file": "web-dashboard/tests/later-dismiss.test.mjs",
@@ -4127,12 +4065,6 @@
     },
     {
       "file": "web-dashboard/tests/pin-refusal.test.mjs",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
-    },
-    {
-      "file": "web-dashboard/tests/reset-rows.test.mjs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
@@ -4189,12 +4121,6 @@
     },
     {
       "file": "web-dashboard/tests/typing-busy.test.mjs",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
-    },
-    {
-      "file": "web-dashboard/tests/view-model.test.mjs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"

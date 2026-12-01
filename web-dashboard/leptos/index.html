@@ -21,7 +21,7 @@
     is drawn in it. -->
     <script>try{var t=localStorage.getItem('aac-theme');if(t===null)t=localStorage.getItem('ccs-slint-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t)}catch(e){}</script>
     <!-- Chromium's install prompt can come before any module has loaded: it is kept for Settings' "Install app"
-    (public/frame-dashboard.mjs), which says so with an `aac-install` event, as is an install made meanwhile. -->
+    (dash/controller.rs), which says so with an `aac-install` event, as is an install made meanwhile. -->
     <script>addEventListener('beforeinstallprompt',function(e){e.preventDefault();window.__aacInstallPrompt=e;dispatchEvent(new Event('aac-install'))});addEventListener('appinstalled',function(){window.__aacInstallPrompt=null;dispatchEvent(new Event('aac-install'))});</script>
     <!-- With scripts off nothing would take the loading splash down: the noscript message shows instead. -->
     <noscript><style>#aac-boot{display:none}</style></noscript>
@@ -44,7 +44,7 @@
       // Verify the runtime before loading mutable controllers, so an interrupted upgrade preserves the retained modules.
       // The app frame's sign-in is Rust (leptos/src/session), a page inside today's shell (?embed=1) starts none.
       // Analytics reads the served view (public/frame-analytics.mjs -> GET /api/views/analytics), Home and Accounts the
-      // dashboard's (public/frame-dashboard.mjs): each module loads on first use, at once on its own address.
+      // Home's browser format facts: each module loads on first use, at once on its own address.
       const startPage = ((path, search) => {
         const tab = (id) => /^(home|analytics|accounts|status|scoreboard)$/.test(id);
         const p = path.replace(/\/+$/, '');
@@ -84,7 +84,7 @@
           // app's addresses, else Home): its module is asked for at once.
           // the module; the page that asked installs its controller only if it is still there (analytics/feed.rs)
           window.aacLoadAnalytics = loader('/frame-analytics.mjs', startPage === 'analytics');
-          window.aacLoadDashboard = loader('/frame-dashboard.mjs', startPage === 'home' || startPage === 'accounts');
+          window.aacLoadTimeFormat = loader('/time-format.mjs', startPage === 'home' || startPage === 'accounts');
         }
       };
       // Historical controllers have relative static imports (including JSON). Resolve that known module graph
@@ -173,7 +173,7 @@
             try {
               const module = await WebAssembly.compile(await wasm.arrayBuffer());
               const modules = cachedModules(cache);
-              for (const address of ['/frame-dashboard.mjs', '/frame-analytics.mjs']) await modules.prepare(address);
+              for (const address of ['/time-format.mjs', '/frame-analytics.mjs']) await modules.prepare(address);
               const runtime = await modules(pkg + '/aac_web.js');
               const { default: init } = runtime;
               glue = runtime;

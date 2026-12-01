@@ -21,20 +21,18 @@ leptos/src/analytics/       Analytics (feed.rs talks to public/frame-analytics.m
 leptos/src/status.rs, scoreboard.rs, cards.rs, pins.rs, resets.rs, ...   Status and the Model Scoreboard
 leptos/src/ui/              components, chrome (header, tab bar, Duo rail and band), device tiers, charts, meters, icons
 leptos/style/app.css        every style and the theme tokens (light and dark)
-public/frame-dashboard.mjs  Home and Accounts' controller: the dashboard reads, timers, accounts controller,
-                            Update apps, Claude Open and the Back entries
+leptos/src/dash/             Home, Accounts and Details reads, timers and actions for the signed-in frame
+                             Accounts effects, explicit app updates and the Claude Open poller
+crates/aac-views/src/home/    the Home and Details server-side composers
 public/frame-analytics.mjs  Analytics' controller: its reads, poll cadence and page state
-public/frame-seam.mjs       PAGE_ACTIONS, the action kinds a page may run
+leptos/src/page_actions.rs  the action kinds a page may run
 public/time-format.mjs      the display zone and the browser's own Intl facts: the served views' format probe and
                             zone offsets (the proof the server builds Home and Analytics with)
-public/view-model.mjs       DTO -> view model v2 for Home, Details, header, Update apps (pure, tested)
 public/analytics-*.mjs, model-rates.mjs   the Analytics page's numbers and chart geometry (pure, tested)
 leptos/src/accounts/view/   DTO -> Accounts & Settings view model v4, and the action words, in Rust (wave 3)
 leptos/src/accounts/controller/  the Accounts & Settings state machine, in Rust: the frame runs its effects
                             (requests, toasts, redraws, timers) and hands the answers back (wave 3)
 public/auth-view.mjs, transport.mjs   the sign-in page's words and rules: strength, setup checks, limiter headers
-public/claude-open.mjs      Claude Open progress: the 202 poller (injected I/O) and the row's progress line
-public/*-data.mjs, visible-usage.mjs, device.mjs   truthfulness and device rules
 public/sw.js, sw-route.js   the service worker (offline copy) and its pure routing rules
 public/bridge.js            the classic page's upgrade module: forgets aac-frame=classic, opens /app/<tab>#fragment
 ```
@@ -59,38 +57,19 @@ loads `/bridge.js`, which moves it to the frame (the same address rules as `lib.
 query and the #fragment, as the frame does when it takes over a classic address). `scripts/verify-bundle.js` pins that
 module's bytes (`CLASSIC_UPGRADE_SHA256`): change the module and the hash together.
 
-Rules that keep it truthful: every number, label and "unavailable" decision is made in `public/*.mjs` and covered by
-`web-dashboard/tests/*.test.mjs`. The Leptos pages only lay out and animate what they are given. Never compute a
-reading in a page, never add or average across accounts, never turn a missing value into 0.
+The server decides the readings and the view words. The page preserves unavailable values.
 
-## The data seam
+## Data flow
 
-- **Views go to the pages as window events**: each controller builds the same versioned JSON the classic app drew
-  and dispatches it: `aac-dash` (`{key, json}`: `dashboard`, `accounts`, `accounts-strength`, `details`, `update`,
-  `busy`, `refresh-interval`, `chrome`; `dash.rs` keeps the latest of each as a signal) and `aac-analytics`
-  (`analytics/feed.rs`). A page draws its loading state until the first view, never zeros. The sign-in has no event
-  any more: `session/mod.rs` owns its view as a signal (and still installs `window.aacFrameSession` for the controller
-  and the kit).
-- **Live re-reads**: the frame owns one `/ws` connection (`leptos/src/hints.rs`) for every hint kind. `live.rs`
-  subscribes to `status-changed` and keeps its on-screen rules at the callback; a `reset-claims-changed` hint reaches
-  the Details reset group and the other tabs through the same module's relay; and `dash.rs` subscribes to
-  `accounts-changed` and calls the dashboard controller's `accountsChanged`, so an account write in any browser
-  triggers one coalesced re-read and Home redraws without a reload (the interval read remains the safety net). The
-  connection starts with the first subscriber and stops with the last.
-- **Intent comes back through the controller**: a page calls `aacFrameDashboard.act(kind, value)` or
-  `aacFrameAnalytics.act(kind, value)` (through `dash.rs` and `feed.rs`, with the controller's id, so a page only
-  drives the controller it installed). Only the kinds in `PAGE_ACTIONS` (`public/frame-seam.mjs`) run: Details and
-  rows (`details`, `details-closed`, `launch`), the Accounts & Settings kinds (the controller in the runtime,
-  `accounts/controller/`), Settings (`refresh-interval`,
-  `update-cancel`, `install-app`) and the Analytics controls. The header's Refresh and Update apps are the controller's own commands (`command`); sign-in, theme and
-  Sign out are the frame's. Add new kinds; never repurpose one.
-- **Versioned JSON**: `VIEW_MODEL_VERSION = 3` (view-model.mjs, `leptos/src/home.rs`), `ANALYTICS_VIEW_VERSION = 7`
-  (analytics-data.mjs, `leptos/src/analytics/view.rs`) and `ACCOUNTS_VIEW_VERSION = 4`
-  (`leptos/src/accounts/model.rs`) must match: a page refuses another version in words instead of drawing half of
-  it. Bump the pair together when a shape changes.
-- **What bridge.js did** is pinned by `tests/frame-dashboard-golden.test.mjs`: its server calls, views and toasts on
-  the differential scripts were recorded from the real bridge.js before it was deleted, and the controller must
-  give the same ones.
+- **Home and Details** draw the composed server responses. The frame sends browser format and display-zone facts
+  with each request. A failed Home read keeps the last accepted view. A server refusal takes its place with the
+  supplied reason. Details progress comes from the job reported for the selected profile.
+- **Accounts & Settings** hands actions to the Rust controller. The frame runs its ordered effects, sends answers
+  back to the controller, and updates the view signals. It aborts its requests and stops its timers on sign-out.
+- **Live re-reads** use the frame's one `/ws` connection (`leptos/src/hints.rs`). Account changes trigger one
+  coalesced re-read. Reset claims and Status use the same relay.
+- **Versioned JSON** ties the page to the server and runtime. Home uses version 3 and Accounts & Settings uses
+  version 4. Each page checks the response shape before drawing.
 - **Empty cells**: a `MeterView` with `key == ""` is an intentionally empty slot (a Pro account in the Fable
   column, a Codex account without a reported 5-hour window). A meter with `has-value == false` is a real
   window with no reading: it draws the dashed "unavailable" track and `na-text` ("Unavailable", "Not reported
@@ -98,9 +77,8 @@ reading in a page, never add or average across accounts, never turn a missing va
 
 ### View model v3 (Home)
 
-`dashboardViewModel(data, ctx)` returns `{ version, sections, cards, registry, chrome }`.
-`ctx.includeHidden` keeps every account and provider in the action model for Accounts & Settings and Details;
-Home leaves it off. The original dashboard and tray visibility choices stay in the DTO and registry.
+`GET /api/views/home` carries `{ version, sections, cards, registry, chrome }` in its `view` field.
+Home filters by dashboard visibility. Accounts & Settings and Details retain access to the inventory.
 
 - `sections`: Claude (`kind: "claude"`), then Codex and Antigravity (`kind: "accounts"`). Each has `columns`
   and `rows`; every row has one `cells` entry per column, plus `active` and `activeLabel` ("on Ubuntu": the live
@@ -117,7 +95,7 @@ Home leaves it off. The original dashboard and tray visibility choices stay in t
   - Codex: no 5-hour column unless an account reports the canonical `five_hour` window; Chat pass hidden.
   - Antigravity: columns are every reported rate-limit window (Gemini before Claude and GPT, 5-hour before
     weekly); rows come from the dashboard DTO, and the native inventory (`/api/antigravity/profiles`) names the
-    live login (antigravity-data.mjs).
+    live login (the native inventory).
 - `cards`: one per account of the other providers (Cursor, Muse Code, Kimi Code, Qwen, Z.ai, OpenCode Go), in
   registry order; up to three meters (a window with no reading is an unavailable meter), everything else as
   `AmountView`s (packs, balances, credits, spend). The plan drops the provider's own name ("High Usage"); the
@@ -225,7 +203,7 @@ updates in place.
 
 The page (W4, bound to the server in B5W) is built like the concept's `app-accounts.js` and the Dashboard sign-in
 block of `app-auth.js`.
-`accountsView(data, ctx)` (`leptos/src/accounts/view/`, exported through the seam) returns `{ version, accessMessage,
+`view(data, ctx, clock)` (`leptos/src/accounts/view/`) returns `{ version, accessMessage,
 colA, colB, refresh, update, signin, connection, about }`; the page (`leptos/src/accounts/`,
 `ACCOUNTS_VIEW_VERSION = 4` in `model.rs`) draws it with lists keyed by id, so a changed row updates in place.
 
