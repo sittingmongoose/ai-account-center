@@ -757,7 +757,10 @@ impl NativeOwners {
         headers: axum::http::HeaderMap,
         head: bool,
     ) -> Reply {
-        if matches!(access.principal, DashboardPrincipal::Anonymous) {
+        // Open mode has no sessions: its reads are open to the network, exactly as the composed
+        // front door forwards them (owner's F4 = B). With auth on, an unsigned browser keeps the
+        // front door's 401. This route is GET/HEAD only (`dashboard_route`).
+        if access.auth_enabled && matches!(access.principal, DashboardPrincipal::Anonymous) {
             return no_store(super::plain(401, "Authentication required"));
         }
         let Some(usage) = &self.usage else {

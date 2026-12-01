@@ -83,7 +83,34 @@ pub struct DashboardAccess {
     client_address: Option<String>,
 }
 
+/// The read identity an open-mode (auth disabled) request carries to an owner. It is not a
+/// browser session and can never carry a write: the front door issues it only for GET and HEAD.
+pub(crate) const OPEN_READ_ID: &str = "open-read";
+
 impl DashboardAccess {
+    /// Open mode is a dashboard with no login (`auth_enabled: false`).
+    pub(crate) fn open_mode(&self) -> bool {
+        !self.auth_enabled
+    }
+
+    /// A read in open mode is readable on the network (owner's F4 = B). The method check keeps
+    /// every write outside this exception, even when a handler runs before its read/write split.
+    pub(crate) fn open_read(&self, method: &Method) -> bool {
+        self.open_mode() && matches!(*method, Method::GET | Method::HEAD)
+    }
+
+    /// The principal an open-mode read carries to the private owner or service. Only read
+    /// handlers call this: the id names the open-mode read, never a session, so the owner can
+    /// reconstruct it as anonymous and refuse any write that tries to ride the same principal.
+    pub(crate) fn read_principal(&self) -> Option<String> {
+        match &self.principal {
+            DashboardPrincipal::Anonymous if self.open_mode() => {
+                Some(json!({"kind":"session","id":OPEN_READ_ID,"role":"admin"}).to_string())
+            }
+            _ => self.service_principal(),
+        }
+    }
+
     /// The admitted principal this request carries to the private route table.
     pub(crate) fn service_principal(&self) -> Option<String> {
         match &self.principal {

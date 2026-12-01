@@ -113,7 +113,15 @@ impl Settings {
         request: Request,
     ) -> Reply {
         let head = request.method() == Method::HEAD;
+        let read = access.open_read(request.method());
         let reply = match access.principal {
+            // Open mode has no sessions: its reads are served to any peer that can reach the
+            // port (owner's F4 = B). `read` is false for a write, so a write keeps main's 401.
+            DashboardPrincipal::Anonymous if read => match family {
+                Family::Settings => self.settings(request).await,
+                Family::Preferences => self.preferences(request).await,
+                Family::Visibility => self.visibility(request).await,
+            },
             DashboardPrincipal::Anonymous => {
                 super::error(401, "auth_required", "Authentication required")
             }
@@ -557,6 +565,7 @@ async fn owner_route(
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+    use axum::body::Body;
 
     fn admitted(plain: bool, body: &'static str) -> Request {
         let mut access = DashboardAccess::test_browser();
@@ -594,5 +603,65 @@ mod tests {
                 }
             }
         }
+    }
+
+    fn access_fixture(auth_enabled: bool, principal: DashboardPrincipal) -> DashboardAccess {
+        DashboardAccess {
+            auth_enabled,
+            principal,
+            secure_transport: true,
+            plain_transport: false,
+            same_origin: true,
+            origin_present: true,
+            local_access: false,
+            session_id: None,
+            credential_transport: "insecure",
+            direct_loopback: false,
+            lan_proxy: false,
+            client_address: Some("192.168.1.50".to_owned()),
+        }
+    }
+
+    fn settings() -> (tempfile::TempDir, Settings) {
+        let root = tempfile::tempdir().expect("temporary root");
+        let events = DashboardEvents(tokio::sync::broadcast::channel(4).0);
+        let settings = Settings::new(root.path().to_owned(), events);
+        (root, settings)
+    }
+
+    fn request(method: Method, body: &'static str) -> Request {
+        Request::builder()
+            .method(method)
+            .uri("/api/accounts/settings")
+            .header(axum::http::header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body))
+            .expect("request")
+    }
+
+    /// F4 (owner's B): an open-mode read reaches the settings owner, and an open-mode write
+    /// keeps main's 401. The read is the case the cut's widened gate missed; the write is the
+    /// case REVIEW-r12 B4 caught when it was widened too far.
+    #[tokio::test]
+    async fn open_mode_reads_the_settings_and_refuses_a_write() {
+        let (_root, settings) = settings();
+        let open = access_fixture(false, DashboardPrincipal::Anonymous);
+        let reply = settings
+            .handle(&open, Family::Settings, request(Method::GET, ""))
+            .await;
+        assert_eq!(reply.status(), 200, "the open-mode read is served");
+        let reply = settings
+            .handle(&open, Family::Settings, request(Method::PUT, "{}"))
+            .await;
+        assert_eq!(
+            reply.status(),
+            401,
+            "the open-mode write keeps auth_required"
+        );
+
+        let signed_out = access_fixture(true, DashboardPrincipal::Anonymous);
+        let reply = settings
+            .handle(&signed_out, Family::Settings, request(Method::GET, ""))
+            .await;
+        assert_eq!(reply.status(), 401, "auth on keeps the read refused");
     }
 }

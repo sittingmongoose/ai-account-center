@@ -193,6 +193,13 @@ mod unix {
                 };
                 (json!({"kind":"session","id":session,"role":"admin"}), None)
             }
+            // Open mode's reads are readable on the network (owner's F4 = B). They carry the
+            // explicit read identity, never a session, so the owner reconstructs an anonymous
+            // open-mode read and can refuse any write that tries to ride the same packet.
+            DashboardPrincipal::Anonymous if access.open_read(request.method()) => (
+                json!({"kind":"session","id":super::super::OPEN_READ_ID,"role":"admin"}),
+                None,
+            ),
             DashboardPrincipal::Device { id, platform } if dashboard => (
                 json!({"kind":"device","id":id,"role":"device"}),
                 Some(platform.clone()),
@@ -358,7 +365,16 @@ mod unix {
         if !owned {
             return None;
         }
-        let (identity, session_id) = if principal.role == PrincipalRole::Device {
+        // The open-mode read identity is never a session: reconstruct it as an anonymous
+        // open-mode read, and only for a read method, so a write can never ride this packet.
+        let open_read =
+            principal.kind == PrincipalKind::Session && principal.id == super::super::OPEN_READ_ID;
+        if open_read && !matches!(method, Method::GET | Method::HEAD) {
+            return None;
+        }
+        let (identity, session_id) = if open_read {
+            (DashboardPrincipal::Anonymous, None)
+        } else if principal.role == PrincipalRole::Device {
             if !NativeOwners::dashboard_route(&method, uri.path().trim_end_matches('/')) {
                 return None;
             }
@@ -388,7 +404,7 @@ mod unix {
             .method(method)
             .uri(uri)
             .extension(DashboardAccess {
-                auth_enabled: true,
+                auth_enabled: !open_read,
                 principal: identity,
                 secure_transport: packet.secure,
                 plain_transport: packet.plain,
@@ -434,6 +450,43 @@ mod unix {
                 id: "fixture-session".into(),
                 role: PrincipalRole::Admin,
             }
+        }
+
+        fn open_read() -> VerifiedPrincipal {
+            VerifiedPrincipal {
+                kind: PrincipalKind::Session,
+                id: "open-read".to_owned(),
+                role: PrincipalRole::Admin,
+            }
+        }
+
+        /// F4 (owner's B): the open-mode read identity crosses the private hop as an anonymous
+        /// open-mode read, never as a browser session, and a write cannot ride it.
+        #[test]
+        fn the_open_read_identity_stays_a_read_across_the_private_hop() {
+            let request = decode(
+                packet("GET", "/api/accounts/dashboard", "", true, Some(false)),
+                &open_read(),
+                true,
+            )
+            .expect("the open-mode dashboard read decodes");
+            let access = request
+                .extensions()
+                .get::<DashboardAccess>()
+                .expect("the hop reconstructs the access");
+            assert!(matches!(access.principal, DashboardPrincipal::Anonymous));
+            assert!(!access.auth_enabled);
+            assert!(access.session_id.is_none());
+
+            assert!(
+                decode(
+                    packet("POST", "/api/accounts/alpha/recheck", "", true, Some(false)),
+                    &open_read(),
+                    true,
+                )
+                .is_none(),
+                "a write never decodes from the open read identity"
+            );
         }
 
         /// The bytes the front door sends for one request. `plain` is the hop's own transport,

@@ -209,7 +209,32 @@ fn json_reply(status: u16, value: &Json) -> Reply {
     super::json_bytes(status, value.to_string().into_bytes())
 }
 
-/// The Status tab's routes: a signed-in browser only (`requireBrowserSession`).
+/// The Status tab's read routes: a signed-in browser (`requireBrowserSession`), or any peer
+/// when the dashboard has no login at all (owner's F4 = B). Writes keep [`browser_only`].
+fn browser_read(access: &DashboardAccess) -> Option<Reply> {
+    match &access.principal {
+        DashboardPrincipal::Browser { .. } => None,
+        DashboardPrincipal::Device { .. } => Some(no_store(super::error(
+            403,
+            "device_scope",
+            "This page needs a signed-in dashboard session.",
+        ))),
+        DashboardPrincipal::Anonymous if access.open_mode() => None,
+        DashboardPrincipal::Anonymous if access.auth_enabled => Some(no_store(super::error(
+            401,
+            "auth_required",
+            "Authentication required",
+        ))),
+        DashboardPrincipal::Anonymous => Some(no_store(super::error(
+            403,
+            "signin_required",
+            "These tabs need dashboard sign-in turned on.",
+        ))),
+    }
+}
+
+/// A write on a Status tab route: a signed-in browser only. Open mode keeps main's rule and
+/// never takes the read exception.
 fn browser_only(access: &DashboardAccess) -> Option<Reply> {
     match &access.principal {
         DashboardPrincipal::Browser { .. } => None,
@@ -231,9 +256,11 @@ fn browser_only(access: &DashboardAccess) -> Option<Reply> {
     }
 }
 
-/// The history store's reads: a session from the dashboard origin, or a paired device token.
+/// The history store's reads: a session from the dashboard origin, a paired device token, or
+/// any peer in open mode (owner's F4 = B). These routes are read-only.
 fn store_read(access: &DashboardAccess, facts: &Facts) -> Option<Reply> {
     match &access.principal {
+        DashboardPrincipal::Anonymous if access.open_mode() => return None,
         DashboardPrincipal::Anonymous => {
             return Some(no_store(super::error(
                 401,
@@ -335,7 +362,7 @@ async fn store_route(
             Err(_) => store_failed(),
         };
     }
-    let Some(principal) = access.service_principal() else {
+    let Some(principal) = access.read_principal() else {
         return store_unavailable();
     };
     if !routes.hosted().await {
@@ -366,7 +393,7 @@ pub(super) async fn handle(routes: &Routes, access: &DashboardAccess, req: Reque
         if store_path(&path) {
             return super::lifecycle::options("GET, HEAD", "9");
         }
-        return browser_only(access).unwrap_or_else(|| {
+        return browser_read(access).unwrap_or_else(|| {
             no_store(if path == "/api/status/answers" {
                 super::lifecycle::options("GET, HEAD, POST", "15")
             } else {
@@ -435,7 +462,7 @@ async fn store_status(routes: &Routes, access: &DashboardAccess) -> Reply {
             _ => store_failed(),
         };
     }
-    let Some(principal) = access.service_principal() else {
+    let Some(principal) = access.read_principal() else {
         return unavailable();
     };
     if !routes.hosted().await {
@@ -468,7 +495,7 @@ async fn store_status(routes: &Routes, access: &DashboardAccess) -> Reply {
 /// `GET /api/status/answers`.
 async fn answers_read(routes: &Routes, access: &DashboardAccess, raw: Option<&str>) -> Reply {
     const UNAVAILABLE: &str = "The answer history can't be read right now.";
-    if let Some(reply) = browser_only(access) {
+    if let Some(reply) = browser_read(access) {
         return reply;
     }
     let Some(limit) = crate::status_answers_route::read_limit(raw) else {
@@ -492,7 +519,7 @@ async fn answers_read(routes: &Routes, access: &DashboardAccess, raw: Option<&st
         };
         return no_store(json_reply(200, &produce.answers_view(limit)));
     }
-    let Some(principal) = access.service_principal() else {
+    let Some(principal) = access.read_principal() else {
         return no_store(super::error(503, "answers_unavailable", UNAVAILABLE));
     };
     if !routes.hosted().await {
@@ -649,7 +676,7 @@ async fn status(
     raw: Option<&str>,
     facts: &Facts,
 ) -> Reply {
-    if let Some(reply) = browser_only(access) {
+    if let Some(reply) = browser_read(access) {
         return reply;
     }
     if raw.is_some() {
@@ -709,7 +736,7 @@ async fn status(
     if let Some(inm) = facts.if_none_match.as_deref() {
         headers.push(("if-none-match", inm));
     }
-    let Some(principal) = access.service_principal() else {
+    let Some(principal) = access.read_principal() else {
         return decline_because("principal");
     };
     if !routes.hosted().await {
@@ -834,14 +861,14 @@ async fn scoreboard(
     raw: Option<&str>,
     facts: &Facts,
 ) -> Reply {
-    if let Some(reply) = browser_only(access) {
+    if let Some(reply) = browser_read(access) {
         return reply;
     }
     let query = match scoreboard_query(raw) {
         Ok(query) => query,
         Err((code, error)) => return no_store(super::error(400, code, error)),
     };
-    let Some(principal) = access.service_principal() else {
+    let Some(principal) = access.read_principal() else {
         return decline_because("principal");
     };
     let local = routes
@@ -1116,7 +1143,7 @@ async fn card_media(
     relative: &str,
     raw: Option<&str>,
 ) -> Reply {
-    if let Some(reply) = browser_only(access) {
+    if let Some(reply) = browser_read(access) {
         return reply;
     }
     if raw.is_some() {
@@ -1168,7 +1195,7 @@ async fn deliverable(
     facts: &Facts,
     raw: Option<&str>,
 ) -> Reply {
-    if let Some(refusal) = browser_only(access) {
+    if let Some(refusal) = browser_read(access) {
         return refusal;
     }
     if !facts.same_origin {
@@ -1190,6 +1217,7 @@ async fn deliverable(
             "Use a share-relative file path.",
         ));
     };
+
     let input = json!({
         "kind": "deliverable",
         "root": aac_status::share::machine_share_root(),
@@ -1475,5 +1503,80 @@ mod tests {
         ] {
             assert_eq!(deliverable_path(bad), None, "{bad:?}");
         }
+    }
+
+    fn access_fixture(auth_enabled: bool, principal: DashboardPrincipal) -> DashboardAccess {
+        DashboardAccess {
+            auth_enabled,
+            principal,
+            secure_transport: true,
+            same_origin: true,
+            origin_present: true,
+            local_access: false,
+            session_id: None,
+            credential_transport: "insecure",
+            direct_loopback: false,
+            lan_proxy: false,
+            client_address: Some("192.168.1.50".to_owned()),
+        }
+    }
+
+    fn request(method: Method, uri: &str) -> Request {
+        Request::builder()
+            .method(method)
+            .uri(uri)
+            .body(axum::body::Body::empty())
+            .expect("request")
+    }
+
+    /// F4 (owner's B): with dashboard auth off, a LAN peer's reads pass the auth gate and reach
+    /// the owner selection, exactly as the composed front door's open mode serves them. With
+    /// auth on the same reads keep their 401/403, and the one Status write keeps the browser
+    /// gate in open mode too.
+    #[tokio::test]
+    async fn open_mode_reads_reach_the_owner_selection_and_writes_keep_the_browser_gate() {
+        let host = super::super::owner_host::OwnerHost::new(Default::default(), true);
+        let routes = Routes::new(host, false, true);
+        let open = access_fixture(false, DashboardPrincipal::Anonymous);
+        let signed_out = access_fixture(true, DashboardPrincipal::Anonymous);
+
+        for path in ["/api/status", "/api/status/answers", "/api/scoreboard"] {
+            let reply = handle(&routes, &open, request(Method::GET, path)).await;
+            assert!(
+                !matches!(reply.status().as_u16(), 401 | 403),
+                "{path} reaches the owner selection in open mode, got {}",
+                reply.status()
+            );
+            let reply = handle(&routes, &signed_out, request(Method::GET, path)).await;
+            assert_eq!(
+                reply.status(),
+                401,
+                "{path} keeps auth_required with auth on"
+            );
+        }
+
+        let reply = handle(&routes, &open, request(Method::GET, "/api/store/status")).await;
+        assert_ne!(reply.status(), 401, "the store read reaches its owner");
+        let reply = handle(
+            &routes,
+            &signed_out,
+            request(Method::GET, "/api/store/status"),
+        )
+        .await;
+        assert_eq!(reply.status(), 401, "the store read keeps auth_required");
+
+        let reply = handle(&routes, &open, request(Method::POST, "/api/status/answers")).await;
+        assert_eq!(
+            reply.status(),
+            403,
+            "an open-mode write keeps the browser gate"
+        );
+        let reply = handle(
+            &routes,
+            &signed_out,
+            request(Method::POST, "/api/status/answers"),
+        )
+        .await;
+        assert_eq!(reply.status(), 401, "an auth-on write keeps auth_required");
     }
 }

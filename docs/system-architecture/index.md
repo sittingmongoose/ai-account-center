@@ -169,6 +169,16 @@ session (a device token gets `device_scope`), the dashboard origin, JSON and a s
 body; keys and device codes need a secure transport (HTTPS, a trusted local TLS proxy,
 a loopback tunnel or, when the owner turns it on, the trusted local network,
 `isSecureTransport`).
+With dashboard sign-in off (`dashboard_auth: {enabled: false}`), the reads cut over to
+the native owners — Status, the Scoreboard, answers, the store and usage history,
+Accounts, Home, the Settings reads and Analytics — answer any peer that can reach the
+port, as the public front door's open mode already does. A write keeps the signed-in
+session, origin and remote-write rules unchanged: a write from another computer is
+refused before dispatch, and a write on this computer to a route that needs a session is
+still refused with that route's own word (`auth_required`, or `signin_required` on a Status
+tab). The read carried to a private owner names the open-mode read
+(`open-read`), never a browser session, so an owner can reconstruct it as anonymous and
+refuse a write even if it arrives on the same packet.
 Destructive actions take a one-use confirmation token
 bound to the session and to the reviewed state. Codex sign-ins run as in-memory
 jobs whose state is pushed to `/ws` as

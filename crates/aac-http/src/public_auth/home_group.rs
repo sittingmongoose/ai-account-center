@@ -119,6 +119,9 @@ impl Home {
             return super::lifecycle::options("GET, HEAD", "9");
         }
         match access.principal {
+            // Open mode has no sessions: this read is open to any peer that can reach the port
+            // (owner's F4 = B). A write keeps main's 401 via the predicate's method check.
+            DashboardPrincipal::Anonymous if access.open_read(request.method()) => {}
             DashboardPrincipal::Anonymous => {
                 return super::error(401, "auth_required", "Authentication required");
             }

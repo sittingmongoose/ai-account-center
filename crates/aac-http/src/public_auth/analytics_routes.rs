@@ -87,9 +87,11 @@ fn unavailable() -> Reply {
     reply
 }
 
-/// The request's admitted principal, or the reply the TypeScript route gives it.
-fn session(access: &DashboardAccess) -> Result<(), Reply> {
+/// The request's admitted principal, or the reply the TypeScript route gives it. An open-mode
+/// read (auth off, GET/HEAD) is open to the network (owner's F4 = B); a write never is.
+fn session(access: &DashboardAccess, method: &Method) -> Result<(), Reply> {
     match &access.principal {
+        DashboardPrincipal::Anonymous if access.open_read(method) => Ok(()),
         DashboardPrincipal::Anonymous => {
             Err(refused(401, "auth_required", "Authentication required"))
         }
@@ -328,7 +330,7 @@ pub(super) async fn capture(
     let Some(access) = request.extensions().get::<DashboardAccess>().cloned() else {
         return super::service_error();
     };
-    if let Err(reply) = session(&access) {
+    if let Err(reply) = session(&access, request.method()) {
         return headless(reply, head);
     }
     let raw_query = request.uri().query().map(str::to_owned);
@@ -451,7 +453,7 @@ async fn composed(
     no_cache: bool,
     hop: Option<Hop>,
 ) -> Reply {
-    if let Err(reply) = session(&access) {
+    if let Err(reply) = session(&access, &Method::GET) {
         return reply;
     }
     if !access.same_origin || cross_site {
@@ -469,12 +471,14 @@ async fn composed(
         Ok(query) => query,
         Err(reply) => return reply,
     };
-    let principal = json!({
-        "kind":"session",
-        "id": access.session_key(),
-        "role":"admin",
-    })
-    .to_string();
+    let principal = access.read_principal().unwrap_or_else(|| {
+        json!({
+            "kind":"session",
+            "id": access.session_key(),
+            "role":"admin",
+        })
+        .to_string()
+    });
     let uri = match query.as_deref() {
         Some(query) => format!("/api/accounts/analytics?{query}"),
         None => "/api/accounts/analytics".to_owned(),
@@ -851,5 +855,49 @@ mod tests {
         ] {
             assert!(calendar_date(value).is_none(), "{value}");
         }
+    }
+
+    /// F4 (owner's B): the capture read answers a LAN peer in open mode; the same peer's write
+    /// keeps main's 401. REVIEW-r12 B4 was this gate widened before its read/write split.
+    #[tokio::test]
+    async fn capture_reads_in_open_mode_and_refuses_the_write() {
+        let root = tempfile::tempdir().expect("temporary root");
+        let open = DashboardAccess {
+            auth_enabled: false,
+            principal: DashboardPrincipal::Anonymous,
+            session_id: None,
+            ..access()
+        };
+        let read = Request::builder()
+            .method(Method::GET)
+            .uri("/api/accounts/analytics/capture")
+            .extension(open.clone())
+            .body(axum::body::Body::empty())
+            .expect("read request");
+        let reply = capture(
+            read,
+            root.path().to_owned(),
+            Arc::new(tokio::sync::Mutex::new(())),
+        )
+        .await;
+        assert_eq!(reply.status(), 200, "the open-mode read is served");
+
+        let write = Request::builder()
+            .method(Method::POST)
+            .uri("/api/accounts/analytics/capture")
+            .extension(open)
+            .body(axum::body::Body::from(r#"{"cwd":false}"#))
+            .expect("write request");
+        let reply = capture(
+            write,
+            root.path().to_owned(),
+            Arc::new(tokio::sync::Mutex::new(())),
+        )
+        .await;
+        assert_eq!(
+            reply.status(),
+            401,
+            "the open-mode write keeps auth_required"
+        );
     }
 }
