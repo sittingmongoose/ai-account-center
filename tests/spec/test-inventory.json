@@ -52,6 +52,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "crates/aac-agent/src/apps/updater/shared.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "crates/aac-agent/src/apps/updater/t3/tests.rs",
       "kind": "HTTP",
       "evidence": [

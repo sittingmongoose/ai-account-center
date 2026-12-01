@@ -357,6 +357,10 @@ sessions again. The Antigravity CLI is held at the newest reviewed
 build, so the managed runtime never meets an unreviewed version. No update runs merely
 by opening the dashboard or reading its status.
 
+For a Windows desktop app reopened by its executable path, the updater reads
+the running instance's environment before closing it. The new process keeps
+profile settings and drops Electron and Crashpad runtime keys.
+
 **Two Antigravity instances share one Google sign-in on a Mac.** Antigravity
 keeps that sign-in in one login-keychain entry per user, not one per instance,
 so two T3 Antigravity instances on the same Mac (one per Google account) hold
