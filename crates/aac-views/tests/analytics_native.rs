@@ -39,6 +39,12 @@ impl analytics_owned::AnalyticsStore for EmptyStore {
     fn history_records(&mut self, _query: Value) -> Result<Value, Decline> {
         Ok(json!([]))
     }
+    fn history_typed(
+        &mut self,
+        _query: Value,
+    ) -> Result<Vec<aac_views::analytics::HistoryRecord>, Decline> {
+        Ok(Vec::new())
+    }
 }
 
 fn query() -> Map<String, Value> {
@@ -190,6 +196,12 @@ impl analytics_owned::AnalyticsStore for ActivityStore {
     fn history_records(&mut self, _query: Value) -> Result<Value, Decline> {
         Ok(json!([]))
     }
+    fn history_typed(
+        &mut self,
+        _query: Value,
+    ) -> Result<Vec<aac_views::analytics::HistoryRecord>, Decline> {
+        Ok(Vec::new())
+    }
 }
 
 fn fixture_input(range: &str, models: &[&str]) -> NativeInput {
@@ -277,6 +289,12 @@ fn analytics_deep_all_keeps_one_bound_when_older_activity_arrives() {
         fn history_records(&mut self, query: Value) -> Result<Value, Decline> {
             EmptyStore.history_records(query)
         }
+        fn history_typed(
+            &mut self,
+            query: Value,
+        ) -> Result<Vec<aac_views::analytics::HistoryRecord>, Decline> {
+            EmptyStore.history_typed(query)
+        }
     }
 
     let mut store = AdvancingStore { reads: 0 };
@@ -310,6 +328,12 @@ impl analytics_owned::AnalyticsStore for QuotaStore {
     fn history_records(&mut self, _: Value) -> Result<Value, Decline> {
         Ok(self.0.clone())
     }
+    fn history_typed(
+        &mut self,
+        _: Value,
+    ) -> Result<Vec<aac_views::analytics::HistoryRecord>, Decline> {
+        Ok(Vec::new())
+    }
 }
 
 fn quota_fixture() -> Value {
@@ -341,7 +365,9 @@ fn quota_pipeline_sha256_parity() {
                 json!([[ ["provider","codex"], ["id","fixture"], ["status","ok"],
                     ["windows", [{"key":"weekly", "unit":"percent", "label":"Weekly", "usedPercent":50}]] ]])
             });
-            let answer = analytics_owned::compose_native(
+            // The JSON composer is the reference this fixture pinned; the typed pipeline is
+            // compared against it byte for byte in `typed_quota_bytes_match_the_json_composer`.
+            let answer = analytics_owned::compose_native_json(
                 native,
                 &mut QuotaStore(quota_fixture()),
                 |_, _| None,
@@ -384,4 +410,230 @@ fn quota_pipeline_sha256_parity() {
             assert_eq!(answer["accounts"][0]["sampleCount"], 12);
         }
     }
+}
+
+// --- Typed quota pipeline: the same answer bytes from typed store rows ---
+
+use aac_views::analytics::{HistoryRecord, HistoryWindow};
+
+/// One stored window in `windowJson`'s field order, and its typed twin.
+#[allow(clippy::too_many_arguments)]
+fn stored_window(
+    key: &str,
+    label: &str,
+    kind: Option<&str>,
+    unit: Option<&str>,
+    pool: Option<&str>,
+    used: Option<f64>,
+    limit: Option<f64>,
+    remaining: Option<f64>,
+    cached: Option<i64>,
+) -> (Value, HistoryWindow) {
+    let iso = |ms: i64| aac_num::ecma::to_iso_string(ms).expect("window fixture");
+    let mut json_window = serde_json::Map::new();
+    json_window.insert("key".into(), json!(key));
+    json_window.insert("label".into(), json!(label));
+    json_window.insert("usedPercent".into(), json!(used));
+    json_window.insert("remainingPercent".into(), Value::Null);
+    json_window.insert("resetAt".into(), Value::Null);
+    json_window.insert("windowMinutes".into(), Value::Null);
+    json_window.insert("used".into(), json!(used));
+    json_window.insert("limit".into(), json!(limit));
+    json_window.insert("unit".into(), json!(unit));
+    if let Some(kind) = kind {
+        json_window.insert("kind".into(), json!(kind));
+    }
+    json_window.insert("remaining".into(), json!(remaining));
+    json_window.insert("expiresAt".into(), Value::Null);
+    if let Some(cached) = cached {
+        json_window.insert("status".into(), json!("cached"));
+        json_window.insert("sampledAt".into(), json!(iso(cached)));
+    }
+    if let Some(pool) = pool {
+        json_window.insert("poolId".into(), json!(pool));
+    }
+    let typed = HistoryWindow {
+        key: key.to_owned(),
+        kind: kind.map(str::to_owned),
+        unit: unit.map(str::to_owned),
+        pool_id: pool.map(str::to_owned),
+        label: label.to_owned(),
+        used_percent: used,
+        remaining_percent: None,
+        reset_at: None,
+        window_minutes: None,
+        used,
+        limit,
+        remaining,
+        expires_at: None,
+        unlimited: None,
+        enabled: None,
+        cached_sampled_at: cached.map(iso),
+        cached_sampled_at_ms: cached,
+        pool_id_source: None,
+        pool_label: None,
+        model_ids: None,
+    };
+    (Value::Object(json_window), typed)
+}
+
+fn stored_history() -> (Value, Vec<HistoryRecord>) {
+    let iso = |ms: i64| aac_num::ecma::to_iso_string(ms).expect("history fixture");
+    let identity = aac_core::AccountKey::derive(
+        &aac_core::ProviderId::new("codex").expect("history fixture"),
+        "fixture",
+        None,
+    )
+    .expect("history fixture")
+    .as_str()
+    .to_owned();
+    let mut rows = Vec::new();
+    let mut typed = Vec::new();
+    for i in 0..40u64 {
+        // The last three days, one record an hour, ending at the request clock.
+        let sampled = NOW - 39 * 3_600_000 + i * 3_600_000;
+        let cached = (i % 5 == 4).then(|| sampled as i64 - 7 * 60_000);
+        let (weekly, weekly_typed) = stored_window(
+            "weekly",
+            "Weekly",
+            Some("rate_limit"),
+            Some("percent"),
+            None,
+            Some(i as f64),
+            None,
+            None,
+            cached,
+        );
+        let (pool, pool_typed) = stored_window(
+            "pool",
+            "Shared pool",
+            None,
+            Some("tokens"),
+            Some("shared"),
+            Some(i as f64 * 10.0),
+            Some(1000.0),
+            Some(1000.0 - i as f64 * 10.0),
+            None,
+        );
+        let windows = json!([weekly, pool]);
+        rows.push(json!({
+            "identity": identity, "accountId": "fixture", "provider": "codex",
+            "sampledAt": iso(sampled as i64), "observedAt": iso(sampled as i64 + 1000),
+            "platform": "mac", "source": "fixture",
+            "status": if cached.is_some() { "cached" } else { "ok" },
+            "isActive": true, "windows": windows,
+        }));
+        typed.push(HistoryRecord {
+            identity: identity.clone(),
+            account_id: "fixture".into(),
+            provider: "codex".into(),
+            sampled_at_ms: sampled as i64,
+            sampled_at: iso(sampled as i64),
+            observed_at: iso(sampled as i64 + 1000),
+            platform: "mac".into(),
+            source: "fixture".into(),
+            status: if cached.is_some() { "cached" } else { "ok" }.into(),
+            is_active: true,
+            windows: vec![weekly_typed, pool_typed],
+        });
+    }
+    (Value::Array(rows), typed)
+}
+
+struct BothStore {
+    json: Value,
+    typed: Vec<HistoryRecord>,
+}
+
+impl analytics_owned::AnalyticsStore for BothStore {
+    fn activity_oldest(&mut self) -> Result<Option<u64>, Decline> {
+        EmptyStore.activity_oldest()
+    }
+    fn quota_oldest(&mut self) -> Result<Option<u64>, Decline> {
+        EmptyStore.quota_oldest()
+    }
+    fn activity_range(&mut self, query: Value) -> Result<Value, Decline> {
+        EmptyStore.activity_range(query)
+    }
+    fn activity_sources(&mut self, from: u64, to: u64) -> Result<Value, Decline> {
+        EmptyStore.activity_sources(from, to)
+    }
+    fn history_records(&mut self, _: Value) -> Result<Value, Decline> {
+        Ok(self.json.clone())
+    }
+    fn history_typed(&mut self, _: Value) -> Result<Vec<HistoryRecord>, Decline> {
+        Ok(self.typed.clone())
+    }
+}
+
+#[test]
+fn typed_quota_bytes_match_the_json_composer() {
+    let (json_rows, typed_rows) = stored_history();
+    for historical in [false, true] {
+        for preset in ["24h", "7d", "30d", "90d", "all"] {
+            let mut native = input("UTC");
+            native.query.insert("range".into(), json!(preset));
+            native.dashboard.insert(
+                "accounts".into(),
+                if historical {
+                    Value::Null
+                } else {
+                    json!([[ ["provider","codex"], ["id","fixture"], ["status","ok"],
+                        ["windows", [{"key":"weekly", "unit":"percent", "label":"Weekly", "usedPercent":50}]] ]])
+                },
+            );
+            let mut typed_store = BothStore {
+                json: json_rows.clone(),
+                typed: typed_rows.clone(),
+            };
+            let typed =
+                analytics_owned::compose_native(native.clone(), &mut typed_store, |_, _| None)
+                    .expect("typed quota fixture");
+            let mut json_store = BothStore {
+                json: json_rows.clone(),
+                typed: typed_rows.clone(),
+            };
+            let reference =
+                analytics_owned::compose_native_json(native, &mut json_store, |_, _| None)
+                    .expect("json quota fixture");
+            assert_eq!(
+                js_json::write(&typed),
+                js_json::write(&reference),
+                "typed bytes differ from the JSON composer ({historical} {preset})"
+            );
+            let expected = if preset == "24h" { 25 } else { 40 };
+            assert_eq!(typed["accounts"][0]["sampleCount"], expected);
+            assert!(
+                typed["accounts"][0]["windows"][0]["points"]
+                    .as_array()
+                    .is_some_and(|points| !points.is_empty()),
+                "the fixture keeps chart points"
+            );
+        }
+    }
+    // The comparison can fail: one changed typed field changes the bytes.
+    let (json_rows, mut typed_rows) = stored_history();
+    typed_rows[0].windows[0].used_percent = Some(1234.5);
+    let mut native = input("UTC");
+    native.query.insert("range".into(), json!("7d"));
+    native.dashboard.insert("accounts".into(), Value::Null);
+    let typed = analytics_owned::compose_native(
+        native.clone(),
+        &mut BothStore {
+            json: json_rows.clone(),
+            typed: typed_rows,
+        },
+        |_, _| None,
+    )
+    .expect("typed quota fixture");
+    let reference = analytics_owned::compose_native_json(
+        native,
+        &mut BothStore {
+            json: json_rows,
+            typed: Vec::new(),
+        },
+        |_, _| None,
+    )
+    .expect("json quota fixture");
+    assert_ne!(js_json::write(&typed), js_json::write(&reference));
 }

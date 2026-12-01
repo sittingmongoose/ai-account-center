@@ -987,3 +987,712 @@ mod typed_tests {
         );
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// The typed quota pipeline: the store hands each retained record over as fields, not as a JSON
+// tree, and this composer builds a chart point only for the record that wins its bucket. The
+// bytes are the JSON composer's (`compose_with_records`), which stays the envelope path's and
+// the parity reference.
+// ---------------------------------------------------------------------------------------------
+
+/// One stored quota window, in `windowJson`'s fields. Times that the answer prints are the
+/// store's own ISO words, so no host formatter can disagree with them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HistoryWindow {
+    /// The window's stored key (`key`).
+    pub key: String,
+    /// The window's kind (`kind`), absent when the store had none.
+    pub kind: Option<String>,
+    /// The window's unit (`unit`), null in the answer when absent.
+    pub unit: Option<String>,
+    /// A pooled window's pool id (`poolId`), absent when the store had none.
+    pub pool_id: Option<String>,
+    /// The series label the answer prints (`label`).
+    pub label: String,
+    /// `usedPercent`.
+    pub used_percent: Option<f64>,
+    /// `remainingPercent`.
+    pub remaining_percent: Option<f64>,
+    /// The ISO word of `resetAt`, as the store writes it.
+    pub reset_at: Option<String>,
+    /// `windowMinutes`.
+    pub window_minutes: Option<f64>,
+    /// `used`.
+    pub used: Option<f64>,
+    /// `limit`.
+    pub limit: Option<f64>,
+    /// `remaining`.
+    pub remaining: Option<f64>,
+    /// The ISO word of `expiresAt`, as the store writes it.
+    pub expires_at: Option<String>,
+    /// `unlimited`, present only when the reading had it.
+    pub unlimited: Option<bool>,
+    /// `enabled`, present only when the reading had it.
+    pub enabled: Option<bool>,
+    /// The ISO word of a retained (`cached`) window's own sample time.
+    pub cached_sampled_at: Option<String>,
+    /// That same retained sample time's epoch, for bucketing.
+    pub cached_sampled_at_ms: Option<i64>,
+    /// `poolIdSource`.
+    pub pool_id_source: Option<String>,
+    /// `poolLabel`.
+    pub pool_label: Option<String>,
+    /// `modelIds`.
+    pub model_ids: Option<Vec<String>>,
+}
+
+impl HistoryWindow {
+    fn cached(&self) -> bool {
+        self.cached_sampled_at.is_some()
+    }
+
+    /// `analyticsWindowIdentity`: `[key, kind ?? null, unit]` plus a truthy pool id.
+    fn identity(&self) -> WindowKey<'_> {
+        WindowKey {
+            key: Some(self.key.as_str()),
+            kind: self.kind.as_deref(),
+            unit: self.unit.as_deref(),
+            pool: self.pool_id.as_deref().filter(|pool| !pool.is_empty()),
+        }
+    }
+
+    /// The window object the answer writes (`windowJson`), in its field order.
+    fn to_spread(&self) -> Spread {
+        let mut out = Spread::default();
+        out.set("key", Some(json!(self.key)));
+        out.set("label", Some(json!(self.label)));
+        out.set("usedPercent", Some(json!(self.used_percent)));
+        out.set("remainingPercent", Some(json!(self.remaining_percent)));
+        out.set("resetAt", Some(json!(self.reset_at)));
+        out.set("windowMinutes", Some(json!(self.window_minutes)));
+        out.set("used", Some(json!(self.used)));
+        out.set("limit", Some(json!(self.limit)));
+        out.set("unit", Some(json!(self.unit)));
+        if let Some(kind) = &self.kind {
+            out.set("kind", Some(json!(kind)));
+        }
+        out.set("remaining", Some(json!(self.remaining)));
+        out.set("expiresAt", Some(json!(self.expires_at)));
+        if let Some(unlimited) = self.unlimited {
+            out.set("unlimited", Some(json!(unlimited)));
+        }
+        if let Some(enabled) = self.enabled {
+            out.set("enabled", Some(json!(enabled)));
+        }
+        if self.cached() {
+            out.set("status", Some(json!("cached")));
+            out.set("sampledAt", Some(json!(self.cached_sampled_at)));
+        }
+        if let Some(pool) = &self.pool_id {
+            out.set("poolId", Some(json!(pool)));
+        }
+        if let Some(source) = &self.pool_id_source {
+            out.set("poolIdSource", Some(json!(source)));
+        }
+        if let Some(label) = &self.pool_label {
+            out.set("poolLabel", Some(json!(label)));
+        }
+        if let Some(models) = &self.model_ids {
+            out.set("modelIds", Some(json!(models)));
+        }
+        out
+    }
+}
+
+/// One retained quota observation as the store hands it over: the account and state fields the
+/// answer prints, its sample and observation times, and its windows.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HistoryRecord {
+    /// The stored account identity (`identity`).
+    pub identity: String,
+    /// The account's own id (`accountId`).
+    pub account_id: String,
+    /// The provider id (`provider`), present on every native record.
+    pub provider: String,
+    /// `sampledAt`'s epoch, for bucketing.
+    pub sampled_at_ms: i64,
+    /// `sampledAt`, the store's ISO word.
+    pub sampled_at: String,
+    /// `observedAt`, the store's ISO word.
+    pub observed_at: String,
+    /// The account state's platform at this reading.
+    pub platform: String,
+    /// The account state's source at this reading.
+    pub source: String,
+    /// The account state's status at this reading.
+    pub status: String,
+    /// The account state's active flag at this reading.
+    pub is_active: bool,
+    /// The windows with a reading at this sample, in the store's series order.
+    pub windows: Vec<HistoryWindow>,
+}
+
+/// `analyticsWindowIdentity`'s parts. Only equality is used, so the parts themselves are the key.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct WindowKey<'a> {
+    key: Option<&'a str>,
+    kind: Option<&'a str>,
+    unit: Option<&'a str>,
+    pool: Option<&'a str>,
+}
+
+fn live_window_key(window: &Spread) -> Admit<WindowKey<'_>> {
+    let part = |key: &str| -> Admit<Option<&str>> {
+        match window.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(value)) => Ok(Some(value.as_str())),
+            Some(_) => Err(Refuse),
+        }
+    };
+    let pool = match window.get("poolId") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(pool)) if pool.is_empty() => None,
+        Some(Value::String(pool)) => Some(pool.as_str()),
+        Some(_) => return Err(Refuse),
+    };
+    Ok(WindowKey {
+        key: part("key")?,
+        kind: part("kind")?,
+        unit: part("unit")?,
+        pool,
+    })
+}
+
+/// The window an account's series emits and buckets by: the live dashboard's own Spread, or a
+/// stored window.
+#[derive(Clone, Copy)]
+enum WindowRef<'a> {
+    Live(&'a Spread),
+    History(&'a HistoryWindow),
+}
+
+impl WindowRef<'_> {
+    fn spread(&self) -> Spread {
+        match self {
+            WindowRef::Live(window) => (*window).clone(),
+            WindowRef::History(window) => window.to_spread(),
+        }
+    }
+    fn series_order(&self) -> u8 {
+        match self {
+            WindowRef::Live(window) => antigravity_series_order(window),
+            WindowRef::History(window) => match window.key.as_str() {
+                "cli-gemini-weekly" => 0,
+                "gemini-weekly" => 1,
+                _ => 2,
+            },
+        }
+    }
+}
+
+fn set_window<'a>(
+    map: &mut HashMap<WindowKey<'a>, WindowRef<'a>>,
+    order: &mut Vec<WindowKey<'a>>,
+    key: WindowKey<'a>,
+    window: WindowRef<'a>,
+) {
+    if map.insert(key, window).is_none() {
+        order.push(key);
+    }
+}
+
+/// `point(record, window)` over typed fields.
+fn typed_point(record: &HistoryRecord, window: Option<&HistoryWindow>) -> Spread {
+    let cached = window.is_some_and(HistoryWindow::cached);
+    let mut point = Spread::default();
+    point.set(
+        "sampledAt",
+        Some(match (cached, window) {
+            (true, Some(window)) => json!(window.cached_sampled_at),
+            _ => json!(record.sampled_at),
+        }),
+    );
+    point.set("observedAt", Some(json!(record.observed_at)));
+    for key in AMOUNTS {
+        let value = match (window, key) {
+            (Some(window), "usedPercent") => json!(window.used_percent),
+            (Some(window), "remainingPercent") => json!(window.remaining_percent),
+            (Some(window), "used") => json!(window.used),
+            (Some(window), "limit") => json!(window.limit),
+            (Some(window), "remaining") => json!(window.remaining),
+            (Some(window), "resetAt") => json!(window.reset_at),
+            (Some(window), "expiresAt") => json!(window.expires_at),
+            _ => Value::Null,
+        };
+        point.set(key, Some(value));
+    }
+    point.set(
+        "source",
+        Some(json!(if cached {
+            format!("{} (cached window)", record.source)
+        } else {
+            record.source.clone()
+        })),
+    );
+    point.set("platform", Some(json!(record.platform)));
+    point.set(
+        "status",
+        Some(json!(if cached {
+            "cached"
+        } else {
+            record.status.as_str()
+        })),
+    );
+    point.set("isActive", Some(json!(record.is_active)));
+    point
+}
+
+/// `accountAnalyticsSeries` over typed records: one pass per window, grouping by identity in a
+/// hash key instead of a JSON string, and a point only for the record that wins each bucket.
+fn typed_account_series(
+    account: &Account,
+    identity_records: &[&HistoryRecord],
+    range: &Range,
+    hidden: bool,
+) -> Admit<Series> {
+    let mut selected: Vec<(&HistoryRecord, HashMap<WindowKey<'_>, &HistoryWindow>)> = Vec::new();
+    for &record in identity_records {
+        #[allow(clippy::cast_precision_loss)]
+        let sampled = record.sampled_at_ms as f64;
+        if sampled >= range.from && sampled <= range.to {
+            let mut win_ids = HashMap::with_capacity(record.windows.len());
+            for window in &record.windows {
+                // Matching uses the first duplicate, while window metadata below uses the last.
+                win_ids.entry(window.identity()).or_insert(window);
+            }
+            selected.push((record, win_ids));
+        }
+    }
+    let mut windows: HashMap<WindowKey<'_>, WindowRef<'_>> = HashMap::new();
+    let mut window_order: Vec<WindowKey<'_>> = Vec::new();
+    for (record, _) in &selected {
+        for window in &record.windows {
+            set_window(
+                &mut windows,
+                &mut window_order,
+                window.identity(),
+                WindowRef::History(window),
+            );
+        }
+    }
+    let mut current: HashMap<WindowKey<'_>, WindowRef<'_>> = HashMap::new();
+    let mut current_order: Vec<WindowKey<'_>> = Vec::new();
+    for window in &account.windows {
+        let key = live_window_key(window)?;
+        set_window(
+            &mut current,
+            &mut current_order,
+            key,
+            WindowRef::Live(window),
+        );
+    }
+    // `preferred` is the current windows in their order, then the stored identities the current
+    // set does not name, newest first (`windows.entries()` reversed).
+    let mut entries: Vec<(WindowKey<'_>, WindowRef<'_>)> = Vec::new();
+    let mut seen: std::collections::HashSet<WindowKey<'_>> = std::collections::HashSet::new();
+    for key in &current_order {
+        if seen.insert(*key) {
+            entries.push((*key, current[key]));
+        }
+    }
+    for key in window_order.iter().rev() {
+        if !current.contains_key(key) && seen.insert(*key) {
+            entries.push((*key, windows[key]));
+        }
+    }
+    if account.value.get("provider").and_then(Value::as_str) == Some("antigravity") {
+        entries.sort_by_key(|(_, window)| window.series_order());
+    }
+    let bucket_ms = range.bucket_minutes * 60_000.0;
+    let mut out_windows = Vec::new();
+    for (identity_key, window) in entries.into_iter().take(MAX_WINDOWS) {
+        let mut bucket_keys: Vec<i64> = Vec::new();
+        let mut buckets: HashMap<i64, (f64, &HistoryRecord, Option<&HistoryWindow>)> =
+            HashMap::new();
+        for (record, win_ids) in &selected {
+            let matching = win_ids.get(&identity_key).copied();
+            let at = match matching {
+                Some(window) if window.cached() => match window.cached_sampled_at_ms {
+                    #[allow(clippy::cast_precision_loss)]
+                    Some(ms) => ms as f64,
+                    // `windowJson` writes the status and the word together; a status without one
+                    // would hand `Date.parse` a null, which it refuses.
+                    None => return Err(Refuse),
+                },
+                _ => {
+                    #[allow(clippy::cast_precision_loss)]
+                    {
+                        record.sampled_at_ms as f64
+                    }
+                }
+            };
+            if at < range.from || at > range.to {
+                continue;
+            }
+            #[allow(clippy::cast_possible_truncation)]
+            let bucket = (at / bucket_ms).floor() as i64;
+            if !buckets.contains_key(&bucket) {
+                bucket_keys.push(bucket);
+            }
+            buckets.insert(bucket, (at, *record, matching));
+        }
+        let mut points: Vec<(f64, &HistoryRecord, Option<&HistoryWindow>)> = bucket_keys
+            .into_iter()
+            .filter_map(|k| buckets.remove(&k))
+            .collect();
+        points.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(Ordering::Equal));
+        let skip = points.len().saturating_sub(MAX_POINTS_PER_WINDOW);
+        let mut out = window.spread();
+        if !current.contains_key(&identity_key) {
+            for key in AMOUNTS {
+                out.set(key, Some(Value::Null));
+            }
+            out.set("unlimited", None);
+            out.set("enabled", None);
+        }
+        out.set(
+            "points",
+            Some(Value::Array(
+                points
+                    .into_iter()
+                    .skip(skip)
+                    .map(|(_, record, matching)| typed_point(record, matching).into_value())
+                    .collect(),
+            )),
+        );
+        out_windows.push(out.into_value());
+    }
+    let first = selected.first().map(|(r, _)| r.sampled_at.clone());
+    let last = selected.last().map(|(r, _)| r.sampled_at.clone());
+    let mut out = account.value.clone();
+    out.set("hidden", Some(json!(hidden)));
+    out.set("firstSampleAt", Some(json!(first)));
+    out.set("lastSampleAt", Some(json!(last)));
+    out.set("sampleCount", Some(json!(selected.len())));
+    out.set("windows", Some(Value::Array(out_windows)));
+    Ok(Series {
+        value: out.into_value(),
+        count: selected.len(),
+        first,
+        last,
+    })
+}
+
+/// The account inventory for a store read whose live inventory is unavailable, from typed records.
+fn typed_inventory(records: &[HistoryRecord], registry: &Registry) -> Vec<Account> {
+    let mut seen = std::collections::HashSet::new();
+    let mut accounts = Vec::new();
+    for record in records.iter().rev() {
+        let provider = record.provider.as_str();
+        let id = record.account_id.as_str();
+        let Some((_, label, _)) = registry
+            .table
+            .iter()
+            .find(|(known, _, _)| known == provider)
+        else {
+            continue;
+        };
+        if !seen.insert(&record.identity) {
+            continue;
+        }
+        let mut value = Spread::default();
+        for (key, field) in [
+            ("id", json!(id)),
+            ("provider", json!(provider)),
+            ("providerLabel", label.clone()),
+            ("label", json!(id)),
+            ("status", json!("unavailable")),
+            ("platform", json!(record.platform)),
+        ] {
+            value.set(key, Some(field));
+        }
+        accounts.push(Account {
+            value,
+            stored_identity: Some(record.identity.clone()),
+            windows: Vec::new(),
+        });
+    }
+    accounts.reverse();
+    accounts
+}
+
+/// The answer without `activity` from typed records: the JSON composer's own bytes, with the
+/// store's window objects built only where the answer writes them.
+pub(crate) fn compose_with_history(
+    ctx: &Context,
+    input: &Object,
+    collected_since: Option<Value>,
+    mut records: Vec<HistoryRecord>,
+) -> Admit<Value> {
+    let query = req(input.get("query").and_then(Value::as_object))?;
+    let range_preset = text(query, "range")?;
+    let now = num(input, "now")?;
+    let retained_from = num(input, "retainedFrom")?;
+    let bounds = match input.get("bounds") {
+        None | Some(Value::Null) => None,
+        Some(Value::Object(bounds)) => Some(num(bounds, "oldest")?),
+        Some(_) => return Err(Refuse),
+    };
+    let oldest_quota = nullable_num(input, "oldestQuota")?.unwrap_or(f64::INFINITY);
+    let coverage = nullable_num(input, "coverageOldestHourAt")?.unwrap_or(f64::INFINITY);
+    let provisional = Range::decode(input.get("provisional"))?;
+    let expected = req(input.get("expected").and_then(Value::as_object))?;
+
+    // analyticsAvailableRange
+    let oldest = js_min(oldest_quota, coverage);
+    let available_from = if oldest.is_finite() {
+        js_min(now, js_max(retained_from, oldest))
+    } else {
+        js_max(retained_from, req(nullable_num(input, "todayMidnight")?)?)
+    };
+    let range = if range_preset == "all" {
+        if query.contains_key("from") || query.contains_key("to") {
+            return Err(Refuse);
+        }
+        let tz = match query.get("tz") {
+            None => "UTC".to_owned(),
+            Some(Value::String(tz)) => tz.clone(),
+            Some(_) => return Err(Refuse),
+        };
+        let retained = match bounds {
+            Some(oldest) => js_min(now, oldest),
+            None => now - RETAINED_MS,
+        };
+        let from = js_min(now, js_max(retained, available_from));
+        #[allow(clippy::cast_precision_loss)]
+        let minutes = bucket_minutes(now - from) as f64;
+        Range {
+            preset: "all".into(),
+            from,
+            to: now,
+            tz,
+            bucket_minutes: minutes,
+        }
+    } else {
+        provisional
+    };
+    // The TS computation read the quota history for its own range; any disagreement refuses.
+    if num(expected, "availableFrom")? != available_from
+        || Range::decode(expected.get("range"))? != range
+    {
+        return Err(Refuse);
+    }
+
+    let tz = text(input, "tz")?;
+    let dashboard = req(input.get("dashboard").and_then(Value::as_object))?;
+    let inventory = req(dashboard.get("accounts"))?;
+    let inventory_available = !inventory.is_null();
+    // Without the live inventory, the stored source platform can select desktop Claude history.
+    // Omit the other desktop's samples even when both desktops wrote the same identity.
+    if !inventory_available {
+        let platform = text(query, "platform")?;
+        records.retain(|record| record.provider != "claude" || record.platform == platform);
+    }
+    let table = req(input.get("providerTable").and_then(Value::as_array))?;
+    let registry = Registry::new(ctx, dashboard, table)?;
+    let all_accounts = if inventory_available {
+        req(inventory.as_array())?
+            .iter()
+            .map(decode_account)
+            .collect::<Admit<Vec<_>>>()?
+    } else {
+        typed_inventory(&records, &registry)
+    };
+    let provider_filter = text(query, "provider")?;
+    let account_filter = text(query, "account")?;
+    let field = |account: &Account, key: &str| -> Option<String> {
+        account
+            .value
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+    };
+
+    let accounts: Vec<&Account> = all_accounts
+        .iter()
+        .filter(|account| {
+            (provider_filter == "all"
+                || field(account, "provider").as_deref() == Some(provider_filter))
+                && (account_filter == "all"
+                    || field(account, "id").as_deref() == Some(account_filter))
+        })
+        .collect();
+    let mut records_by_identity: HashMap<&str, Vec<&HistoryRecord>> = HashMap::new();
+    for record in &records {
+        records_by_identity
+            .entry(record.identity.as_str())
+            .or_default()
+            .push(record);
+    }
+    let mut series = Vec::new();
+    let mut sample_count = 0usize;
+    let mut stamps = Vec::new();
+    for account in &accounts {
+        let hidden = registry.hidden(&account.value)?;
+        let identity = account_identity(account)?;
+        let matching_records = records_by_identity
+            .get(identity.as_ref())
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        let one = typed_account_series(account, matching_records, &range, hidden)?;
+        sample_count += one.count;
+        stamps.extend(one.first);
+        stamps.extend(one.last);
+        series.push(one.value);
+    }
+    // Default sort: UTF-16 order, which is byte order for the ASCII ISO stamps admitted here.
+    stamps.sort();
+
+    // analyticsProviderRows
+    let mut latest: HashMap<String, (String, f64)> = HashMap::new();
+    for record in &records {
+        #[allow(clippy::cast_precision_loss)]
+        let sampled = record.sampled_at_ms as f64;
+        if sampled < range.from || sampled > range.to {
+            continue;
+        }
+        let newer = latest
+            .get(&record.identity)
+            .is_none_or(|(_, previous)| *previous < sampled);
+        if newer {
+            latest.insert(
+                record.identity.clone(),
+                (record.sampled_at.clone(), sampled),
+            );
+        }
+    }
+    let activity: Vec<String> = req(input.get("providersWithActivity").and_then(Value::as_array))?
+        .iter()
+        .map(|value| req(value.as_str()).map(str::to_owned))
+        .collect::<Admit<_>>()?;
+    let mut providers = Vec::new();
+    for (id, label, order) in &registry.table {
+        let all: Vec<&Account> = all_accounts
+            .iter()
+            .filter(|account| field(account, "provider").as_deref() == Some(id.as_str()))
+            .collect();
+        let has_activity = activity.iter().any(|provider| provider == id);
+        if all.is_empty() && !has_activity {
+            continue;
+        }
+        let matching: Vec<&Account> = all
+            .into_iter()
+            .filter(|account| {
+                account_filter == "all" || field(account, "id").as_deref() == Some(account_filter)
+            })
+            .collect();
+        let mut sampled = Vec::new();
+        for account in &matching {
+            if let Some(found) = latest.get(account_identity(account)?.as_ref()) {
+                sampled.push(found.clone());
+            }
+        }
+        sampled.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(Ordering::Equal));
+        providers.push(json!({
+            "provider": id,
+            "label": label,
+            "order": order,
+            "visible": registry.visible(id),
+            "accountCount": matching.len(),
+            "availableAccounts": matching.iter().filter(|a| available(&a.value)).count(),
+            "latestSampleAt": sampled.last().map(|(stamp, _)| stamp),
+            "hasQuotaHistory": !sampled.is_empty(),
+            "hasActivity": has_activity,
+        }));
+    }
+
+    let active = |provider: &str| -> Value {
+        all_accounts
+            .iter()
+            .find(|account| {
+                field(account, "provider").as_deref() == Some(provider)
+                    && truthy(account.value.get("isActive"))
+            })
+            .and_then(|account| account.value.get("id").cloned())
+            .unwrap_or(Value::Null)
+    };
+    let mut active_ids = Object::new();
+    for (id, _, _) in &registry.table {
+        if id == "codex" || id == "antigravity" {
+            active_ids.insert(id.clone(), active(id));
+        }
+    }
+
+    let stored = req(input.get("stored").and_then(Value::as_bool))?;
+    let available_history = req(input.get("available").and_then(Value::as_bool))?;
+    let resolution = match input.get("resolution") {
+        None | Some(Value::Null) => json!("hour"),
+        Some(value @ Value::String(_)) => value.clone(),
+        Some(_) => return Err(Refuse),
+    };
+    let mut range_out = json!({
+        "preset": range.preset,
+        "from": iso(ctx, range.from)?,
+        "to": iso(ctx, range.to)?,
+        "bucketMinutes": time(range.bucket_minutes)?,
+        "tz": tz,
+        "dayBucketTz": tz,
+        "availableFrom": iso(ctx, available_from)?,
+        "resolution": resolution,
+    });
+    if range_preset == "custom" {
+        let day = |key: &str| {
+            query
+                .get(key)
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+        };
+        if let (Some(first), Some(last), Some(out)) =
+            (day("from"), day("to"), range_out.as_object_mut())
+        {
+            out.insert("days".into(), json!({ "from": first, "to": last }));
+        }
+    }
+    let collected_since = if stored && oldest_quota.is_finite() {
+        iso(ctx, oldest_quota)?
+    } else {
+        match collected_since {
+            None | Some(Value::Null) => Value::Null,
+            Some(value) => value,
+        }
+    };
+    let message = if !inventory_available {
+        "Current account inventory is unavailable. Stored quota readings are shown where the account can be identified."
+    } else if !available_history {
+        "Quota history could not be saved or read. Current account usage remains available."
+    } else if sample_count == 0 {
+        "No measured quota history is available for this selection yet."
+    } else if stored {
+        "Every changed quota reading is kept for 90 days, and hourly and daily summaries are kept after that. Missing readings remain gaps; percentages and balances are not added or averaged."
+    } else {
+        "Quota observations are retained for up to 30 days, with older readings downsampled hourly. Missing readings remain gaps; percentages and balances are not added or averaged."
+    };
+    Ok(json!({
+        "schemaVersion": 1,
+        "updatedAt": iso(ctx, now)?,
+        "range": range_out,
+        "filters": {
+            "platform": req(query.get("platform"))?,
+            "provider": provider_filter,
+            "account": account_filter,
+        },
+        "history": {
+            "status": if available_history && inventory_available { "ok" } else { "unavailable" },
+            "retentionDays": if stored { STORE_RETENTION_DAYS } else { 30 },
+            "collectedSince": collected_since,
+            "oldestSampleAt": stamps.first(),
+            "newestSampleAt": stamps.last(),
+            "sampleCount": sample_count,
+            "message": message,
+        },
+        "summary": {
+            "accountCount": accounts.len(),
+            "availableAccounts": accounts.iter().filter(|a| available(&a.value)).count(),
+            "activeCodexAccountId": active("codex"),
+            "activeAccountIds": active_ids,
+            "sampleCount": sample_count,
+        },
+        "providers": providers,
+        "accounts": series,
+    }))
+}

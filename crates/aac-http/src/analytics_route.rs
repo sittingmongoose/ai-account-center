@@ -239,6 +239,32 @@ pub(crate) fn compose(
     raw_query: Option<&str>,
     now: i64,
 ) -> Answer {
+    compose_mode(engine, root, snapshot, live, raw_query, now, false)
+}
+
+/// The parity reference: the same answer read through the store's JSON history. Used by the
+/// typed pipeline's byte-parity test and nowhere on a route.
+#[cfg(test)]
+pub(crate) fn compose_json(
+    engine: Arc<Engine>,
+    root: &Path,
+    snapshot: Option<&Value>,
+    live: &crate::analytics_live::Live,
+    raw_query: Option<&str>,
+    now: i64,
+) -> Answer {
+    compose_mode(engine, root, snapshot, live, raw_query, now, true)
+}
+
+fn compose_mode(
+    engine: Arc<Engine>,
+    root: &Path,
+    snapshot: Option<&Value>,
+    live: &crate::analytics_live::Live,
+    raw_query: Option<&str>,
+    now: i64,
+    json_history: bool,
+) -> Answer {
     let mut query = query_object(raw_query)?;
     // The page's Refresh: the writers' next tick collects activity at once, and this answer
     // already says it is refreshing (the page polls while it runs).
@@ -320,32 +346,32 @@ pub(crate) fn compose(
             .into_iter()
             .map(|(id, label, order)| json!({ "id": id, "label": label, "order": order }))
             .collect();
-        aac_views::analytics_owned::compose_native(
-            aac_views::analytics_owned::NativeInput {
-                query,
-                now,
-                tz,
-                dashboard,
-                live_sources: Value::Array(Vec::new()),
-                refreshing: scanning,
-                pricing: Value::Object(pricing),
-                table,
-            },
-            store,
-            |oldest, tz| {
-                // Floor the oldest bound and leave room for local-day rounding.
-                #[allow(clippy::cast_possible_truncation)]
-                let (window_from, window_now) =
-                    (oldest.min(now - span).max(0.0) as i64, now as i64);
-                (tz != "UTC")
-                    .then(|| {
-                        aac_files::zoneinfo::zone_for_window(tz, window_from, window_now).or_else(
-                            || crate::zone_facts::analytics_zone(tz, window_from, window_now),
-                        )
-                    })
-                    .flatten()
-            },
-        )
+        let input = aac_views::analytics_owned::NativeInput {
+            query,
+            now,
+            tz,
+            dashboard,
+            live_sources: Value::Array(Vec::new()),
+            refreshing: scanning,
+            pricing: Value::Object(pricing),
+            table,
+        };
+        let zone_for = |oldest: f64, tz: &str| {
+            // Floor the oldest bound and leave room for local-day rounding.
+            #[allow(clippy::cast_possible_truncation)]
+            let (window_from, window_now) = (oldest.min(now - span).max(0.0) as i64, now as i64);
+            (tz != "UTC")
+                .then(|| {
+                    aac_files::zoneinfo::zone_for_window(tz, window_from, window_now)
+                        .or_else(|| crate::zone_facts::analytics_zone(tz, window_from, window_now))
+                })
+                .flatten()
+        };
+        if json_history {
+            aac_views::analytics_owned::compose_native_json(input, store, zone_for)
+        } else {
+            aac_views::analytics_owned::compose_native(input, store, zone_for)
+        }
     };
     let mut store = EngineStore::new(engine);
     with_store(&mut store)
@@ -390,6 +416,68 @@ impl aac_views::analytics_owned::AnalyticsStore for EngineStore {
         let query = serde_json::from_value(query).map_err(|_| Decline::Shape)?;
         aac_store::usage::history_records_with_provider(&self.engine, &query)
             .map_err(|_| aac_views::decline::Decline::Internal)
+    }
+    /// The same records as typed rows: the store's visitor builds them in `windowJson`'s shape
+    /// without a JSON tree, and they are ordered by sample time exactly as `historyRecords` sorts.
+    fn history_typed(
+        &mut self,
+        query: Value,
+    ) -> Result<Vec<aac_views::analytics::HistoryRecord>, aac_views::decline::Decline> {
+        let query: aac_store::usage::HistoryQuery =
+            serde_json::from_value(query).map_err(|_| Decline::Shape)?;
+        let mut rows: Vec<(i64, aac_views::analytics::HistoryRecord)> = Vec::new();
+        aac_store::usage::visit_history_records(&self.engine, &query, |visit| {
+            let windows = visit
+                .readings
+                .iter()
+                .map(|(index, row)| {
+                    let (_, window, series, _) = &visit.windows[*index];
+                    let vals = &row.vals;
+                    aac_views::analytics::HistoryWindow {
+                        key: window.key.clone(),
+                        kind: window.kind.clone(),
+                        unit: window.unit.clone(),
+                        pool_id: window.pool_id.clone(),
+                        label: series.label.clone(),
+                        used_percent: vals.used_pct,
+                        remaining_percent: vals.remaining_pct,
+                        reset_at: vals.reset_at.map(aac_store::usage::iso),
+                        window_minutes: vals.window_minutes,
+                        used: vals.used,
+                        limit: vals.limit,
+                        remaining: vals.remaining,
+                        expires_at: vals.expires_at.map(aac_store::usage::iso),
+                        unlimited: vals.unlimited,
+                        enabled: vals.enabled,
+                        cached_sampled_at: vals.cached_sampled_at.map(aac_store::usage::iso),
+                        cached_sampled_at_ms: vals.cached_sampled_at,
+                        pool_id_source: series.pool_id_source.clone(),
+                        pool_label: series.pool_label.clone(),
+                        model_ids: series.model_ids.clone(),
+                    }
+                })
+                .collect();
+            let at = visit.at as i64;
+            rows.push((
+                at,
+                aac_views::analytics::HistoryRecord {
+                    identity: visit.account.identity.clone(),
+                    account_id: visit.account.account_id.clone(),
+                    provider: visit.account.provider.clone(),
+                    sampled_at_ms: at,
+                    sampled_at: aac_store::usage::iso(at),
+                    observed_at: aac_store::usage::iso(visit.observed),
+                    platform: visit.state.platform.clone(),
+                    source: visit.state.source.clone(),
+                    status: visit.state.status.clone(),
+                    is_active: visit.state.is_active,
+                    windows,
+                },
+            ));
+        })
+        .map_err(|_| aac_views::decline::Decline::Internal)?;
+        rows.sort_by_key(|(at, _)| *at);
+        Ok(rows.into_iter().map(|(_, row)| row).collect())
     }
 }
 
@@ -489,5 +577,439 @@ mod tests {
         );
         assert_eq!(done["refreshing"], json!(false));
         assert_eq!(done["activity"]["refreshing"], json!(false));
+    }
+}
+
+/// The measured seven-day read on a synthetic store shaped like the live one (18 accounts,
+/// ~90 windows, a week of hourly-changing samples): quota records, the route's composition and
+/// the encoded bytes. Ignored by default; run on a build machine with
+/// `cargo test --release -p aac-http --lib measured_seven_day -- --ignored --nocapture`.
+#[cfg(test)]
+mod measured {
+    use super::*;
+    use aac_store::{ops, sampler};
+
+    const MINUTE: i64 = 60_000;
+    const HOUR: i64 = 60 * MINUTE;
+    const DAY: i64 = 24 * HOUR;
+    /// 2026-11-20T12:00:00Z.
+    const NOW: i64 = 1_795_176_000_000;
+
+    fn iso(ms: i64) -> String {
+        aac_num::ecma::to_iso_string(ms).expect("iso")
+    }
+
+    /// One window, changing once an hour and resetting at its period's next boundary. A cached
+    /// window keeps a seven-minute-old sample time, as a stalled provider row does.
+    #[allow(clippy::too_many_arguments)]
+    fn window(
+        key: &str,
+        label: &str,
+        kind: &str,
+        unit: Option<&str>,
+        minutes: i64,
+        at: i64,
+        seed: i64,
+        cached: bool,
+    ) -> Value {
+        let period = minutes * MINUTE;
+        let slot = at.div_euclid(period);
+        let used = (slot.rem_euclid(100)) as f64 + seed as f64 * 0.25 + 0.5;
+        let reset = (slot + 1) * period;
+        let mut out = json!({
+            "key": key, "label": label, "kind": kind,
+            "usedPercent": used, "windowMinutes": minutes,
+            "resetAt": iso(reset),
+        });
+        if let Some(unit) = unit {
+            out["unit"] = json!(unit);
+            out["used"] = json!(used);
+            out["limit"] = json!(100.0);
+            out["remaining"] = json!(100.0 - used);
+        }
+        if cached {
+            out["status"] = json!("cached");
+            out["sampledAt"] = json!(iso(at - 7 * MINUTE));
+        }
+        out
+    }
+
+    fn row(
+        id: &str,
+        provider: &str,
+        label: &str,
+        at: i64,
+        seed: i64,
+        windows: Vec<Value>,
+        cached: bool,
+    ) -> Value {
+        let sampled = if cached { at - 3 * MINUTE } else { at };
+        json!({
+            "id": id, "provider": provider, "providerLabel": label,
+            "email": format!("{id}@example.test"), "label": id,
+            "status": if cached { "cached" } else { "ok" },
+            "source": "cli", "host": "ubuntu", "platform": "ubuntu",
+            "isActive": seed == 0, "sampledAt": iso(sampled), "fetchedAt": iso(at),
+            "windows": windows,
+        })
+    }
+
+    /// The inventory at `at`: claude (two shared limits plus two pooled weekly ones), codex,
+    /// antigravity (five windows) and opencode-go — 18 accounts, 56 windows.
+    fn accounts_at(at: i64) -> Vec<Value> {
+        let cached = at.div_euclid(HOUR) % 3 == 0;
+        let mut out = Vec::new();
+        for i in 0..8 {
+            let mut windows = vec![
+                window(
+                    "five_hour",
+                    "5-hour limit",
+                    "rate_limit",
+                    None,
+                    300,
+                    at,
+                    i,
+                    cached,
+                ),
+                window(
+                    "seven_day",
+                    "Weekly",
+                    "rate_limit",
+                    None,
+                    10080,
+                    at,
+                    i,
+                    cached,
+                ),
+            ];
+            if i % 2 == 0 {
+                windows.push(window(
+                    "seven_day_opus",
+                    "Weekly (Opus)",
+                    "rate_limit",
+                    None,
+                    10080,
+                    at,
+                    i,
+                    cached,
+                ));
+            } else {
+                windows.push(window(
+                    "seven_day_sonnet",
+                    "Weekly (Sonnet)",
+                    "rate_limit",
+                    None,
+                    10080,
+                    at,
+                    i,
+                    cached,
+                ));
+            }
+            out.push(row(
+                &format!("claude-{i}"),
+                "claude",
+                "Claude",
+                at,
+                i,
+                windows,
+                cached,
+            ));
+        }
+        for i in 0..4 {
+            let windows = vec![
+                window(
+                    "five_hour",
+                    "5-hour limit",
+                    "rate_limit",
+                    None,
+                    300,
+                    at,
+                    i,
+                    cached,
+                ),
+                window("weekly", "Weekly", "rate_limit", None, 10080, at, i, cached),
+            ];
+            out.push(row(
+                &format!("codex-{i}"),
+                "codex",
+                "Codex",
+                at,
+                i,
+                windows,
+                cached,
+            ));
+        }
+        for i in 0..3 {
+            let windows = vec![
+                window(
+                    "cli-gemini-weekly",
+                    "Gemini CLI weekly",
+                    "rate_limit",
+                    None,
+                    10080,
+                    at,
+                    i,
+                    cached,
+                ),
+                window(
+                    "gemini-weekly",
+                    "Gemini weekly",
+                    "rate_limit",
+                    None,
+                    10080,
+                    at,
+                    i,
+                    cached,
+                ),
+                window(
+                    "gemini-five-hour",
+                    "Gemini 5-hour",
+                    "rate_limit",
+                    None,
+                    300,
+                    at,
+                    i,
+                    cached,
+                ),
+                window(
+                    "gemini-daily",
+                    "Gemini daily",
+                    "rate_limit",
+                    None,
+                    1440,
+                    at,
+                    i,
+                    cached,
+                ),
+                window(
+                    "credits",
+                    "Credits",
+                    "balance",
+                    Some("usd"),
+                    43200,
+                    at,
+                    i,
+                    cached,
+                ),
+            ];
+            out.push(row(
+                &format!("antigravity-{i}"),
+                "antigravity",
+                "Antigravity",
+                at,
+                i,
+                windows,
+                cached,
+            ));
+        }
+        for i in 0..3 {
+            let windows = vec![
+                window(
+                    "monthly",
+                    "Monthly",
+                    "rate_limit",
+                    None,
+                    43200,
+                    at,
+                    i,
+                    cached,
+                ),
+                window("weekly", "Weekly", "rate_limit", None, 10080, at, i, cached),
+                window(
+                    "five_hour",
+                    "5-hour limit",
+                    "rate_limit",
+                    None,
+                    300,
+                    at,
+                    i,
+                    cached,
+                ),
+            ];
+            out.push(row(
+                &format!("opencode-{i}"),
+                "opencode-go",
+                "OpenCode Go",
+                at,
+                i,
+                windows,
+                cached,
+            ));
+        }
+        out
+    }
+
+    fn filled(
+        name: &str,
+        days: i64,
+        step: i64,
+    ) -> (tempfile::TempDir, std::sync::Arc<aac_store::engine::Engine>) {
+        let dir = tempfile::Builder::new()
+            .prefix(name)
+            .tempdir()
+            .expect("temp");
+        let engine =
+            ops::open_engine(dir.path().to_str().expect("path"), None, None).expect("open");
+        let mut at = NOW - days * DAY;
+        while at <= NOW {
+            sampler::record_sample(&engine, &accounts_at(at), at).expect("record");
+            at += step;
+        }
+        (dir, std::sync::Arc::new(engine))
+    }
+
+    fn filled_engine(name: &str) -> (tempfile::TempDir, std::sync::Arc<aac_store::engine::Engine>) {
+        filled(name, 8, 5 * MINUTE)
+    }
+
+    fn dashboard() -> Value {
+        json!({
+            "dashboards": [{
+                "platform": "mac",
+                "dashboard": {
+                    "accounts": accounts_at(NOW),
+                    "providers": [
+                        {"id": "claude", "label": "Claude", "order": 0, "visible": true},
+                        {"id": "codex", "label": "Codex", "order": 1, "visible": true},
+                        {"id": "antigravity", "label": "Antigravity", "order": 2, "visible": true},
+                        {"id": "opencode-go", "label": "OpenCode Go", "order": 3, "visible": true},
+                    ],
+                    "settings": {},
+                }
+            }]
+        })
+    }
+
+    /// The typed pipeline against the JSON composer on a real fixture store, byte for byte.
+    #[test]
+    fn typed_and_json_store_reads_answer_the_same_bytes() {
+        let (root, engine) = filled("analytics-parity", 3, 10 * MINUTE);
+        let root = root.path().to_path_buf();
+        let live = crate::analytics_live::Live::default();
+        let snapshot = dashboard();
+        for (query, now) in [
+            ("platform=mac&range=24h&tz=UTC", NOW),
+            ("platform=mac&range=7d&tz=UTC", NOW),
+            ("platform=mac&range=7d&tz=UTC", NOW + 5 * HOUR),
+            ("platform=windows&range=7d&tz=UTC", NOW),
+            ("platform=mac&range=7d&provider=claude&tz=UTC", NOW),
+            ("platform=mac&range=7d&account=claude-1&tz=UTC", NOW),
+        ] {
+            let typed = encode(
+                compose(
+                    std::sync::Arc::clone(&engine),
+                    &root,
+                    Some(&snapshot),
+                    &live,
+                    Some(query),
+                    now,
+                ),
+                Some(query),
+            )
+            .expect("typed answer");
+            let reference = encode(
+                compose_json(
+                    std::sync::Arc::clone(&engine),
+                    &root,
+                    Some(&snapshot),
+                    &live,
+                    Some(query),
+                    now,
+                ),
+                Some(query),
+            )
+            .expect("json answer");
+            assert_eq!(typed, reference, "{query} at {now}");
+        }
+    }
+
+    #[test]
+    #[ignore = "measured read; run on a build machine with --release --nocapture"]
+    fn measured_seven_day_read() {
+        let (root, engine) = filled_engine("analytics-speed");
+        let root = root.path().to_path_buf();
+        let query = "platform=mac&range=7d&tz=UTC";
+        // The store's history read alone, at the route's own bucket.
+        let history_query = json!({
+            "fromMs": NOW - 7 * DAY, "toMs": NOW, "nowMs": NOW,
+            "thinning": { "kind": "bucket", "bucketMs": 3_600_000u64 },
+        });
+        let mut store = EngineStore::new(std::sync::Arc::clone(&engine));
+        let start = std::time::Instant::now();
+        let records = aac_views::analytics_owned::AnalyticsStore::history_records(
+            &mut store,
+            history_query.clone(),
+        )
+        .expect("history");
+        let history_ms = start.elapsed();
+        let start = std::time::Instant::now();
+        let typed = aac_views::analytics_owned::AnalyticsStore::history_typed(
+            &mut store,
+            history_query.clone(),
+        )
+        .expect("typed history");
+        let typed_ms = start.elapsed();
+        println!(
+            "typed history: {} records, {} windows, {:.1} ms",
+            typed.len(),
+            typed.iter().map(|row| row.windows.len()).sum::<usize>(),
+            typed_ms.as_secs_f64() * 1e3
+        );
+        println!(
+            "history: {} records, {} windows, {:.1} ms",
+            records.as_array().map_or(0, Vec::len),
+            records
+                .as_array()
+                .map(|rows| rows
+                    .iter()
+                    .filter_map(|r| r["windows"].as_array())
+                    .map(Vec::len)
+                    .sum::<usize>())
+                .unwrap_or(0),
+            history_ms.as_secs_f64() * 1e3
+        );
+        let snapshot = dashboard();
+        let live = crate::analytics_live::Live::default();
+        let mut times = Vec::new();
+        let mut digest = String::new();
+        for _ in 0..8 {
+            let start = std::time::Instant::now();
+            let answer = compose(
+                std::sync::Arc::clone(&engine),
+                &root,
+                Some(&snapshot),
+                &live,
+                Some(query),
+                NOW,
+            )
+            .expect("compose");
+            let composed = start.elapsed();
+            let start = std::time::Instant::now();
+            let (status, bytes) = encode(Ok(answer), Some(query)).expect("encode");
+            let encoded = start.elapsed();
+            assert_eq!(status, 200);
+            digest = aac_core::sha256_hex(&bytes);
+            times.push((
+                composed.as_secs_f64() * 1e3,
+                encoded.as_secs_f64() * 1e3,
+                bytes.len(),
+            ));
+            println!(
+                "read: {:.1} ms compose, {:.1} ms encode, {} bytes, sha256 {}",
+                times.last().expect("read").0,
+                times.last().expect("read").1,
+                times.last().expect("read").2,
+                digest
+            );
+        }
+        let mut composed: Vec<f64> = times.iter().map(|t| t.0).collect();
+        composed.sort_by(|a, b| a.partial_cmp(b).expect("order"));
+        println!(
+            "compose median {:.1} ms, min {:.1}, max {:.1}; sha256 {}",
+            composed[composed.len() / 2],
+            composed[0],
+            composed[composed.len() - 1],
+            digest
+        );
     }
 }

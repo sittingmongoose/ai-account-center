@@ -39,6 +39,9 @@ pub trait AnalyticsStore {
     fn activity_sources(&mut self, from_ms: u64, to_ms: u64) -> R<Value>;
     /// The thinned quota observations of a range (`historyRecords`).
     fn history_records(&mut self, query: Value) -> R<Value>;
+    /// The same records as typed rows: the native read's pipeline, with no JSON tree between the
+    /// store and the chart points.
+    fn history_typed(&mut self, query: Value) -> R<Vec<analytics::HistoryRecord>>;
 }
 
 fn obj(value: Option<&Value>) -> R<&Object> {
@@ -222,6 +225,35 @@ fn presentation(records: &[Value], table: &[Value], instants: &[f64]) -> R<Prese
             }
         }
     }
+    presentation_facts(epochs, table, instants)
+}
+
+/// The presentation facts over typed records: their sample words and the retained windows' own
+/// words, which the store wrote with the same ISO formatter the JSON answer carries.
+fn presentation_typed(
+    records: &[analytics::HistoryRecord],
+    table: &[Value],
+    instants: &[f64],
+) -> R<Presentation> {
+    let mut epochs: Map<String, Value> = Map::new();
+    for record in records {
+        epochs.insert(record.sampled_at.clone(), json!(record.sampled_at_ms));
+        for window in &record.windows {
+            if let Some(sampled) = &window.cached_sampled_at
+                && let Some(ms) = window.cached_sampled_at_ms
+            {
+                epochs.insert(sampled.clone(), json!(ms));
+            }
+        }
+    }
+    presentation_facts(epochs, table, instants)
+}
+
+fn presentation_facts(
+    epochs: Map<String, Value>,
+    table: &[Value],
+    instants: &[f64],
+) -> R<Presentation> {
     let mut dates: Map<String, Value> = Map::new();
     for instant in instants {
         let ms = time(*instant)?;
@@ -337,6 +369,8 @@ pub fn compose(envelope: Envelope, store: &mut dyn AnalyticsStore) -> R<Value> {
             guard_coverage: input.get("guardCoverage").cloned(),
             clock: None,
             provisional,
+            // The envelope path reads the JSON history, as it always has: the reference read.
+            history_mode: HistoryMode::Json,
         },
         store,
     )
@@ -344,6 +378,7 @@ pub fn compose(envelope: Envelope, store: &mut dyn AnalyticsStore) -> R<Value> {
 
 /// What the live service knows before the store reads: every value the TS envelope carried, built
 /// here instead of forwarded (R5/A2 live hookup). `None` declines exactly like the envelope path.
+#[derive(Clone)]
 pub struct NativeInput {
     /// The query object (validated by the route: platform, range, provider, account, refresh, tz).
     pub query: Object,
@@ -370,6 +405,26 @@ pub fn compose_native(
     input: NativeInput,
     store: &mut dyn AnalyticsStore,
     zone_for: impl FnOnce(f64, &str) -> Option<intl::Zone>,
+) -> R<Value> {
+    compose_native_mode(input, store, zone_for, HistoryMode::Typed)
+}
+
+/// The same answer through the store's JSON history: the parity reference the typed pipeline is
+/// compared against byte for byte (`analytics_route::measured`'s parity test on a fixture store).
+/// Not on any route.
+pub fn compose_native_json(
+    input: NativeInput,
+    store: &mut dyn AnalyticsStore,
+    zone_for: impl FnOnce(f64, &str) -> Option<intl::Zone>,
+) -> R<Value> {
+    compose_native_mode(input, store, zone_for, HistoryMode::Json)
+}
+
+fn compose_native_mode(
+    input: NativeInput,
+    store: &mut dyn AnalyticsStore,
+    zone_for: impl FnOnce(f64, &str) -> Option<intl::Zone>,
+    history_mode: HistoryMode,
 ) -> R<Value> {
     let query = input.query;
     let now = input.now;
@@ -404,6 +459,7 @@ pub fn compose_native(
             guard_coverage: None,
             clock: Some(now),
             provisional,
+            history_mode,
         },
         store,
     )
@@ -447,6 +503,21 @@ struct Owned {
     /// is the only reader; the envelope path has none, as it cannot prove the clock equal).
     clock: Option<f64>,
     provisional: Range,
+    /// Which store read supplies the quota history: typed rows, or the JSON reference.
+    history_mode: HistoryMode,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HistoryMode {
+    /// The store's typed records: no JSON tree between it and the chart points.
+    Typed,
+    /// `historyRecords`' JSON answer, decoded again (the parity reference).
+    Json,
+}
+
+enum History {
+    Typed(Vec<analytics::HistoryRecord>),
+    Json(Value),
 }
 
 /// The one answer builder both entries share: the activity block, the range, the throttled history
@@ -467,6 +538,7 @@ fn answer(owned: Owned, store: &mut dyn AnalyticsStore) -> R<Value> {
         guard_coverage,
         clock,
         provisional,
+        history_mode,
     } = owned;
     let mut read_activity = || {
         let from = ms_u64(provisional.from)?;
@@ -589,11 +661,23 @@ fn answer(owned: Owned, store: &mut dyn AnalyticsStore) -> R<Value> {
         "nowMs": ms_u64(now)?,
         "thinning": { "kind": "bucket", "bucketMs": bucket_ms },
     });
-    let records_value = store.history_records(history_query)?;
-    let records = arr(&records_value)?;
-    let collected_since = match records.first().and_then(|r| r.get("sampledAt")) {
-        Some(value @ Value::String(_)) => value.clone(),
-        _ => json!(iso(now)?),
+    let (collected_since, history) = match history_mode {
+        HistoryMode::Typed => {
+            let rows = store.history_typed(history_query)?;
+            let since = match rows.first() {
+                Some(row) => json!(row.sampled_at),
+                None => json!(iso(now)?),
+            };
+            (since, History::Typed(rows))
+        }
+        HistoryMode::Json => {
+            let value = store.history_records(history_query)?;
+            let since = match arr(&value)?.first().and_then(|r| r.get("sampledAt")) {
+                Some(value @ Value::String(_)) => value.clone(),
+                _ => json!(iso(now)?),
+            };
+            (since, History::Json(value))
+        }
     };
 
     // The composition input, in the part-3 envelope's shape, with the facts built from the store.
@@ -601,7 +685,10 @@ fn answer(owned: Owned, store: &mut dyn AnalyticsStore) -> R<Value> {
     if oldest_quota.is_finite() {
         instants.push(oldest_quota);
     }
-    let facts = presentation(records, &table, &instants)?;
+    let facts = match &history {
+        History::Typed(rows) => presentation_typed(rows, &table, &instants)?,
+        History::Json(value) => presentation(arr(value)?, &table, &instants)?,
+    };
     let ctx = Context::new(facts);
     let finite_or_null = |value: f64| -> Value {
         if value.is_finite() {
@@ -610,7 +697,6 @@ fn answer(owned: Owned, store: &mut dyn AnalyticsStore) -> R<Value> {
             Value::Null
         }
     };
-    let records = analytics::native_records(records_value).map_err(|_| Decline::Unsupported)?;
     let mut data_map = Object::new();
     data_map.insert("query".into(), Value::Object(query));
     data_map.insert("now".into(), json!(now));
@@ -655,9 +741,16 @@ fn answer(owned: Owned, store: &mut dyn AnalyticsStore) -> R<Value> {
         "providersWithActivity".into(),
         json!(providers_with_activity),
     );
-    let mut composed =
-        analytics::compose_with_records(&ctx, &data_map, Some((Some(collected_since), records)))
-            .map_err(|_| Decline::Unsupported)?;
+    let mut composed = match history {
+        History::Typed(rows) => {
+            analytics::compose_with_history(&ctx, &data_map, Some(collected_since), rows)
+        }
+        History::Json(value) => {
+            let records = analytics::native_records(value).map_err(|_| Decline::Unsupported)?;
+            analytics::compose_with_records(&ctx, &data_map, Some((Some(collected_since), records)))
+        }
+    }
+    .map_err(|_| Decline::Unsupported)?;
     drop(data_map);
     if !ctx.valid() {
         return Err(Decline::Locale);
