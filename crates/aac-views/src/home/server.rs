@@ -133,6 +133,7 @@ pub fn build(envelope: Envelope) -> R<HomeView> {
         computers: computers()?,
         updated_at: None,
         memo: None,
+        partial_quota_numbers: false,
     };
     let built = view(&cx, &ctx, data, profiles, antigravity)?;
     // a fact the envelope did not have was read as missing: nothing built from it can be served
@@ -168,6 +169,15 @@ pub struct FedInput<'a> {
 /// day words are the page's zone's own ([`Fmt::fed`]): no server `Intl` fact is read. With memos, the
 /// clock-independent parts are taken from the generation's memo for this zone and style.
 pub fn build_fed(input: FedInput) -> R<HomeView> {
+    build_fed_with_numbers(input, false)
+}
+
+/// Build a served view, keeping the page available when one quota field cannot be rendered.
+pub(super) fn build_served(input: FedInput) -> R<HomeView> {
+    build_fed_with_numbers(input, true)
+}
+
+fn build_fed_with_numbers(input: FedInput, partial_quota_numbers: bool) -> R<HomeView> {
     let ctx = input.ctx;
     let style = Fmt::proven_style(&ctx.format_probe)?;
     let zone = Fmt::proven_zone(&ctx.zone)?;
@@ -179,6 +189,7 @@ pub fn build_fed(input: FedInput) -> R<HomeView> {
         computers: computers()?,
         updated_at: input.updated_at.map(str::to_owned),
         memo,
+        partial_quota_numbers,
     };
     let built = view(&cx, ctx, input.dashboard, input.profiles, input.antigravity)?;
     if cx.fmt.valid() {

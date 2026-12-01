@@ -389,6 +389,28 @@ pub fn used_percent_map(m: &Map<String, Value>) -> Option<f64> {
     }
 }
 
+fn reports_used_percent(w: &Win) -> bool {
+    w.num("usedPercent").is_some_and(|used| used >= 0.0)
+}
+
+fn display_percent(cx: &Ctx, w: &Win) -> Option<f64> {
+    let percent = used_percent(w)?;
+    if reports_used_percent(w) {
+        cx.quota_number(Some(percent))
+    } else {
+        cx.quota_number(w.num("remainingPercent"))?;
+        Some(percent)
+    }
+}
+
+fn percent_text(cx: &Ctx, w: Option<&Win>, percent: f64) -> R<String> {
+    if w.is_some_and(reports_used_percent) {
+        cx.nf2(percent)
+    } else {
+        cx.quota_arithmetic_text(percent)
+    }
+}
+
 /// view-model.mjs `usedPercent`.
 pub fn used_percent(w: &Win) -> Option<f64> {
     used_percent_map(w.object())
@@ -717,14 +739,15 @@ impl Default for MeterOpts<'_> {
 pub fn meter_view(cx: &Ctx, account: Acc, w: Option<&Win>, opts: MeterOpts) -> R<MeterView> {
     let provider = str_field(account.get("provider"))?;
     let pending = pending_reset(cx, account, w)?;
+    let reported = w.and_then(used_percent);
     let value = if pending {
         None
     } else {
-        w.and_then(used_percent)
+        w.and_then(|w| display_percent(cx, w))
     };
     let has_value = value.is_some() && !w.is_some_and(|w| is_true(w.get("unlimited")));
     let unit = w.map(|w| w.text("unit")).unwrap_or("");
-    let num = |k: &str| w.and_then(|w| w.num(k));
+    let num = |k: &str| cx.quota_number(w.and_then(|w| w.num(k)));
     let restates = w.is_some_and(
         |w| matches!(w.get("limit"), Some(Value::Number(n)) if n.as_f64() == Some(100.0)),
     ) && unit.is_empty();
@@ -763,6 +786,7 @@ pub fn meter_view(cx: &Ctx, account: Acc, w: Option<&Win>, opts: MeterOpts) -> R
         None => "Usage".into(),
     };
     let v = value.unwrap_or(0.0);
+    let rejected = !pending && value.is_none() && reported.is_some();
     let pending_clock = match (pending, reset_ms) {
         (true, Some(t)) => Some(reset_clock(cx, t)?),
         _ => None,
@@ -777,10 +801,18 @@ pub fn meter_view(cx: &Ctx, account: Acc, w: Option<&Win>, opts: MeterOpts) -> R
         label,
         full_label,
         has_value,
-        value: Some(if has_value { v } else { 0.0 }),
-        value_text: if has_value { cx.nf2(v)? } else { String::new() },
+        value: if rejected {
+            None
+        } else {
+            Some(if has_value { v } else { 0.0 })
+        },
+        value_text: if has_value {
+            percent_text(cx, w, v)?
+        } else {
+            String::new()
+        },
         over_text: if has_value && v > 100.0 {
-            cx.nf2(v - 100.0)?
+            cx.quota_arithmetic_text(v - 100.0)?
         } else {
             String::new()
         },
@@ -934,7 +966,7 @@ pub fn amount_view(cx: &Ctx, account: Acc, w: &Win, no_expiry: bool) -> R<Amount
     } else {
         expiry_text(cx, w.get("expiresAt"), "Expires ")?
     };
-    let num = |k: &str| w.num(k);
+    let num = |k: &str| cx.quota_number(w.num(k));
     let value: String;
     let (mut suffix, mut sub, mut icon, mut spent) =
         (String::new(), String::new(), "wallet", false);
@@ -947,10 +979,12 @@ pub fn amount_view(cx: &Ctx, account: Acc, w: &Win, no_expiry: bool) -> R<Amount
             s
         }
     };
-    if rolled_up_packs(account, w) && num("limit").is_some() {
+    if rolled_up_packs(account, w) && w.num("limit").is_some() {
         icon = "pack";
         value = or_unavailable(unit_amount(num("remaining"), None)?);
-        suffix = format!("of {} left", unit_amount(num("limit"), unit_opt)?);
+        if let Some(limit) = num("limit") {
+            suffix = format!("of {} left", unit_amount(Some(limit), unit_opt)?);
+        }
         spent = remaining_zero;
         sub = joined(&[
             match num("used") {
@@ -968,10 +1002,12 @@ pub fn amount_view(cx: &Ctx, account: Acc, w: &Win, no_expiry: bool) -> R<Amount
                 expiry_text(cx, w.get("expiresAt"), prefix)?
             },
         ]);
-    } else if ci_contains(w.text("label"), "pack") && num("limit").is_some() {
+    } else if ci_contains(w.text("label"), "pack") && w.num("limit").is_some() {
         icon = "pack";
         value = or_unavailable(unit_amount(num("remaining"), None)?);
-        suffix = format!("of {} left", unit_amount(num("limit"), unit_opt)?);
+        if let Some(limit) = num("limit") {
+            suffix = format!("of {} left", unit_amount(Some(limit), unit_opt)?);
+        }
         spent = remaining_zero;
         sub = joined(&[
             if spent {
@@ -1003,14 +1039,14 @@ pub fn amount_view(cx: &Ctx, account: Acc, w: &Win, no_expiry: bool) -> R<Amount
             // A percentage-only reading (utilization, no credits or requests figure) keeps the percentage it
             // reported and its own expiration: an amount row that printed "Unavailable" hid a reading the provider
             // sent, and the expiration is not a reset - nothing resets this row.
-            let percent = if num("used").is_none() && !is_true(w.get("unlimited")) {
-                used_percent(w)
+            let percent = if w.num("used").is_none() && !is_true(w.get("unlimited")) {
+                display_percent(cx, w)
             } else {
                 None
             };
             value = match (num("used"), percent) {
                 (Some(u), _) => unit_amount(Some(u), unit_opt)?,
-                (None, Some(p)) => format!("{}% used", cx.nf2(p)?),
+                (None, Some(p)) => format!("{}% used", percent_text(cx, Some(w), p)?),
                 _ => "Unavailable".into(),
             };
             suffix = if num("used").is_some() {

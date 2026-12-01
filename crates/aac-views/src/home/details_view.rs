@@ -40,6 +40,15 @@ pub struct DetailsInput<'a> {
 
 /// The finished Details view, or the reason it cannot be proven equal to the browser's.
 pub fn build_fed(input: DetailsInput) -> R<DetailsView> {
+    build_fed_with_numbers(input, false)
+}
+
+/// Build a served view, keeping the page available when one quota field cannot be rendered.
+pub(super) fn build_served(input: DetailsInput) -> R<DetailsView> {
+    build_fed_with_numbers(input, true)
+}
+
+fn build_fed_with_numbers(input: DetailsInput, partial_quota_numbers: bool) -> R<DetailsView> {
     let ctx = input.ctx;
     let style = Fmt::proven_style(&ctx.format_probe)?;
     let zone = Fmt::proven_zone(&ctx.zone)?;
@@ -48,6 +57,7 @@ pub fn build_fed(input: DetailsInput) -> R<DetailsView> {
         computers: super::server::computers()?,
         updated_at: None,
         memo: None,
+        partial_quota_numbers,
     };
     let built = details(
         &cx,
@@ -101,6 +111,7 @@ fn build_envelope(envelope: Envelope, id: &str) -> R<DetailsView> {
         computers: super::server::computers()?,
         updated_at: None,
         memo: None,
+        partial_quota_numbers: false,
     };
     let built = details(&cx, &ctx, data, profiles, antigravity, id)?;
     if cx.fmt.valid() {
@@ -406,6 +417,7 @@ mod tests {
             ],
             updated_at: None,
             memo: None,
+            partial_quota_numbers: false,
         }
     }
 

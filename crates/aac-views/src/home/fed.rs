@@ -15,8 +15,8 @@
 //! read (the manifest with each Open's progress), and builds the view when the page sent its context; the view's
 //! clock-independent parts come from the generation's memo ([`super::memo`]). Anything not proven declines with its
 //! reason, and the TS handler answers.
+use super::FedInput;
 use super::memo::Memos;
-use super::{FedInput, build_fed};
 use crate::decline::Decline;
 use crate::js::Ranks;
 use crate::js_json::{Writer, ordered};
@@ -366,7 +366,7 @@ pub fn details(request: Request<'_>, id: &str) -> Result<aac_api::details::Detai
     let Some(ctx) = request.context else {
         return Err(Decline::Shape);
     };
-    super::details_view::build_fed(super::details_view::DetailsInput {
+    super::details_view::build_served(super::details_view::DetailsInput {
         ctx,
         dashboard: &request.dashboard.value,
         profiles: request.profiles,
@@ -384,7 +384,7 @@ pub fn respond(request: Request) -> Result<Vec<u8>, Decline> {
     let view = match request.context {
         None => b"null".to_vec(),
         Some(ctx) => {
-            let built = build_fed(FedInput {
+            let built = super::server::build_served(FedInput {
                 ctx,
                 dashboard: &request.dashboard.value,
                 profiles: request.profiles,
@@ -524,6 +524,76 @@ mod tests {
             Some(Decline::Shape)
         );
         assert_eq!(prepare_antigravity(b"null").err(), Some(Decline::Shape));
+    }
+
+    #[test]
+    fn home_and_details_keep_proven_readings_when_another_field_is_outside_the_domain() {
+        let original = json!({
+            "schemaVersion": 1,
+            "updatedAt": "",
+            "accounts": [{
+                "id": "codex:fixture",
+                "provider": "codex",
+                "label": "Fixture",
+                "status": "ok",
+                "windows": [
+                    {"key":"five_hour", "kind":"rate_limit", "usedPercent":100.01, "used":1_600_000_000_000_u64, "limit":4_800_000_000_000_u64},
+                    {"key":"seven_day", "kind":"rate_limit", "usedPercent":58.12345678912},
+                    {"key":"credits_balance", "kind":"balance", "remaining":4623.123456789, "unit":"credits"}
+                ]
+            }]
+        });
+        let held = prepare_dashboard(&text(&original), &facts(json!({}))).expect("prepared");
+        let context = HomeContext {
+            now: 1_794_650_400_000,
+            time_zone: "UTC".into(),
+            platform: "mac".into(),
+            interval_seconds: 60,
+            format_probe: aac_num::intl::probe(aac_num::intl::STYLES[0]),
+            zone: aac_api::home::HomeZone {
+                from: 0,
+                to: aac_num::ecma::MAX_TIME,
+                offsets: vec![[0, 0]],
+            },
+            ..HomeContext::default()
+        };
+        let profiles = json!([]);
+        let request = || Request {
+            dashboard: &held,
+            antigravity: &Value::Null,
+            profiles: &profiles,
+            profiles_text: b"[]",
+            context: Some(&context),
+            now: context.now,
+            updated_at: "2026-11-14T12:00:00.000Z",
+        };
+        let home: Value =
+            serde_json::from_slice(&respond(request()).expect("Home answers")).expect("Home JSON");
+        assert_eq!(home["dashboard"]["accounts"], original["accounts"]);
+        let codex = home["view"]["sections"]
+            .as_array()
+            .expect("sections")
+            .iter()
+            .find(|section| section["id"] == "codex")
+            .expect("Codex section");
+        let meters = &codex["rows"][0]["cells"];
+        assert_eq!(meters[0]["valueText"], "100.01");
+        assert_eq!(meters[0]["overText"], "0.01");
+        assert_eq!(meters[0]["amount"], "");
+        assert_eq!(meters[1]["hasValue"], false);
+        assert_eq!(meters[1]["naText"], "Unavailable");
+        assert_eq!(meters[1]["value"], Value::Null);
+        assert_eq!(codex["rows"][0]["amountsLine"], "Credits unavailable");
+
+        let sheet = details(request(), "codex:fixture").expect("Details answers");
+        assert!(sheet.meters.iter().any(|meter| meter.value_text == "100.01"));
+        assert!(
+            sheet
+                .meters
+                .iter()
+                .any(|meter| !meter.has_value && meter.na_text == "Unavailable")
+        );
+        assert_eq!(sheet.amounts[0].value, "Unavailable");
     }
 
     #[test]

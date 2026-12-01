@@ -59,6 +59,8 @@ pub struct Ctx {
     pub updated_at: Option<String>,
     /// R1b (fed): the held generation's memo for this page zone and style; `None` computes everything.
     pub memo: Option<std::sync::Arc<memo::Memo>>,
+    /// The served pages can omit individual quota readings that fail the numeric proof.
+    pub(crate) partial_quota_numbers: bool,
 }
 
 fn duration(ms: i64) -> String {
@@ -74,6 +76,18 @@ fn duration(ms: i64) -> String {
 }
 
 impl Ctx {
+    fn quota_number(&self, number: Option<f64>) -> Option<f64> {
+        number.filter(|&n| !self.partial_quota_numbers || aac_num::view::string_admitted(n))
+    }
+
+    fn quota_arithmetic_text(&self, number: f64) -> R<String> {
+        if self.partial_quota_numbers {
+            nf2_any(number)
+        } else {
+            self.nf2(number)
+        }
+    }
+
     /// `fmt.dateTime(t)`, kept in the memo (it reads only the page zone and style).
     pub fn date_time(&self, t: i64) -> R<String> {
         match &self.memo {
@@ -661,14 +675,28 @@ fn codex_amounts(cx: &Ctx, account: Acc) -> R<Vec<Run>> {
         if is_false(c.get("enabled")) {
             parts.push(vec![plain("Credits off")]);
         } else if let Some(r) = finite(c.get("remaining")) {
-            parts.push(vec![
-                run(if r >= 10000.0 { compact(r)? } else { nf2(r)? }, true, ""),
-                plain(" credits"),
-            ]);
+            if cx.quota_number(Some(r)).is_some() {
+                parts.push(vec![
+                    run(if r >= 10000.0 { compact(r)? } else { nf2(r)? }, true, ""),
+                    plain(" credits"),
+                ]);
+            } else {
+                parts.push(vec![plain("Credits unavailable")]);
+            }
         }
     }
     if let Some(t) = total {
-        parts.push(vec![run(nf2(t)?, true, ""), plain(" banked")]);
+        if banked
+            .iter()
+            .all(|w| cx.quota_number(finite(w.get("remaining"))).is_some())
+        {
+            parts.push(vec![
+                run(cx.quota_arithmetic_text(t)?, true, ""),
+                plain(" banked"),
+            ]);
+        } else {
+            parts.push(vec![plain("Banked resets unavailable")]);
+        }
     }
     let mut notes: Vec<String> = Vec::new();
     for w in credits.iter().chain(banked.iter()) {

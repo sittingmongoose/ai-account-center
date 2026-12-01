@@ -905,6 +905,7 @@ mod tests {
             ],
             updated_at: None,
             memo: None,
+            partial_quota_numbers: false,
         }
     }
 
