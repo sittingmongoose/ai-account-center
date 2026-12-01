@@ -1236,7 +1236,7 @@ impl Change<'_, '_, '_> {
         mut complete: bool,
     ) -> Result<bool> {
         let state = answer.read(kind);
-        if CursorSnapshot::of(kind, &state) != CursorSnapshot::Whole
+        if CursorSnapshot::of(kind, state) != CursorSnapshot::Whole
             && (matches!(
                 state["state"].as_str(),
                 Some("pending" | "error" | "unreadable")
@@ -1867,7 +1867,7 @@ impl Cache {
         cutoff: i64,
     ) -> bool {
         let state = answer.read(kind);
-        if CursorSnapshot::of(kind, &state) != CursorSnapshot::Whole
+        if CursorSnapshot::of(kind, state) != CursorSnapshot::Whole
             && (matches!(
                 state["state"].as_str(),
                 Some("pending" | "error" | "unreadable")
