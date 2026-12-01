@@ -409,6 +409,13 @@ fn limits_window(entry: &Map<String, Value>, used: &Number) -> Option<Value> {
         return unscoped.then(|| window("five_hour", "Five-hour usage", json!(300)));
     }
     if kind == "weekly_all" {
+        // A weekly_all carries the account's whole week only when nothing scopes it. A surface-
+        // or model-scoped weekly_all (only `id`/`display_name` may appear under `model`, so it
+        // passed `model_scope_ok`) is not the global window: mapping it to `seven_day` claimed a
+        // shared weekly limit the entry never named (`cl-claude-scope-L1L2`, weekly_all half).
+        if !reset_unscoped(raw_scope) {
+            return None;
+        }
         return Some(window("seven_day", "Weekly usage", json!(10080)));
     }
     let model = scoped_model(scope);
@@ -1016,7 +1023,8 @@ mod tests {
     /// not the account's global week. Only an unscoped entry may supply `seven_day`.
     #[test]
     fn a_scoped_weekly_all_is_not_the_global_week() {
-        let unscoped = json!({"limits": [{"kind": "weekly_all", "group": "weekly", "percent": 37}]});
+        let unscoped =
+            json!({"limits": [{"kind": "weekly_all", "group": "weekly", "percent": 37}]});
         let windows = normalize_windows(&unscoped);
         assert!(
             windows.iter().any(|w| w["key"] == "seven_day"),
