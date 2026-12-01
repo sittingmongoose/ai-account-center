@@ -89,10 +89,6 @@ pub struct LongBurn {
     pub coverage7_days: f64,
     /// The share of the 30-day span the readings cover.
     pub coverage30_days: f64,
-    /// `measured`, `watched` or `unknown` for the 7-day span: what a null `last7_days` means.
-    pub last7_state: &'static str,
-    /// The same word for the 30-day span.
-    pub last30_state: &'static str,
 }
 
 impl BurnRate {
@@ -131,14 +127,6 @@ impl BurnRate {
                 ("coverage7Days", js::number(long.coverage7_days)),
                 ("coverage30Days", js::number(long.coverage30_days)),
             ]);
-            // The word for a span that was watched and did not move: neither a number nor "unknown". Added only
-            // when it is that word, so a span with no such fact leaves the file's members as they were.
-            if long.last7_state == "watched" {
-                members.push(("last7DaysState", json!("watched")));
-            }
-            if long.last30_state == "watched" {
-                members.push(("last30DaysState", json!("watched")));
-            }
         }
         js::object(members)
     }
@@ -1375,35 +1363,5 @@ mod tests {
         let keys: Vec<&str> = series.iter().map(|s| s.window.as_str()).collect();
         assert!(keys.contains(&"vibe-monthly"));
         assert!(keys.contains(&"api-monthly"));
-    }
-}
-
-#[cfg(test)]
-mod watched_state_tests {
-    use super::*;
-
-    /// D3 = C: the long burn says "watched" where it has no number, and says nothing extra where it is
-    /// unknown or measured, so a file written against an older store keeps its members.
-    #[test]
-    fn a_watched_long_span_names_itself_in_the_burn_object() {
-        let rates = BurnRate {
-            long: Some(LongBurn {
-                last7_days: None,
-                last30_days: None,
-                coverage7_days: 0.9,
-                coverage30_days: 0.6,
-                last7_state: "watched",
-                last30_state: "unknown",
-            }),
-            ..BurnRate::default()
-        };
-        let value = rates.value();
-        assert_eq!(value["last7Days"], Value::Null);
-        assert_eq!(value["last7DaysState"], "watched");
-        assert!(
-            value.get("last30DaysState").is_none(),
-            "an unknowable span adds no word: {value}"
-        );
-        assert_eq!(value["coverage7Days"], 0.9);
     }
 }

@@ -196,7 +196,7 @@ fn reference_file(
         "version": 1,
         "generatedAt": aac_snapshot::js::iso_of(now).unwrap_or_default(),
         "resolution": resolution,
-        "columns": ["start", "consumed", "lastUsed", "maxUsed", "coveredMinutes", "readings", "resets", "creditsSpent", "creditsAdded", "state"],
+        "columns": ["start", "consumed", "lastUsed", "maxUsed", "coveredMinutes", "readings", "resets", "creditsSpent", "creditsAdded"],
         "series": series_out,
     })
 }

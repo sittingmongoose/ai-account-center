@@ -87,7 +87,7 @@ fn complete_text(
     out.string(&crate::js::iso_of(now).unwrap_or_default());
     out.raw(b",\"resolution\":");
     out.string(resolution);
-    out.raw(b",\"columns\":[\"start\",\"consumed\",\"lastUsed\",\"maxUsed\",\"coveredMinutes\",\"readings\",\"resets\",\"creditsSpent\",\"creditsAdded\",\"state\"],\"series\":[");
+    out.raw(b",\"columns\":[\"start\",\"consumed\",\"lastUsed\",\"maxUsed\",\"coveredMinutes\",\"readings\",\"resets\",\"creditsSpent\",\"creditsAdded\"],\"series\":[");
     let mut emitted = false;
     for meta in metas {
         let identity = member(meta, "identity")
@@ -371,9 +371,5 @@ fn span(value: &Value) -> LongBurnSpan {
         consumed: member(value, "consumed").as_f64(),
         rate: member(value, "rate").as_f64(),
         coverage: member(value, "coverage").as_f64().unwrap_or(0.0),
-        state: member(value, "state")
-            .as_str()
-            .unwrap_or("unknown")
-            .to_owned(),
     }
 }

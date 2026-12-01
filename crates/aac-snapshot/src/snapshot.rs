@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 
 /// One long-burn span from the history store.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LongBurnSpan {
     /// The span's length in milliseconds.
     pub span_ms: i64,
@@ -20,12 +20,10 @@ pub struct LongBurnSpan {
     pub rate: Option<f64>,
     /// The share of the span the readings cover, 0 to 1.
     pub coverage: f64,
-    /// `measured`, `watched` (fresh readings, no change) or `unknown`.
-    pub state: String,
 }
 
 /// The 7- and 30-day burn of one window.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LongBurnEntry {
     /// The last-7-day span.
     pub last7_days: LongBurnSpan,
@@ -64,15 +62,6 @@ fn current(account: &ProjectedAccount, window: &ProjectedWindow, now: i64, fresh
     }
 }
 
-/// `measured`, `watched` or `unknown`, as the store's own word.
-fn state_word(state: &str) -> &'static str {
-    match state {
-        "measured" => "measured",
-        "watched" => "watched",
-        _ => "unknown",
-    }
-}
-
 /// The store's long burn for one projected window, merged into a current pace.
 fn long_for(event: &SampleEvent, account_id: &str, window: &ProjectedWindow) -> Option<LongBurn> {
     let long_burn = event.long_burn.as_ref()?;
@@ -101,8 +90,6 @@ fn long_for(event: &SampleEvent, account_id: &str, window: &ProjectedWindow) -> 
         last30_days: rate(&entry.last30_days),
         coverage7_days: entry.last7_days.coverage,
         coverage30_days: entry.last30_days.coverage,
-        last7_state: state_word(&entry.last7_days.state),
-        last30_state: state_word(&entry.last30_days.state),
     })
 }
 

@@ -24,7 +24,7 @@ pub(crate) const SPANS: [(&str, u64); 6] = [
     ("90d", 90 * DAY),
 ];
 /// The route's own rule text, sent with every burn answer.
-pub(crate) const RULE: &str = "Points used per hour across resets, from hourly rollups. A rate under 50% coverage is shown with its coverage only. A span the readings watched with no change says watched, never zero.";
+pub(crate) const RULE: &str = "Points used per hour across resets, from hourly rollups. A rate under 50% coverage is shown with its coverage only.";
 
 /// One parsed query: the service rejects anything else before it reads the store.
 struct Query(Vec<(String, String)>);
@@ -356,7 +356,6 @@ pub(crate) async fn burn(host: &StoreHost, raw: Option<&str>, now: u64) -> Resul
                             "consumed": span.get("consumed").cloned().unwrap_or(Json::Null),
                             "rate": rate.unwrap_or(Json::Null),
                             "coverage": coverage,
-                            "state": span.get("state").cloned().unwrap_or(json!("unknown")),
                         })
                     })
                     .collect()

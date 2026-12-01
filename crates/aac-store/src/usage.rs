@@ -362,9 +362,6 @@ pub struct Rollup {
     pub max_used: Option<f64>,
     pub covered_ms: u64,
     pub rows: u32,
-    /// Fresh (non-cached, percent-bearing) sightings that found the percentage unchanged. Coverage alone cannot
-    /// tell this from a cached reading's: an hour with this and no `first_used` was watched and did not move.
-    pub fresh_rows: u32,
     pub resets: u32,
     pub late_rows: u32,
     pub last_reset_ms: Option<i64>,
@@ -386,7 +383,6 @@ impl Rollup {
             self.resets != 0,
             self.late_rows != 0,
             self.last_reset_ms.is_some(),
-            self.fresh_rows != 0,
         ];
         for (i, on) in bits.iter().enumerate() {
             if *on {
@@ -419,14 +415,11 @@ impl Rollup {
         if let Some(t) = self.last_reset_ms {
             pack::put_svarint(out, t);
         }
-        if bits[9] {
-            pack::put_varint(out, self.fresh_rows as u64);
-        }
     }
 
     pub fn decode_from(c: &mut pack::Cursor<'_>) -> Result<Rollup> {
         let mask = c.varint()?;
-        if mask >> 10 != 0 {
+        if mask >> 9 != 0 {
             fail!("corrupt", "rollup value");
         }
         let on = |i: u64| mask & (1 << i) != 0;
@@ -466,9 +459,6 @@ impl Rollup {
         }
         if on(8) {
             r.last_reset_ms = Some(c.svarint()?);
-        }
-        if on(9) {
-            r.fresh_rows = count(c)?;
         }
         Ok(r)
     }
@@ -1266,11 +1256,6 @@ fn project_sampled(txn: &WriteTransaction, s: &Sampled) -> Result<()> {
                 if l.row.vals.same(&vals) && t >= l.t_first && t.saturating_sub(l.row.last_seen) <= COVER_GAP_MS =>
             {
                 cover(txn, a, w, l.row.last_seen, t)?;
-                // A fresh percentage seen again unchanged is a watched hour, not an unread one; the sighting
-                // carries no delta. Cached readings and coverage alone stay out of this count.
-                if !closed && !vals.cached && vals.used_pct.is_some() {
-                    with_rollups(txn, a, w, t, |r| r.fresh_rows += 1)?;
-                }
                 l.row.last_seen = l.row.last_seen.max(t);
                 write_latest(txn, a, w, &l)?;
             }
@@ -1460,14 +1445,8 @@ fn project_seen(txn: &WriteTransaction, seen: &Seen) -> Result<()> {
     }
     for &w in &latest.window_ids {
         if let Some(mut l) = read_latest(txn, a, w)? {
-            // A Seen event is a fresh read that found the account unchanged: its windows were
-            // watched and did not move. Cached windows and windows without a percentage are not.
-            let watched = !closed && !l.row.vals.cached && l.row.vals.used_pct.is_some();
             if t.saturating_sub(l.row.last_seen) <= COVER_GAP_MS {
                 cover(txn, a, w, l.row.last_seen, t)?;
-                if watched {
-                    with_rollups(txn, a, w, t, |r| r.fresh_rows += 1)?;
-                }
                 l.row.last_seen = l.row.last_seen.max(t);
                 write_latest(txn, a, w, &l)?;
             } else if t > l.t_first {
@@ -1489,9 +1468,6 @@ fn project_seen(txn: &WriteTransaction, seen: &Seen) -> Result<()> {
                 if closed {
                     note_late(txn, a, w, t)?;
                 } else {
-                    if watched {
-                        with_rollups(txn, a, w, t, |r| r.fresh_rows += 1)?;
-                    }
                     with_rollups(txn, a, w, t, |r| r.rows += 1)?;
                 }
                 if let Some(b) = get(txn, db::SERIES, Key::new().u32(a).u32(w).as_slice())? {
@@ -1529,16 +1505,13 @@ fn rollup_to_json(r: &Rollup) -> Json {
         r.rows,
         r.resets,
         r.late_rows,
-        r.last_reset_ms,
-        r.fresh_rows
+        r.last_reset_ms
     ])
 }
 
 fn rollup_from_json(v: &Json) -> Result<Rollup> {
-    // A 12-element array predates `fresh_rows`: it reads 0, so an old rollup stays "unknown" rather than
-    // claiming a watch this build never recorded.
-    let Some(a) = v.as_array().filter(|a| (12..=13).contains(&a.len())) else {
-        fail!("corrupt", "day_closed rollup is not a 12- or 13-element array");
+    let Some(a) = v.as_array().filter(|a| a.len() == 12) else {
+        fail!("corrupt", "day_closed rollup is not a 12-element array");
     };
     let f = |i: usize| a[i].as_f64().unwrap_or(0.0);
     let o = |i: usize| a[i].as_f64();
@@ -1555,21 +1528,7 @@ fn rollup_from_json(v: &Json) -> Result<Rollup> {
         resets: a[9].as_u64().unwrap_or(0) as u32,
         late_rows: a[10].as_u64().unwrap_or(0) as u32,
         last_reset_ms: a[11].as_i64(),
-        fresh_rows: a.get(12).and_then(Json::as_u64).unwrap_or(0) as u32,
     })
-}
-
-/// How an hour or day rollup read: a move was recorded (`measured`), a fresh percentage was seen and did not
-/// move (`watched`), or no fresh percentage was recorded at all (`unknown`). A zero is never a measurement here:
-/// an unchanged hour says it was watched, no change.
-fn rollup_state(r: &Rollup) -> &'static str {
-    if r.consumed > 0.0 || r.credits_spent > 0.0 || r.credits_added > 0.0 {
-        "measured"
-    } else if r.first_used.is_some() || r.fresh_rows > 0 {
-        "watched"
-    } else {
-        "unknown"
-    }
 }
 
 /// A reset-rule change only adds consumption and resets. The rest of the day and every hourly
@@ -1583,9 +1542,6 @@ fn same_rollup_input(saved: &Rollup, rebuilt: &Rollup) -> bool {
                 consumed: saved.consumed,
                 resets: saved.resets,
                 last_reset_ms: saved.last_reset_ms,
-                // `fresh_rows` is a summary this build adds; a day closed before it keeps its saved value (read as 0,
-                // "unknown") instead of replaying every old day on the first open.
-                fresh_rows: saved.fresh_rows,
                 ..rebuilt.clone()
             }
 }
@@ -3359,13 +3315,11 @@ pub fn burn_long(engine: &Engine, series: &[SeriesRef], spans_ms: &[u64], now: u
             let mut spans = Vec::new();
             for &span in spans_ms {
                 let (Some(a), Some(w)) = ids else {
-                    spans.push(
-                        json!({ "spanMs": span, "consumed": null, "rate": null, "coverage": 0.0, "state": "unknown" }),
-                    );
+                    spans.push(json!({ "spanMs": span, "consumed": null, "rate": null, "coverage": 0.0 }));
                     continue;
                 };
                 let from = now.saturating_sub(span);
-                let (mut consumed, mut covered, mut any, mut watched) = (0.0, 0u64, false, false);
+                let (mut consumed, mut covered, mut any) = (0.0, 0u64, false);
                 let interior_start = from / HOUR_MS + 1;
                 let interior_end = now.saturating_sub(1) / HOUR_MS;
                 if interior_start < interior_end {
@@ -3373,7 +3327,6 @@ pub fn burn_long(engine: &Engine, series: &[SeriesRef], spans_ms: &[u64], now: u
                         consumed += r.consumed;
                         covered += r.covered_ms;
                         any |= r.first_used.is_some();
-                        watched |= r.fresh_rows > 0;
                         Ok(true)
                     })?;
                 }
@@ -3454,26 +3407,16 @@ pub fn burn_long(engine: &Engine, series: &[SeriesRef], spans_ms: &[u64], now: u
                     }
                 }
                 let coverage = (covered as f64 / span.max(1) as f64).min(1.0);
-                // Without a reading in the span, consumption is unknown, not zero (7.2). A span whose fresh
-                // readings never moved was watched, no change (D3 = C): neither zero nor unknown.
-                let (consumed, rate, state) = if any && !uncertain && round2(consumed) > 0.0 {
+                // Without a reading in the span, consumption is unknown, not zero (7.2).
+                let (consumed, rate) = if any && !uncertain {
                     (
                         Some(round2(consumed)),
                         Some(round2(consumed / (span as f64 / HOUR_MS as f64))),
-                        "measured",
                     )
-                } else if !uncertain && (any || watched) {
-                    (None, None, "watched")
                 } else {
-                    (None, None, "unknown")
+                    (None, None)
                 };
-                spans.push(json!({
-                    "spanMs": span,
-                    "consumed": consumed,
-                    "rate": rate,
-                    "coverage": round2(coverage),
-                    "state": state
-                }));
+                spans.push(json!({ "spanMs": span, "consumed": consumed, "rate": rate, "coverage": round2(coverage) }));
             }
             out.push(json!({ "identity": s.identity, "window": s.window, "spans": spans }));
         }
@@ -3535,13 +3478,7 @@ pub fn series_points(engine: &Engine, query: &SeriesQuery) -> Result<Json> {
             }
             let mut points = Vec::new();
             let rollup_point = |start: u64, r: &Rollup| {
-                let state = rollup_state(r);
-                let consumed = if state == "measured" {
-                    json!(round2(r.consumed))
-                } else {
-                    Json::Null
-                };
-                json!([start, consumed, r.last_used, r.max_used, r.covered_ms / 60_000, r.rows, r.resets, round2(r.credits_spent), round2(r.credits_added), state])
+                json!([start, round2(r.consumed), r.last_used, r.max_used, r.covered_ms / 60_000, r.rows, r.resets, round2(r.credits_spent), round2(r.credits_added)])
             };
             match query.resolution.as_str() {
                 "raw" => {
@@ -3593,7 +3530,7 @@ pub fn series_points(engine: &Engine, query: &SeriesQuery) -> Result<Json> {
         let columns = if query.resolution == "raw" {
             json!(["from", "lastSeen", "usedPercent", "remainingPercent", "used", "limit", "remaining", "resetAt", "cached"])
         } else {
-            json!(["start", "consumed", "lastUsed", "maxUsed", "coveredMinutes", "readings", "resets", "creditsSpent", "creditsAdded", "state"])
+            json!(["start", "consumed", "lastUsed", "maxUsed", "coveredMinutes", "readings", "resets", "creditsSpent", "creditsAdded"])
         };
         Ok(json!({ "resolution": query.resolution, "columns": columns, "series": out, "truncated": truncated }))
     })
@@ -3762,22 +3699,4 @@ pub fn counts(engine: &Engine) -> Result<Json> {
         out.insert("tableBytes".into(), Json::Object(tables));
         Ok(Json::Object(out))
     })
-}
-
-#[cfg(test)]
-mod rollup_compat_tests {
-    use super::*;
-
-    /// A day closed before `fresh_rows` wrote 12 elements. It must still read (fresh_rows 0, so the hour says
-    /// unknown rather than claiming a watch), and the new 13-element form must round-trip.
-    #[test]
-    fn an_old_twelve_element_rollup_reads_fresh_rows_as_zero() {
-        let old = json!([0.0, 0.0, 0.0, null, null, null, null, 3_600_000u64, 2, 0, 0, null]);
-        let r = rollup_from_json(&old).expect("old rollup decodes");
-        assert_eq!(r.fresh_rows, 0);
-        assert_eq!(rollup_state(&r), "unknown");
-        let new = rollup_to_json(&r);
-        assert_eq!(new.as_array().map(Vec::len), Some(13));
-        assert_eq!(rollup_from_json(&new).expect("new rollup decodes"), r);
-    }
 }

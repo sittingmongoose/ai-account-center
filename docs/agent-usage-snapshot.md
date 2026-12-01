@@ -50,9 +50,7 @@ readings that sample just recorded:
 - `usage.json`: every account with its identity (`id`, provider, `label`, `email`, AAC `profile`,
   `source`, `host`, `plan`, `active`, `hidden`), status and sample age, and each window's reading
   with its `burn` (percentage points per hour over the last 5 and 15 minutes, 1, 6 and 24 hours,
-  the `pace` used for the projection, `projectedFullAt` and `runsOutBeforeReset`; a 7- or 30-day
-  span the readings watched with no change adds `last7DaysState`/`last30DaysState: "watched"`, because
-  a quiet span is neither a zero nor unknown;
+  the `pace` used for the projection, `projectedFullAt` and `runsOutBeforeReset`);
 - `usage.md`: the same in plain words;
 - `history.json`: the measured readings of every window over the last 7 days;
 - `locations.json`: the saved locations, rewritten only when they change.

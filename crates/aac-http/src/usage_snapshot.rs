@@ -64,7 +64,6 @@ fn span(value: &Value) -> LongBurnSpan {
         consumed: value["consumed"].as_f64(),
         rate: value["rate"].as_f64(),
         coverage: value["coverage"].as_f64().unwrap_or(0.0),
-        state: value["state"].as_str().unwrap_or("unknown").to_owned(),
     }
 }
 
