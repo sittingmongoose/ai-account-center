@@ -48,6 +48,8 @@ pub enum Part {
     Left,
     /// `meterView`'s source line.
     Source,
+    /// The source line when no reading is displayed (the same window may later pass its reset).
+    SourceWithoutReading,
 }
 
 /// An account's memoized part.

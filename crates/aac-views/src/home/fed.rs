@@ -618,6 +618,149 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_antigravity_pool_has_no_freshness_on_status_home_or_details() {
+        const NOW: i64 = 1_794_657_600_000;
+        const NOW_ISO: &str = "2026-11-14T12:00:00.000Z";
+        const SAVED_ISO: &str = "2026-11-14T10:00:00.000Z";
+        let epochs = json!({NOW_ISO: NOW, SAVED_ISO: NOW - 7_200_000});
+        let account = json!({
+            "id": "antigravity:fixture", "provider": "antigravity", "label": "Fixture",
+            "status": "ok", "source": "Quota service", "sampledAt": NOW_ISO,
+            "windows": [
+                {"key": "cli-gemini-5h", "label": "Failed", "kind": "rate_limit",
+                 "status": "unavailable", "usedPercent": null, "sampledAt": null},
+                {"key": "cli-gemini-weekly", "label": "Fresh", "kind": "rate_limit",
+                 "usedPercent": 12},
+                {"key": "cli-3p-5h", "label": "Saved", "kind": "rate_limit",
+                 "status": "cached", "cached": true, "usedPercent": 32, "sampledAt": SAVED_ISO}
+            ]
+        });
+        let dashboard = json!({"schemaVersion": 1, "updatedAt": "", "accounts": [&account]});
+        let held = prepare_dashboard(
+            &text(&dashboard),
+            &text(&json!({"order": {"antigravity:fixture": 0}, "epochs": &epochs})),
+        )
+        .expect("prepare the partial dashboard generation");
+        let context = HomeContext {
+            now: NOW,
+            time_zone: "UTC".into(),
+            platform: "mac".into(),
+            interval_seconds: 60,
+            format_probe: aac_num::intl::probe(aac_num::intl::STYLES[0]),
+            zone: aac_api::home::HomeZone {
+                from: 0,
+                to: aac_num::ecma::MAX_TIME,
+                offsets: vec![[0, 0]],
+            },
+            ..HomeContext::default()
+        };
+        let profiles = json!([]);
+        let request = || Request {
+            dashboard: &held,
+            antigravity: &Value::Null,
+            profiles: &profiles,
+            profiles_text: b"[]",
+            context: Some(&context),
+            now: NOW,
+            updated_at: NOW_ISO,
+        };
+
+        let dates = json!({
+            NOW.to_string(): {"iso": NOW_ISO, "clock": "12:00 PM", "day": "Nov 14"},
+            (NOW - 7_200_000).to_string(): {"iso": SAVED_ISO, "clock": "10:00 AM", "day": "Nov 14"}
+        });
+        let status = aac_status::read_status::compose(
+            serde_json::from_value(json!({
+                "data": {
+                    "now": NOW, "reports": {"threads": [], "tasks": [], "cards": [], "problems": []},
+                    "machineIds": [], "answers": [], "usage": {
+                        "sampledAt": NOW_ISO, "staleAfterSeconds": 180, "accounts": [&account]
+                    }
+                },
+                "presentation": {
+                    "dates": dates, "epochs": epochs, "order": {"Failed": 0, "Fresh": 1, "Saved": 2}
+                }
+            }))
+            .expect("Status envelope"),
+        )
+        .expect("Status answers");
+        let status_row = |label: &str| {
+            status["usage"]["accounts"]
+                .as_array()
+                .expect("Status quota rows")
+                .iter()
+                .find(|row| row["window"] == label)
+                .expect("pool in Status")
+        };
+        assert!(status_row("Failed")["asOf"].is_null());
+        assert!(status_row("Failed")["ageSeconds"].is_null());
+        assert_eq!(status_row("Failed")["stale"], true);
+        assert_eq!(status_row("Fresh")["asOf"], NOW_ISO);
+        assert_eq!(status_row("Fresh")["stale"], false);
+        assert_eq!(status_row("Saved")["asOf"], SAVED_ISO);
+        assert_eq!(status_row("Saved")["stale"], true);
+
+        let home: Value =
+            serde_json::from_slice(&respond(request()).expect("Home answers")).expect("Home JSON");
+        let home_view: aac_api::home::HomeView =
+            serde_json::from_value(home["view"].clone()).expect("Home view");
+        let section = home_view
+            .sections
+            .iter()
+            .find(|s| s.id == "antigravity")
+            .expect("section");
+        let details_view = details(request(), "antigravity:fixture").expect("Details answers");
+        let mut wrong = Vec::new();
+        for (surface, meters) in [
+            ("Home tooltip", &section.rows[0].cells),
+            ("Details", &details_view.meters),
+        ] {
+            let pool = |name: &str| {
+                meters
+                    .iter()
+                    .find(|m| m.key.ends_with(name))
+                    .expect("pool in view")
+            };
+            let failed = pool("cli-gemini-5h");
+            if failed.has_value
+                || failed.na_text != "Unavailable"
+                || !failed.sampled.is_empty()
+                || !failed.source.ends_with("Unavailable")
+            {
+                wrong.push(format!(
+                    "{surface}: unavailable pool has sample {:?} and source {:?}",
+                    failed.sampled, failed.source
+                ));
+            }
+            let fresh = pool("cli-gemini-weekly");
+            assert_eq!(fresh.value_text, "12", "{surface}");
+            assert!(
+                fresh.sampled.ends_with("just now"),
+                "{surface}: {}",
+                fresh.sampled
+            );
+            assert!(
+                fresh.source.ends_with("Live"),
+                "{surface}: {}",
+                fresh.source
+            );
+            let saved = pool("cli-3p-5h");
+            assert_eq!(saved.value_text, "32", "{surface}");
+            assert!(
+                saved.sampled.ends_with("2h 0m ago"),
+                "{surface}: {}",
+                saved.sampled
+            );
+            assert!(
+                saved.source.ends_with("Cached window"),
+                "{surface}: {}",
+                saved.source
+            );
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    #[test]
     fn profiles_get_their_open_progress_and_the_answer_has_no_view_without_a_context() {
         let held = prepare_dashboard(&dashboard(json!([])), &facts(json!({}))).expect("prepared");
         let opens = prepare_opens(br#"[["p1",{"id":"op_1","state":"opened"}]]"#).expect("opens");

@@ -738,9 +738,11 @@ impl Default for MeterOpts<'_> {
 /// view-model.mjs `meterView`.
 pub fn meter_view(cx: &Ctx, account: Acc, w: Option<&Win>, opts: MeterOpts) -> R<MeterView> {
     let provider = str_field(account.get("provider"))?;
-    let pending = pending_reset(cx, account, w)?;
+    let window_status = w.and_then(|w| w.get("status")).and_then(Value::as_str);
+    let failed = window_status.is_some_and(|status| !matches!(status, "ok" | "cached"));
+    let pending = !failed && pending_reset(cx, account, w)?;
     let reported = w.and_then(used_percent);
-    let value = if pending {
+    let value = if failed || pending {
         None
     } else {
         w.and_then(|w| display_percent(cx, w))
@@ -854,19 +856,38 @@ pub fn meter_view(cx: &Ctx, account: Acc, w: Option<&Win>, opts: MeterOpts) -> R
             })?,
             _ => String::new(),
         },
-        sampled: sampled_text(cx, account, w)?,
-        source: kept(cx, w, Part::Source, || {
-            Ok([
-                or_text(str_field(account.get("source"))?, "", "Unknown source"),
-                cx.host_label(account)?,
-                if w.is_some_and(|w| is_str(w.get("status"), "cached")) {
-                    "Cached window".into()
+        sampled: if has_value {
+            sampled_text(cx, account, w)?
+        } else {
+            String::new()
+        },
+        source: kept(
+            cx,
+            w,
+            if has_value {
+                Part::Source
+            } else {
+                Part::SourceWithoutReading
+            },
+            || {
+                let status = if failed {
+                    status_label(window_status)?
+                } else if window_status == Some("cached") {
+                    "Cached window"
                 } else {
-                    status_word(account)?.into()
-                },
-            ]
-            .join(" · "))
-        })?,
+                    match status_word(account)? {
+                        "Live" if !has_value => "Unavailable",
+                        status => status,
+                    }
+                };
+                Ok([
+                    or_text(str_field(account.get("source"))?, "", "Unknown source"),
+                    cx.host_label(account)?,
+                    status.into(),
+                ]
+                .join(" · "))
+            },
+        )?,
         caption: String::new(),
         caption_tip: String::new(),
     })
@@ -882,7 +903,11 @@ pub fn empty_cell() -> MeterView {
 
 /// view-model.mjs `statusWord`.
 pub fn status_word(account: Acc) -> R<&'static str> {
-    let status = match str_field(account.get("status"))? {
+    status_label(str_field(account.get("status"))?)
+}
+
+fn status_label(status: Option<&str>) -> R<&'static str> {
+    let status = match status {
         Some(s) => lookup(
             &[
                 ("ok", "Live"),
