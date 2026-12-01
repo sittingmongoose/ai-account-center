@@ -863,6 +863,10 @@ mod tests {
             )),
         )
         .unwrap();
+        // The boot maintenance sweep claims the same key stores this test writes; stop it before
+        // the writes so a sweep tick cannot answer StorageUnavailable (measured on Windows: 2 of
+        // 8 sequential runs failed with the sweep alive).
+        jobs.stop().await;
         let provider = "zai";
         let old = "fixture-key-before";
         let new = "fixture-key-after";
@@ -910,7 +914,6 @@ mod tests {
             .filter(|file| file.path().extension().is_some_and(|ext| ext == "json"))
             .count();
         assert_eq!(files, 1);
-        jobs.stop().await;
     }
     /// Replacing a key discovered in another app's store adopts its digest slot in AAC's own
     /// registry and key store. The probe writes the trial slot only; publish writes the digest
@@ -943,6 +946,7 @@ mod tests {
             )
             .unwrap()
         };
+        jobs.stop().await;
         let entry = |id: &str,
                      credential: Credential,
                      label: Option<&str>,
@@ -1072,7 +1076,5 @@ mod tests {
                 .iter()
                 .any(|e| e.id == "opencode-go:acct:dddddddd" && e.discovered_key.is_none())
         );
-
-        jobs.stop().await;
     }
 }
