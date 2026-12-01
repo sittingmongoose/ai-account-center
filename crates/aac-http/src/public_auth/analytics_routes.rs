@@ -1196,8 +1196,8 @@ mod tests {
                 (a, b) if a == b => None,
                 (a, b) => Some(format!(
                     "{path}: {} vs {}",
-                    &a.to_string().chars().take(160).collect::<String>(),
-                    &b.to_string().chars().take(160).collect::<String>()
+                    a.to_string().chars().take(160).collect::<String>(),
+                    b.to_string().chars().take(160).collect::<String>()
                 )),
             }
         }
