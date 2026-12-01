@@ -133,6 +133,7 @@ pub fn parse_line(line: &str, collector: &mut Collector, kind: &str, filekey: &s
             None,
             tokens,
             0.0,
+            Some(line_box.offset),
         );
     }
 }
@@ -191,7 +192,7 @@ fn read_owner(collector: &mut Collector, path: &Path, key: &str) -> Attempt {
             Attempt::Failed
         }
         Outcome::Ok => {
-            collector.sent_through("muse", &filekey, path);
+            collector.sent_through("muse", &filekey, path, None);
             collector.confirm_file("muse", &filekey);
             Attempt::Done
         }
@@ -354,6 +355,14 @@ pub fn collect(
     let origin = if sessions.is_some() { "env" } else { "default" };
     let sessions = sessions.unwrap_or(default);
     collector.note_root("muse", &sessions, origin);
+    // A Windows install may keep its data under the profile folders instead (Argon L3).
+    let windows: Vec<PathBuf> = crate::discover::windows_data_dirs(env, "muse")
+        .into_iter()
+        .map(|dir| dir.join("sessions"))
+        .collect();
+    for path in &windows {
+        collector.note_root("muse", path, "default");
+    }
     for path in extra {
         collector.note_root("muse", path, "extra");
     }
@@ -362,6 +371,7 @@ pub fn collect(
         collector.note_root("muse", path, "experiment");
     }
     let mut candidates = vec![sessions];
+    candidates.extend(windows);
     candidates.extend(extra.iter().cloned());
     candidates.extend(experiments.iter().cloned());
     // Probed first, before any other touch (FIX-ROUND-BIG 9): a folder (or a link) that is there

@@ -14,6 +14,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 pub const SIGNATURE_MAX_CHILDREN: usize = 512;
+/// How long the signature search may look when no scan deadline is passed (tests, the inventory).
+pub const SIGNATURE_BUDGET: Duration = Duration::from_secs(2);
 const T3_SETTINGS_MAX_BYTES: u64 = 1024 * 1024;
 const CODEX_HOME_MARKERS: [&str; 2] = ["config.toml", "auth.json"];
 /// Claude Code's own files beside `projects` (DESIGN 16.6). `settings.json`, `session-env`,
@@ -110,12 +112,15 @@ pub fn env_dir(env: &Env, name: &str, home: &Path) -> Option<PathBuf> {
 /// Cloud-synced and personal folders are not looked in (FIX-ROUND-BIG 15). The third value is
 /// `(looked at, children)` when home has more children than the search takes (FIX-ROUND-BIG 6).
 pub fn signature_homes(home: &Path) -> (Vec<PathBuf>, Vec<PathBuf>, Option<(usize, usize)>) {
-    signature_homes_checked(home, &mut Vec::new())
+    signature_homes_checked(home, &mut Vec::new(), Instant::now() + SIGNATURE_BUDGET)
 }
 
+/// The scan's own deadline bounds the signature search (Fable L7): a home on a slow mount cannot
+/// hold the scan past its budget. A cut search reports `(looked at, children)` like the cap does.
 fn signature_homes_checked(
     home: &Path,
     failures: &mut Vec<(PathBuf, &'static str)>,
+    deadline: Instant,
 ) -> (Vec<PathBuf>, Vec<PathBuf>, Option<(usize, usize)>) {
     let (mut codex, mut claude) = (Vec::new(), Vec::new());
     let names = match fsx::list_dir(home) {
@@ -129,7 +134,10 @@ fn signature_homes_checked(
     };
     let total = names.len();
     let limit = (total > SIGNATURE_MAX_CHILDREN).then_some((SIGNATURE_MAX_CHILDREN, total));
-    for name in names.into_iter().take(SIGNATURE_MAX_CHILDREN) {
+    for (looked, name) in names.into_iter().take(SIGNATURE_MAX_CHILDREN).enumerate() {
+        if Instant::now() >= deadline {
+            return (codex, claude, Some((looked, total)));
+        }
         if skipped(&name) || name == "PM-Experiments" || fsx::personal_or_cloud(&name) {
             continue;
         }
@@ -256,7 +264,13 @@ pub struct RootPlan {
 
 /// Claude Code: `$CLAUDE_CONFIG_DIR/projects`, `~/.claude/projects`, `$XDG_CONFIG_HOME/claude/projects`,
 /// extras; then T3 homes, AAC instances and signature homes through the copy rule.
-pub fn claude_roots(home: &Path, env: &Env, extra: &[PathBuf], instances: &[T3Instance]) -> RootPlan {
+pub fn claude_roots(
+    home: &Path,
+    env: &Env,
+    extra: &[PathBuf],
+    instances: &[T3Instance],
+    deadline: Instant,
+) -> RootPlan {
     let mut defaults = Vec::new();
     if let Some(dir) = env_dir(env, "CLAUDE_CONFIG_DIR", home) {
         defaults.push((dir.join("projects"), "env"));
@@ -277,7 +291,7 @@ pub fn claude_roots(home: &Path, env: &Env, extra: &[PathBuf], instances: &[T3In
             .map(|p| (p, "ccs_instance")),
     );
     let mut search_failures = Vec::new();
-    let (_, signed, limit) = signature_homes_checked(home, &mut search_failures);
+    let (_, signed, limit) = signature_homes_checked(home, &mut search_failures, deadline);
     others.extend(log_dirs("claude", &signed).into_iter().map(|p| (p, "signature")));
     RootPlan {
         defaults,
@@ -290,7 +304,7 @@ pub fn claude_roots(home: &Path, env: &Env, extra: &[PathBuf], instances: &[T3In
 
 /// Codex: `sessions` and `archived_sessions` of `$CODEX_HOME`, `~/.codex` and each extra home; then
 /// T3 homes, AAC's Codex profile homes and signature homes through the copy rule.
-pub fn codex_roots(home: &Path, env: &Env, extra: &[PathBuf], instances: &[T3Instance]) -> RootPlan {
+pub fn codex_roots(home: &Path, env: &Env, extra: &[PathBuf], instances: &[T3Instance], deadline: Instant) -> RootPlan {
     let mut homes: Vec<(PathBuf, &'static str)> = Vec::new();
     if let Some(dir) = env_dir(env, "CODEX_HOME", home) {
         homes.push((dir, "env"));
@@ -317,7 +331,7 @@ pub fn codex_roots(home: &Path, env: &Env, extra: &[PathBuf], instances: &[T3Ins
             .map(|p| (p, "ccs_instance")),
     );
     let mut search_failures = Vec::new();
-    let (signed, _, limit) = signature_homes_checked(home, &mut search_failures);
+    let (signed, _, limit) = signature_homes_checked(home, &mut search_failures, deadline);
     others.extend(log_dirs("codex", &signed).into_iter().map(|p| (p, "signature")));
     RootPlan {
         defaults,
@@ -604,6 +618,19 @@ pub fn freshness(
     json!({"state": state, "newestDataMs": newest_data, "newestActivityMs": newest_activity, "activityComplete": activity_complete})
 }
 
+/// Data folders a tool may keep beside its XDG data folder on Windows: `%LOCALAPPDATA%\<name>`
+/// and `%APPDATA%\<name>` when the environment names them (Argon L3). Empty when it does not, so a
+/// scan on any other system never invents a second root.
+pub fn windows_data_dirs(env: &Env, name: &str) -> Vec<PathBuf> {
+    ["LOCALAPPDATA", "APPDATA"]
+        .iter()
+        .filter_map(|variable| env.get(*variable))
+        .map(|value| util::py_strip(value))
+        .filter(|value| !value.is_empty())
+        .map(|value| PathBuf::from(value).join(name))
+        .collect()
+}
+
 fn app_dir(home: &Path, env: &Env, name: &str) -> PathBuf {
     if cfg!(windows) {
         env.get("APPDATA")
@@ -636,6 +663,10 @@ struct Spec {
 pub fn presence(home: &Path, env: &Env, instances: &[T3Instance], budget: Duration) -> Map<String, Value> {
     let deadline = Instant::now() + budget;
     let data = env_dir(env, "XDG_DATA_HOME", home).unwrap_or_else(|| home.join(".local").join("share"));
+    // Windows keeps some tools' data under the roaming or local profile (Argon L3); those folders
+    // are looked at beside the XDG one, never instead of it.
+    let win_opencode = windows_data_dirs(env, "opencode");
+    let win_kiro = windows_data_dirs(env, "kiro-cli");
     let specs = vec![
         Spec {
             tool: "claude-desktop",
@@ -718,11 +749,24 @@ pub fn presence(home: &Path, env: &Env, instances: &[T3Instance], budget: Durati
             dirs: vec![
                 (
                     data.join("opencode").join("storage").join("message"),
-                    Box::new(|n: &str| n.ends_with(".json")),
+                    Box::new(|n: &str| n.ends_with(".json")) as Accept,
                 ),
-                (data.join("opencode"), Box::new(|n: &str| n == "opencode.db")),
-            ],
-            homes: vec![data.join("opencode")],
+                (data.join("opencode"), Box::new(|n: &str| n == "opencode.db") as Accept),
+            ]
+            .into_iter()
+            .chain(win_opencode.iter().flat_map(|dir| {
+                [
+                    (
+                        dir.join("storage").join("message"),
+                        Box::new(|n: &str| n.ends_with(".json")) as Accept,
+                    ),
+                    (dir.clone(), Box::new(|n: &str| n == "opencode.db") as Accept),
+                ]
+            }))
+            .collect(),
+            homes: std::iter::once(data.join("opencode"))
+                .chain(win_opencode.iter().cloned())
+                .collect(),
             binaries: &["opencode"],
             drivers: &["opencode"],
             cause: "no_reader_yet",
@@ -771,14 +815,26 @@ pub fn presence(home: &Path, env: &Env, instances: &[T3Instance], budget: Durati
             dirs: vec![
                 (
                     home.join(".kiro"),
-                    Box::new(|n: &str| n.ends_with(".jsonl") || n.ends_with(".json") || n.ends_with(".sqlite3")),
+                    Box::new(|n: &str| n.ends_with(".jsonl") || n.ends_with(".json") || n.ends_with(".sqlite3"))
+                        as Accept,
                 ),
                 (
                     data.join("kiro-cli"),
-                    Box::new(|n: &str| n.ends_with(".sqlite3") || n.ends_with(".db")),
+                    Box::new(|n: &str| n.ends_with(".sqlite3") || n.ends_with(".db")) as Accept,
                 ),
-            ],
-            homes: vec![home.join(".kiro"), data.join("kiro-cli")],
+            ]
+            .into_iter()
+            .chain(win_kiro.iter().map(|dir| {
+                (
+                    dir.clone(),
+                    Box::new(|n: &str| n.ends_with(".sqlite3") || n.ends_with(".db")) as Accept,
+                )
+            }))
+            .collect(),
+            homes: std::iter::once(home.join(".kiro"))
+                .chain(std::iter::once(data.join("kiro-cli")))
+                .chain(win_kiro.iter().cloned())
+                .collect(),
             binaries: &["kiro-cli"],
             drivers: &["kiro"],
             cause: "no_reader_yet",
@@ -1208,4 +1264,26 @@ pub fn experiment_roots(home: &Path, budget: Duration) -> ExperimentRoots {
 /// traversal frontier. An unavailable index falls back to the ordinary honest bounded walk.
 pub fn experiment_roots_indexed(home: &Path, cache: &Path, budget: Duration, max_entries: usize) -> ExperimentRoots {
     crate::scan_index::walk(home, cache, budget, max_entries)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Fable L7: a search that runs out of its deadline stops and says how far it looked, so a
+    /// slow home can never hold the scan past its budget.
+    #[test]
+    fn the_signature_search_stops_at_its_deadline() {
+        let home = tempfile::tempdir().unwrap();
+        let codex = home.path().join(".codex");
+        std::fs::create_dir_all(codex.join("sessions")).unwrap();
+        std::fs::write(codex.join("config.toml"), "").unwrap();
+        let (found, _, limit) =
+            signature_homes_checked(home.path(), &mut Vec::new(), Instant::now() - Duration::from_secs(1));
+        assert!(found.is_empty(), "{found:?}");
+        assert_eq!(limit, Some((0, 1)));
+        let (found, _, limit) = signature_homes(home.path());
+        assert_eq!(found, vec![codex]);
+        assert_eq!(limit, None);
+    }
 }

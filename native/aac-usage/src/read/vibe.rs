@@ -142,6 +142,7 @@ pub fn parse_line(line: &str, collector: &mut Collector, kind: &str, filekey: &s
             Some(PROVIDER),
             tokens,
             0.0,
+            Some(line_box.offset),
         );
     }
 }
@@ -238,7 +239,7 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
                 collector.drop_file_rows(&HashSet::from([filekey]));
             }
             Outcome::Ok => {
-                collector.sent_through("vibe", &filekey, &path);
+                collector.sent_through("vibe", &filekey, &path, None);
                 collector.confirm_file("vibe", &filekey);
             }
         }

@@ -138,3 +138,29 @@ fn unlistable_symlinked_directory_is_a_folder_failure() {
     assert!(collector.read_failures.is_empty());
     assert!(collector.usage_partial.contains("codex"));
 }
+
+/// Fable L10: a root that is a link onto a missing target reaches the report as
+/// `link_unreachable` with its cause, through the same probe every other root takes.
+#[cfg(unix)]
+#[test]
+fn a_root_that_is_a_link_to_a_missing_target_is_link_unreachable() {
+    use std::os::unix::fs::symlink;
+    let home = tempfile::tempdir().unwrap();
+    let sessions = home.path().join(".local/share/muse/sessions");
+    fs::create_dir_all(sessions.parent().unwrap()).unwrap();
+    symlink("/nonexistent/elsewhere", &sessions).unwrap();
+    let request = protocol::parse_request(
+        json!({"kinds":["muse"], "minDateMs":0, "deadlineMs":60000})
+            .to_string()
+            .as_bytes(),
+    )
+    .unwrap();
+    let answer = protocol::scan(&request, home.path(), &Env::new());
+    let roots = answer["discovery"]["kinds"]["muse"]["roots"].as_array().unwrap();
+    let failed: Vec<_> = roots
+        .iter()
+        .filter(|root| root["state"] == "link_unreachable")
+        .collect();
+    assert_eq!(failed.len(), 1, "{answer}");
+    assert_eq!(failed[0]["cause"], "target_missing");
+}

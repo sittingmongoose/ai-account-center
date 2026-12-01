@@ -1093,7 +1093,7 @@ fn scan_inner(mut request: Request, home: &Path, env: &Env, index: Option<&Path>
             ),
             "muse" => read::muse::collect(&mut collector, home, env, &extras(&request, "muse"), &experiment_list),
             "zcode" => read::zcode::collect(&mut collector, home, env, request.immutable, &extras(&request, "zcode")),
-            "cursor" => read::cursor::collect(&mut collector, home),
+            "cursor" => read::cursor::collect(&mut collector, home, &extras(&request, "cursor")),
             "devin" => read::devin::collect(&mut collector, home, env),
             "vibe" => read::vibe::collect(&mut collector, home, env),
             "antigravity" => read::antigravity::collect(&mut collector, home, env),

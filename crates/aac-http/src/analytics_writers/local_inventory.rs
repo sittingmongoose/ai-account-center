@@ -9,14 +9,14 @@ pub(super) fn original_names(
     env: &discover::Env,
     extra: &[PathBuf],
 ) -> BTreeSet<String> {
-    let plan = discover::claude_roots(home, env, extra, &discover::t3_instances(home));
+    let mut walk = Collector::new(0, 2.0, Map::new());
+    let plan = discover::claude_roots(home, env, extra, &discover::t3_instances(home), walk.deadline());
     let candidates: Vec<_> = plan
         .defaults
         .into_iter()
         .chain(plan.others)
         .map(|(path, _)| path)
         .collect();
-    let mut walk = Collector::new(0, 2.0, Map::new());
     let dirs = fsx::dedup_dirs(&walk.reachable_dirs("claude", &candidates));
     let mut names = BTreeSet::new();
     for dir in dirs {

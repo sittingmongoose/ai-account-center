@@ -224,6 +224,7 @@ fn count(collector: &mut Collector, kind: &str, filekey: &str, pending: &Pending
             None,
             pending.tokens,
             0.0,
+            Some(pending.offset),
         );
     }
 }
@@ -569,7 +570,7 @@ pub fn scan_groups(collector: &mut Collector, paths: &[PathBuf], parse: Parse, f
         for path in &group {
             if confirmed.contains(path) {
                 let key = util::filekey("claude", path);
-                collector.sent_through("claude", &key, path);
+                collector.sent_through("claude", &key, path, None);
                 collector.confirm_file("claude", &key);
             }
         }
@@ -593,7 +594,7 @@ pub fn collect(
     experiments: &[PathBuf],
     instances: &[T3Instance],
 ) -> &'static str {
-    let mut plan = discover::claude_roots(home, env, extra, instances);
+    let mut plan = discover::claude_roots(home, env, extra, instances, collector.deadline());
     // Home has more children than the signature search looks at: named, and the kind is partial
     // (FIX-ROUND-BIG 6).
     if let Some((read, total)) = plan.limit {

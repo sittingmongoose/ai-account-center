@@ -8,7 +8,7 @@ use rusqlite::{Connection, OpenFlags, types::Value as Sql};
 use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 fn print_of(db: &Path) -> Option<Print> {
     let meta = fs::metadata(db).ok()?;
@@ -34,7 +34,7 @@ fn same(prior: Option<&crate::prior::PriorPrint>, current: &Print) -> bool {
         && prior.wal_mtime_ms().unwrap_or(0) == current.wal_mtime_ms.unwrap_or(0)
 }
 
-fn open(db: &Path, immutable: bool) -> rusqlite::Result<Connection> {
+fn open(db: &Path, immutable: bool, deadline: Instant) -> rusqlite::Result<Connection> {
     // The shared builder encodes `%` too (FIX-ROUND-BIG 11): `account%20one` is that folder, never
     // `account one`.
     let connection = Connection::open_with_flags(
@@ -42,6 +42,8 @@ fn open(db: &Path, immutable: bool) -> rusqlite::Result<Connection> {
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
     connection.busy_timeout(Duration::from_secs(5))?;
+    // A long query is interrupted at the scan's deadline instead of holding the scan (Wonder L6).
+    connection.progress_handler(20_000, Some(move || Instant::now() >= deadline));
     Ok(connection)
 }
 
@@ -93,7 +95,7 @@ fn scan_db(collector: &mut Collector, db: &Path, immutable: bool) -> &'static st
         collector.confirm_file("zcode", &filekey);
         return "ok";
     }
-    let Ok(connection) = open(db, immutable) else {
+    let Ok(connection) = open(db, immutable, collector.deadline()) else {
         collector.read_failure("zcode", filekey);
         return "error";
     };
@@ -157,7 +159,7 @@ fn scan_db(collector: &mut Collector, db: &Path, immutable: bool) -> &'static st
     }
     // Sessions: the same integers by the log's own session id, with first and last event.
     let sessions: Vec<Vec<Sql>> = (|| -> rusqlite::Result<Vec<Vec<Sql>>> {
-        let connection = open(db, immutable)?;
+        let connection = open(db, immutable, collector.deadline())?;
         let mut statement = connection.prepare(
             "SELECT session_id, model_id, provider_id, MIN(started_at), MAX(started_at), \
              SUM(input_tokens), SUM(output_tokens), SUM(cache_read_input_tokens), \

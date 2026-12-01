@@ -308,6 +308,7 @@ pub fn parse_line(line: &str, collector: &mut Collector, kind: &str, filekey: &s
             None,
             tokens,
             0.0,
+            Some(line_box.offset),
         );
     }
 }
@@ -321,7 +322,7 @@ pub fn collect(
     experiments: &[PathBuf],
     instances: &[T3Instance],
 ) -> &'static str {
-    let mut plan = discover::codex_roots(home, env, extra, instances);
+    let mut plan = discover::codex_roots(home, env, extra, instances, collector.deadline());
     // Home has more children than the signature search looks at: named, and the kind is partial
     // (FIX-ROUND-BIG 6).
     if let Some((read, total)) = plan.limit {

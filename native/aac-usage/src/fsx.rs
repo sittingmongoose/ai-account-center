@@ -61,6 +61,10 @@ pub fn personal_or_cloud(name: &str) -> bool {
 /// Mounts that did not answer their probe this scan: nothing under them is stat'ed, listed or opened.
 static AVOID: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
+/// Tests only: how many probe threads have been started (Fable L14: one per distinct path).
+#[cfg(test)]
+static PROBES_STARTED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 fn fold(text: &str) -> String {
     if cfg!(windows) {
         text.replace('/', "\\").to_lowercase()
@@ -824,21 +828,35 @@ enum Heard {
 }
 
 fn probe_paths(paths: &[PathBuf], wait: Duration, folder: bool) -> Vec<(PathBuf, Probe)> {
+    // One probe per distinct path (Fable L14): the same folder arrives from several roots (a
+    // default, a configured extra, a signature hit), and a stat of a dead mount must not be
+    // started twice for it.
+    let mut unique: Vec<PathBuf> = Vec::new();
+    let mut slots: Vec<usize> = Vec::with_capacity(paths.len());
+    for path in paths {
+        let index = unique.iter().position(|known| known == path).unwrap_or_else(|| {
+            unique.push(path.clone());
+            unique.len() - 1
+        });
+        slots.push(index);
+    }
     let deadline = std::time::Instant::now() + wait;
     let (sender, receiver) = std::sync::mpsc::channel();
-    for (index, path) in paths.iter().enumerate() {
+    for (index, path) in unique.iter().enumerate() {
         let sender = sender.clone();
         let path = path.clone();
         std::thread::spawn(move || {
+            #[cfg(test)]
+            PROBES_STARTED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             let linked = is_link(&path);
             let _ = sender.send(Heard::Linked(index, linked));
             let _ = sender.send(Heard::Done(index, probe_one(&path, folder, linked)));
         });
     }
     drop(sender);
-    let mut probes: Vec<Option<Probe>> = vec![None; paths.len()];
-    let mut links: Vec<Option<bool>> = vec![None; paths.len()];
-    let mut left = paths.len();
+    let mut probes: Vec<Option<Probe>> = vec![None; unique.len()];
+    let mut links: Vec<Option<bool>> = vec![None; unique.len()];
+    let mut left = unique.len();
     while left > 0 {
         let now = std::time::Instant::now();
         if now >= deadline {
@@ -853,9 +871,8 @@ fn probe_paths(paths: &[PathBuf], wait: Duration, folder: bool) -> Vec<(PathBuf,
             Err(_) => break,
         }
     }
-    paths
-        .iter()
-        .cloned()
+    let results: Vec<(PathBuf, Probe)> = unique
+        .into_iter()
         .zip(probes.into_iter().zip(links))
         .map(|(path, (probe, linked))| {
             let probe = probe.unwrap_or_else(|| {
@@ -870,7 +887,8 @@ fn probe_paths(paths: &[PathBuf], wait: Duration, folder: bool) -> Vec<(PathBuf,
             });
             (path, probe)
         })
-        .collect()
+        .collect();
+    slots.into_iter().map(|index| results[index].clone()).collect()
 }
 
 /// Network and FUSE mounts from the mount table (read without touching any mount): where a stat
@@ -975,4 +993,23 @@ pub fn guard_mounts(wait: Duration) -> usize {
             )
         })
         .count()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Fable L14: the same folder from several roots is probed once, and every input still gets
+    /// its own answer in order.
+    #[test]
+    fn one_probe_thread_per_distinct_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("logs");
+        std::fs::create_dir(&folder).unwrap();
+        PROBES_STARTED.store(0, std::sync::atomic::Ordering::SeqCst);
+        let probes = probe_dirs(&[folder.clone(), folder.clone(), folder], Duration::from_secs(5));
+        assert_eq!(probes.len(), 3);
+        assert!(probes.iter().all(|(_, probe)| matches!(probe, Probe::Readable(_))));
+        assert_eq!(PROBES_STARTED.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
 }

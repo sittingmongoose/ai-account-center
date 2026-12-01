@@ -30,6 +30,30 @@ fn request(kinds: &[&str], presence: bool) -> Request {
     .unwrap()
 }
 
+/// A request that hands back an earlier answer's prints, as the server does.
+fn scan_with_prior(home: &Path, kinds: &[&str], prior: &Value) -> Value {
+    let mut fingerprints = serde_json::Map::new();
+    for kind in kinds {
+        fingerprints.insert(kind.to_string(), prior["kinds"][kind]["fingerprints"].clone());
+    }
+    let ask = protocol::parse_request(
+        json!({"kinds": kinds, "minDateMs": 1_790_000_000_000u64, "deadlineMs": 60_000,
+               "messages": true, "fingerprints": fingerprints})
+        .to_string()
+        .as_bytes(),
+    )
+    .unwrap();
+    protocol::scan(&ask, home, &env(home))
+}
+
+fn claude_line(id: &str, session: &str) -> String {
+    json!({"type": "assistant", "timestamp": AT, "sessionId": session, "cwd": "/home/u/proj",
+        "requestId": format!("r-{id}"),
+        "message": {"id": id, "model": "claude-opus-5-5", "usage": {"input_tokens": 10, "output_tokens": 1}}})
+    .to_string()
+        + "\n"
+}
+
 fn cursor_store(home: &Path, project: &str) -> PathBuf {
     let db = home
         .join(".cursor/projects")
@@ -232,8 +256,13 @@ fn cursor_token_conventions() {
 
 fn devin_fixture(home: &Path) -> PathBuf {
     let db = home.join(".local/share/devin/cli/sessions.db");
+    devin_fixture_at(&db);
+    db
+}
+
+fn devin_fixture_at(db: &Path) {
     fs::create_dir_all(db.parent().unwrap()).unwrap();
-    let connection = Connection::open(&db).unwrap();
+    let connection = Connection::open(db).unwrap();
     connection
         .execute_batch(
             "CREATE TABLE sessions (id TEXT PRIMARY KEY, working_directory TEXT, backend_type TEXT, model TEXT,
@@ -267,7 +296,6 @@ fn devin_fixture(home: &Path) -> PathBuf {
             [json!({"message_id": "u-1", "role": "user", "content": SECRET}).to_string()],
         )
         .unwrap();
-    db
 }
 
 #[test]
@@ -296,6 +324,168 @@ fn devin_replies_count_once_each_and_no_text_leaves() {
     let empty = tempfile::tempdir().unwrap();
     let answer = protocol::scan(&request(&["devin"], false), empty.path(), &env(empty.path()));
     assert_eq!(answer["kinds"]["devin"]["state"], "not_installed");
+}
+
+/// Fable L13: a reply's key carries its session, and the same id under two sessions is two
+/// replies, never one.
+#[test]
+fn devin_message_keys_carry_the_session() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    let db = devin_fixture(h);
+    let connection = Connection::open(&db).unwrap();
+    connection
+        .execute(
+            "INSERT INTO sessions (id, working_directory, model) VALUES ('devin-session-2', '/home/u/two', 'swe-2-max');",
+            [],
+        )
+        .unwrap();
+    let message = json!({"message_id": "m-1", "role": "assistant", "content": "",
+        "metadata": {"created_at": AT, "generation_model": "swe-2-max",
+                     "metrics": {"input_tokens": 10, "output_tokens": 5, "cache_read_tokens": 0,
+                                 "cache_creation_tokens": 0}}});
+    connection
+        .execute(
+            "INSERT INTO message_nodes VALUES (10, 'devin-session-2', 'node-10', NULL, ?1, 1789771814, NULL)",
+            [message.to_string()],
+        )
+        .unwrap();
+    drop(connection);
+    let mut ask = request(&["devin"], false);
+    ask.min_date_ms = 1_788_000_000_000;
+    let answer = protocol::scan(&ask, h, &env(h));
+    let messages = answer["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 3, "{answer}");
+    let key = |session: &str, id: &str| {
+        aac_usage::util::sha256_hex(format!("aac-msg-v1:devin:{session}:{id}").as_bytes())[..16].to_string()
+    };
+    for (session, id) in [
+        ("devin-session-1", "m-1"),
+        ("devin-session-1", "m-2"),
+        ("devin-session-2", "m-1"),
+    ] {
+        assert!(
+            messages.iter().any(|m| m["key"] == key(session, id).as_str()),
+            "{session}/{id} missing from {messages:?}"
+        );
+    }
+}
+
+/// Argon L3: a Windows install's database under %LOCALAPPDATA% is read when the XDG one is absent.
+#[test]
+fn devin_reads_a_windows_profile_database() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    let local = h.join("AppData/Local");
+    devin_fixture_at(&local.join("devin/cli/sessions.db"));
+    let env = Env::from([
+        ("HOME".to_string(), h.to_string_lossy().into_owned()),
+        ("PATH".to_string(), String::new()),
+        ("LOCALAPPDATA".to_string(), local.to_string_lossy().into_owned()),
+    ]);
+    let mut ask = request(&["devin"], false);
+    ask.min_date_ms = 1_788_000_000_000;
+    let answer = protocol::scan(&ask, h, &env);
+    assert_eq!(answer["kinds"]["devin"]["state"], "ok", "{answer}");
+    assert_eq!(sums(&answer, "devin"), [1500, 80, 110_000, 0, 2]);
+}
+
+/// Astra/Sol L1: a message cap sends the first 20,000 messages and the next scan reads on from
+/// the last one sent, instead of sending the same first 20,000 again.
+#[test]
+fn a_message_cap_pages_the_rest_of_a_file_across_scans() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    let log = h.join(".claude/projects/project/one.jsonl");
+    fs::create_dir_all(log.parent().unwrap()).unwrap();
+    let mut text = String::new();
+    for index in 0..20_050 {
+        text.push_str(&claude_line(&format!("m-{index}"), "s1"));
+    }
+    fs::write(&log, text).unwrap();
+    let first = protocol::scan(&request(&["claude"], false), h, &env(h));
+    assert_eq!(
+        first["messages"].as_array().unwrap().len(),
+        20_000,
+        "{}",
+        first["messagesCut"]
+    );
+    assert_eq!(first["messagesCut"], true);
+    let second = scan_with_prior(h, &["claude"], &first);
+    let messages = second["messages"].as_array().unwrap();
+    assert_eq!(
+        messages.len(),
+        50,
+        "first prints: {}",
+        first["kinds"]["claude"]["fingerprints"]
+    );
+    assert_ne!(second["messagesCut"], true);
+    // The 50 are the file's last 50, not its first 50 again.
+    let first_keys: Vec<&Value> = first["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| &m["key"])
+        .collect();
+    assert!(messages.iter().all(|m| !first_keys.contains(&&m["key"])));
+}
+
+/// Astra L2: a configured Cursor home (the request's extra root for `cursor`) is read like the
+/// default one.
+#[test]
+fn cursor_reads_a_configured_extra_home() {
+    let home = tempfile::tempdir().unwrap();
+    let extra = tempfile::tempdir().unwrap();
+    let db = cursor_store(extra.path(), "project-extra");
+    cursor_fixture(&db);
+    let mut ask = request(&["cursor"], false);
+    ask.extra_roots
+        .insert("cursor".to_string(), json!([extra.path().to_string_lossy()]));
+    let answer = protocol::scan(&ask, home.path(), &env(home.path()));
+    assert_eq!(answer["kinds"]["cursor"]["state"], "ok", "{answer}");
+    assert_eq!(sums(&answer, "cursor"), [300, 80, 1300, 100, 2]);
+    let roots = answer["discovery"]["kinds"]["cursor"]["roots"].as_array().unwrap();
+    assert!(roots.iter().any(|root| root["origin"] == "extra"), "{roots:?}");
+}
+
+/// Astra M6: a Cursor store larger than one page is read across scans instead of restarting at
+/// its first row and never reaching the rows past the page.
+#[test]
+fn a_cursor_store_pages_across_scans() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    let db = cursor_store(h, "project-bulk");
+    let connection = Connection::open(&db).unwrap();
+    connection
+        .execute_batch(
+            "CREATE TABLE agents (agent_id TEXT PRIMARY KEY, workspace_ref TEXT);
+             CREATE TABLE runs (run_id TEXT PRIMARY KEY, agent_id TEXT, status TEXT, model TEXT,
+               usage_json TEXT, started_at TEXT, finished_at TEXT);",
+        )
+        .unwrap();
+    let usage = json!({"inputTokens": 10, "outputTokens": 5, "cacheReadTokens": 0,
+        "cacheWriteTokens": 0, "totalTokens": 15})
+    .to_string();
+    let tx = connection.unchecked_transaction().unwrap();
+    for index in 0..4_100 {
+        tx.execute(
+            "INSERT INTO runs VALUES (?1, ?2, 'completed', 'swe-2-max', ?3, ?4, ?4)",
+            rusqlite::params![format!("run-{index}"), format!("agent-{index}"), usage, AT],
+        )
+        .unwrap();
+    }
+    tx.commit().unwrap();
+    drop(connection);
+    let first = protocol::scan(&request(&["cursor"], false), h, &env(h));
+    assert_eq!(
+        first["kinds"]["cursor"]["partial"], true,
+        "{}",
+        first["kinds"]["cursor"]
+    );
+    assert_eq!(sums(&first, "cursor")[4], 4_000);
+    let second = scan_with_prior(h, &["cursor"], &first);
+    assert_eq!(sums(&second, "cursor")[4], 100, "{}", second["kinds"]["cursor"]);
+    assert_ne!(second["kinds"]["cursor"]["partial"], true);
 }
 
 #[test]

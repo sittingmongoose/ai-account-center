@@ -919,7 +919,7 @@ pub fn scan_kind_files(
                 return true;
             }
             Outcome::Ok => {
-                collector.sent_through(kind, &filekey, &path);
+                collector.sent_through(kind, &filekey, &path, Some(line_box.through));
                 collector.confirm_file(kind, &filekey);
                 collector.finish_resumed(kind, &filekey, from);
             }
@@ -1083,7 +1083,7 @@ fn scan_codex_groups(collector: &mut Collector, paths: &[PathBuf], parse: Parse,
                 }
                 Outcome::Ok => {
                     save_append(collector, "codex", path, &key, &line_box, append);
-                    collector.sent_through("codex", &key, path);
+                    collector.sent_through("codex", &key, path, Some(line_box.through));
                     collector.confirm_file("codex", &key);
                     collector.finish_resumed("codex", &key, from);
                     break;

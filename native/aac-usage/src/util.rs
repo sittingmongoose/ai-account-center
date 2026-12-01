@@ -507,6 +507,36 @@ fn has_control(text: &str) -> bool {
     text.chars().any(|c| (c as u32) < 0x20 || c as u32 == 0x7f)
 }
 
+/// The server's own credential screen for a usage text (`safe_usage_text`): a value it would
+/// refuse must never leave the scanner as a model or provider, or one odd log line turns the
+/// whole answer into `bad_response` (Fable L8).
+fn credential_shaped(text: &str) -> bool {
+    let lower: Vec<char> = text.chars().flat_map(char::to_lowercase).collect();
+    let at = |i: usize, word: &str| -> bool {
+        let w: Vec<char> = word.chars().collect();
+        lower.len() >= i + w.len() && lower[i..i + w.len()] == w[..]
+    };
+    (0..lower.len()).any(|i| {
+        [
+            "sk-",
+            "sk_",
+            "dca:",
+            "http://",
+            "https://",
+            "access_token",
+            "refresh_token",
+        ]
+        .iter()
+        .any(|word| at(i, word))
+            || (at(i, "bearer") && lower.get(i + 6).is_some_and(|c| c.is_whitespace()))
+            || (at(i, "eyj")
+                && lower.len() >= i + 11
+                && lower[i + 3..i + 11]
+                    .iter()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '_' || *c == '-'))
+    })
+}
+
 /// Python's `str.strip()`: Unicode whitespace on both ends.
 pub fn py_strip(text: &str) -> &str {
     text.trim_matches(|c: char| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c))
@@ -514,7 +544,7 @@ pub fn py_strip(text: &str) -> &str {
 
 pub fn clean_text(value: Option<&Value>, max: usize) -> Option<String> {
     let text = py_strip(value?.as_str()?);
-    if text.is_empty() || text.chars().count() > max || has_control(text) {
+    if text.is_empty() || text.chars().count() > max || has_control(text) || credential_shaped(text) {
         return None;
     }
     Some(text.to_string())
@@ -751,6 +781,18 @@ mod tests {
         assert_eq!(hour_label(1_790_867_100_000, now).as_deref(), Some("2026-10-01 15:00"));
         assert_eq!(hour_label(-1, now), None);
         assert_eq!(hour_label(now + 3_600_001, now), None);
+    }
+
+    #[test]
+    fn a_model_or_provider_the_server_would_refuse_never_leaves() {
+        assert_eq!(clean_model(Some(&json!("gpt-6.1-sol"))).as_deref(), Some("gpt-6.1-sol"));
+        assert_eq!(clean_model(Some(&json!("https://example.com/m"))), None);
+        assert_eq!(clean_provider(Some(&json!("sk-live-abc"))), None);
+        assert_eq!(clean_provider(Some(&json!("Bearer token"))), None);
+        assert_eq!(
+            clean_provider(Some(&json!("opencode-go"))).as_deref(),
+            Some("opencode-go")
+        );
     }
 
     #[test]

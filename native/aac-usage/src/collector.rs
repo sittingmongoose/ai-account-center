@@ -106,6 +106,10 @@ pub struct Collector {
     pub messages_wanted: bool,
     pub messages: Vec<Message>,
     pub messages_cut: bool,
+    /// Per (kind, filekey), the line offset of the last message actually emitted this scan. A
+    /// message cap that cuts the answer stores this instead of the whole file, so the next scan
+    /// sends the messages after it rather than the same first ones again (Astra/Sol L1).
+    pub msg_cursor: HashMap<(String, String), u64>,
     /// Files an earlier call left part-read, unchanged since: (kind, filekey) -> (decoded offset to
     /// resume at, the reader's carry-over state). DESIGN 16.1.
     pub resume: HashMap<(String, String), (u64, Value)>,
@@ -285,6 +289,7 @@ impl Collector {
             messages_wanted: false,
             messages: Vec::new(),
             messages_cut: false,
+            msg_cursor: HashMap::new(),
             resume: HashMap::new(),
             unreadable_logs: Vec::new(),
             no_session_logs: Vec::new(),
@@ -689,16 +694,24 @@ impl Collector {
         // Messages already sent stay sent while the file only grew: its first sent bytes unchanged.
         if let Some(prior) = self.prior_print(kind, &key)
             && let Some(through) = prior.msg_through()
-            && let Some(head) = prior.msg_head()
-            && through <= current.size
-            && util::head_digest(path, through).is_some_and(|digest| head.eq_str(&digest))
         {
-            current.msg_through = Some(through);
-            current.msg_head = Some(head.to_hex_string());
+            if let Some(head) = prior.msg_head()
+                && through <= current.size
+                && util::head_digest(path, through).is_some_and(|digest| head.eq_str(&digest))
+            {
+                current.msg_through = Some(through);
+                current.msg_head = Some(head.to_hex_string());
+            } else if prior.msg_head().is_none() && same {
+                // A message-capped send: its cursor is a decoded offset, which no raw head can
+                // confirm. The unchanged fingerprint (size, mtime, tail) already proves the file
+                // only grew, so the cursor is kept and the next scan reads on from it.
+                current.msg_through = Some(through);
+            }
         }
         // A file whose messages were not all sent yet (a cut answer, or prints from before messages
-        // were asked for) is read again, even when it did not change.
-        let unsent = self.messages_wanted && current.msg_through.is_none_or(|through| through < current.size);
+        // were asked for) is read again, even when it did not change. A capped send carries its
+        // cursor with no head; a whole send carries both.
+        let unsent = self.messages_wanted && (current.msg_through.is_none() || current.msg_head.is_none());
         self.pending
             .entry(kind.to_string())
             .or_default()
@@ -755,17 +768,38 @@ impl Collector {
         }
     }
 
-    /// After a whole read: this file's messages are sent through its current size.
-    pub fn sent_through(&mut self, kind: &str, key: &str, path: &Path) {
-        if !self.messages_wanted || self.messages_cut {
+    /// After a whole read: this file's messages are sent through its end. `through` is the decoded
+    /// end when the reader knows it (a compressed log's own byte size is not an offset into its
+    /// messages, Wonder L5); otherwise the file's size, which is the same thing for a plain file.
+    /// A message cap that cut the answer stores the last emitted line's offset and no head: the
+    /// next scan reads on from there (Astra/Sol L1).
+    pub fn sent_through(&mut self, kind: &str, key: &str, path: &Path, through: Option<u64>) {
+        if !self.messages_wanted {
             return;
         }
         let Some(size) = self.pending.get(kind).and_then(|m| m.get(key)).map(|p| p.size) else {
             return;
         };
-        let head = util::head_digest(path, size);
+        if self.messages_cut {
+            let Some(offset) = self.msg_cursor.remove(&(kind.to_string(), key.to_string())) else {
+                // The cap was reached before this file's first message: it stays unsent.
+                return;
+            };
+            // A capped send's cursor is a decoded offset, which no raw head can confirm; the
+            // missing head is what tells the next scan to read on (Astra/Sol L1). One past the
+            // last sent line's start: the parsers take a line at or after the cursor, so the line
+            // that was sent is not sent again.
+            self.set_pending(kind, key, |print| {
+                print.msg_through = Some(offset.saturating_add(1));
+                print.msg_head = None;
+            });
+            return;
+        }
+        self.msg_cursor.remove(&(kind.to_string(), key.to_string()));
+        let end = through.unwrap_or(size);
+        let head = util::head_digest(path, end);
         self.set_pending(kind, key, |print| {
-            print.msg_through = Some(size);
+            print.msg_through = Some(end);
             print.msg_head = head;
         });
     }
@@ -1264,6 +1298,7 @@ impl Collector {
         provider: Option<&str>,
         tokens: Tokens,
         cost: f64,
+        offset: Option<u64>,
     ) {
         if !self.messages_wanted || self.capture.is_some() {
             return;
@@ -1283,6 +1318,11 @@ impl Collector {
             tokens,
             cost,
         });
+        // Only a message that was really sent moves the cursor: a message the cap dropped is
+        // read again next scan (Astra/Sol L1).
+        if let Some(offset) = offset {
+            self.msg_cursor.insert((kind.to_string(), filekey.to_string()), offset);
+        }
     }
 }
 

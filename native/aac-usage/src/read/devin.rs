@@ -15,11 +15,20 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 pub fn database(home: &Path, env: &Env) -> PathBuf {
-    env_dir(env, "XDG_DATA_HOME", home)
+    let xdg = env_dir(env, "XDG_DATA_HOME", home)
         .unwrap_or_else(|| home.join(".local").join("share"))
         .join("devin")
         .join("cli")
-        .join("sessions.db")
+        .join("sessions.db");
+    if xdg.exists() {
+        return xdg;
+    }
+    // A Windows install keeps the database under the profile folders instead (Argon L3).
+    crate::discover::windows_data_dirs(env, "devin")
+        .into_iter()
+        .map(|dir| dir.join("cli").join("sessions.db"))
+        .find(|path| path.exists())
+        .unwrap_or(xdg)
 }
 
 const REPLIES: &str = "SELECT m.session_id, \
@@ -108,12 +117,16 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
         collector.confirm_file("devin", &filekey);
         return "ok";
     }
-    let read: rusqlite::Result<Vec<Vec<Sql>>> = (|| {
-        let mut statement = connection.prepare(REPLIES)?;
-        let rows = statement.query_map([], |row| (0..12).map(|i| row.get::<_, Sql>(i)).collect())?;
-        rows.collect()
-    })();
-    let Ok(replies) = read else {
+    // The rows are counted as they stream: a database with many replies is never collected into
+    // one result set first (Astra L5). The shared open's progress handler stops the query at the
+    // scan's deadline.
+    let Ok(mut statement) = connection.prepare(REPLIES) else {
+        collector.read_failure("devin", filekey);
+        return "error";
+    };
+    let Ok(replies) = statement.query_map([], |row| -> rusqlite::Result<Vec<Sql>> {
+        (0..12).map(|i| row.get::<_, Sql>(i)).collect()
+    }) else {
         if collector.expired() {
             collector.truncated = true;
             return "ok";
@@ -125,6 +138,14 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
     let mut incomplete: HashMap<String, Option<i64>> = HashMap::new();
     let mut unreadable = sqlite::Unreadable::default();
     for reply in replies {
+        let Ok(reply) = reply else {
+            if collector.expired() {
+                collector.truncated = true;
+                return "ok";
+            }
+            collector.read_failure("devin", filekey);
+            return "error";
+        };
         let Some(session) = sqlite::text(&reply[0]) else {
             continue;
         };
@@ -138,7 +159,10 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
             unreadable.record(at);
             continue;
         };
-        if seen.contains(&id) {
+        // Fable L13: a reply is identified by its session and its id. Two sessions that reuse an
+        // id are two replies, and a compaction copy inside one session is still one.
+        let scoped = format!("{session}:{id}");
+        if seen.contains(&scoped) {
             continue;
         }
         let (Some(at), Some(input), Some(output), Some(read), Some(write)) = (
@@ -151,7 +175,7 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
             // Incomplete copies stay pending. A dated reply remains in range until its last
             // copy ages out, and an undated copy has no known expiry.
             incomplete
-                .entry(id)
+                .entry(scoped)
                 .and_modify(|seen| *seen = seen.zip(at).map(|(a, b)| a.max(b)))
                 .or_insert(at);
             continue;
@@ -159,8 +183,8 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
         let Some(hour) = util::hour_label(at, collector.now_ms) else {
             continue;
         };
-        incomplete.remove(&id);
-        seen.insert(id.clone());
+        incomplete.remove(&scoped);
+        seen.insert(scoped);
         let raw_model = sqlite::text(&reply[5])
             .or_else(|| sqlite::text(&reply[11]))
             .unwrap_or_else(|| "unknown-devin-model".into());
@@ -175,7 +199,9 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
         let session_key = util::session_key("devin", Some(&session));
         collector.sadd("devin", &filekey, session_key.as_deref(), &model, None, at, tokens, 0.0);
         collector.note_session("devin", &session, sqlite::text(&reply[10]));
-        let key = util::sha256_hex(format!("aac-msg-v1:devin:{id}").as_bytes())[..16].to_string();
+        // Fable L13: the key carries the session as well as the message, so two sessions that
+        // reuse a message id never collapse into one message.
+        let key = util::sha256_hex(format!("aac-msg-v1:devin:{session}:{id}").as_bytes())[..16].to_string();
         collector.message(
             "devin",
             &filekey,
@@ -186,6 +212,7 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
             None,
             tokens,
             0.0,
+            None,
         );
     }
     for at in incomplete.into_values() {

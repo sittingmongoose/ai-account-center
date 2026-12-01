@@ -574,6 +574,7 @@ fn parse_record(record: &Value, collector: &mut Collector, kind: &str, filekey: 
             provider.as_deref(),
             tokens,
             cost,
+            Some(line_box.offset),
         );
     }
 }
@@ -649,7 +650,7 @@ pub fn collect(
                 continue;
             }
             Outcome::Ok => {
-                collector.sent_through("omp", &filekey, &path);
+                collector.sent_through("omp", &filekey, &path, None);
                 collector.confirm_file("omp", &filekey);
             }
         }

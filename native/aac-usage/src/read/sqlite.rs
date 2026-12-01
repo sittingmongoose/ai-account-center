@@ -9,7 +9,7 @@ use crate::prior::PriorPrint;
 use crate::util::{self, Print};
 use rusqlite::{Connection, OpenFlags};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 pub fn print_of(db: &Path) -> Option<Print> {
@@ -77,7 +77,13 @@ pub fn verbatim(text: &str) -> String {
 
 /// An open read-only connection, and whether it is immutable (so blind to the write-ahead log).
 pub fn open(db: &Path, deadline: Instant) -> Option<(Connection, bool)> {
-    for immutable in [false, true] {
+    // A database with no write-ahead log beside it needs no shared-memory index, so it is opened
+    // immutable first: a read never creates a `-wal`/`-shm` next to the user's file (Fable L1).
+    // With a log, read-only is tried first because it can see the log's rows.
+    let text = util::path_text(db);
+    let log_beside = PathBuf::from(format!("{text}-wal")).exists() || PathBuf::from(format!("{text}-journal")).exists();
+    let order = if log_beside { [false, true] } else { [true, false] };
+    for immutable in order {
         let Ok(connection) = Connection::open_with_flags(
             uri(db, immutable),
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI | OpenFlags::SQLITE_OPEN_NO_MUTEX,
@@ -186,4 +192,68 @@ pub fn replay(collector: &mut Collector, kind: &str, key: &str) {
         oldest_ms: prior.oldest_unreadable_ms_entry().flatten(),
     }
     .publish(collector, kind, key);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    fn sidecars(db: &Path) -> Vec<String> {
+        let text = util::path_text(db);
+        let mut found = Vec::new();
+        for suffix in ["-wal", "-shm"] {
+            if std::fs::metadata(format!("{text}{suffix}")).is_ok() {
+                found.push(suffix.to_string());
+            }
+        }
+        found
+    }
+
+    /// Fable L1: a database with no log beside it is read immutable, so a scan creates no `-wal`
+    /// or `-shm` next to the user's file.
+    #[test]
+    fn a_read_creates_no_sidecar_beside_a_database_without_a_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("state.sqlite");
+        {
+            let connection = Connection::open(&db).unwrap();
+            connection
+                .execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE t (v INTEGER); INSERT INTO t VALUES (1);")
+                .unwrap();
+            connection.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);").unwrap();
+        }
+        let before = sidecars(&db);
+        let (connection, immutable) = open(&db, Instant::now() + Duration::from_secs(5)).unwrap();
+        assert!(immutable, "no log beside it: immutable is enough");
+        assert_eq!(
+            connection
+                .query_row("SELECT count(*) FROM t", [], |row| row.get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+        drop(connection);
+        assert_eq!(sidecars(&db), before);
+    }
+
+    /// The other half of the rule: a database with a log beside it is read read-only, and sees the
+    /// log's committed rows.
+    #[test]
+    fn a_database_with_a_log_is_read_with_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("state.sqlite");
+        let writer = Connection::open(&db).unwrap();
+        writer
+            .execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE t (v INTEGER); INSERT INTO t VALUES (7);")
+            .unwrap();
+        assert!(sidecars(&db).contains(&"-wal".to_string()));
+        let (connection, immutable) = open(&db, Instant::now() + Duration::from_secs(5)).unwrap();
+        assert!(!immutable);
+        assert_eq!(
+            connection
+                .query_row("SELECT v FROM t", [], |row| row.get::<_, i64>(0))
+                .unwrap(),
+            7
+        );
+    }
 }
