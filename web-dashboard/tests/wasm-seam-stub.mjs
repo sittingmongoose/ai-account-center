@@ -78,6 +78,20 @@ export function installWasmSeam(extra = {}) {
       if (prefix === 'Resets') options.timeZoneName = 'short';
       return `${prefix} ${new Intl.DateTimeFormat('en-US', options).format(at)}`;
     },
+    // The context the served reads carry (`dash.rs` `homeContext`): the module the page passes is the browser's own
+    // facts, and Node has the same `Intl`, so this mirrors the runtime's contract by calling that module's functions.
+    // The subject of the controller tests is the header they send, not the words in it.
+    homeContext: (json, module) => {
+      if (!module || typeof module !== 'object') return '';
+      let input = {};
+      try { input = JSON.parse(json || '{}'); } catch { return ''; }
+      const timeZone = module.getDisplayTimeZone();
+      return JSON.stringify({
+        now: input.now, timeZone, platform: input.platform, intervalSeconds: input.intervalSeconds,
+        username: input.username, host: input.host,
+        formatProbe: module.homeFormatProbe(), zone: module.homeZoneFacts(timeZone, input.now),
+      });
+    },
     ...Object.fromEntries(Object.entries(OWNERS).filter(([name]) => name !== 'pageActionsJson').map(([name, path]) => [name, () => read(path)])),
     ...extra,
   };

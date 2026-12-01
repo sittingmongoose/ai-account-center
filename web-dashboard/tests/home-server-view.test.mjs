@@ -91,7 +91,8 @@ test('switch on: the first answer\'s offer reads the view at once, and the 60 s 
     const sent = ctl.headers.findLast((h) => h.path.startsWith('/api/views/home?')).headers['X-AAC-Home-Context'];
     assert.match(sent, /^[\x21-\x7e]+$/, 'ASCII on the wire');
     const context = JSON.parse(decodeURIComponent(sent));
-    assert.deepEqual(Object.keys(context), ['now', 'timeZone', 'platform', 'intervalSeconds', 'username', 'host', 'formatProbe', 'zone']);
+    // a JSON object's key order is not part of the header: the server reads these eight names
+    assert.deepEqual(Object.keys(context).sort(), ['formatProbe', 'host', 'intervalSeconds', 'now', 'platform', 'timeZone', 'username', 'zone']);
     assert.equal(context.timeZone, 'UTC');
     assert.equal(context.platform, 'mac');
     assert.equal(context.intervalSeconds, 60);
