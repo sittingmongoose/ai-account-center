@@ -317,8 +317,6 @@ mod tests {
     use super::*;
     use crate::account_usage::{Desktop, dashboard};
     use std::fs;
-    use std::io::Write;
-    use std::process::{Command, Stdio};
 
     fn set_mode(path: &Path, mode: u32) {
         #[cfg(unix)]
