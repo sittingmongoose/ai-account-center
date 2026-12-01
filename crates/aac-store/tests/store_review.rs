@@ -2105,3 +2105,78 @@ fn a_flat_watched_span_says_watched_and_never_invents_a_zero() {
         assert!(point[1].is_null(), "a watched hour has no zero: {point}");
     }
 }
+
+/// REVIEW-r15b M4: the measured/watched decision is the exact delta, never its two-decimal
+/// display (a measured 0.003pp is a move, not "watched, no change"), and a balance-only credit
+/// movement measures credits while percentage consumption stays unknown rather than a measured
+/// zero.
+#[test]
+fn an_exact_sub_display_move_is_measured_and_credits_alone_never_measure_zero_percent() {
+    let dir = temp_dir("exact-delta-and-credits");
+    let engine = open(&dir);
+    let claude = |t: i64, used: f64| {
+        obs_with(t, used, |o| {
+            o["windows"][0]["reset_at_ms"] = json!(T0 + 12 * HOUR);
+        })
+    };
+    record(&engine, vec![claude(T0, 10.0), claude(T0 + 5 * MIN, 10.003)]);
+    let balance = |t: i64, remaining: f64| {
+        json!({
+            "account": {
+                "identity": format!("{:064x}", 4), "provider": "claude", "account_id": "claude:a4",
+                "plan": "max", "platform": "ubuntu", "source": "test source", "status": "ok",
+                "is_active": true,
+            },
+            "sampled_at_ms": t, "observed_at_ms": t,
+            "windows": [{
+                "identity": "[\"credits\",\"balance\",null]", "key": "credits", "label": "Credits",
+                "kind": "balance", "remaining": remaining, "unit": "USD",
+            }],
+        })
+    };
+    record(&engine, vec![balance(T0, 10.0), balance(T0 + 5 * MIN, 9.0)]);
+    let now = T0 + 6 * HOUR;
+    let burn = call(
+        &engine,
+        "burnLong",
+        json!({
+            "series": [{"identity": format!("{:064x}", 1), "window": "[\"five_hour\",\"rate_limit\",null]"}],
+            "spansMs": [6 * HOUR], "nowMs": now
+        }),
+    );
+    let span = &burn[0]["spans"][0];
+    assert_eq!(span["state"], "measured", "0.003pp is a move: {burn}");
+    assert!(
+        span["consumed"].as_f64().is_some_and(|n| n > 0.0),
+        "a measured move is never zero: {burn}"
+    );
+    let points = call(
+        &engine,
+        "seriesPoints",
+        json!({"identities": [format!("{:064x}", 1)], "fromMs": T0, "toMs": now, "resolution": "hour"}),
+    );
+    let point = &points["series"][0]["points"][0];
+    assert_eq!(point[9], "measured", "{points}");
+    assert!(
+        point[1].as_f64().is_some_and(|n| n > 0.0),
+        "the hour carries the move: {points}"
+    );
+    let credits = call(
+        &engine,
+        "seriesPoints",
+        json!({"identities": [format!("{:064x}", 4)], "fromMs": T0, "toMs": now, "resolution": "hour"}),
+    );
+    let point = &credits["series"][0]["points"][0];
+    assert_eq!(
+        point[9], "unknown",
+        "credit movement alone is not a percentage measurement: {credits}"
+    );
+    assert!(
+        point[1].is_null(),
+        "percentage consumption is unknown, never a measured zero: {credits}"
+    );
+    assert_eq!(point[7], 1.0, "the credit spend stays measured: {credits}");
+    engine.close().unwrap();
+    drop(engine);
+    fs::remove_dir_all(dir).unwrap();
+}

@@ -1559,11 +1559,12 @@ fn rollup_from_json(v: &Json) -> Result<Rollup> {
     })
 }
 
-/// How an hour or day rollup read: a move was recorded (`measured`), a fresh percentage was seen and did not
-/// move (`watched`), or no fresh percentage was recorded at all (`unknown`). A zero is never a measurement here:
-/// an unchanged hour says it was watched, no change.
+/// How an hour or day rollup's *percentage* series read: a move was recorded (`measured`), a fresh
+/// percentage was seen and did not move (`watched`), or no fresh percentage was recorded at all
+/// (`unknown`). Credit movement is measured independently in its own fields and never turns the
+/// percentage series into a measurement or a zero (REVIEW-r15b M4).
 fn rollup_state(r: &Rollup) -> &'static str {
-    if r.consumed > 0.0 || r.credits_spent > 0.0 || r.credits_added > 0.0 {
+    if r.consumed > 0.0 {
         "measured"
     } else if r.first_used.is_some() || r.fresh_rows > 0 {
         "watched"
@@ -3455,11 +3456,13 @@ pub fn burn_long(engine: &Engine, series: &[SeriesRef], spans_ms: &[u64], now: u
                 }
                 let coverage = (covered as f64 / span.max(1) as f64).min(1.0);
                 // Without a reading in the span, consumption is unknown, not zero (7.2). A span whose fresh
-                // readings never moved was watched, no change (D3 = C): neither zero nor unknown.
-                let (consumed, rate, state) = if any && !uncertain && round2(consumed) > 0.0 {
+                // readings never moved was watched, no change (D3 = C): neither zero nor unknown. The
+                // decision is the exact delta, never its two-decimal display: a measured 0.003pp is a
+                // move even though it displays as 0.00 (REVIEW-r15b M4).
+                let (consumed, rate, state) = if any && !uncertain && consumed > 0.0 {
                     (
-                        Some(round2(consumed)),
-                        Some(round2(consumed / (span as f64 / HOUR_MS as f64))),
+                        Some(measured_number(consumed)),
+                        Some(measured_number(consumed / (span as f64 / HOUR_MS as f64))),
                         "measured",
                     )
                 } else if !uncertain && (any || watched) {
@@ -3483,6 +3486,13 @@ pub fn burn_long(engine: &Engine, series: &[SeriesRef], spans_ms: &[u64], now: u
 
 fn round2(v: f64) -> f64 {
     (v * 100.0).round() / 100.0
+}
+
+/// A measured number at display precision, except that a positive value too small for two
+/// decimals keeps its own digits: a measured move is never reported as a zero (REVIEW-r15b M4).
+fn measured_number(v: f64) -> f64 {
+    let rounded = round2(v);
+    if rounded == 0.0 && v > 0.0 { v } else { rounded }
 }
 
 #[derive(Deserialize)]
@@ -3537,7 +3547,7 @@ pub fn series_points(engine: &Engine, query: &SeriesQuery) -> Result<Json> {
             let rollup_point = |start: u64, r: &Rollup| {
                 let state = rollup_state(r);
                 let consumed = if state == "measured" {
-                    json!(round2(r.consumed))
+                    json!(measured_number(r.consumed))
                 } else {
                     Json::Null
                 };
