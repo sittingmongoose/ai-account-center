@@ -157,11 +157,10 @@ signed out from another browser.
   default. When it is on, plain HTTP from a peer in the trusted networks
   counts as secure for password change, LAN first-run setup, device pair and
   rotate, key add and replace, sign-in job create and auth-code submit. A
-  signed-in session from a trusted peer on a private LAN address may also save
-  Settings, preferences and account visibility, remove accounts, claim resets
-  and delete saved sessions over plain HTTP (a plain hop from a peer outside the
-  trusted networks never may, and a public or CGNAT range in
-  `trusted_networks` never counts for these writes, whatever it holds). The
+  signed-in session from a trusted peer may also save Settings,
+  preferences and account visibility, remove accounts, claim resets and
+  delete saved sessions over plain HTTP (a plain hop from a peer outside the
+  trusted networks never may). The
   default trusted networks are 10/8, 172.16/12, 192.168/16 and fc00::/7;
   `dashboard_network.trusted_networks` in config.yaml is a CIDR list that
   replaces them. Turning trust on is allowed only from the dashboard computer

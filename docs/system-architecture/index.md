@@ -231,11 +231,7 @@ private while auth is unconfigured.
 **A destructive change needs a hop that is not plain, unless the peer is trusted.** The
 destructive routes (delete, purge, reset spend, install, update, and the settings, preferences and
 visibility saves) ask one predicate: the hop is secure and not plain, or it is plain and the
-request's own peer is in `trusted_networks` with `trust_local_network` on **and is a private LAN
-address** (10/8, 172.16/12, 192.168/16, fc00::/7, fe80::/10, and their IPv4-mapped forms). A
-public or CGNAT range in that list never counts for a destructive change, however it was
-configured: range membership says the operator listed the range, not that the peer is on the
-owner's own network. Loopback and TLS always
+request's own peer is in `trusted_networks` with `trust_local_network` on. Loopback and TLS always
 pass, and so does a signed-in browser on the owner's LAN address (`http://<server IP>:port`). A
 plain hop from a peer the trust ranges do not cover is refused: a session minted on a plain
 trusted-LAN hop can be replayed from there, and the transport it recorded is `plain`. The session,
