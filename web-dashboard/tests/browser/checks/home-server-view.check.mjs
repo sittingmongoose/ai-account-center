@@ -162,8 +162,11 @@ export const tests = {
 	},
 };
 
-/** The header's Refresh for this width (the phone's top bar below 900 px, the desktop chrome above it). */
+/** The header's Refresh for this width (the phone's top bar below 900 px, the desktop chrome above it). A press
+ * while the button still turns sends nothing, so this waits for the previous refresh to finish first. */
 async function pressRefresh(t, width) {
+	const idle = () => !document.querySelector('.refresh-btn.refreshing');
+	await t.until('the header Refresh has stopped', idle, null, { timeout: 20000, hard: true });
 	await t.page.click(width < 900 ? '.topbar .refresh-btn' : '.chrome .refresh-btn');
 }
 
