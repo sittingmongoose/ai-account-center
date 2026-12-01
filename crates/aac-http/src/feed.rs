@@ -412,9 +412,18 @@ impl Feeds {
         let (data, facts, cold) = if source.starts_with(HOME_DASHBOARD) {
             let data_bytes = put.data.get().as_bytes();
             let facts_bytes = put.facts.get().as_bytes();
+            // `zstd::bulk::compress` hands back a buffer sized for the worst case
+            // (`compress_bound`), not for the compressed length; without the shrink a cold
+            // 3.69 MiB dashboard would retain a 3.69 MiB capacity for a few-KiB payload (the
+            // second D8 probe caught exactly that: four variants, 29.6 MiB retained).
+            let mut packed = zstd::bulk::compress(data_bytes, 3).map_err(|_| Decline::Internal)?;
+            packed.shrink_to_fit();
+            let mut packed_facts =
+                zstd::bulk::compress(facts_bytes, 3).map_err(|_| Decline::Internal)?;
+            packed_facts.shrink_to_fit();
             let cold = Cold {
-                data: zstd::bulk::compress(data_bytes, 3).map_err(|_| Decline::Internal)?,
-                facts: zstd::bulk::compress(facts_bytes, 3).map_err(|_| Decline::Internal)?,
+                data: packed,
+                facts: packed_facts,
                 data_len: data_bytes.len(),
                 facts_len: facts_bytes.len(),
             };
@@ -1247,6 +1256,41 @@ mod tests {
         assert_eq!(again.render(updated, now), expected(0));
         // The first read was warm from publication; the switch and the switch back each prepared.
         assert_eq!(feeds.preparations(), 2);
+    }
+
+    /// A cold dashboard keeps only its compressed bytes: the buffer is shrunk to the packed
+    /// length, so a large dashboard does not retain a `compress_bound`-sized capacity.
+    #[test]
+    fn a_cold_dashboard_keeps_only_its_compressed_bytes() {
+        let feeds = Feeds::new();
+        let (body, _, _) = home_dashboard("1", "account-warm");
+        feeds
+            .put_dashboard("home-dashboard-mac-0", &body)
+            .expect("warm dashboard");
+        let note = "a".repeat(256 * 1024);
+        let data = json!({
+            "schemaVersion": 1,
+            "updatedAt": "",
+            "accounts": [{"id": "account-cold", "windows": [], "note": note}],
+        });
+        let facts = json!({"order": {}, "epochs": {}});
+        let body = aac_views::js_json::write(&json!({
+            "generation": "1",
+            "data": data,
+            "facts": facts,
+        }));
+        feeds
+            .put_dashboard("home-dashboard-mac-1", &body)
+            .expect("cold dashboard");
+        let held = feeds.latest("home-dashboard-mac-1").expect("held");
+        let cold = held.cold.as_ref().expect("cold payload");
+        assert!(cold.data_len > 256 * 1024);
+        assert!(cold.data.len() < 4096, "{}", cold.data.len());
+        assert!(
+            cold.data.capacity() < 4096,
+            "capacity {} keeps a bound-sized buffer",
+            cold.data.capacity()
+        );
     }
 
     /// A cold dashboard is validated on its first read: one that cannot prepare answers its own
