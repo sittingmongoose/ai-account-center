@@ -169,7 +169,7 @@ RUN apt-get update \
 WORKDIR /app
 
 COPY docker/entrypoint.sh /usr/local/bin/ai-account-center-entrypoint
-RUN chmod +x /usr/local/bin/ai-account-center-entrypoint
+RUN chmod 0755 /usr/local/bin/ai-account-center-entrypoint
 
 COPY --from=unpack /stage/package.json ./
 COPY --from=unpack /stage/dist ./dist

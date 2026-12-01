@@ -19,6 +19,17 @@ const dockerignore = readFileSync('.dockerignore', 'utf8');
 const HEALTH_URL = 'http://127.0.0.1:3000/api/health';
 const ROOT_PROBE = /http\.get\('http:\/\/127\.0\.0\.1:3000\/'/;
 
+describe('the entrypoint is readable whatever the build umask was', () => {
+  it('the Dockerfile sets an explicit 0755, never an umask-dependent +x', () => {
+    const copy = dockerfile.match(/^COPY docker\/entrypoint\.sh [^\n]*$/m);
+    expect(copy).not.toBeNull();
+    const target = copy![0].split(/\s+/).at(-1)!;
+    const pattern = new RegExp(`^RUN chmod 0755 ${target.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'm');
+    expect(dockerfile).toMatch(pattern);
+    expect(dockerfile).not.toMatch(/^RUN chmod \+x /m);
+  });
+});
+
 describe('the healthcheck targets the public /api/health endpoint', () => {
   it('in the canonical Dockerfile', () => {
     const block = dockerfile.match(/^HEALTHCHECK[\s\S]*?(?=\n\n|\nENTRYPOINT)/m);
