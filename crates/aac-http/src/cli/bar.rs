@@ -1242,6 +1242,9 @@ mod tests {
         }));
     }
 
+    // The launchd branch compares the plist's plain executable path with the resolved app path;
+    // Windows resolves to the verbatim `\\?\` spelling, and the Mac agent never runs there.
+    #[cfg(unix)]
     #[test]
     fn uninstall_preserves_targets_in_a_backup() {
         let (_dir, mut deps) = fixture_deps("linux");

@@ -575,6 +575,9 @@ mod tests {
         Err("no native commands in fixtures".into())
     }
 
+    // "Unexecutable" is a POSIX mode bit: every Windows file is readable and the app branch this
+    // guards is the macOS one.
+    #[cfg(unix)]
     #[test]
     fn inspection_enforces_ownership_and_identity() {
         let dir = tempfile::tempdir().unwrap();

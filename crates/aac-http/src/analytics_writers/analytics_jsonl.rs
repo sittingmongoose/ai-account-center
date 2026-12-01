@@ -580,6 +580,9 @@ mod tests {
         assert_eq!(budget.bytes, 0);
     }
 
+    // Generic JSONL is a local Ubuntu setting and `safe_root` requires a POSIX root spelling; a
+    // Windows host is never the Ubuntu reader these sources name.
+    #[cfg(unix)]
     #[test]
     fn a_saved_mapped_source_reads_its_rows_into_the_range() {
         let now = 1_795_176_000_000i64; // 2026-11-20T12:00:00Z
@@ -620,6 +623,7 @@ mod tests {
         assert_eq!(cells[0]["outputTokens"], 250);
     }
 
+    #[cfg(unix)]
     #[test]
     fn saved_mapped_rows_reach_the_analytics_range() {
         use aac_store::report::{self, ReportArgs};

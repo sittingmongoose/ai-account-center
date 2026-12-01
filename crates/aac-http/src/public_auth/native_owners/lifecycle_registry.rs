@@ -330,14 +330,6 @@ mod tests {
         let _ = (path, mode);
     }
 
-    /// A file URL for a module specifier: Node refuses a raw Windows path (and the `\\?\`
-    /// verbatim spelling `canonicalize` returns there) as a module name.
-    fn module_url(path: &Path) -> String {
-        let text = path.to_string_lossy().replace('\\', "/");
-        let text = text.strip_prefix("//?/").unwrap_or(&text);
-        format!("file:///{}", text.trim_start_matches('/'))
-    }
-
     fn opencode_row(id: &str, label: &str) -> Value {
         json!({
             "id": id,
@@ -470,20 +462,29 @@ mod tests {
             .join("../../web-dashboard/tests/wasm-seam-stub.mjs")
             .canonicalize()
             .expect("wasm-seam-stub.mjs");
-        let script = format!(
-            "import {{ installWasmSeam }} from {:?}; \
-             import {{ accountsViewModel }} from {:?}; \
+        // File URLs, not path literals: Node reads a bare specifier, and the verbatim `\\?\`
+        // spelling `canonicalize` answers on Windows is not a valid module specifier there.
+        fn module_arg(path: &Path) -> String {
+            let shown = path.to_string_lossy();
+            shown
+                .strip_prefix(r"\\?\UNC\")
+                .map(|rest| format!(r"\\{rest}"))
+                .or_else(|| shown.strip_prefix(r"\\?\").map(str::to_owned))
+                .unwrap_or_else(|| shown.to_string())
+        }
+        let view_arg = module_arg(&view_module);
+        let seam_arg = module_arg(&seam_module);
+        let script = "import { pathToFileURL } from 'node:url'; \
+             const { installWasmSeam } = await import(pathToFileURL(process.argv[2]).href); \
              installWasmSeam(); \
+             const { accountsViewModel } = await import(pathToFileURL(process.argv[1]).href); \
              import fs from 'node:fs'; \
              const input = JSON.parse(fs.readFileSync(0, 'utf8')); \
-             const vm = accountsViewModel(input.dashboard, {{ now: Date.parse('2026-11-21T17:01:00.000Z'), registry: input.registry }}); \
+             const vm = accountsViewModel(input.dashboard, { now: Date.parse('2026-11-21T17:01:00.000Z'), registry: input.registry }); \
              const provider = [...vm.colA, ...vm.colB].find(p => p.id === 'opencode-go'); \
-             process.stdout.write(JSON.stringify(provider.rows));",
-            module_url(&seam_module),
-            module_url(&view_module)
-        );
+             process.stdout.write(JSON.stringify(provider.rows));";
         let mut child = Command::new("node")
-            .args(["--input-type=module", "-e", &script])
+            .args(["--input-type=module", "-e", script, &view_arg, &seam_arg])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
