@@ -7,15 +7,16 @@
 //! `fstat` plus a (dev, ino) identity check against the `lstat`, so a link, FIFO or other file
 //! swapped in at the final name cannot change what is read either. With [`Ancestors::Any`] the
 //! caller admitted the folders (or the reference follows them) and the leaf is opened by path;
-//! the identity check still holds for the final name. On Windows the open is the reference's
-//! plain open (no `O_NOFOLLOW`; owner, mode and identity pass trivially); native qualification
-//! is an M4 gate item.
+//! the identity check still holds for the final name. Windows also opens each component relative
+//! to its parent's handle for [`Ancestors::NoLinkBelow`], refusing reparse points. Windows named
+//! reads retain the plain open and do not apply Unix owner, mode or inode checks.
 //!
 //! The policy names the rules; [`Read`] names what was found. Each caller maps a [`Read`] to its
 //! own reference's meaning (absent, unseen, incomplete or a fallback): this module never decides
 //! that a refused file reads as empty.
+#[cfg(not(windows))]
 use crate::path;
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 use crate::path::Walk;
 use std::{
     fmt,
@@ -388,9 +389,9 @@ fn open_with(
     between: &mut dyn FnMut(Stage),
 ) -> Result<(File, Meta), Read> {
     if let Ancestors::NoLinkBelow(base) = policy.ancestors {
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         return open_below(base, path, policy, between);
-        #[cfg(not(unix))]
+        #[cfg(not(any(unix, windows)))]
         match path::walk(base, path, false) {
             Walk::Clear => {}
             Walk::Link => return Err(Read::Link),
@@ -532,6 +533,177 @@ fn open_below(
     opened_checks(file, &before, policy)
 }
 
+/// Pin the admitted base and resolve one component at a time with an NT directory handle.
+#[cfg(windows)]
+fn open_below(
+    base: &Path,
+    path: &Path,
+    policy: &ReadPolicy,
+    between: &mut dyn FnMut(Stage),
+) -> Result<(File, Meta), Read> {
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    use std::path::Component;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES,
+        FILE_TRAVERSE, SYNCHRONIZE,
+    };
+
+    let mut parts = path
+        .strip_prefix(base)
+        .map_err(|_| Read::Unproved)?
+        .components();
+    let Some(leaf) = parts.next_back() else {
+        between(Stage::Walk);
+        return open_named(path, policy, between);
+    };
+    let Component::Normal(leaf) = leaf else {
+        return Err(Read::Unproved);
+    };
+    let directory_access = FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
+    // The caller admitted the base itself, including any link through which it is reached.
+    let mut dir = fs::OpenOptions::new()
+        .access_mode(directory_access)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(base)
+        .map_err(chain_error)?;
+    if !dir.metadata().map_err(chain_error)?.is_dir() {
+        return Err(Read::Unreadable(io::ErrorKind::NotADirectory));
+    }
+    for part in parts {
+        let Component::Normal(part) = part else {
+            return Err(Read::Unproved);
+        };
+        dir = windows_open_at(&dir, part, directory_access).map_err(chain_error)?;
+        let meta = dir.metadata().map_err(chain_error)?;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(Read::Link);
+        }
+        if !meta.is_dir() {
+            return Err(Read::Unreadable(io::ErrorKind::NotADirectory));
+        }
+    }
+    between(Stage::Walk);
+
+    let leaf_handle =
+        windows_open_at(&dir, leaf, FILE_READ_ATTRIBUTES | SYNCHRONIZE).map_err(chain_error)?;
+    let before = leaf_handle.metadata().map_err(chain_error)?;
+    if before.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(match policy.leaf {
+            Leaf::Refuse => Read::Link,
+            Leaf::Absent => Read::Absent,
+        });
+    }
+    admit(&before, policy)?;
+    between(Stage::Open);
+    let file = windows_open_data(&leaf_handle)?;
+    let meta = file
+        .metadata()
+        .map_err(|error| Read::Unreadable(error.kind()))?;
+    if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(Read::Unproved);
+    }
+    admit(&meta, policy)?;
+    Ok((file, meta))
+}
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn windows_open_at(dir: &File, name: &std::ffi::OsStr, access: u32) -> io::Result<File> {
+    use std::os::windows::{
+        ffi::OsStrExt,
+        io::{AsRawHandle, FromRawHandle},
+    };
+    use windows_sys::{
+        Wdk::{
+            Foundation::OBJECT_ATTRIBUTES,
+            Storage::FileSystem::{
+                FILE_OPEN_REPARSE_POINT, FILE_SYNCHRONOUS_IO_NONALERT, NtOpenFile,
+            },
+        },
+        Win32::{
+            Foundation::{OBJ_CASE_INSENSITIVE, RtlNtStatusToDosError, UNICODE_STRING},
+            Storage::FileSystem::{FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE},
+            System::IO::IO_STATUS_BLOCK,
+        },
+    };
+
+    let mut name: Vec<u16> = name.encode_wide().collect();
+    if [0, b'/', b':', b'\\']
+        .into_iter()
+        .any(|ch| name.contains(&u16::from(ch)))
+    {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let length =
+        u16::try_from(name.len().saturating_mul(2)).map_err(|_| io::ErrorKind::InvalidInput)?;
+    let mut name = UNICODE_STRING {
+        Length: length,
+        MaximumLength: length,
+        Buffer: name.as_mut_ptr(),
+    };
+    let attributes = OBJECT_ATTRIBUTES {
+        Length: std::mem::size_of::<OBJECT_ATTRIBUTES>() as u32,
+        RootDirectory: dir.as_raw_handle(),
+        ObjectName: &mut name,
+        Attributes: OBJ_CASE_INSENSITIVE,
+        ..Default::default()
+    };
+    let mut handle = std::ptr::null_mut();
+    let mut status_block = IO_STATUS_BLOCK::default();
+    // SAFETY: attributes name one component of the live directory handle. Both output
+    // pointers are writable and the synchronous operation finishes before they go away.
+    let status = unsafe {
+        NtOpenFile(
+            &mut handle,
+            access,
+            &attributes,
+            &mut status_block,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT,
+        )
+    };
+    if status < 0 {
+        // SAFETY: this function only takes an NTSTATUS value.
+        return Err(io::Error::from_raw_os_error(
+            unsafe { RtlNtStatusToDosError(status) } as i32,
+        ));
+    }
+    // SAFETY: the successful call transferred this new file handle to us.
+    Ok(unsafe { File::from_raw_handle(handle) })
+}
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn windows_open_data(checked: &File) -> Result<File, Read> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle};
+    use windows_sys::Win32::{
+        Foundation::INVALID_HANDLE_VALUE,
+        Storage::FileSystem::{
+            FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ, FILE_SHARE_DELETE, FILE_SHARE_READ,
+            FILE_SHARE_WRITE, ReOpenFile,
+        },
+    };
+    // SAFETY: checked owns a valid handle. ReOpenFile opens that same object for data access.
+    let handle = unsafe {
+        ReOpenFile(
+            checked.as_raw_handle(),
+            FILE_GENERIC_READ,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            FILE_FLAG_OPEN_REPARSE_POINT,
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE {
+        let error = io::Error::last_os_error();
+        return Err(if replaced(&error) {
+            Read::Unproved
+        } else {
+            Read::Unreadable(error.kind())
+        });
+    }
+    // SAFETY: ReOpenFile returned a distinct owned handle.
+    Ok(unsafe { File::from_raw_handle(handle) })
+}
+
 /// Pin a directory without requiring listing permission where the platform supports it.
 #[cfg(unix)]
 fn directory_flags() -> libc::c_int {
@@ -597,7 +769,7 @@ fn opened_checks<B: Facts>(
 /// A chain step's error: the leaf was never opened. Missing is absent and a non-folder the
 /// named unreadable; any other failure names the chain, so a caller can tell a denied
 /// ancestor from a denied leaf (qwen lane 2 recheck L1).
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn chain_error(error: io::Error) -> Read {
     match error.kind() {
         io::ErrorKind::NotFound => Read::Absent,
@@ -1270,6 +1442,83 @@ mod tests {
         );
         // A link already there at the walk is still refused.
         assert!(matches!(read(&file, &policy), Read::Link));
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_read_keeps_the_directory_checked_at_the_walk() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let base = dir.path();
+        let checked = base.join("checked");
+        let saved = base.join("saved");
+        let replacement = base.join("replacement");
+        fs::create_dir(&checked)?;
+        fs::create_dir(&replacement)?;
+        let file = checked.join("fixture.txt");
+        fs::write(&file, b"checked")?;
+        fs::write(replacement.join("fixture.txt"), b"replacement")?;
+        let policy = plain(64).ancestors(Ancestors::NoLinkBelow(base));
+
+        let mut swapped = None;
+        let outcome = read_with(&file, &policy, &mut |stage| {
+            if stage == Stage::Walk {
+                swapped = Some(
+                    fs::rename(&checked, &saved).and_then(|()| fs::rename(&replacement, &checked)),
+                );
+            }
+        });
+        assert!(
+            matches!(outcome, Read::Bytes(ref bytes, _) if bytes == b"checked"),
+            "the read changed after admitting the directory: {outcome:?}"
+        );
+        if let Err(error) = swapped.expect("the read reached the walk boundary") {
+            use windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION;
+            if error.kind() != io::ErrorKind::PermissionDenied
+                && error.raw_os_error() != Some(ERROR_SHARING_VIOLATION as i32)
+            {
+                return Err(error);
+            }
+            // Windows can refuse a rename while an open handle pins the directory.
+            fs::rename(&checked, &saved)?;
+            fs::rename(&replacement, &checked)?;
+        }
+        assert!(
+            matches!(read(&file, &policy), Read::Bytes(ref bytes, _) if bytes == b"replacement")
+        );
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_read_refuses_a_junction_below_the_base() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let base = dir.path();
+        let target = base.join("target");
+        let junction = base.join("junction");
+        fs::create_dir(&target)?;
+        fs::write(target.join("fixture.txt"), b"fixture")?;
+        let created = std::process::Command::new("cmd.exe")
+            .args(["/d", "/c", "mklink", "/J"])
+            .arg(&junction)
+            .arg(&target)
+            .output()?;
+        assert!(
+            created.status.success(),
+            "create a fixture directory junction"
+        );
+
+        let path = junction.join("fixture.txt");
+        let policy = plain(64).ancestors(Ancestors::NoLinkBelow(base));
+        assert!(matches!(read(&path, &policy), Read::Link));
+        assert!(matches!(
+            read(&junction, &policy.leaf(Leaf::Absent)),
+            Read::Absent
+        ));
+        let approved_base = plain(64).ancestors(Ancestors::NoLinkBelow(&junction));
+        assert!(
+            matches!(read(&path, &approved_base), Read::Bytes(ref bytes, _) if bytes == b"fixture")
+        );
         Ok(())
     }
 
