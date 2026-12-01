@@ -98,13 +98,67 @@ fn identities_homes_and_cgroups() {
     assert_eq!(systemd_unit_of("1:cpu:/other.service"), None);
 }
 
+#[test]
+fn systemd_launch_units_follow_wrapped_and_detached_processes() {
+    for (shape, cgroup, expected) in [
+        ("direct", "0::/user.slice/aac-launch-fixture.service", true),
+        (
+            "wrapper",
+            "0::/user.slice/aac-launch-fixture.service/wrapper",
+            true,
+        ),
+        (
+            "double fork",
+            "0::/user.slice/aac-launch-fixture.service/payload/children",
+            true,
+        ),
+        (
+            "legacy",
+            "9:name=systemd:/user.slice/aac-launch-fixture.service/payload",
+            true,
+        ),
+        ("unrelated", "0::/user.slice/ordinary.service", false),
+        (
+            "similar name",
+            "0::/user.slice/not-aac-launch-fixture.service",
+            false,
+        ),
+        (
+            "non-systemd controller",
+            "9:cpu:/user.slice/aac-launch-fixture.service",
+            false,
+        ),
+    ] {
+        assert_eq!(
+            systemd_unit_of(cgroup).as_deref() == Some("aac-launch-fixture.service"),
+            expected,
+            "{shape}",
+        );
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+enum DesktopLaunch {
+    #[default]
+    Direct,
+    Wrapper {
+        start: &'static str,
+    },
+    Detached,
+    Service(&'static str),
+    Unattributed,
+}
+
+const FIXTURE_UNIT: &str = "aac-launch-fixture";
+
 struct Fake {
     all: Vec<Process>,
     time: u64,
     busy: bool,
     signals: Vec<u32>,
     fail_signal: Option<u32>,
-    wrong_desktop: bool,
+    desktop_launch: DesktopLaunch,
+    surviving_child: Option<u32>,
     locked: bool,
     launched: usize,
 }
@@ -116,7 +170,8 @@ impl Fake {
             busy: false,
             signals: vec![],
             fail_signal: None,
-            wrong_desktop: false,
+            desktop_launch: DesktopLaunch::Direct,
+            surviving_child: None,
             locked: false,
             launched: 0,
         }
@@ -143,7 +198,8 @@ impl Backend for Fake {
         }
         self.signals.push(p.pid);
         let children = descendants(p, &self.all);
-        self.all.retain(|n| !children.iter().any(|c| c.same(n)));
+        self.all
+            .retain(|n| self.surviving_child == Some(n.pid) || !children.iter().any(|c| c.same(n)));
         Ok(())
     }
     async fn launch(&mut self, p: &Process, is_desktop: bool) -> Result<Launch> {
@@ -151,25 +207,51 @@ impl Backend for Fake {
         self.launched += 1;
         let mut p = p.clone();
         p.pid += 100;
-        p.start_time = "new".into();
-        let identity = Identity {
-            pid: p.pid,
-            start_time: p.start_time.clone(),
+        p.start_time = "102".into();
+        let mut launch = Launch {
+            identity: Some(Identity {
+                pid: p.pid,
+                start_time: p.start_time.clone(),
+            }),
+            unit: None,
         };
         if is_desktop {
+            p.ppid = 1;
+            match self.desktop_launch {
+                DesktopLaunch::Direct => {}
+                DesktopLaunch::Wrapper { start } => {
+                    let mut wrapper = process(p.pid + 2, &["wrapper"]);
+                    wrapper.exe = "/bin/sh".into();
+                    wrapper.start_time = start.into();
+                    p.ppid = wrapper.pid;
+                    launch.identity = Some(Identity {
+                        pid: wrapper.pid,
+                        start_time: wrapper.start_time.clone(),
+                    });
+                    self.all.push(wrapper);
+                }
+                DesktopLaunch::Detached => {
+                    launch.identity = None;
+                    launch.unit = Some(FIXTURE_UNIT.into());
+                    p.env.insert(RESTART_TAG.into(), FIXTURE_UNIT.into());
+                }
+                DesktopLaunch::Service(cgroup) => {
+                    launch.identity = None;
+                    launch.unit = Some(FIXTURE_UNIT.into());
+                    p.unit = systemd_unit_of(cgroup);
+                }
+                DesktopLaunch::Unattributed => {
+                    launch.identity = None;
+                    launch.unit = Some(FIXTURE_UNIT.into());
+                    p.env.insert(RESTART_TAG.into(), "another-launch".into());
+                }
+            }
             let mut child = process(p.pid + 1, &["codex", "app-server"]);
             child.ppid = p.pid;
             self.all.push(child);
         }
         self.all.push(p);
-        Ok(Launch {
-            identity: if self.wrong_desktop {
-                None
-            } else {
-                Some(identity)
-            },
-            unit: None,
-        })
+        Ok(launch)
     }
     async fn verify_daemon(&mut self, _: &Process) -> Result<()> {
         if self.all.iter().any(Process::daemon) {
@@ -261,14 +343,68 @@ async fn unowned_stdio_refused_owned_browser_allowed_and_fresh_cli_ignored() {
     assert!(r.backend.all.iter().any(|p| p.pid == 30));
 }
 #[tokio::test]
-async fn unrelated_desktop_does_not_satisfy_restart_readiness() {
-    let mut child = process(21, &["codex", "app-server"]);
-    child.ppid = 20;
-    let mut r = runtime(vec![desktop(20), child]);
-    r.backend.wrong_desktop = true;
-    r.stop(|_| Ok(())).await.expect("stop");
-    assert_eq!(r.start().await, Err(Error::RestartFailed));
-    assert_eq!(r.retired_plan().await.expect("retired").desktops, 1);
+async fn restart_readiness_requires_an_attributed_desktop_and_its_server() {
+    for (name, shape, expected) in [
+        ("direct", DesktopLaunch::Direct, Ok(())),
+        ("wrapper", DesktopLaunch::Wrapper { start: "101" }, Ok(())),
+        (
+            "child older than the claimed wrapper",
+            DesktopLaunch::Wrapper { start: "103" },
+            Err(Error::RestartFailed),
+        ),
+        ("double fork", DesktopLaunch::Detached, Ok(())),
+        (
+            "nested service",
+            DesktopLaunch::Service(
+                "0::/user.slice/aac-launch-fixture.service/payload/helpers.service",
+            ),
+            Ok(()),
+        ),
+        (
+            "v1 systemd hierarchy",
+            DesktopLaunch::Service(
+                "0::/
+9:name=systemd:/user.slice/aac-launch-fixture.service/payload",
+            ),
+            Ok(()),
+        ),
+        (
+            "other launch in the same slice",
+            DesktopLaunch::Service("0::/user.slice/aac-launch-other.service/payload"),
+            Err(Error::RestartFailed),
+        ),
+        (
+            "unattributed",
+            DesktopLaunch::Unattributed,
+            Err(Error::RestartFailed),
+        ),
+    ] {
+        let mut child = process(21, &["codex", "app-server"]);
+        child.ppid = 20;
+        let mut r = runtime(vec![desktop(20), child]);
+        r.backend.desktop_launch = shape;
+        r.stop(|_| Ok(())).await.expect("stop");
+        assert_eq!(r.start().await, expected, "{name}");
+        assert_eq!(
+            r.retired_plan().await.expect("retired").desktops,
+            usize::from(expected.is_err()),
+            "{name}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn surviving_unrelated_desktop_child_never_receives_a_signal() {
+    let mut server = process(21, &["codex", "app-server"]);
+    server.ppid = 20;
+    let mut unrelated = process(22, &["sleep", "100"]);
+    unrelated.exe = "/bin/sleep".into();
+    unrelated.ppid = 20;
+    let mut r = runtime(vec![desktop(20), server, unrelated]);
+    r.backend.surviving_child = Some(22);
+    assert_eq!(r.stop(|_| Ok(())).await, Err(Error::RestartFailed));
+    assert_eq!(r.backend.signals, [20]);
+    assert!(r.backend.all.iter().any(|p| p.pid == 22));
 }
 #[tokio::test]
 async fn partial_stop_restores_closed_desktop_and_releases_locks() {

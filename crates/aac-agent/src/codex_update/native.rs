@@ -111,30 +111,7 @@ impl Backend for Native {
         Ok(())
     }
     async fn signal(&mut self, p: &Process, kill: bool) -> Result<()> {
-        use nix::{
-            sys::signal::{Signal, kill as send},
-            unistd::Pid,
-        };
-        let current = read_processes()?
-            .into_iter()
-            .find(|n| n.same(p) && n.alive());
-        if let Some(n) = current {
-            if n.fingerprint() != p.fingerprint() {
-                return Err(Error::RestartFailed);
-            }
-            match send(
-                Pid::from_raw(i32::try_from(p.pid).map_err(|_| Error::RestartFailed)?),
-                if kill {
-                    Signal::SIGKILL
-                } else {
-                    Signal::SIGTERM
-                },
-            ) {
-                Ok(()) | Err(nix::errno::Errno::ESRCH) => {}
-                Err(_) => return Err(Error::RestartFailed),
-            }
-        }
-        Ok(())
+        signal_process(p, kill)
     }
     async fn launch(&mut self, p: &Process, desktop: bool) -> Result<Launch> {
         let exe = if desktop {
@@ -142,7 +119,16 @@ impl Backend for Native {
         } else {
             self.executable.clone()
         };
-        let env: Vec<_> = p
+        let unit = format!(
+            "aac-launch-{}-{}",
+            if desktop {
+                "codex-desktop"
+            } else {
+                "codex-app-server"
+            },
+            crate::apps::updater::processes::unique_suffix(),
+        );
+        let mut env: Vec<_> = p
             .env
             .iter()
             .filter(|(k, _)| {
@@ -150,9 +136,11 @@ impl Backend for Native {
                 k != "CCS_SESSION_SECRET"
                     && !k.starts_with("CCS_DASHBOARD_")
                     && !k.ends_with("_PASSWORD_HASH")
+                    && k != RESTART_TAG
             })
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
+        env.push((RESTART_TAG.into(), unit.clone()));
         let log = if desktop {
             None
         } else {
@@ -173,7 +161,7 @@ impl Backend for Native {
             env: Some(env),
             log_file: log,
         };
-        if !inside_service_cgroup(
+        if !inside_user_service(
             &aac_files::kernel::read_text(Path::new("/proc/self/cgroup"), PROC_CAP)
                 .unwrap_or_default(),
         ) {
@@ -208,15 +196,9 @@ impl Backend for Native {
             });
             return Ok(Launch {
                 identity,
-                unit: None,
+                unit: Some(unit),
             });
         }
-        let unit = format!(
-            "aac-launch-{}-{}-{}",
-            spec.app,
-            std::process::id(),
-            self.epoch.elapsed().as_nanos()
-        );
         let args = crate::launch::build_systemd_run_args(&spec, &unit);
         let mut command = tokio::process::Command::new("/usr/bin/systemd-run");
         command
@@ -329,6 +311,71 @@ impl Backend for Native {
         tokio::time::sleep(d).await;
     }
 }
+/// Pin the PID before checking its live identity. Never fall back to a numeric
+/// PID signal if the kernel cannot provide a handle.
+#[allow(unsafe_code)]
+pub(crate) fn signal_current(
+    pid: u32,
+    signal: i32,
+    verify: impl FnOnce() -> bool,
+) -> std::io::Result<()> {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+
+    if pid == 0 || pid > i32::MAX as u32 {
+        return Err(std::io::Error::other("invalid process id"));
+    }
+    // SAFETY: pidfd_open takes a positive PID and the zero flags argument.
+    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0u32) };
+    if fd < 0 {
+        return process_signal_result();
+    }
+    // SAFETY: a successful pidfd_open returns a new, owned file descriptor.
+    let fd = unsafe { OwnedFd::from_raw_fd(fd as i32) };
+    if !verify() {
+        return Ok(());
+    }
+    // SAFETY: fd remains owned until the call returns. Null siginfo and zero
+    // flags request a normal signal to the process referenced by this handle.
+    let result = unsafe {
+        libc::syscall(
+            libc::SYS_pidfd_send_signal,
+            fd.as_raw_fd(),
+            signal,
+            std::ptr::null::<libc::siginfo_t>(),
+            0u32,
+        )
+    };
+    if result == 0 {
+        Ok(())
+    } else {
+        process_signal_result()
+    }
+}
+
+fn process_signal_result() -> std::io::Result<()> {
+    let error = std::io::Error::last_os_error();
+    if error.raw_os_error() == Some(libc::ESRCH) {
+        Ok(())
+    } else {
+        Err(error)
+    }
+}
+
+pub(crate) fn signal_process(p: &Process, kill: bool) -> Result<()> {
+    let signal = if kill { libc::SIGKILL } else { libc::SIGTERM };
+    signal_current(p.pid, signal, || {
+        let path = PathBuf::from(format!("/proc/{}/exe", p.pid));
+        // A comm or argv fallback (used for inventory) cannot authorize a signal.
+        fs::read_link(path)
+            .is_ok_and(|exe| exe.to_string_lossy().trim_end_matches(" (deleted)") == p.exe)
+            && read_processes().is_ok_and(|all| {
+                all.iter()
+                    .any(|n| n.same(p) && n.alive() && n.fingerprint() == p.fingerprint())
+            })
+    })
+    .map_err(|_| Error::RestartFailed)
+}
+
 fn prepare_log(path: &Path) -> Result<()> {
     aac_files::kernel::prepare_log(path, 5 * 1024 * 1024).map_err(|_| Error::RestartFailed)
 }
@@ -619,18 +666,6 @@ fn desktop_idle(p: &Process, all: &[Process], home: &Path) -> Result<()> {
         }
     }
     Ok(())
-}
-
-fn inside_service_cgroup(text: &str) -> bool {
-    text.lines().any(|line| {
-        let parts: Vec<_> = line.trim().split('/').collect();
-        parts.iter().enumerate().any(|(i, p)| {
-            p.strip_prefix("user@")
-                .and_then(|s| s.strip_suffix(".service"))
-                .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
-                && parts.iter().skip(i + 1).any(|s| s.ends_with(".service"))
-        })
-    })
 }
 
 #[cfg(test)]
