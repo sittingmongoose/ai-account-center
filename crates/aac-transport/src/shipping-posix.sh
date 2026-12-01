@@ -3,16 +3,14 @@
 #
 # The four outcomes are exit codes the caller acts on:
 #   0  the requested agent is live, verified and launched
-#   3  a step failed or was refused and a verified, launchable agent is live; the read-back names it
+#   3  a step failed or was refused and a launchable agent is live; the read-back names it
 #   87 the staged file was wrong or did not launch and nothing moved
-#   4  no verified, launchable agent is live; the read-back names every file that still holds one
+#   4  no launchable agent is live; the read-back names every file that still holds one
 #
 # Every message is one `readback:` line built from the bytes on disk, never from the step that
 # was attempted. The live name is not renamed, replaced or removed until its replacement is
 # digest-verified and launched at a staging name beside it, and the replaced agent keeps a
-# verified copy named by its own digest before anything moves. Recovery copies a candidate to a
-# name this run owns, verifies and launches it there, and only then promotes it: no keep is ever
-# moved or deleted, and a name that still launches is never overwritten.
+# verified copy named by its own digest before anything moves.
 set -u
 umask 077
 d="$HOME/.cache/ai-account-center/bin"
@@ -39,22 +37,22 @@ state() {
   else printf 'absent'; fi
 }
 
-# Every kept copy on this host as name:digest. Eight names are listed and the count is the whole
-# truth, so a host with more copies still reports how many it has.
+# Every kept copy on this host as name:digest, bounded to eight names.
 kept() {
   out=
   count=0
+  more=0
   for k in "$d"/aac-agent-*.keep; do
     [ -f "$k" ] && [ ! -L "$k" ] || continue
     count=$((count + 1))
-    [ "$count" -le 8 ] || continue
+    if [ "$count" -gt 8 ]; then more=$((count - 8)); break; fi
     out="$out,${k##*/}:$(state "$k")"
   done
   if [ "$count" = 0 ]; then
     printf 'none'
   else
     printf '%s' "${out#,}"
-    [ "$count" -le 8 ] || printf '(+%s)' "$((count - 8))"
+    [ "$more" = 0 ] || printf '(+%s)' "$more"
   fi
 }
 
@@ -72,17 +70,12 @@ launches() {
   [ -n "${line:-}" ]
 }
 
-# Report and leave. 3 and 4 are decided from the disk, never from the step that failed, and 3
-# needs the evidence it claims: the live name reads back as a digest *and* launches. A launch
-# alone, with a refused hash, is not a verified agent and is reported as 4, with the read-back
-# naming the copies that still hold one.
+# Report and leave. 3 and 4 are decided by an actual launch of the live name, never by the step
+# that failed: 3 means one launches there, 4 means none does.
 finish() {
   code=$2
   case "$code" in
-    3|4)
-      live_state=$(state "$f")
-      if [ "${#live_state}" = 64 ] && launches "$f"; then code=3; else code=4; fi
-      ;;
+    3|4) if launches "$f"; then code=3; else code=4; fi ;;
   esac
   readback "$1"
   exit "$code"
@@ -124,7 +117,7 @@ commit)
     if [ -z "$keep" ]; then finish no-keep 3; fi
   fi
 
-  mv -f "$p" "$f" 2>/dev/null || :
+  if ! mv -f "$p" "$f" 2>/dev/null; then finish move-failed 3; fi
   if [ "$(state "$f")" = "$h" ]; then
     line=$("$f" --version 2>/dev/null) || line=
     if [ -n "${line:-}" ]; then
@@ -134,33 +127,22 @@ commit)
     fi
   fi
 
-  # The agent that was live may never have left. Never overwrite a name that still launches: that
-  # name is the only runnable copy this host has.
-  if launches "$f"; then finish kept-live 3; fi
-
-  # Recover from every recorded copy, the one this run kept first. A keep is never moved or
-  # deleted: each candidate is copied to a name this run owns, verified and launched there, and
-  # only then promoted and verified at the live name, so a failed attempt cannot consume the only
-  # good copy.
+  # Recover from every recorded copy, the one this run kept first. Copy before moving so a
+  # failed attempt cannot consume the only good copy.
   for k in "$keep" "$d"/aac-agent-*.keep; do
     [ -n "$k" ] && [ -f "$k" ] && [ ! -L "$k" ] || continue
     want=${k##*/}
     want=${want#aac-agent-}
     want=${want%.keep}
-    [ "${#want}" = 64 ] || continue
     [ "$(state "$k")" = "$want" ] || continue
-    cand="$d/aac-agent-recover-$want"
-    if ! cp -p "$k" "$cand" 2>/dev/null || ! chmod 700 "$cand" 2>/dev/null || ! launches "$cand"; then
-      rm -f "$cand" 2>/dev/null
-      continue
-    fi
-    # Only the bytes this run installed may leave the live name: they are still staged at "$p".
-    if [ "$(state "$f")" = "$h" ]; then rm -f "$f" 2>/dev/null; fi
-    if mv -f "$cand" "$f" 2>/dev/null && launches "$f"; then
+    if cp -p "$k" "$f" 2>/dev/null && chmod 700 "$f" 2>/dev/null && launches "$f"; then
       readback "recovered-copy"
       exit 3
     fi
-    rm -f "$cand" 2>/dev/null
+    if mv -f "$k" "$f" 2>/dev/null && chmod 700 "$f" 2>/dev/null && launches "$f"; then
+      readback "recovered-move"
+      exit 3
+    fi
   done
   finish failed 4
   ;;

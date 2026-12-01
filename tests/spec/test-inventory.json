@@ -2498,12 +2498,6 @@
       "behaviourTest": "uncovered"
     },
     {
-      "file": "crates/aac-transport/tests/shipping_windows_command.rs",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
-    },
-    {
       "file": "crates/aac-transport/tests/ssh_loopback.rs",
       "kind": "helper",
       "evidence": [

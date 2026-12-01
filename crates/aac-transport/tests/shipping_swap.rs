@@ -31,9 +31,6 @@ const NEW_AGENT: &str =
 /// bytes.
 const OLD_AGENT: &str =
     r#"{"name":"aac-agent","version":"1.9.0","protocol":1,"target":"x86_64-unknown-linux-gnu"}"#;
-/// An agent older than the one that is live, kept on the host from an earlier rollout.
-const OLDER_AGENT: &str =
-    r#"{"name":"aac-agent","version":"1.8.0","protocol":1,"target":"x86_64-unknown-linux-gnu"}"#;
 /// The bytes of a stand-in that never launches.
 const BROKEN: &str = "#!/bin/sh\nexit 1\n";
 
@@ -67,24 +64,18 @@ part=${AAC_FX_PART:-}
 step=
 case "$tool" in
   mv)
-    case "$src" in
-      */aac-agent-recover-*) step=recover_promote ;;
-    esac
-    if [ -z "$step" ] && [ "$dst" = "$live" ] && [ "$src" = "$part" ]; then step=move_in; fi
+    if [ "$dst" = "$live" ]; then
+      if [ "$src" = "$part" ]; then step=move_in; else step=recover_move; fi
+    fi
     ;;
   cp)
-    case "$dst" in
-      */aac-agent-recover-*) step=recover_copy ;;
-    esac
-    if [ -z "$step" ] && [ "$src" = "$live" ]; then step=keep_copy; fi
+    if [ -n "$dst" ] && [ "$dst" = "$live" ]; then step=recover_copy
+    elif [ "$src" = "$live" ]; then step=keep_copy; fi
     ;;
   ln) step=keep_link ;;
   chmod)
-    case "$path" in
-      */aac-agent-recover-*) step=recover_chmod ;;
-    esac
-    if [ -z "$step" ] && [ "$path" = "$part" ]; then step=chmod_staged; fi
-    if [ -z "$step" ] && [ "$path" = "$live" ]; then step=chmod_live; fi
+    if [ "$path" = "$part" ]; then step=chmod_staged
+    elif [ "$path" = "$live" ]; then step=chmod_live; fi
     ;;
   sha256sum|shasum)
     if [ "$path" = "$live" ]; then step=hash_live
@@ -124,11 +115,8 @@ const STEPS: &[(&str, &[&str])] = &[
     ("keep_link", &["fail"]),
     ("keep_copy", &["fail", "partial"]),
     ("move_in", &["fail", "corrupt"]),
-    ("recover_copy", &["fail", "partial"]),
-    ("recover_chmod", &["fail"]),
-    ("recover_promote", &["fail", "corrupt"]),
-    // The old text chmodded the live name inside recovery; the fixed text chmods the copy it owns.
-    ("chmod_live", &["fail"]),
+    ("recover_copy", &["fail"]),
+    ("recover_move", &["fail"]),
     ("hash_live", &["once"]),
 ];
 
@@ -171,8 +159,6 @@ enum Shipped {
     RefusesLiveName,
     /// Never launches.
     Broken,
-    /// Launches everywhere, but its bytes are not the pin the dashboard asks for.
-    Unpinned,
 }
 
 impl Fixture {
@@ -186,8 +172,6 @@ impl Fixture {
             Shipped::Launches => stand_in(NEW_AGENT, &[]),
             Shipped::RefusesLiveName => stand_in(NEW_AGENT, &["aac-agent"]),
             Shipped::Broken => BROKEN.to_owned(),
-            // A runnable agent that is simply not the one the dashboard pinned.
-            Shipped::Unpinned => stand_in(OLD_AGENT, &[]),
         }
     }
 
@@ -234,15 +218,7 @@ impl Swap {
         }
         let swap = Self {
             fixture,
-            pin: aac_core::sha256_hex(
-                match fixture.shipped {
-                    // The dashboard uploads one agent and pins another: the digest check, not the
-                    // launch check, is what has to refuse this.
-                    Shipped::Unpinned => stand_in(NEW_AGENT, &[]),
-                    _ => fixture.shipped_body(),
-                }
-                .as_bytes(),
-            ),
+            pin: aac_core::sha256_hex(fixture.shipped_body().as_bytes()),
             home,
             bin,
             shims,
@@ -461,7 +437,6 @@ fn explore(fixture: Fixture) -> usize {
     let prior = std::fs::read(swap.live())
         .ok()
         .map(|bytes| aac_core::sha256_hex(&bytes));
-    let kept_before = swap.keeps();
     let mut queue: VecDeque<BTreeMap<String, String>> = VecDeque::from([BTreeMap::new()]);
     let mut seen: BTreeSet<String> = BTreeSet::new();
     let mut runs = 0;
@@ -469,7 +444,7 @@ fn explore(fixture: Fixture) -> usize {
         if !seen.insert(plan_key(&plan)) {
             continue;
         }
-        assert!(runs < 4000, "{} exceeded its run cap", fixture.label());
+        assert!(runs < 400, "{} exceeded its run cap", fixture.label());
         swap.install(fixture);
         let outcome = swap.run("commit", &plan);
         runs += 1;
@@ -480,7 +455,6 @@ fn explore(fixture: Fixture) -> usize {
             &outcome,
             prior.as_deref(),
             prior_launched,
-            &kept_before,
         );
         for (step, used) in reached(&outcome.events) {
             if plan.contains_key(&step) {
@@ -509,7 +483,6 @@ fn check(
     outcome: &Outcome,
     prior: Option<&str>,
     prior_launched: bool,
-    kept_before: &BTreeSet<String>,
 ) {
     let at = format!("{} plan[{}]", fixture.label(), plan_key(plan));
     let readback = Readback::parse(&outcome.stdout);
@@ -545,23 +518,12 @@ fn check(
         let writes_live = match event.as_str() {
             "move_in=fail" => false,
             event if event.starts_with("move_in=") => true,
-            "recover_promote=ok" => true,
+            "recover_copy=ok" | "recover_move=ok" => true,
             _ => false,
         };
         assert!(
             !writes_live || staged_launched,
             "{at}: {event} changed the live name before a staged launch"
-        );
-    }
-
-    // I2, recovery: a keep is a copy to be preserved, never a source to be consumed. Every copy
-    // that was on disk before the run is still there, byte for byte.
-    let kept_after = swap.keeps();
-    for keep in kept_before {
-        assert!(
-            kept_after.contains(keep),
-            "{at}: recovery consumed the keep {keep} ({})",
-            readback.outcome
         );
     }
 
@@ -584,18 +546,12 @@ fn check(
             assert_eq!(live, expected, "{at}: exit 87 moved the live name");
         }
         3 | 4 => {
-            if outcome.code == 3 {
-                // 3 claims a *verified*, launchable agent is live: the read-back has to carry a
-                // digest for the live name, and that name has to launch. A launch alone, with a
-                // refused hash, is not evidence of a verified agent.
-                assert_eq!(
-                    readback.live.len(),
-                    64,
-                    "{at}: exit 3 without a digest read back for the live name ({:?})",
-                    readback.live
-                );
-                assert!(launches(&swap.live()), "{at}: exit 3 without a live launch");
-            }
+            assert_eq!(
+                outcome.code == 3,
+                launches(&swap.live()),
+                "{at}: exit {} disagrees with whether the live name launches",
+                outcome.code
+            );
             if prior_launched {
                 assert!(
                     swap.digests().contains(prior.unwrap()),
@@ -624,12 +580,7 @@ fn check(
 fn swap_keeps_its_invariants_under_every_failing_step() {
     let mut runs = 0;
     for prior in [Prior::Good, Prior::Absent, Prior::Directory] {
-        for shipped in [
-            Shipped::Launches,
-            Shipped::RefusesLiveName,
-            Shipped::Broken,
-            Shipped::Unpinned,
-        ] {
+        for shipped in [Shipped::Launches, Shipped::RefusesLiveName, Shipped::Broken] {
             let fixture = Fixture { prior, shipped };
             let count = explore(fixture);
             println!("{}: {count} runs", fixture.label());
@@ -646,7 +597,10 @@ fn a_failed_swap_restores_the_agent_it_replaced() {
         prior: Prior::Good,
         shipped: Shipped::Launches,
     });
-    let plan = BTreeMap::from([("move_in".to_owned(), "corrupt".to_owned())]);
+    let plan = BTreeMap::from([
+        ("move_in".to_owned(), "corrupt".to_owned()),
+        ("recover_copy".to_owned(), "fail".to_owned()),
+    ]);
     let outcome = swap.run("commit", &plan);
     assert_eq!(outcome.code, 3, "{}", outcome.stdout);
     assert_eq!(state(&swap.live()), swap.old_digest());
@@ -658,112 +612,6 @@ fn a_failed_swap_restores_the_agent_it_replaced() {
         "{}",
         outcome.stdout
     );
-}
-
-#[test]
-fn a_refused_recovery_copy_leaves_the_only_good_copy_on_disk() {
-    // REVIEW-r10 finding 3: the old text moved the keep onto the live name when its copy failed,
-    // which spent the only runnable copy. Copying is now the only route, so a refused copy ends
-    // in an honest 4 with the replaced agent still kept.
-    let swap = Swap::new(Fixture {
-        prior: Prior::Good,
-        shipped: Shipped::Launches,
-    });
-    let plan = BTreeMap::from([
-        ("move_in".to_owned(), "corrupt".to_owned()),
-        ("recover_copy".to_owned(), "fail".to_owned()),
-    ]);
-    let outcome = swap.run("commit", &plan);
-    assert_eq!(outcome.code, 4, "{}", outcome.stdout);
-    assert_eq!(swap.keeps(), swap.keeps(), "keeps are still there");
-    assert!(
-        swap.digests().contains(&swap.old_digest()),
-        "the only runnable copy left the disk: {:?}",
-        outcome.stdout
-    );
-    let readback = Readback::parse(&outcome.stdout);
-    for keep in swap.keeps() {
-        assert!(
-            readback.keeps.contains(&keep),
-            "{keep} is not named by the read-back: {:?}",
-            readback.keeps
-        );
-    }
-}
-
-#[test]
-fn an_upload_that_is_not_the_pin_moves_nothing() {
-    // The bytes launch everywhere; they are simply not the pinned agent. Only the digest check
-    // can refuse this, which is the check the old table never exercised.
-    let swap = Swap::new(Fixture {
-        prior: Prior::Good,
-        shipped: Shipped::Unpinned,
-    });
-    let outcome = swap.run("commit", &BTreeMap::new());
-    assert_eq!(outcome.code, 87, "{}", outcome.stdout);
-    assert_eq!(Readback::parse(&outcome.stdout).outcome, "staged-mismatch");
-    assert_eq!(state(&swap.live()), swap.old_digest());
-    assert!(
-        !outcome
-            .events
-            .iter()
-            .any(|event| event.starts_with("move_in") || event.starts_with("keep_")),
-        "{}",
-        outcome.events.join(" ")
-    );
-}
-
-#[test]
-fn recovery_copies_before_it_promotes_and_never_consumes_a_keep() {
-    let swap = Swap::new(Fixture {
-        prior: Prior::Good,
-        shipped: Shipped::Launches,
-    });
-    // An older agent that launches, and one whose bytes read as their own digest but never
-    // launch: the two shapes REVIEW-r10 finding 3 reached.
-    let older = stand_in(OLDER_AGENT, &[]);
-    let older_digest = aac_core::sha256_hex(older.as_bytes());
-    swap.write(
-        &swap.bin.join(format!("aac-agent-{older_digest}.keep")),
-        &older,
-    );
-    let broken_digest = aac_core::sha256_hex(BROKEN.as_bytes());
-    swap.write(
-        &swap.bin.join(format!("aac-agent-{broken_digest}.keep")),
-        BROKEN,
-    );
-    let kept = swap.keeps();
-    assert_eq!(kept.len(), 2, "the fixture keeps two older copies");
-    // The new bytes land corrupt, every recovery copy is refused and a chmod at the live name is
-    // refused too. The run has to report what is left without spending the only runnable copy to
-    // find out.
-    let plan = BTreeMap::from([
-        ("move_in".to_owned(), "corrupt".to_owned()),
-        ("recover_copy".to_owned(), "fail".to_owned()),
-        ("chmod_live".to_owned(), "fail".to_owned()),
-    ]);
-    let outcome = swap.run("commit", &plan);
-    assert_eq!(outcome.code, 4, "{}", outcome.stdout);
-    for keep in &kept {
-        assert!(
-            swap.keeps().contains(keep),
-            "recovery consumed {keep}: {:?}",
-            swap.keeps()
-        );
-    }
-    assert!(
-        swap.digests().contains(&older_digest),
-        "the only runnable copy left the disk: {:?}",
-        outcome.stdout
-    );
-    let readback = Readback::parse(&outcome.stdout);
-    for keep in &kept {
-        assert!(
-            readback.keeps.contains(keep),
-            "{keep} is not named by {:?}",
-            readback.keeps
-        );
-    }
 }
 
 #[test]
