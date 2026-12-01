@@ -86,12 +86,16 @@ computed-padding seam. Each edge must update safe properties and content clearan
 **Home built by Rust.** The cut launcher serves Home natively, and the fixture servers answer the served view by
 default. `RUST_SERVICE_BINARY` names the `aac-http` binary the kit's own Rust service runs (else
 `dist/native/aac-http`, else `--set rustBinary=<path>`); a run without one refuses at setup, and `--set rustHome=0`
-runs the page's own view. The service gets the stubbed answers through the front door's native path — the three Home
-answers become its held generations (`/internal/home-inputs`), the composed Claude profiles become the manifest it
-reads, and the page's context header plus the feed ids answer `GET /api/views/home` and `GET /api/views/details`.
-`t.app.rustHome()` and the run folder's `rust-home.json` count what it built and refused.
+leaves `GET /api/views/home` to the server under test. The page composes no Home: an answer with no view shows the
+preparing state, and one that names a reason shows the server's line. The service gets the stubbed answers through
+the front door's native path — the three Home answers become its held generations (`/internal/home-inputs`), the
+composed Claude profiles become the manifest it reads, and the page's context header plus the feed ids answer
+`GET /api/views/home` and `GET /api/views/details`. `t.app.rustHome()` and the run folder's `rust-home.json` count
+what it built and refused.
 `checks/home-server-view.check.mjs` covers the switch, the real front-door wiring, the fixture Home drawn from Rust
-against the page's own draw (same JSON, DOM and pixels), and the Details sheet served for the stubbed accounts. The
+(the JSON this browser's `view-model.mjs` builds from the same answers, and that view's DOM at two sizes), the
+refusal edges at 402x874 and 1920x1080 (no generation prepares, a decline draws the server's line, Refresh recovers),
+and the Details sheet served for the stubbed accounts. The
 device fixture proxy takes `AAC_FIXTURE_RUST_HOME=<aac-http>` for the same, and then serves `/__d7/home-spec`, which
 runs the Home spec in the device's own browser.
 

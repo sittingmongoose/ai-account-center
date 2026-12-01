@@ -8,12 +8,13 @@
 // follows. The classic app (bridge.js) is unchanged. Pure apart from the injected fetch, storage, clock, timers and
 // sinks (tests/frame-dashboard.test.mjs).
 //
-// What it sends, through `emit(key, json)`: `dashboard`, `accounts`, `accounts-strength`, `details` ('' = closed),
-// `update`, `busy` ("true"/"false"), `refresh-interval`, plus `toast` ({kind, title, body,
+// What it sends, through `emit(key, json)`: `dashboard` (the served Home view, or '' while there is none),
+// `home-refusal` (the served answer's own refusal line, '' when it named none), `accounts`, `accounts-strength`,
+// `details` ('' = closed), `update`, `busy` ("true"/"false"), `refresh-interval`, plus `toast` ({kind, title, body,
 // ms}), `chrome` ({statusLead, statusStrong, statusMore}) and `signed-out` ({state: 'expired'|'default', reason}).
 // Until the first answer nothing is sent for Home but the chrome's "Refreshing": the page shows its loading state,
-// never zeros.
-import { dashboardViewModel, detailsViewModel, chromeView, intervalLabel, parseIntervalLabel, isCatalogPending, homeFormatProbe, homeZoneFacts } from './view-model.mjs';
+// never zeros. Home composes nothing here: the served view is its one source.
+import { detailsViewModel, chromeView, intervalLabel, parseIntervalLabel, isCatalogPending, homeFormatProbe, homeZoneFacts } from './view-model.mjs';
 import { needToasts } from './claude-signins.mjs';
 import { transportOf } from './transport.mjs';
 import { pageTable } from './page-tables.mjs';
@@ -27,6 +28,8 @@ const HOME_VIEW_KEY = 'aac.homeServerView';
 function readHomeOffer(storage) {
   try { return storage?.getItem(HOME_VIEW_KEY) === '1'; } catch { return false; }
 }
+/** Home draws only the server's view; a server that offers none leaves Home with this one line of the page's own. */
+const NO_HOME_OFFER = 'Home needs the server\'s account view, and this server does not offer it. Reload the app.';
 /** The frame's own commands (frame.rs): Refresh, Update apps and Sign out from the header. */
 /** The frame's own commands (Refresh, Update apps), from the runtime (`leptos/src/page_actions.rs`). */
 let frameCommands;
@@ -96,6 +99,12 @@ export function createFrameDashboard({
   // is remembered (HOME_VIEW_KEY), so the first read after a reload asks too; nothing is stored while it is off.
   let homeOffered = readHomeOffer(storage);
   let serverHome = null;
+  // Home draws only the served view: the JSON of the last one the server proved for the data this page holds
+  // (`null`: none yet), the last answer's own refusal line ('' : none), and whether an answer has been read at all.
+  let drawnHome = null;
+  let homeDecline = '';
+  let offerSeen = false;
+  let pushedRefusal = '';
   let updateJob = null;
   let updateStatusPending = false;
   let retryPending = false;
@@ -251,7 +260,9 @@ export function createFrameDashboard({
     disarmAccountsTimer(provider);
     accountsTimers.set(provider, schedule(() => { accountsTimers.delete(provider); void accountsRun('timer', { provider }); }, ms));
   }
-  /** A save's own answer is newer than any dashboard read already in flight: drop that read and start a fresh one. */
+  /** A save's own answer is newer than any dashboard read already in flight: drop that read and start a fresh one.
+   * Home draws only the served view, so the save's copy is not drawn there: the controller's own refresh effect (its
+   * reload, or the server's accounts-changed hint) reads Home's view again. */
   function applyAccountsData(next) {
     const reading = !!refreshing;
     refreshGeneration++;
@@ -398,12 +409,6 @@ export function createFrameDashboard({
     const timeZone = getDisplayTimeZone();
     return { now: at, timeZone, platform, intervalSeconds: refreshIntervalSeconds, username, host, formatProbe: homeFormatProbe(), zone: homeZoneFacts(timeZone, at) };
   }
-  /** The server's view is the page's only for the context it was built in (the clock aside: it was read just now). */
-  function sameHomeContext(sent) {
-    const { now: _sent, ...was } = sent;
-    const { now: _now, ...is } = homeContext();
-    return JSON.stringify(was) === JSON.stringify(is);
-  }
   function rememberHomeOffer(offered) {
     homeOffered = offered;
     try { if (offered) storage?.setItem(HOME_VIEW_KEY, '1'); else storage?.removeItem(HOME_VIEW_KEY); } catch {}
@@ -411,13 +416,33 @@ export function createFrameDashboard({
   function render() {
     if (!data || stopped) return;
     for (const item of needToasts(data, seenSignInNeeds)) toast(item.kind, item.title, item.body, 20000);
-    // The server's view is for the answer it came with, the page's context it was built in and no Open in progress:
-    // drawn once, right after that read.
-    const built = serverHome && serverHome.data === data && openProgress(claudeOpen.views(), profiles).size === 0 && sameHomeContext(serverHome.context) ? serverHome.json : null;
-    serverHome = null;
-    pushModel('dashboard', built ?? JSON.stringify(dashboardViewModel(data, context({ refreshing: false }))));
+    pushHome();
     if (openDetailsId) renderDetails(openDetailsId);
     renderAccounts();
+  }
+  /**
+   * Home's one source is the served view (GET /api/views/home): this page composes nothing. An answer draws its
+   * view once; an answer with no view is the server's refusal line when it named one, and the preparing state when
+   * it had nothing to compose from. A reading this page already drew stays drawn (the last view the server proved)
+   * until an answer replaces it or a refusal does; a failed read never erases it.
+   */
+  function pushHome() {
+    if (serverHome) {
+      // The view belongs to the answer it arrived with. (It was built for the context that read sent; the page no
+      // longer re-proves that context, because it never composes a view to compare with it.)
+      if (serverHome.data === data) drawnHome = serverHome.json;
+      serverHome = null;
+    }
+    // The bundled page and server ship together: a server that offers no Home view cannot draw Home at all.
+    const refusal = homeDecline || (offerSeen && !homeOffered ? NO_HOME_OFFER : '');
+    if (refusal) {
+      drawnHome = null;
+      if (pushedRefusal !== refusal) { pushedRefusal = refusal; view('home-refusal', refusal); }
+      return;
+    }
+    // The reason is cleared before the view is pushed: the page never holds both (home.rs `parse`).
+    if (pushedRefusal !== '') { pushedRefusal = ''; view('home-refusal', ''); }
+    pushModel('dashboard', drawnHome ?? '');
   }
   /** The session lifetime the server reported: kept for the sign-in page, which a proxy visitor is not told. */
   function learnSessionHours(hours) {
@@ -520,6 +545,7 @@ export function createFrameDashboard({
     if (!authenticated) return;
     if (refreshing && !force && !restart) return refreshing;
     const generation = ++refreshGeneration;
+    const seenBefore = offerSeen;
     renderChrome(true);
     const operation = (async () => {
       try {
@@ -550,8 +576,14 @@ export function createFrameDashboard({
           ]);
         if (generation !== refreshGeneration || !authenticated) return;
         if (next?.schemaVersion !== 1 || !Array.isArray(next.accounts)) throw new Error('Unsupported account dashboard response.');
-        rememberHomeOffer(Array.isArray(next.server?.views) && next.server.views.includes('home'));
-        serverHome = reply?.view && typeof reply.view === 'object' && !Array.isArray(reply.view) ? { data: next, json: JSON.stringify(reply.view), context: sent } : null;
+        const offeredNow = Array.isArray(next.server?.views) && next.server.views.includes('home');
+        offerSeen = true;
+        rememberHomeOffer(offeredNow);
+        // A reply governs Home: its view is drawn, and its absence of one (with the server's reason, if it named
+        // one) takes the last drawn view away. A read without a reply never erases a view the server proved.
+        homeDecline = reply && typeof reply.decline === 'string' ? reply.decline : '';
+        serverHome = reply?.view && typeof reply.view === 'object' && !Array.isArray(reply.view) ? { data: next, json: JSON.stringify(reply.view) } : null;
+        if (reply && !serverHome) drawnHome = null;
         serverData = next;
         data = next;
         pushAccountsDashboard(next);
@@ -563,8 +595,12 @@ export function createFrameDashboard({
         // next answer that carries the inventory replaces it.
         if (antigravityProfiles !== null && antigravityProfiles !== undefined) antigravityInventory = antigravityProfiles;
         render();
-        // the page's actions and refusals follow the accounts: read them again with each refresh while it is open
+        // The page's actions and refusals follow the accounts: read them again with each refresh while it is open
         if (currentPage === 'accounts') void accounts.loadRegistry();
+        // A browser that had never read an answer asked its three answers (no offer was known to ask the view
+        // route): now that the offer is known, read the served view for this data at once, or Home would keep
+        // preparing until the next timer. Once per session, never on a failed view read.
+        if (!seenBefore && !reply && homeOffered) void refresh(false, true);
       } catch (error) {
         if (generation === refreshGeneration && authenticated) failure(`${error.message} The last received readings stay visible.`, 'Refresh failed');
       }
@@ -649,6 +685,7 @@ export function createFrameDashboard({
     authenticated = false;
     refreshGeneration++; openDetailsId = ''; pushed.clear();
     data = null; serverData = null; pushAccountsDashboard(null); profiles = []; antigravityInventory = null;
+    serverHome = null; drawnHome = null; homeDecline = ''; offerSeen = false; pushedRefusal = '';
     claudeOpen.reset();
     accounts.reset();
   }

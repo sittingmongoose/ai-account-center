@@ -40,7 +40,43 @@ test('the start draws nothing before the dashboard answers: only the page\'s loa
   holdDashboard.release();
   const ctl = await starting;
   try {
-    assert.ok(ctl.last('dashboard'), 'Home is drawn once it answers');
+    // Home composes nothing: this fixture's server offers no view, so Home is told so in one line and is given no
+    // view to draw -- never numbers of its own making.
+    assert.equal(ctl.emitted.some((e) => e.key === 'dashboard'), false, 'no view is ever drawn from a server that offers none');
+    assert.match(ctl.last('home-refusal'), /does not offer it/, 'the page is told why Home cannot be drawn');
+  } finally { ctl.c.stop(); }
+});
+
+test('Home draws only the served view: no generation prepares, a decline is the server\'s reason, a view wins', async () => {
+  const { server: base } = fixtureServer();
+  const dashboard = await base('GET', '/api/accounts/dashboard?platform=mac&refresh=false');
+  const offered = { ...dashboard.payload, server: { version: '', commit: null, views: ['home'] } };
+  const line = 'Home cannot be shown: this browser\'s number or date formats could not be proven. Refresh to try again.';
+  let answer = { view: null };
+  const server = async (method, path, body) => {
+    if (path.startsWith('/api/views/home?')) return { payload: { schemaVersion: 1, dashboard: offered, profiles: [], antigravity: null, ...answer } };
+    if (method === 'GET' && path.startsWith('/api/accounts/dashboard?')) return { payload: offered };
+    return base(method, path, body);
+  };
+  const ctl = await loadController(server);
+  try {
+    // An answer with no view and no reason: nothing to draw yet, so Home keeps preparing (an empty dashboard).
+    assert.equal(ctl.last('dashboard'), '', 'the preparing state is an empty dashboard, never a composed one');
+    assert.equal(ctl.last('home-refusal') ?? '', '', 'and no refusal either');
+    // A declined answer: the server's own line. The view the page held is not drawn under it (`home.rs` `parse`).
+    answer = { view: null, decline: line };
+    await ctl.command('refresh');
+    assert.equal(ctl.last('home-refusal'), line);
+    // A served view: the reason is cleared before the view is pushed, and the bytes are the server's.
+    const view = { version: 3, sections: [], cards: [], registry: [], chrome: { statusLead: 'Updated', statusStrong: '30s ago', statusMore: 'live', statusTip: '', refreshing: false, username: '', host: '' } };
+    answer = { view };
+    await ctl.command('refresh');
+    assert.equal(ctl.last('home-refusal'), '');
+    assert.deepEqual(JSON.parse(ctl.last('dashboard')), view);
+    // An answer with no view and no reason after a drawn one: the page returns to preparing rather than keep it.
+    answer = { view: null };
+    await ctl.command('refresh');
+    assert.equal(ctl.last('dashboard'), '');
   } finally { ctl.c.stop(); }
 });
 
@@ -127,8 +163,10 @@ test('open access reads Home through the same reads', async () => {
   };
   const ctl = await loadController(server, { page: 'accounts' });
   try {
-    // Open mode draws the readings it can read (F4), never a blank "sign-in is off" Home.
-    assert.equal(JSON.parse(ctl.last('dashboard')).chrome.statusLead, 'Updated');
+    // Open mode reads the same served view (F4), never a blank "sign-in is off" Home; the first answer teaches the
+    // page that Home is offered, and the read it then makes draws it without waiting for a timer.
+    for (let i = 0; i < 64; i++) { const drawn = ctl.last('dashboard'); if (typeof drawn === 'string' && drawn !== '') break; await flush(1); }
+    assert.deepEqual(JSON.parse(ctl.last('dashboard')), served, 'the served view, not a page-composed one');
     assert.equal(ctl.emitted.some((e) => e.key === 'signed-out'), false);
     // The next read asks for the server's view (the dashboard offered it) and draws exactly it.
     await ctl.command('refresh');

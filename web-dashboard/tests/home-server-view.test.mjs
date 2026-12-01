@@ -1,7 +1,7 @@
-// D7: Home drawn from the server's view (GET /api/views/home, aac-views::home). The page asks for it only once a
-// dashboard answer offers it (`server.views`), draws it once for the answer it came with, and keeps today's path in
-// every other case: switch off, a view the server declined, an Open in progress, a route that is gone or failed.
-// Synthetic data only; controller proof, not visual QA (the browser kit's Home checks run with the switch on and off).
+// D7: Home drawn from the server's view (GET /api/views/home, aac-views::home). The page composes no Home: it asks
+// for the view once a dashboard answer offers it (`server.views`), draws that answer's view once, draws the server's
+// own reason when the answer has no view and names one, and keeps its preparing state when there is nothing to draw.
+// Synthetic data only; controller proof, not visual QA (the browser kit's Home checks run the refusal edges).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { installWasmSeam } from './wasm-seam-stub.mjs';
@@ -13,6 +13,8 @@ import { dashboardViewModel } from '../public/view-model.mjs';
 import { setDisplayTimeZone, getDisplayTimeZone } from '../public/time-format.mjs';
 
 const MARK = 'drawn from the server view';
+const REFUSAL = 'Home cannot be shown: this browser\'s number or date formats could not be proven. Refresh to try again.';
+const NO_OFFER = 'Home needs the server\'s account view, and this server does not offer it. Reload the app.';
 const markedView = () => ({
   version: 3,
   sections: [],
@@ -50,36 +52,41 @@ function offering({ offer = true, home = (reply) => ({ payload: reply }), over =
   return { s, server, asked };
 }
 
-const drawn = (ctl) => JSON.parse(ctl.last('dashboard'));
+/** The JSON Home was last given ('' is the preparing state; never a page-composed view). */
+const drawn = (ctl) => ctl.last('dashboard') ?? '';
+/** Loads finish by telling Home something (a view, a reason, or the preparing state): wait for that one push. */
+async function settle(ctl) {
+  for (let i = 0; i < 200; i++) {
+    if (ctl.last('dashboard') !== undefined || ctl.last('home-refusal') !== undefined) return;
+    await flush(1);
+  }
+}
+
 const homeReads = (ctl) => ctl.calls.filter((c) => c.path.startsWith('/api/views/home?')).length;
 const threeReads = (ctl) => ctl.calls.filter((c) => c.path.startsWith('/api/accounts/dashboard?')).length;
 
-test('switch off: the dashboard offers nothing and the page never asks for the server view', async () => {
+test('switch off: the dashboard offers nothing, nothing is asked, and Home says so in one line', async () => {
   const { server } = offering({ offer: false });
   const ctl = await loadController(server);
   try {
+    await settle(ctl);
     await ctl.command('refresh');
     await ctl.command('refresh');
     assert.equal(homeReads(ctl), 0);
     assert.equal(threeReads(ctl), 3);
-    assert.notEqual(drawn(ctl).chrome.statusLead, MARK);
+    assert.equal(drawn(ctl), '', 'no view, and none composed');
+    assert.equal(ctl.last('home-refusal'), NO_OFFER);
   } finally { ctl.c.stop(); }
 });
 
-test('switch on: after the first answer offers it, a refresh is one read and Home is the server view, once', async () => {
+test('switch on: the first answer\'s offer reads the view at once, and the 60 s tick never composes one', async () => {
   const { server } = offering();
   const ctl = await loadController(server);
   try {
-    // the first read cannot know yet: the three answers, the page's own view
-    assert.equal(homeReads(ctl), 0);
-    assert.notEqual(drawn(ctl).chrome.statusLead, MARK);
-    // the start's last 60 s timer is the redraw tick (each refresh then sets a new 60 s usage read after it)
-    const tick = ctl.intervals.findLast((i) => i.ms === 60_000);
-    const before = ctl.calls.length;
-    await ctl.command('refresh');
-    const after = ctl.calls.slice(before).map((c) => c.path);
-    assert.deepEqual(after.filter((p) => /dashboard|desktop-profiles\b(?!\/)|antigravity\/profiles|views\/home/.test(p)), ['/api/views/home?platform=mac&refresh=true']);
-    assert.equal(drawn(ctl).chrome.statusLead, MARK, 'the server view is drawn as it came');
+    // the first read cannot know the offer: its three answers teach it, and the view is read at once for that data
+    await settle(ctl);
+    assert.equal(homeReads(ctl), 1, 'one read, right after the answer that offered it');
+    assert.equal(JSON.parse(drawn(ctl)).chrome.statusLead, MARK, 'the server view is drawn as it came');
     // the page context travels as one URI-encoded JSON header; the server reads only these keys
     const sent = ctl.headers.findLast((h) => h.path.startsWith('/api/views/home?')).headers['X-AAC-Home-Context'];
     assert.match(sent, /^[\x21-\x7e]+$/, 'ASCII on the wire');
@@ -93,31 +100,48 @@ test('switch on: after the first answer offers it, a refresh is one read and Hom
     // the display zone's offsets this engine found, over whole UTC days around the page's clock (UTC: one segment)
     const day = Math.floor(context.now / 86_400_000) * 86_400_000;
     assert.deepEqual(context.zone, { from: day - 120 * 86_400_000, to: day + 400 * 86_400_000, offsets: [[day - 120 * 86_400_000, 0]] });
-    // between refreshes the clock tick draws the page's own view of the same answer
+    // Between refreshes the redraw tick keeps the server's view: no read, no second composer, nothing pushed. start()
+    // arms its four timers as one block (3 s, 30 s, 15 s, 60 s redraw) after the usage read's, so the redraw tick is
+    // the 60 s entry right after the 15 s one.
+    const tick = ctl.intervals[ctl.intervals.findIndex((i) => i.ms === 15_000) + 1];
+    assert.equal(tick?.ms, 60_000, 'the redraw tick is armed');
+    const before = ctl.emitted.length;
     tick.fn();
     await flush();
-    assert.notEqual(drawn(ctl).chrome.statusLead, MARK);
-    assert.equal(drawn(ctl).chrome.statusLead, 'Updated');
+    assert.equal(ctl.emitted.length, before, 'nothing is pushed: the view the server proved still stands');
+    assert.equal(JSON.parse(drawn(ctl)).chrome.statusLead, MARK);
+    // a Refresh is one read: the view route, nothing else for Home
+    const callsBefore = ctl.calls.length;
+    await ctl.command('refresh');
+    const after = ctl.calls.slice(callsBefore).map((c) => c.path);
+    assert.deepEqual(after.filter((p) => /dashboard|desktop-profiles\b(?!\/)|antigravity\/profiles|views\/home/.test(p)), ['/api/views/home?platform=mac&refresh=true']);
   } finally { ctl.c.stop(); }
 });
 
-test('a declined view (view null) is the page\'s own view of the same answer', async () => {
+test('a declined view (view null with a reason) draws the server\'s line, never a view', async () => {
+  const { server } = offering({ home: (reply) => ({ payload: { ...reply, view: null, decline: REFUSAL } }) });
+  const ctl = await loadController(server);
+  try {
+    await settle(ctl);
+    await ctl.command('refresh');
+    assert.equal(homeReads(ctl), 2);
+    assert.equal(ctl.last('home-refusal'), REFUSAL);
+    assert.equal(drawn(ctl), '', 'the page composes nothing to put under a refusal');
+  } finally { ctl.c.stop(); }
+});
+
+test('an answer with no view and no reason prepares: no view, no refusal', async () => {
   const { server } = offering({ home: (reply) => ({ payload: { ...reply, view: null } }) });
   const ctl = await loadController(server);
   try {
+    await settle(ctl);
     await ctl.command('refresh');
-    assert.equal(homeReads(ctl), 1);
-    const state = ctl.c.state?.() ?? {};
-    assert.ok(state, 'controller state');
-    const own = drawn(ctl);
-    assert.notEqual(own.chrome.statusLead, MARK);
-    assert.equal(own.version, 3);
-    assert.ok(own.sections.some((s) => s.id === 'codex' && s.rows.length === 2), 'the Codex rows of the fixture');
+    assert.equal(drawn(ctl), '', 'the preparing state is an empty dashboard');
+    assert.equal(ctl.last('home-refusal') ?? '', '', 'and no refusal either');
   } finally { ctl.c.stop(); }
 });
 
-test('the server view and the page view of one answer are the same JSON when the server proves it (the spec\'s rule)', async () => {
-  // The page passes the server's JSON through unchanged: what aac-views proves equal is what is drawn.
+test('the server view is drawn as sent: what aac-views proves equal is what is drawn', async () => {
   let replyView = null;
   const { server } = offering({
     home: (reply) => {
@@ -127,6 +151,7 @@ test('the server view and the page view of one answer are the same JSON when the
   });
   const ctl = await loadController(server);
   try {
+    await settle(ctl);
     await ctl.command('refresh');
     sameView(ctl.last('dashboard'), JSON.stringify(replyView), 'drawn as sent');
   } finally { ctl.c.stop(); }
@@ -143,16 +168,17 @@ for (const [label, answer] of [
     const { server } = offering({ home: (reply) => (failing ? answer : { payload: reply }) });
     const ctl = await loadController(server);
     try {
+      await settle(ctl);
       const toastsBefore = ctl.toasts().length;
       await ctl.command('refresh');
-      assert.equal(homeReads(ctl), 1);
-      assert.equal(threeReads(ctl), 2, 'the start, then the fallback of this refresh');
-      assert.notEqual(drawn(ctl).chrome.statusLead, MARK);
+      assert.equal(homeReads(ctl), 2);
+      assert.equal(threeReads(ctl), 3, 'the start and its offer read, then the fallback of this refresh');
+      assert.equal(drawn(ctl), '', 'no view this read: the page prepares rather than compose one');
       assert.equal(ctl.toasts().length, toastsBefore, 'no failure is reported: the readings arrived');
       failing = false;
       await ctl.command('refresh');
-      assert.equal(homeReads(ctl), 2, 'the fallback answer offered it again');
-      assert.equal(drawn(ctl).chrome.statusLead, MARK);
+      assert.equal(homeReads(ctl), 3, 'the fallback answer offered it again');
+      assert.equal(JSON.parse(drawn(ctl)).chrome.statusLead, MARK);
     } finally { ctl.c.stop(); }
   });
 }
@@ -161,16 +187,17 @@ test('a 401 from the server view ends the session as any read does; nothing is r
   const { s, server } = offering();
   const ctl = await loadController(server);
   try {
+    await settle(ctl);
     s.signedIn = false;
     const before = threeReads(ctl);
     await ctl.command('refresh');
-    assert.equal(homeReads(ctl), 1);
+    assert.equal(homeReads(ctl), 2);
     assert.equal(threeReads(ctl), before, 'no fallback reads after a sign-out');
     assert.ok(ctl.last('signed-out'), 'the page is signed out');
   } finally { ctl.c.stop(); }
 });
 
-test('a Claude Open in progress: its row line is the page\'s, so the page draws its own view', async () => {
+test('a Claude Open in progress does not make the page compose: the server\'s view is drawn as sent', async () => {
   const { server } = offering({
     over: {
       accounts: (updated) => [
@@ -183,9 +210,10 @@ test('a Claude Open in progress: its row line is the page\'s, so the page draws 
   });
   const ctl = await loadController(server);
   try {
+    await settle(ctl);
     await ctl.command('refresh');
-    assert.equal(homeReads(ctl), 1);
-    assert.notEqual(drawn(ctl).chrome.statusLead, MARK);
+    assert.equal(homeReads(ctl), 2);
+    assert.equal(JSON.parse(drawn(ctl)).chrome.statusLead, MARK, 'the answer\'s view, with no page line added');
   } finally { ctl.c.stop(); }
 });
 
@@ -202,7 +230,7 @@ test('a remembered offer: the first read after a reload waits for the saved zone
     assert.ok(order.indexOf('/api/accounts/preferences') < order.indexOf('/api/views/home'), 'the zone is read first');
     const context = JSON.parse(decodeURIComponent(ctl.headers.find((h) => h.path.startsWith('/api/views/home?')).headers['X-AAC-Home-Context']));
     assert.equal(context.timeZone, 'UTC', 'the saved zone, not the default');
-    assert.equal(drawn(ctl).chrome.statusLead, MARK, 'the first draw is the server view');
+    assert.equal(JSON.parse(drawn(ctl)).chrome.statusLead, MARK, 'the first draw is the server view');
   } finally { ctl.c.stop(); }
 });
 
@@ -215,12 +243,13 @@ test('a remembered offer the server no longer makes (switch off): one fallback, 
     assert.equal(threeReads(ctl), 1);
     assert.equal(stored.has('aac.homeServerView'), false);
     assert.equal(ctl.toasts().filter((t) => t.kind === 'err').length, 0);
+    assert.equal(ctl.last('home-refusal'), NO_OFFER);
     await ctl.command('refresh');
     assert.equal(homeReads(ctl), 1, 'not asked again');
   } finally { ctl.c.stop(); }
 });
 
-test('a view built in a zone the page left while it was read is not drawn: the page draws its own', async () => {
+test('a view is drawn as sent even if the display zone moves while it is read (the page does not re-prove context)', async () => {
   let release = null;
   const { server } = offering({
     home: async (reply) => {
@@ -231,14 +260,15 @@ test('a view built in a zone the page left while it was read is not drawn: the p
   const zone = getDisplayTimeZone();
   const ctl = await loadController(server);
   try {
+    await settle(ctl);
     assert.ok(ctl.c.command('refresh'));
     await flush();
     assert.ok(release, 'the server view is in flight');
     setDisplayTimeZone('Asia/Kolkata');
     release();
     await flush(16);
-    assert.equal(homeReads(ctl), 1);
-    assert.notEqual(drawn(ctl).chrome.statusLead, MARK);
+    assert.equal(homeReads(ctl), 2);
+    assert.equal(JSON.parse(drawn(ctl)).chrome.statusLead, MARK);
   } finally {
     ctl.c.stop();
     setDisplayTimeZone(zone);

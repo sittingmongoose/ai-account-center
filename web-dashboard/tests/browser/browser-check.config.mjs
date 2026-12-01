@@ -24,7 +24,7 @@ export default (ctx) => {
 	}
 	if (ctx.fleet) throw new Error('--host: the dashboard listens on 127.0.0.1 and setup is loopback-only, so a browser on another machine can\'t use it. Run from a checkout on that machine.');
 	const rustBinary = path.resolve(String(ctx.args.rustBinary || process.env.RUST_SERVICE_BINARY || path.join(root, 'dist', 'native', 'aac-http')));
-	if (rustHome && !fs.existsSync(rustBinary)) throw new Error(`rustHome: no aac-http binary at ${rustBinary} (set RUST_SERVICE_BINARY, or build it on a build host: cargo build --release --locked -p aac-http; --set rustHome=0 runs the page's own view)`);
+	if (rustHome && !fs.existsSync(rustBinary)) throw new Error(`rustHome: no aac-http binary at ${rustBinary} (set RUST_SERVICE_BINARY, or build it on a build host: cargo build --release --locked -p aac-http; --set rustHome=0 leaves GET /api/views/home to the server under test)`);
 	let builder = null;
 	/** Per page: the Home inputs a check stubbed (path -> JSON). */
 	const homeStubs = new WeakMap();
@@ -160,10 +160,11 @@ export default (ctx) => {
 				return true;
 			},
 			// Synthetic API answers (shape them like src/web-server/services/*-types.ts; made-up names only). The
-			// fixture servers answer the served view by default (`--set rustHome=0` for the page's own): Home's three
-			// answers also feed GET /api/views/home and GET /api/views/details — the dashboard offers the server view
-			// (and the page is told it was offered before, so its first read asks), and the kit's Rust service builds
-			// those views from the stubbed data through its own fed generations (startRustBuilder above).
+			// fixture servers answer the served view by default (`--set rustHome=0` leaves the route to the server
+			// under test): Home's three answers also feed GET /api/views/home and GET /api/views/details — the
+			// dashboard offers the server view (and the page is told it was offered before, so its first read asks),
+			// and the kit's Rust service builds those views from the stubbed data through its own fed generations
+			// (startRustBuilder above).
 			async stub(t, apiPath, json) {
 				if (!rustHome || !builder || !HOME_INPUTS.has(apiPath)) {
 					await t.page.route((u) => new URL(u).pathname === apiPath, (r) => r.fulfill({ json }));
