@@ -375,7 +375,7 @@ mod tests {
             1
         );
         assert_eq!(answer.read("muse"), &json!(7));
-        let cost: u64 = answer.rows.iter().map(|r| r.tokens[0] as u64).sum();
+        let cost: u64 = answer.rows.iter().map(|r| r.tokens[0]).sum();
         assert_eq!(cost, 12, "the good rows of both tools stay");
         assert!(answer.had_rows("codex") && answer.had_rows("claude"));
     }

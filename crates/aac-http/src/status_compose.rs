@@ -3635,7 +3635,7 @@ mod tests {
         let row = |label: &str| {
             view["accounts"]
                 .as_array()
-                .unwrap()
+                .expect("accounts")
                 .iter()
                 .find(|r| r["window"] == label)
                 .cloned()
