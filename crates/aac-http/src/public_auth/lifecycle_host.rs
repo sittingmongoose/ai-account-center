@@ -121,7 +121,7 @@ mod unix {
         true
     }
 
-    #[derive(Deserialize, Serialize)]
+    #[derive(Clone, Deserialize, Serialize)]
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
     struct Packet {
         method: String,
@@ -136,6 +136,11 @@ mod unix {
         /// older front door does not send it: the absence means plain, the only safe guess.
         #[serde(default = "unstated_hop_is_plain")]
         plain: bool,
+        /// The request's own peer sits in the install's trusted networks. A plain hop may only
+        /// carry a destructive change when this is true; an older front door does not send it,
+        /// and an absent fact must guess the refusing way.
+        #[serde(default)]
+        trusted: bool,
         local: bool,
         origin_present: bool,
         same_origin: bool,
@@ -244,6 +249,7 @@ mod unix {
             body: STANDARD.encode(bytes),
             secure: access.secure_transport,
             plain: access.plain_transport,
+            trusted: access.trusted_peer,
             local: access.local_access,
             origin_present: access.origin_present,
             same_origin: access.same_origin,
@@ -408,6 +414,7 @@ mod unix {
                 principal: identity,
                 secure_transport: packet.secure,
                 plain_transport: packet.plain,
+                trusted_peer: packet.trusted,
                 origin_present: packet.origin_present,
                 same_origin: packet.same_origin,
                 local_access: packet.local,
@@ -508,14 +515,15 @@ mod unix {
             );
         }
 
-        /// The bytes the front door sends for one request. `plain` is the hop's own transport,
-        /// which an older front door does not send at all.
+        /// The bytes the front door sends for one request. `plain` is the hop's own transport and
+        /// `trusted` the peer's own standing, which an older front door does not send at all.
         fn packet(
             method: &str,
             target: &str,
             body: &str,
             secure: bool,
             plain: Option<bool>,
+            trusted: Option<bool>,
         ) -> Vec<u8> {
             let mut value = json!({
                 "method": method,
@@ -531,6 +539,9 @@ mod unix {
             });
             if let Some(plain) = plain {
                 value["plain"] = json!(plain);
+            }
+            if let Some(trusted) = trusted {
+                value["trusted"] = json!(trusted);
             }
             serde_json::to_vec(&value).unwrap()
         }
@@ -557,11 +568,13 @@ mod unix {
             .unwrap()
         }
 
-        /// B2: the front door now sends the hop's own transport, and the private side reads it
-        /// back instead of assuming a secure hop. Both the in-process link and the adopted socket
-        /// deliver these bytes to `receive`, so one packet pins the fact on both.
+        /// B2: the front door sends the hop's own transport and the peer's own trust, and the
+        /// private side reads them back instead of assuming a secure hop. Both the in-process
+        /// link and the adopted socket deliver these bytes to `receive`, so one packet pins the
+        /// facts on both. A trusted plain hop (the owner's LAN case) may carry the change; the
+        /// same plain hop from an untrusted peer may not.
         #[test]
-        fn a_plain_hop_survives_the_private_hop_and_a_secure_one_stays_secure() {
+        fn the_private_hop_carries_the_hop_and_the_peers_trust() {
             let plain = Packet {
                 method: "DELETE".into(),
                 target: "/api/accounts/web-session/opencode-wallet".into(),
@@ -571,6 +584,7 @@ mod unix {
                 body: STANDARD.encode("{}"),
                 secure: true,
                 plain: true,
+                trusted: false,
                 local: false,
                 origin_present: true,
                 same_origin: true,
@@ -580,6 +594,11 @@ mod unix {
             };
             let value = serde_json::to_value(&plain).unwrap();
             assert_eq!(value["plain"], json!(true), "the front door sends the hop");
+            assert_eq!(
+                value["trusted"],
+                json!(false),
+                "the front door sends the peer's trust"
+            );
             let decoded = decode(serde_json::from_value(value).unwrap(), &principal(), false)
                 .expect("the packet decodes");
             let access = decoded
@@ -587,13 +606,30 @@ mod unix {
                 .get::<DashboardAccess>()
                 .expect("the hop is described");
             assert!(access.plain_transport, "the plain hop survives the hop");
+            assert!(!access.trusted_peer, "an untrusted peer stays untrusted");
             assert!(
                 !lifecycle::destructive_hop(access),
-                "so a destructive change is still refused on the private side"
+                "so a destructive change is refused on the private side"
+            );
+
+            let trusted_plain = Packet {
+                trusted: true,
+                ..plain.clone()
+            };
+            let decoded = decode(trusted_plain, &principal(), false).expect("the packet decodes");
+            let access = decoded
+                .extensions()
+                .get::<DashboardAccess>()
+                .expect("the hop is described");
+            assert!(access.trusted_peer, "a trusted peer stays trusted");
+            assert!(
+                lifecycle::destructive_hop(access),
+                "the owner's signed-in LAN hop may carry the change"
             );
 
             let secure = Packet {
                 plain: false,
+                trusted: false,
                 ..plain
             };
             let decoded = decode(secure, &principal(), false).expect("the packet decodes");
@@ -605,10 +641,11 @@ mod unix {
             assert!(lifecycle::destructive_hop(access));
         }
 
-        /// B2, in-process owner: a trusted plain packet is refused for deleting the stored
-        /// session, and the refusal carries the destructive routes' code.
+        /// B2, in-process owner: the same plain hop is refused for deleting the stored session
+        /// when the peer is outside the trusted networks, and the refusal carries the destructive
+        /// routes' code.
         #[tokio::test]
-        async fn an_in_process_owner_refuses_a_trusted_plain_deletion() {
+        async fn an_in_process_owner_refuses_a_plain_deletion_from_an_untrusted_peer() {
             let dir = tempfile::tempdir().unwrap();
             let (native, jobs) = owner(dir.path()).await;
             let bytes = packet(
@@ -617,6 +654,7 @@ mod unix {
                 r#"{"accountId":"opencode-go:usage"}"#,
                 true,
                 Some(true),
+                Some(false),
             );
             let reply = receive(&native, &principal(), &bytes, false).await;
             assert_eq!(reply.status(), 403);
@@ -626,8 +664,35 @@ mod unix {
             jobs.stop().await;
         }
 
-        /// B2, an older front door: no `plain` field at all. The hop reads as plain, so the
-        /// deletion is refused, while a read still answers on the same shape.
+        /// B2, in-process owner, the owner's LAN case: a signed-in peer the install trusts passes
+        /// the destructive gate over the plain hop, so the deletion runs.
+        #[tokio::test]
+        async fn an_in_process_owner_deletes_for_a_plain_request_from_a_trusted_peer() {
+            let dir = tempfile::tempdir().unwrap();
+            let (native, jobs) = owner(dir.path()).await;
+            let bytes = packet(
+                "DELETE",
+                "/api/accounts/web-session/opencode-wallet",
+                r#"{"accountId":"opencode-go:usage"}"#,
+                true,
+                Some(true),
+                Some(true),
+            );
+            let reply = receive(&native, &principal(), &bytes, false).await;
+            let status = reply.status();
+            let text = String::from_utf8(to_bytes(reply.into_body(), 8192).await.unwrap().to_vec())
+                .unwrap();
+            assert_eq!(status, 200, "{text}");
+            let body: serde_json::Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(
+                body["deleted"], false,
+                "the empty store had nothing to delete"
+            );
+            jobs.stop().await;
+        }
+
+        /// B2, an older front door: no `plain` field at all. The hop reads as plain and the peer
+        /// as untrusted, so the deletion is refused, while a read still answers on the same shape.
         #[tokio::test]
         async fn an_older_front_doors_packet_is_read_as_a_plain_hop() {
             let dir = tempfile::tempdir().unwrap();
@@ -638,19 +703,20 @@ mod unix {
                 r#"{"accountId":"opencode-go:usage"}"#,
                 true,
                 None,
+                None,
             );
             let reply = receive(&native, &principal(), &bytes, false).await;
             assert_eq!(reply.status(), 403, "an unstated hop is a plain hop");
-            let bytes = packet("GET", "/api/accounts/web-session", "", true, None);
+            let bytes = packet("GET", "/api/accounts/web-session", "", true, None, None);
             let reply = receive(&native, &principal(), &bytes, false).await;
             assert_eq!(reply.status(), 200, "a read still answers");
             jobs.stop().await;
         }
 
-        /// B2, adopted owner: the same bytes over the socket the front door uses to reach a
-        /// service that is already running in another process.
+        /// B2, adopted owner: the same untrusted plain bytes over the socket the front door uses
+        /// to reach a service that is already running in another process.
         #[tokio::test]
-        async fn an_adopted_owner_refuses_a_trusted_plain_deletion() {
+        async fn an_adopted_owner_refuses_a_plain_deletion_from_an_untrusted_peer() {
             let dir = tempfile::tempdir().unwrap();
             let (native, jobs) = owner(dir.path()).await;
             let handler = native.clone();
@@ -676,6 +742,7 @@ mod unix {
                 r#"{"accountId":"opencode-go:usage"}"#,
                 true,
                 Some(true),
+                None,
             );
             let reply = reqwest::Client::new()
                 .post(format!("http://{address}{ENDPOINT}"))

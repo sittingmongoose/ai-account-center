@@ -567,9 +567,10 @@ mod tests {
     use super::*;
     use axum::body::Body;
 
-    fn admitted(plain: bool, body: &'static str) -> Request {
+    fn admitted(plain: bool, trusted: bool, body: &'static str) -> Request {
         let mut access = DashboardAccess::test_browser();
         access.plain_transport = plain;
+        access.trusted_peer = trusted;
         let mut request = Request::builder()
             .method(Method::PUT)
             .header("origin", "http://127.0.0.1:3000")
@@ -580,10 +581,12 @@ mod tests {
         request
     }
 
-    /// F2 (AUTH-AUDIT): a settings, preferences or visibility save is a change, so a trusted
-    /// plain network hop must not carry it; loopback and an encrypted hop still may.
+    /// F2 (AUTH-AUDIT) and the owner's LAN case: a settings, preferences or visibility save is a
+    /// change. A signed-in private-LAN peer over plain HTTP saves it when the install trusts its
+    /// local network (the owner's deployment); the same plain hop from a peer the trust ranges do
+    /// not cover is still refused, and loopback still saves.
     #[tokio::test]
-    async fn a_plain_hop_cannot_write_settings_preferences_or_visibility() {
+    async fn a_trusted_plain_hop_saves_and_an_untrusted_one_cannot() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         let settings = Settings::new(root, DashboardEvents(tokio::sync::broadcast::channel(4).0));
@@ -593,13 +596,15 @@ mod tests {
             (Family::Visibility, "{}", 8 * 1024),
         ];
         for (family, body, cap) in bodies {
-            for plain in [true, false] {
-                let reply = settings.write(admitted(plain, body), family, cap).await;
-                if plain {
-                    let reply = reply.expect_err("a plain hop must not change settings");
+            for (plain, trusted) in [(false, false), (true, true), (true, false)] {
+                let reply = settings
+                    .write(admitted(plain, trusted, body), family, cap)
+                    .await;
+                if plain && !trusted {
+                    let reply = reply.expect_err("an untrusted plain hop must not change settings");
                     assert_eq!(reply.status(), 403);
                 } else {
-                    reply.expect("the loopback hop still saves");
+                    reply.expect("a loopback or trusted-LAN hop still saves");
                 }
             }
         }

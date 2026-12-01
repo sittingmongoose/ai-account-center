@@ -2388,6 +2388,7 @@ mod tests {
                     principal: principal.clone(),
                     secure_transport: secure,
                     plain_transport: false,
+                    trusted_peer: false,
                     same_origin,
                     origin_present,
                     local_access: true,

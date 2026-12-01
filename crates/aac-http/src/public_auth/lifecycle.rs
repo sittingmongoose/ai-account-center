@@ -260,6 +260,7 @@ mod tests {
             },
             secure_transport: true,
             plain_transport: false,
+            trusted_peer: false,
             same_origin: true,
             origin_present: true,
             local_access: true,
@@ -292,13 +293,15 @@ mod tests {
         );
     }
 
-    /// AU-1: `Connection::secure` counts a trusted local network, so with `trust_local_network`
-    /// on, a plain LAN peer is "secure" for the credential rules and the destructive gate used to
-    /// let it through. A session minted on that hop can be replayed from a peer the trust ranges
-    /// do not cover, and the transport it recorded is `plain`. A plain hop must therefore refuse a
-    /// destructive change, and the two hops that are not plain must still be allowed.
-    #[test]
-    fn a_plain_hop_refuses_a_destructive_change_even_when_the_network_is_trusted() {
+    /// AU-1 and the owner's LAN deployment: `Connection::secure` counts a trusted local network,
+    /// so with `trust_local_network` on a plain LAN peer is "secure" for the credential rules. A
+    /// signed-in peer that is itself inside `trusted_networks` may therefore carry a destructive
+    /// change over plain HTTP (the owner's dashboard at `http://<server IP>:port`). A plain hop
+    /// from any other peer may not: a session minted on the trusted hop and replayed from outside
+    /// the ranges records a plain transport, and that is where AU-1 refused it. Loopback and TLS
+    /// always may.
+    #[tokio::test]
+    async fn only_a_trusted_peer_may_carry_a_destructive_change_over_a_plain_hop() {
         assert!(
             secure_hop(&access()).is_ok(),
             "a direct loopback hop still carries a destructive change"
@@ -311,16 +314,38 @@ mod tests {
             "an encrypted hop still carries a destructive change"
         );
 
-        // A trusted LAN peer on plain HTTP: `secure_transport` is true because the network is
-        // trusted, and the transport it recorded is plain.
+        // The owner's hop: a private-LAN peer on plain HTTP, inside `trusted_networks`.
         let mut trusted_plain = access();
-        trusted_plain.secure_transport = true;
         trusted_plain.plain_transport = true;
+        trusted_plain.trusted_peer = true;
         trusted_plain.direct_loopback = false;
         trusted_plain.credential_transport = "plain";
-        let reply = secure_hop(&trusted_plain)
-            .expect_err("a plain hop must not carry a destructive change");
+        assert!(
+            secure_hop(&trusted_plain).is_ok(),
+            "a signed-in peer the install trusts may save over plain HTTP"
+        );
+
+        // A plain hop the trust ranges do not cover: refused, with the destructive routes' code.
+        let mut public_plain = trusted_plain.clone();
+        public_plain.secure_transport = false;
+        public_plain.trusted_peer = false;
+        let reply = secure_hop(&public_plain).expect_err("a public plain hop must be refused");
         assert_eq!(reply.status(), 403);
+        let text = to_bytes(reply.into_body(), 2048).await.unwrap();
+        assert!(
+            String::from_utf8_lossy(&text).contains("secure_transport_required"),
+            "{text:?}"
+        );
+
+        // The AU-1 replay shape: the front door never produces a secure plain hop from an
+        // untrusted peer, but the predicate must ask the peer's own trust rather than assume it
+        // from `secure_transport`.
+        let mut replay = trusted_plain.clone();
+        replay.trusted_peer = false;
+        assert!(
+            secure_hop(&replay).is_err(),
+            "a plain hop is not trusted just because it is secure"
+        );
     }
 
     /// X2: the mutation admission's origin half was unmeasurable — every fixture set

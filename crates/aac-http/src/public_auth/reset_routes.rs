@@ -524,6 +524,7 @@ mod tests {
             },
             secure_transport: true,
             plain_transport: false,
+            trusted_peer: false,
             same_origin,
             origin_present,
             local_access: true,
@@ -536,9 +537,23 @@ mod tests {
     }
 
     /// A trusted LAN peer on plain HTTP: `secure_transport` is true because the network is
-    /// trusted, and the transport it recorded is plain.
+    /// trusted, the transport it recorded is plain, and the peer itself is inside
+    /// `trusted_networks`.
     fn trusted_plain_hop() -> DashboardAccess {
         DashboardAccess {
+            plain_transport: true,
+            trusted_peer: true,
+            direct_loopback: false,
+            credential_transport: "plain",
+            ..access(true, true)
+        }
+    }
+
+    /// The same plain hop from a peer the trust ranges do not cover: `secure_transport` is false
+    /// and the change must still refuse.
+    fn public_plain_hop() -> DashboardAccess {
+        DashboardAccess {
+            secure_transport: false,
             plain_transport: true,
             direct_loopback: false,
             credential_transport: "plain",
@@ -569,13 +584,13 @@ mod tests {
         })
     }
 
-    /// B1: a grant (prepare) and a claim spend a real provider reset, so both ask the shared
-    /// destructive predicate — secure and not a plain hop. A trusted plain-LAN request is
-    /// `secure` for the credential rules and was admitted here before; it must be refused, while
-    /// an encrypted hop still passes the gate and the session and origin checks still answer
-    /// first, in that order.
+    /// B1 + the owner's LAN case: a grant (prepare) and a claim spend a real provider reset, so
+    /// both ask the shared destructive predicate. A signed-in request from a private peer the
+    /// install trusts may spend one over plain HTTP (the owner's `trust_local_network` LAN
+    /// dashboard); the same plain hop from a peer the trust ranges do not cover may not. The
+    /// session, origin and body checks still answer first, in their order.
     #[tokio::test]
-    async fn a_trusted_plain_hop_cannot_prepare_or_claim_a_reset() {
+    async fn a_trusted_plain_hop_prepares_or_claims_a_reset_but_a_public_one_cannot() {
         let root = tempfile::tempdir().unwrap();
         let owner = owner(root.path());
         for path in [
@@ -585,13 +600,28 @@ mod tests {
             let Some((route, account)) = route(&Method::POST, path) else {
                 panic!("the public route serves {path}")
             };
-            // The hop gate itself: a trusted plain hop is refused, before any ledger or provider
-            // work, with the same code the destructive routes use.
+            // The owner's hop passes the gate: the empty body is what refuses it next, which
+            // pins that the hop was not the refusal.
             let reply = admitted(
                 Arc::clone(&owner),
                 route,
                 account.to_owned(),
                 post(path, trusted_plain_hop()),
+            )
+            .await;
+            assert_eq!(reply.status(), 400, "{path}");
+            let bytes = axum::body::to_bytes(reply.into_body(), 2048).await.unwrap();
+            assert!(
+                String::from_utf8_lossy(&bytes).contains("invalid-body"),
+                "{path}: {bytes:?}"
+            );
+            // AU-1: the same plain hop from a peer outside `trusted_networks` is refused before
+            // any ledger or provider work, with the destructive routes' code.
+            let reply = admitted(
+                Arc::clone(&owner),
+                route,
+                account.to_owned(),
+                post(path, public_plain_hop()),
             )
             .await;
             assert_eq!(reply.status(), 403, "{path}");
@@ -600,8 +630,7 @@ mod tests {
                 String::from_utf8_lossy(&bytes).contains("secure_transport_required"),
                 "{path}: {bytes:?}"
             );
-            // A secure hop passes the same gate; the empty body is what refuses it next, which
-            // pins that the hop was not the refusal.
+            // An encrypted hop passes the same gate.
             let reply = admitted(
                 Arc::clone(&owner),
                 route,
@@ -625,7 +654,7 @@ mod tests {
                     path,
                     DashboardAccess {
                         same_origin: false,
-                        ..trusted_plain_hop()
+                        ..public_plain_hop()
                     },
                 ),
             )

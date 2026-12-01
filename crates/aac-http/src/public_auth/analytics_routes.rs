@@ -579,6 +579,7 @@ mod tests {
             },
             secure_transport: true,
             plain_transport: false,
+            trusted_peer: false,
             same_origin,
             origin_present,
             local_access: true,

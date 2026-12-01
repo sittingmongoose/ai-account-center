@@ -663,6 +663,7 @@ mod tests {
             },
             secure_transport: secure,
             plain_transport: false,
+            trusted_peer: false,
             same_origin,
             origin_present: same_origin,
             local_access: true,
@@ -684,9 +685,22 @@ mod tests {
     }
 
     /// A trusted LAN peer on plain HTTP: `secure_transport` is true because the network is
-    /// trusted, and the transport it recorded is plain.
+    /// trusted, the transport it recorded is plain, and the peer itself is inside
+    /// `trusted_networks`.
     fn trusted_plain_access() -> DashboardAccess {
         DashboardAccess {
+            plain_transport: true,
+            trusted_peer: true,
+            direct_loopback: false,
+            credential_transport: "plain",
+            ..browser_access(true, true)
+        }
+    }
+
+    /// The same plain hop from a peer the trust ranges do not cover: `secure_transport` is false.
+    fn public_plain_access() -> DashboardAccess {
+        DashboardAccess {
+            secure_transport: false,
             plain_transport: true,
             direct_loopback: false,
             credential_transport: "plain",
@@ -1011,13 +1025,13 @@ mod tests {
         assert!(body["sessions"]["opencode-wallet"].is_null());
         assert!(body["sessions"]["qwen"].is_null());
 
-        // 9b. B1: deleting a stored session is destructive, so a trusted plain hop is refused and
-        // the saved session is left where it is.
+        // 9b. B1/AU-1: deleting a stored session is destructive, so a plain hop from a peer the
+        // trust ranges do not cover is refused and the saved session is left where it is.
         let del_req = json_request(
             Method::DELETE,
             "/api/accounts/web-session/opencode-wallet",
             json!({ "accountId": "opencode-go:usage" }),
-            trusted_plain_access(),
+            public_plain_access(),
         );
         let reply = handle_delete(&native, Surface::OpencodeWallet, del_req).await;
         assert_eq!(reply.status(), 403);
@@ -1048,6 +1062,24 @@ mod tests {
             web_session::load_for_account(&root, Surface::OpencodeWallet, "opencode-go:usage")
                 .unwrap()
                 .is_none()
+        );
+
+        // 11. The owner's case: the same deletion from a signed-in private-LAN peer over plain
+        // HTTP, where the install trusts its local network, passes the destructive gate (the
+        // slot is already gone, so it honestly reports nothing deleted rather than refusing).
+        let del_req = json_request(
+            Method::DELETE,
+            "/api/accounts/web-session/opencode-wallet",
+            json!({ "accountId": "opencode-go:usage" }),
+            trusted_plain_access(),
+        );
+        let reply = handle_delete(&native, Surface::OpencodeWallet, del_req).await;
+        assert_eq!(reply.status(), 200);
+        let body: Value =
+            serde_json::from_slice(&to_bytes(reply.into_body(), 8192).await.unwrap()).unwrap();
+        assert_eq!(
+            body["deleted"], false,
+            "the trusted plain hop was not refused"
         );
 
         jobs.stop().await;

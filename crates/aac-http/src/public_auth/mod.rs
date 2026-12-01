@@ -70,6 +70,10 @@ pub struct DashboardAccess {
     /// `secure_transport` can still be true here, because `trust_local_network` counts a trusted
     /// peer as secure for the credential rules; a destructive change asks this fact too (AU-1).
     pub plain_transport: bool,
+    /// This peer itself sits in the install's `trusted_networks` (`trust_local_network` on), not
+    /// a loopback socket, a trusted proxy or a forwarded hop. A plain hop from such a peer is the
+    /// owner's LAN deployment; a plain hop from any other peer is not (AU-1 replay).
+    pub trusted_peer: bool,
     /// The origin passes the dashboard's host and loopback-alias checks.
     pub same_origin: bool,
     /// An Origin header was present and nonempty.
@@ -134,6 +138,7 @@ impl DashboardAccess {
             },
             secure_transport: true,
             plain_transport: false,
+            trusted_peer: false,
             same_origin: true,
             origin_present: true,
             local_access: true,
@@ -1468,6 +1473,7 @@ fn authorize(state: &mut AuthRuntime, facts: Facts, ws: bool) -> Decision {
             principal,
             secure_transport: req.connection.secure,
             plain_transport: matches!(req.connection.transport, policy::Transport::Plain),
+            trusted_peer: req.connection.trusted,
             same_origin: origin,
             origin_present: header(&req.headers, "origin").is_some_and(|value| !value.is_empty()),
             local_access: local,

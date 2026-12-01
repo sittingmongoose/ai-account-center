@@ -607,6 +607,7 @@ mod tests {
             },
             secure_transport: secure,
             plain_transport: false,
+            trusted_peer: false,
             same_origin: true,
             origin_present,
             local_access: true,
@@ -666,6 +667,41 @@ mod tests {
             !listed(&root, "opencode-go:acct:52f3251b"),
             "a refused removal leaves the registry untouched"
         );
+        jobs.stop().await;
+    }
+
+    /// The owner's LAN case: a removal from a signed-in private-LAN peer over plain HTTP, where
+    /// the install trusts its local network, passes the destructive admission — it answers
+    /// exactly what the loopback hop answers (the account is absent here, so that is
+    /// `unknown_account`), never the transport refusal.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_trusted_plain_hop_removes_as_the_loopback_hop_does() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let (native, jobs) = start_native(&root).await;
+        let trusted_plain = DashboardAccess {
+            plain_transport: true,
+            trusted_peer: true,
+            credential_transport: "plain",
+            direct_loopback: false,
+            ..access(true, true)
+        };
+        let reply = super::handle(
+            &native,
+            "opencode-go:acct:52f3251b",
+            removal(trusted_plain),
+        )
+        .await;
+        assert_eq!(reply.status(), 404, "the trusted plain hop was not refused");
+        let body: serde_json::Value =
+            serde_json::from_slice(&axum::body::to_bytes(reply.into_body(), 4096).await.unwrap())
+                .unwrap();
+        assert_eq!(body["code"], "unknown_account");
         jobs.stop().await;
     }
 

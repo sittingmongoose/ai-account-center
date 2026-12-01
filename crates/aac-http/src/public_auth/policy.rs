@@ -284,7 +284,8 @@ pub(super) struct Connection {
     pub(super) lan_proxy: bool,
     pub(super) via_proxy: bool,
     pub(super) direct_loopback: bool,
-    trusted: bool,
+    /// The peer itself is inside `trusted_networks` with `trust_local_network` on.
+    pub(super) trusted: bool,
     pub(super) transport: Transport,
     pub(super) secure: bool,
     lan_encrypted: bool,
