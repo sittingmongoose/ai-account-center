@@ -71,6 +71,7 @@ export async function startRustBuilder(binary, repo) {
 					try { json = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch {}
 					if (res.statusCode === 200 && json && json.view && json.view.version === 7) { stats.views++; resolve(json); return; }
 					stats.viewsRefused++;
+					stats.lastDecline = res.headers['x-aac-decline'] || `status ${res.statusCode}`;
 					resolve(null);
 				});
 			});

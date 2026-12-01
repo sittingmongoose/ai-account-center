@@ -48,11 +48,18 @@ const FORMATS = [
  * blank page.
  */
 async function serveView(t, payloadFor) {
+	t.page.on('response', async (res) => {
+		if (res.status() === 503 && res.url().includes('/api/views/analytics')) {
+			const body = await res.json().catch(() => null);
+			console.log('[kit] 503 from', new URL(res.url()).origin, 'decline:', res.headers()['x-aac-decline'] || 'none', 'code:', body?.code, 'retry:', res.headers()['retry-after'], 'at', Date.now());
+		}
+	});
 	await t.page.route((u) => new URL(u).pathname === '/api/views/analytics', async (r) => {
 		const request = r.request();
 		const payload = await payloadFor(new URL(request.url()), request);
 		const answer = await t.app.rustAnalytics(payload, request.headers()['x-aac-analytics-context']);
 		if (!answer) {
+			console.log('[kit] composer refused:', JSON.stringify({ decline: t.app.rustAnalyticsStats()?.lastDecline, range: payload.range?.preset, bytes: JSON.stringify(payload).length }));
 			await r.fulfill({ status: 503, headers: { 'retry-after': '1' }, json: { error: 'the kit\'s composer refused this answer', code: 'analytics_view_unavailable' } });
 			return;
 		}

@@ -287,7 +287,12 @@ pub fn quota_axis(
     let t0 = (now - 7 * D).max(hist_start.unwrap_or(now - D));
     let span = now - t0;
     if span <= 0 {
-        return None;
+        // `quotaAxis`'s own answer when the history starts at or after the page's clock (an empty store: nothing has
+        // been collected yet): the axis has no span to tick, and the block draws no ticks rather than refusing.
+        return Some(QuotaAxis {
+            t0,
+            ticks: Vec::new(),
+        });
     }
     let span_f = span as f64;
     let step = [H, 2 * H, 3 * H, 6 * H, 12 * H, D]
@@ -537,6 +542,20 @@ mod tests {
                 (0.75, "6 AM".to_owned()),
             ]
         );
+    }
+
+    #[test]
+    fn a_history_that_starts_now_is_an_empty_axis_not_a_refusal() {
+        // An empty store's history starts at the read's own instant, which the page's minute clock may already be
+        // behind: the axis then has no span, and `quotaAxis` answers no ticks instead of refusing the block.
+        let zone = intl::Zone::proven(NOW - 60 * D, NOW + 60 * D, &[[NOW - 60 * D, 0]])
+            .expect("a UTC window");
+        let axis = quota_axis(Some(NOW), NOW, &zone, style()).expect("an axis");
+        assert_eq!(axis.t0, NOW);
+        assert!(axis.ticks.is_empty());
+        let ahead = quota_axis(Some(NOW + 5_000), NOW, &zone, style()).expect("an axis");
+        assert_eq!(ahead.t0, NOW + 5_000);
+        assert!(ahead.ticks.is_empty());
     }
 
     #[test]
