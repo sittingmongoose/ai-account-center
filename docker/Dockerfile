@@ -97,7 +97,7 @@ RUN \
   jq -e --arg commit "$AAC_BUILD_COMMIT" \
     '.version == 1 and .commit == $commit and .dirty == false and .onMain == true and (.lineage | type == "array" and .[0] == $commit)' \
     /stage/dist/build-info.json >/dev/null; \
-  wasm_rel=$(jq -er 'select(.schemaVersion == 2 and .framework == "leptos" and .target == "wasm32-unknown-unknown") | .wasm.path' /stage/dist/ui/ui-build-manifest.json); \
+  wasm_rel=$(jq -er 'select(.schemaVersion == 3 and .framework == "leptos" and .target == "wasm32-unknown-unknown") | .wasm.path' /stage/dist/ui/ui-build-manifest.json); \
   wasm_sha=$(jq -er '.wasm.sha256' /stage/dist/ui/ui-build-manifest.json); \
   wasm_bytes=$(jq -er '.wasm.bytes' /stage/dist/ui/ui-build-manifest.json); \
   test -f "/stage/dist/ui/${wasm_rel}"; \
