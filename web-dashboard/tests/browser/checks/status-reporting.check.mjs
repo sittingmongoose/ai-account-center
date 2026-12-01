@@ -416,7 +416,6 @@ export const tests = {
       await t.check(`${format.name}: a carried doing line says the summary's age`, carried[c + 1] === 'Rebasing the lane branch onto main.' && carried[c + 2] === 'as of 20 h ago', JSON.stringify(carried.slice(c, c + 3)));
       if (format.mobile) await t.page.keyboard.press('Escape');
       // The roster row's corner says the summary's age, never the heartbeat's 2 min.
-      if (format.mobile) await t.page.keyboard.press('Escape');
       const cornerEl = t.page.locator('.c2-row', { hasText: 'Settings managers' }).locator('.c2-age');
       const corner = (await cornerEl.textContent()).trim();
       await t.check(`${format.name}: the roster row says when the summary was written`, /^updated \S/.test(corner) && !/2 min/.test(corner), corner);

@@ -180,10 +180,24 @@ fn headline(snapshot: &V) -> Option<V> {
     if let Some(worst) = worst {
         let task = worst["looping"]["task"]
             .as_str()
+            .filter(|task| !task.trim().is_empty())
             .map(|t| format!(", task {t}"))
             .unwrap_or_default();
-        let verb = if loops.len() == 1 { "is" } else { "are" };
-        runs.extend([json!({"text":" · "}), json!({"text":format!("{} {verb} looping ({}{task})",plural(loops.len(),"pinned thread"),owner(worst)?),"strong":true,"tone":"warn"})]);
+        // A board entry (no task of its own) is not a "pinned thread" (RECHECK-1 L8): say how many
+        // loops there are on pinned threads, and let the name say which thread or board.
+        let board_only = loops
+            .iter()
+            .any(|u| u["looping"]["task"].as_str().is_none_or(|task| task.trim().is_empty()));
+        let noun = if board_only {
+            format!("{} on pinned threads", plural(loops.len(), "loop"))
+        } else {
+            let verb = if loops.len() == 1 { "is" } else { "are" };
+            format!("{} {verb} looping", plural(loops.len(), "pinned thread"))
+        };
+        runs.extend([
+            json!({"text":" · "}),
+            json!({"text":format!("{noun} ({}{task})",owner(worst)?),"strong":true,"tone":"warn"}),
+        ]);
     }
     if let Some(first) = waiting.first() {
         let suffix = if waiting.len() == 1 { "s" } else { "" };

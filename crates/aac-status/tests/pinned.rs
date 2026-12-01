@@ -999,6 +999,52 @@ fn a_legacy_owner_wait_without_a_card_does_not_exempt_a_lapsed_heartbeat() {
 }
 
 #[test]
+fn one_wait_from_two_tasks_names_both_tasks() {
+    // RECHECK-1 L9: the same owner-wait words from two different tasks used to collapse into one
+    // line, so the page was one task short. One line, both tasks named; the structured waits stay
+    // two, so the sheet lists each task's wait.
+    let built = input(json!({
+        "pins": [pin("t1", json!("a"))],
+        "threads": [thread(json!({
+            "t3Thread": "t1", "state": "working", "writtenAtMs": NOW - 200_000
+        }))],
+        "tasks": [{
+            "writer":"vm.pm7-build", "writtenAtMs": NOW - 200_000, "seq":1,
+            "project":"pm7", "stream":"f",
+            "items":[
+                {"id":"F-01","title":"Icon","state":"blocked",
+                 "blockedOn":{"kind":"owner","what":"Approve the plan","since":null}},
+                {"id":"F-02","title":"Tray","state":"blocked",
+                 "blockedOn":{"kind":"owner","what":"Approve the plan","since":null}}
+            ]
+        }]
+    }));
+    let update = one_update(&built);
+    assert_eq!(update.waits.len(), 2, "both tasks keep their own wait");
+    assert_eq!(
+        update.blocked.as_ref().unwrap().text,
+        "Blocked: Approve the plan (waiting on owner) (F-01, F-02)."
+    );
+    // One task's words stay one plain line: the task list only appears when it disambiguates.
+    let single = input(json!({
+        "pins": [pin("t1", json!("a"))],
+        "threads": [thread(json!({
+            "t3Thread": "t1", "state": "working", "writtenAtMs": NOW - 200_000
+        }))],
+        "tasks": [{
+            "writer":"vm.pm7-build", "writtenAtMs": NOW - 200_000, "seq":1,
+            "project":"pm7", "stream":"f",
+            "items":[{"id":"F-01","title":"Icon","state":"blocked",
+                      "blockedOn":{"kind":"owner","what":"Approve the plan","since":null}}]
+        }]
+    }));
+    assert_eq!(
+        one_update(&single).blocked.as_ref().unwrap().text,
+        "Blocked: Approve the plan (waiting on owner)."
+    );
+}
+
+#[test]
 fn the_loop_rule_matches_fail_wording_by_prefix() {
     // B3: reviewers here word a failing round "FAIL, one Medium"; the rule must read it as a
     // fail the way it already reads "PASS WITH NOTES" as a pass.

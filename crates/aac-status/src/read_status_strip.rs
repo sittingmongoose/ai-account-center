@@ -85,7 +85,18 @@ pub(super) fn compose(view: &V) -> Option<V> {
                 }
             })
             .collect::<Vec<_>>();
-        items.push(json!({"key":"looping","value":n.to_string(),"label":one(n,"thread looping","threads looping"),"short":"looping","tone":"bad","section":"pinned","detail":format!("{n} pinned {} looping: {}.",one(n,"thread is","threads are"),listed(&names))}));
+        // A board entry (no task of its own) is not a "pinned thread" (RECHECK-1 L8).
+        let board_only = loops.iter().any(|u| s(&u["looping"]["task"]).trim().is_empty());
+        let sentence = if board_only {
+            format!("{n} {} on pinned threads: {}.", one(n, "loop", "loops"), listed(&names))
+        } else {
+            format!(
+                "{n} pinned {} looping: {}.",
+                one(n, "thread is", "threads are"),
+                listed(&names)
+            )
+        };
+        items.push(json!({"key":"looping","value":n.to_string(),"label":one(n,"thread looping","threads looping"),"short":"looping","tone":"bad","section":"pinned","detail":sentence}));
     }
     if !waiting.is_empty() {
         let n = waiting.len();
@@ -282,6 +293,57 @@ mod tests {
         let strip = compose(&view).expect("nor the strip: a stream with no counts has nothing to subtract");
         assert_eq!(strip["items"][0]["key"], "questions");
         assert_eq!(item(&strip, "done").expect("the done item")["value"], "4/6");
+    }
+
+    #[test]
+    fn a_looping_board_is_a_loop_on_pinned_threads() {
+        // RECHECK-1 L8: a board that loops is not a "pinned thread". A task's loop keeps the old
+        // wording, because then the entry really is a pinned thread's own loop.
+        let mut body = body();
+        body["pinned"]["updates"] = json!([{
+            "id": "t9", "title": "Projects lead",
+            "looping": {"answer": "yes", "task": "", "text": "Paging."},
+            "board": {"writer": "vm.projects-lead", "shared": true, "streamLabel": "Projects"},
+            "blocked": {"waitingOnYou": false, "text": "None."}
+        }]);
+        let view = crate::http_views::status_owned(body).expect("the headline composes");
+        let text = runs(&view);
+        assert!(
+            text.contains("1 loop on pinned threads (the Projects board kept by vm.projects-lead)"),
+            "{text:?}"
+        );
+        let strip = compose(&view).expect("the strip composes");
+        let looping = item(&strip, "looping").expect("the looping item");
+        assert_eq!(
+            looping["detail"],
+            "1 loop on pinned threads: the Projects board kept by vm.projects-lead."
+        );
+
+        let mut body = body_with_looping_task();
+        body["pinned"]["updates"][0]["title"] = json!("A thread");
+        let view = crate::http_views::status_owned(body).expect("the headline composes");
+        let text = runs(&view);
+        assert!(
+            text.contains("1 pinned thread is looping (A thread, task F-07)"),
+            "{text:?}"
+        );
+        let strip = compose(&view).expect("the strip composes");
+        assert_eq!(
+            item(&strip, "looping").expect("the looping item")["detail"],
+            "1 pinned thread is looping: A thread (task F-07)."
+        );
+    }
+
+    /// The same body with one pin whose board reports a looping task.
+    fn body_with_looping_task() -> V {
+        let mut body = body();
+        body["pinned"]["updates"] = json!([{
+            "id": "t9", "title": "Thread t9",
+            "looping": {"answer": "yes", "task": "F-07", "text": "Paging."},
+            "board": {"writer": "vm.pm7-build", "shared": false},
+            "blocked": {"waitingOnYou": false, "text": "None."}
+        }]);
+        body
     }
 
     #[test]

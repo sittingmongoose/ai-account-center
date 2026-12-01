@@ -958,6 +958,32 @@ fn push_wait(waits: &mut Vec<WaitOut>, wait: WaitOut) {
     waits.push(wait);
 }
 
+/// The blocked sentences, in report order, each once: the same words from different tasks keep one
+/// line that names every task ("Approve the plan (waiting on owner) (SWEEP, PRESS)", RECHECK-1 L9).
+fn clustered_blocked(blocked: Vec<(String, Option<String>)>) -> Vec<String> {
+    let mut groups: Vec<(String, Vec<String>)> = Vec::new();
+    for (words, task) in blocked {
+        match groups.iter_mut().find(|(held, _)| *held == words) {
+            Some((_, tasks)) => {
+                if let Some(task) = task.filter(|task| !tasks.contains(task)) {
+                    tasks.push(task);
+                }
+            }
+            None => groups.push((words, task.into_iter().collect())),
+        }
+    }
+    groups
+        .into_iter()
+        .map(|(words, tasks)| {
+            if tasks.len() > 1 {
+                format!("{words} ({})", tasks.join(", "))
+            } else {
+                words
+            }
+        })
+        .collect()
+}
+
 /// Words in report order, each once: `Vec::dedup` drops only neighbours, and the same owner wait
 /// comes from the thread and again from its status with board waits between.
 fn unique_words(words: Vec<String>) -> Vec<String> {
@@ -1448,7 +1474,10 @@ fn compose_update(
     }
 
     // ---- Blocked / waiting on you ----------------------------------------------------------
-    let mut blocked: Vec<String> = Vec::new();
+    // One entry per blocked wait: its sentence, and the task it names. Two waits with the same
+    // words from different tasks keep both task names (RECHECK-1 L9); the same words from one
+    // task, or from no task, are one line.
+    let mut blocked: Vec<(String, Option<String>)> = Vec::new();
     // Blocked in so many words with no `blockedOn` to name: the state is known, the reason
     // is not, and neither may be dropped — the update says blocked and that the report does
     // not say on what, never "None.".
@@ -1475,10 +1504,13 @@ fn compose_update(
     };
     if let Some(kind) = thread.and_then(|doc| doc.blocked_on.as_ref()) {
         push_wait(&mut waits, blocked_wait(kind, None, "thread"));
-        blocked.push(format!(
-            "{} (waiting on {})",
-            kind.what,
-            addition_text(&kind.additions, "who").as_deref().unwrap_or(&kind.kind)
+        blocked.push((
+            format!(
+                "{} (waiting on {})",
+                kind.what,
+                addition_text(&kind.additions, "who").as_deref().unwrap_or(&kind.kind)
+            ),
+            None,
         ));
     } else if thread.is_some_and(|doc| doc.state == "blocked") {
         let words = "Blocked; the report does not say on what.".to_string();
@@ -1506,10 +1538,13 @@ fn compose_update(
             // An item that names a blocker is a blocked item, whatever its state column says.
             if let Some(kind) = &item.blocked_on {
                 push_wait(&mut waits, blocked_wait(kind, Some(&item.id), "tasks"));
-                blocked.push(format!(
-                    "{} (waiting on {})",
-                    kind.what,
-                    addition_text(&kind.additions, "who").as_deref().unwrap_or(&kind.kind)
+                blocked.push((
+                    format!(
+                        "{} (waiting on {})",
+                        kind.what,
+                        addition_text(&kind.additions, "who").as_deref().unwrap_or(&kind.kind)
+                    ),
+                    Some(item.id.clone()),
                 ));
             } else if item.state == "blocked" {
                 // Name the item; the reason was not reported to name.
@@ -1553,16 +1588,19 @@ fn compose_update(
                     from: "status",
                 },
             );
-            blocked.push(format!(
-                "{} (waiting on {})",
-                text,
-                who.as_deref().unwrap_or(&blocker.waiting_on)
+            blocked.push((
+                format!(
+                    "{} (waiting on {})",
+                    text,
+                    who.as_deref().unwrap_or(&blocker.waiting_on)
+                ),
+                None,
             ));
         }
     }
     update.waits = waits;
     update.card_title = cards.first().map(|card| card.title.clone());
-    let blocked = unique_words(blocked);
+    let blocked = clustered_blocked(blocked);
     let mut parts: Vec<String> = Vec::new();
     if !cards.is_empty() {
         let since = cards
