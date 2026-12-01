@@ -3,7 +3,10 @@
  * endpoint with a native HTTP client, the build context excludes private and
  * rebuilt trees, and the runtime ships no Node or Python interpreter.
  */
-import { readFileSync } from 'fs';
+import { readFileSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'fs';
+import { spawnSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'bun:test';
 
 const dockerfile = readFileSync('docker/Dockerfile', 'utf8');
@@ -139,6 +142,38 @@ describe('the image packages the gated release tarball and keeps interpreters ou
     expect(compose).toContain('AAC_RELEASE_DIR');
     expect(compose).toContain('AAC_BUILD_COMMIT');
     expect(compose).toContain('AAC_RELEASE_TGZ');
+  });
+
+  it('refuses to skip the checkout verification when a verifier is missing', () => {
+    // REVIEW-r17a B2: with Node present and Cargo absent the shipped block skipped every checkout
+    // check and could reach the success footer. It must name the missing tool and stop, and
+    // --skip-checkout-verify stays the deliberate bypass.
+    const smoke = readFileSync('docker/smoke-test.sh', 'utf8');
+    const start = smoke.indexOf('if [[ "$VERIFY_AGAINST_CHECKOUT" != "off" ]]; then');
+    expect(start).toBeGreaterThanOrEqual(0);
+    const end = smoke.indexOf('docker cp "$CONTAINER:/app"', start);
+    expect(end).toBeGreaterThan(start);
+    const block = smoke.slice(start, end);
+    const dir = mkdtempSync(join(tmpdir(), 'smoke-verify-'));
+    const tools = join(dir, 'bin');
+    mkdirSync(tools);
+    symlinkSync('/bin/true', join(tools, 'node'));
+    const script = join(dir, 'block.sh');
+    writeFileSync(
+      script,
+      `set -euo pipefail\nVERIFY_AGAINST_CHECKOUT=auto\n${block}\nfi\necho REACHED-STAGER\n`
+    );
+    const nodeOnly = spawnSync('/bin/bash', [script], { encoding: 'utf8', env: { PATH: tools } });
+    expect(nodeOnly.stdout).not.toContain('REACHED-STAGER');
+    expect(nodeOnly.status).toBe(1);
+    expect(nodeOnly.stderr).toContain("'cargo'");
+    symlinkSync('/bin/true', join(tools, 'cargo'));
+    const both = spawnSync('/bin/bash', [script], {
+      encoding: 'utf8',
+      env: { PATH: `${tools}:/bin:/usr/bin` },
+    });
+    expect(both.status).toBe(0);
+    expect(both.stdout).toContain('REACHED-STAGER');
   });
 
   it('uses a non-Node runtime with SSH, tzdata, and no Python, Bun, or jq interpreter', () => {
