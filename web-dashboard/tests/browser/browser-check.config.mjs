@@ -214,9 +214,9 @@ export default (ctx) => {
 			},
 			/** `--set rustHome=1`: what the kit's Rust service built and refused so far (null with the switch off). */
 			rustHome() { return builder ? structuredClone(builder.stats) : null; },
-			/** The served Home view for a made-up dashboard and profiles (null: no builder, or the service refused and
-			 *  the answer is the front door's legacy shape with `view: null`). */
-			homeView({ dashboard, profiles = null, antigravity = null, contextHeader = '', platform = 'mac' }) {
+			/** The served Home view for a made-up dashboard and profiles (the front door's legacy shape with
+			 *  `view: null` when the service refuses it; `null` with no builder). */
+			homeView(_t, { dashboard, profiles = null, antigravity = null, contextHeader = '', platform = 'mac' }) {
 				return builder ? builder.reply({ dashboard, profiles, antigravity, contextHeader, platform }) : Promise.resolve(null);
 			},
 			/** The served Analytics view for a made-up answer and the page's context header (null: refused). */
