@@ -559,6 +559,15 @@ Each Scoreboard cell (task type, model, effort) gets a cost column: measured quo
 (median, n). Units come from the task type's `unit` in `catalog/task-types.json`; a run without a usable
 size counts per run.
 
+The dashboard also projects its validated catalog, seed diagnostics and ingest pass into
+`scoreboard_inputs_v1`. The table's name versions these inputs independently of the main
+Store schema. On startup the Scoreboard rescans the share and refreshes these rows. It
+reuses the existing run ledger, so an unchanged run is recorded only once. The previous
+release can reopen the same Store and reconstruct its own Scoreboard inputs from the
+share. Refused filenames stay out of durable rows and backups. A private, anonymous
+scratch database holds the current process's approved display labels and the catalog scan
+checkpoint.
+
 ### 7.5 What quota-watch would need to publish
 
 Its local `ledger.jsonl` keeps 8 days, and the share `quota/report.json` holds only the latest pass with

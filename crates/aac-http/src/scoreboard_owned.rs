@@ -27,11 +27,12 @@ use aac_status::read_context::{Date, Presentation};
 use aac_status::share::check::RunRow;
 use aac_status::share::{NodeFs, Problem, ReadError, ShareFs, is_missing, showable, stat_key};
 use aac_status::validate;
+use aac_store::scoreboard_inputs::{self, Input, Scratch};
 use aac_views::decline::Decline;
 use aac_views::js_json::Writer;
 use axum::body::Bytes;
 use indexmap::IndexMap;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value as Json, json};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -132,13 +133,19 @@ fn now_ms() -> u64 {
 }
 
 /// One ingest pass's state (`PassState`).
-#[derive(Clone, Default)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 struct PassState {
     state: String,
     more: bool,
     generation: u64,
     catalog_hash: String,
     problems: Vec<Json>,
+}
+
+#[derive(Default)]
+struct FullScan {
+    at: u64,
+    incarnation: u64,
 }
 
 /// One share-fallback (or test) run kept compactly when the store is unavailable.
@@ -515,8 +522,6 @@ impl PreparedDocs {
 
 /// The store's own facts the runs state and the view carry, which change only when the runs
 /// tables are written (`runsRecord`).
-type StoreFactsEntry = ((u64, u64, u64), Arc<StoreFacts>);
-
 struct StoreFacts {
     refused: Vec<Json>,
     identity: Json,
@@ -1132,24 +1137,65 @@ struct CachedRun {
     outcome: CachedOutcome,
 }
 
+fn open_scratch() -> aac_store::error::Result<Scratch> {
+    Scratch::open(tempfile::tempfile()?)
+}
+
+/// The session's published row lives in the open Store or the scratch database.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InputLocation {
+    Store(u64),
+    Scratch,
+}
+
+#[derive(Clone)]
+struct CatalogHead {
+    location: InputLocation,
+    fingerprint: String,
+    scanned_at: Option<i64>,
+}
+
+#[derive(Clone)]
+struct PassHead {
+    location: InputLocation,
+    generation: u64,
+    catalog_hash: String,
+    state: String,
+    more: bool,
+    problems_hash: String,
+}
+
+impl PassHead {
+    fn new(location: InputLocation, pass: &PassState) -> Self {
+        Self {
+            location,
+            generation: pass.generation,
+            catalog_hash: pass.catalog_hash.clone(),
+            state: pass.state.clone(),
+            more: pass.more,
+            problems_hash: sha256_text(&Json::Array(pass.problems.clone()).to_string()),
+        }
+    }
+}
+
+struct SeedHead {
+    location: InputLocation,
+    fingerprint: String,
+}
+
 pub(crate) struct ScoreboardOwned {
     root: PathBuf,
     store: Option<Arc<StoreHost>>,
     feeds: Feeds,
-    catalog: Mutex<CompactCatalogReader>,
-    catalog_state: Mutex<Json>,
-    pass: Mutex<PassState>,
-    /// Paths this server has seen, by their hash, for naming a refused file (memory only,
-    /// and only paths the secret filter passes; the store keeps none).
-    safe_paths: Mutex<SafePaths>,
-    seed_failures: Mutex<Vec<Json>>,
+    input_scope: [u8; 32],
+    scratch: std::sync::OnceLock<Option<Scratch>>,
+    catalog_scan: Mutex<()>,
+    catalog: Mutex<Option<CatalogHead>>,
+    pass: Mutex<Option<PassHead>>,
+    last_full_scan: tokio::sync::Mutex<FullScan>,
+    seed: Mutex<Option<SeedHead>>,
     /// The current snapshot's unfiltered runs (see [`HeldRuns`]).
     held_runs: Mutex<Option<Arc<HeldRuns>>>,
-    /// Bumped before and after every `runsRecord` (this owner is the runs tables' only
-    /// writer): the store facts below are held while it has not moved.
-    store_epoch: AtomicU64,
-    /// `runsRefused`, `runsIdentity` and `runsStatus.runs` as of `(epoch, incarnation, file_rev)`.
-    store_facts: Mutex<Option<StoreFactsEntry>>,
     /// The newest `(generation, file_rev)` whose readers-check rows were recorded.
     recorded: Arc<Mutex<(u64, u64)>>,
     /// Serializes async `record_check_store` tasks without consuming blocking threads or stalling
@@ -1182,7 +1228,6 @@ pub(crate) struct ScoreboardOwned {
     share_scan_done: tokio::sync::Notify,
     /// The view-cache keys being composed now: one compose per key at a time.
     composing: Mutex<std::collections::HashSet<String>>,
-    last_full_at: AtomicU64,
     /// Set when the last completed snapshot was the share fallback, not a store page.
     share_fallback: AtomicBool,
     /// When the share snapshot in `held_runs` was taken (the 60 s reuse window).
@@ -1216,17 +1261,17 @@ impl ScoreboardOwned {
         flushing: Arc<AtomicBool>,
     ) -> Arc<Self> {
         let owner = Arc::new(Self {
-            catalog: Mutex::new(CompactCatalogReader::new(root.clone())),
-            catalog_state: Mutex::new(Json::Null),
+            input_scope: Sha256::digest(root.as_os_str().as_encoded_bytes()).into(),
+            scratch: std::sync::OnceLock::new(),
+            catalog_scan: Mutex::new(()),
+            catalog: Mutex::new(None),
             root,
             store,
             feeds,
-            pass: Mutex::new(PassState::default()),
-            safe_paths: Mutex::new(SafePaths::new()),
-            seed_failures: Mutex::new(Vec::new()),
+            pass: Mutex::new(None),
+            last_full_scan: tokio::sync::Mutex::new(FullScan::default()),
+            seed: Mutex::new(None),
             held_runs: Mutex::new(None),
-            store_epoch: AtomicU64::new(0),
-            store_facts: Mutex::new(None),
             recorded: Arc::new(Mutex::new((0, 0))),
             check_gate: Arc::new(tokio::sync::Semaphore::new(1)),
             recorded_store: Arc::new(Mutex::new(None)),
@@ -1242,7 +1287,6 @@ impl ScoreboardOwned {
             share_scan_failed: AtomicBool::new(false),
             share_scan_done: tokio::sync::Notify::new(),
             composing: Mutex::new(std::collections::HashSet::new()),
-            last_full_at: AtomicU64::new(0),
             share_fallback: AtomicBool::new(false),
             share_held_at: AtomicU64::new(0),
             check,
@@ -1258,6 +1302,95 @@ impl ScoreboardOwned {
         owner
     }
 
+    fn scratch(&self) -> Option<&Scratch> {
+        self.scratch
+            .get_or_init(|| {
+                let result = open_scratch();
+                match result {
+                    Ok(db) => Some(db),
+                    Err(_) => {
+                        tracing::warn!(target: "aac_http", "Scoreboard scratch Store could not open");
+                        None
+                    }
+                }
+            })
+            .as_ref()
+    }
+
+    fn put_input(
+        &self,
+        input: Input,
+        scratch_key: &str,
+        value: &impl Serialize,
+    ) -> Option<InputLocation> {
+        let bytes = serde_json::to_vec(value).ok()?;
+        if let Some(engine) = self
+            .store
+            .as_ref()
+            .and_then(|host| host.scoreboard_engine())
+            && scoreboard_inputs::put(&engine, &self.input_scope, input, &bytes).is_ok()
+        {
+            return Some(InputLocation::Store(engine.incarnation()));
+        }
+        self.scratch()?.put(scratch_key, &bytes).ok()?;
+        Some(InputLocation::Scratch)
+    }
+
+    fn read_input<T: DeserializeOwned>(
+        &self,
+        location: InputLocation,
+        input: Input,
+        scratch_key: &str,
+    ) -> Option<T> {
+        let bytes = match location {
+            InputLocation::Store(incarnation) => {
+                let engine = self.store.as_ref()?.scoreboard_engine()?;
+                if engine.incarnation() != incarnation {
+                    return None;
+                }
+                scoreboard_inputs::get(&engine, &self.input_scope, input).ok()??
+            }
+            InputLocation::Scratch => self.scratch()?.get(scratch_key).ok()??,
+        };
+        serde_json::from_slice(&bytes).ok()
+    }
+
+    fn catalog_snapshot(&self) -> Json {
+        let held = self.catalog.lock().unwrap_or_else(|p| p.into_inner());
+        held.as_ref()
+            .and_then(|head| self.read_input(head.location, Input::Catalog, "catalog"))
+            .unwrap_or(Json::Null)
+    }
+
+    fn seed_failures(&self) -> Vec<Json> {
+        let held = self.seed.lock().unwrap_or_else(|p| p.into_inner());
+        held.as_ref()
+            .and_then(|head| self.read_input(head.location, Input::Seed, "seed"))
+            .or_else(|| self.read_input(InputLocation::Scratch, Input::Seed, "seed"))
+            .unwrap_or_default()
+    }
+
+    fn promote_seed(&self) {
+        let Some(engine) = self
+            .store
+            .as_ref()
+            .and_then(|host| host.scoreboard_engine())
+        else {
+            return;
+        };
+        let mut seed = self.seed.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(head) = seed.as_mut() else {
+            return;
+        };
+        let location = InputLocation::Store(engine.incarnation());
+        if head.location != location
+            && let Some(bytes) = self.scratch().and_then(|db| db.get("seed").ok().flatten())
+            && scoreboard_inputs::put(&engine, &self.input_scope, Input::Seed, &bytes).is_ok()
+        {
+            head.location = location;
+        }
+    }
+
     pub(crate) async fn seed(self: &Arc<Self>) {
         let owner = self.clone();
         let _ = tokio::task::spawn_blocking(move || {
@@ -1268,13 +1401,27 @@ impl ScoreboardOwned {
                 &|name| embedded_seed(name).map(<[u8]>::to_vec),
                 &mut failures,
             );
-            *owner
-                .seed_failures
-                .lock()
-                .unwrap_or_else(|p| p.into_inner()) = failures
+            let failures: Vec<Json> = failures
                 .into_iter()
                 .map(|failure| json!({"file": failure.file, "code": failure.code}))
                 .collect();
+            let mut seed = owner.seed.lock().unwrap_or_else(|p| p.into_inner());
+            *seed = owner
+                .put_input(Input::Seed, "seed", &failures)
+                .map(|location| SeedHead {
+                    location,
+                    fingerprint: sha256_text(&Json::Array(failures.clone()).to_string()),
+                });
+            // Seed runs once at boot. Keep its diagnostics available if the history
+            // engine closes and the Scoreboard falls back to the share.
+            if matches!(
+                seed.as_ref().map(|head| head.location),
+                Some(InputLocation::Store(_))
+            ) && let (Some(scratch), Ok(bytes)) =
+                (owner.scratch(), serde_json::to_vec(&failures))
+            {
+                let _ = scratch.put("seed", &bytes);
+            }
         })
         .await;
     }
@@ -1424,32 +1571,50 @@ impl ScoreboardOwned {
         });
     }
 
-    /// The catalog scan (30 s): the reader holds compact last-good bytes; `catalog_state` is
-    /// rebuilt only on content/state/problem change (quiet ticks update `scannedAt` in place).
+    /// Project the validated catalog to the Store. Scanner state is session-local
+    /// so the first pass after startup always re-reads the share.
     pub(crate) fn catalog_pass(&self, now: u64) {
-        let fs = NodeFs;
-        let mut catalog = self.catalog.lock().unwrap_or_else(|p| p.into_inner());
-        let changed = catalog.scan(&fs, now);
-        let mut state = self.catalog_state.lock().unwrap_or_else(|p| p.into_inner());
-        let was_unhealthy = !state.is_null()
-            && (state["state"].as_str() != Some("ok")
-                || !state["problems"].as_array().is_none_or(Vec::is_empty)
-                || !state["missingFiles"].as_array().is_none_or(Vec::is_empty));
-        let mut health_changed = false;
+        let _scan = self.catalog_scan.lock().unwrap_or_else(|p| p.into_inner());
+        self.promote_seed();
+        let scratch = self.scratch();
+        let mut reader = scratch
+            .and_then(|db| db.get("catalog-scan").ok().flatten())
+            .and_then(|bytes| CompactCatalogReader::restore(self.root.clone(), &bytes))
+            .unwrap_or_else(|| CompactCatalogReader::new(self.root.clone()));
+        let changed = reader.scan(&NodeFs, now);
+        let mut location = self.catalog.lock().unwrap_or_else(|p| p.into_inner());
+        let mut state = location
+            .as_ref()
+            .and_then(|head| self.read_input(head.location, Input::Catalog, "catalog"))
+            .unwrap_or(Json::Null);
+        let unhealthy = |state: &Json| {
+            !state.is_null()
+                && (state["state"].as_str() != Some("ok")
+                    || !state["problems"].as_array().is_none_or(Vec::is_empty)
+                    || !state["missingFiles"].as_array().is_none_or(Vec::is_empty))
+        };
+        let was_unhealthy = unhealthy(&state);
         if changed || state.is_null() {
-            *state = catalog.snapshot_json();
-            let is_unhealthy = state["state"].as_str() != Some("ok")
-                || !state["problems"].as_array().is_none_or(Vec::is_empty)
-                || !state["missingFiles"].as_array().is_none_or(Vec::is_empty);
-            health_changed = changed && (was_unhealthy || is_unhealthy);
-        } else if let Some(obj) = state.as_object_mut() {
-            obj.insert(
-                "scannedAt".to_owned(),
-                catalog.scanned_at().map(Json::from).unwrap_or(Json::Null),
-            );
+            state = reader.snapshot_json();
+        } else {
+            state["scannedAt"] = reader.scanned_at().map(Json::from).unwrap_or(Json::Null);
         }
-        drop(state);
-        drop(catalog);
+        let health_changed = changed && (was_unhealthy || unhealthy(&state));
+        if let Some(published) = self.put_input(Input::Catalog, "catalog", &state) {
+            let fingerprint = match location.as_ref() {
+                Some(head) if !changed => head.fingerprint.clone(),
+                _ => catalog_fingerprint(&state),
+            };
+            *location = Some(CatalogHead {
+                location: published,
+                fingerprint,
+                scanned_at: state["scannedAt"].as_i64(),
+            });
+            if let (Some(db), Ok(bytes)) = (scratch, serde_json::to_vec(&reader)) {
+                let _ = db.put("catalog-scan", &bytes);
+            }
+        }
+        drop(location);
         if changed {
             self.views.lock().unwrap_or_else(|p| p.into_inner()).clear();
             if health_changed {
@@ -1468,9 +1633,39 @@ impl ScoreboardOwned {
         self.ingest_pass(false).await;
     }
 
+    fn read_pass(&self, at: Option<&PassHead>) -> PassState {
+        at.and_then(|head| self.read_input(head.location, Input::Ingest, "ingest"))
+            .unwrap_or_default()
+    }
+
+    fn pass_state(&self) -> PassState {
+        let at = self.pass.lock().unwrap_or_else(|p| p.into_inner());
+        self.read_pass(at.as_ref())
+    }
+
+    #[cfg(test)]
+    fn edit_pass(&self, edit: impl FnOnce(&mut PassState)) {
+        let mut at = self.pass.lock().unwrap_or_else(|p| p.into_inner());
+        let mut pass = self.read_pass(at.as_ref());
+        edit(&mut pass);
+        *at = self
+            .put_input(Input::Ingest, "ingest", &pass)
+            .map(|location| PassHead::new(location, &pass));
+    }
+
+    fn safe_paths(&self) -> SafePaths {
+        self.scratch()
+            .and_then(|db| db.get("path-labels").ok().flatten())
+            .and_then(|bytes| serde_json::from_slice::<Vec<(String, String)>>(&bytes).ok())
+            .map(|paths| paths.into_iter().collect())
+            .unwrap_or_default()
+    }
+
     pub(crate) fn generation(&self) -> (u64, String) {
-        let pass = self.pass.lock().unwrap_or_else(|p| p.into_inner());
-        (pass.generation, pass.catalog_hash.clone())
+        let head = self.pass.lock().unwrap_or_else(|p| p.into_inner());
+        head.as_ref()
+            .map(|head| (head.generation, head.catalog_hash.clone()))
+            .unwrap_or_default()
     }
 
     /// One ingest pass (`RunsStore.pass`): the store scans the share, this side applies the
@@ -1485,8 +1680,12 @@ impl ScoreboardOwned {
         let Some(store) = &self.store else {
             return;
         };
-        let full =
-            force_full || now.saturating_sub(self.last_full_at.load(Ordering::Relaxed)) >= FULL_MS;
+        let mut last_full = self.last_full_scan.lock().await;
+        let started_on = store.engine_incarnation();
+        let full = force_full
+            || last_full.at == 0
+            || started_on.is_some_and(|inc| inc != last_full.incarnation)
+            || now.saturating_sub(last_full.at) >= FULL_MS;
         let scan = match store
             .call(
                 "runsScan".to_string(),
@@ -1500,31 +1699,22 @@ impl ScoreboardOwned {
             },
             Err(_) => return,
         };
-        if full {
-            self.last_full_at.store(now, Ordering::Relaxed);
-        }
-        let request = {
-            let mut safe_paths = self.safe_paths.lock().unwrap_or_else(|p| p.into_inner());
-            ingest_request(&scan, now, &mut safe_paths)
-        };
+        let mut safe_paths = self.safe_paths();
+        let request = ingest_request(&scan, now, &mut safe_paths);
         let prev_file_rev = store.runs_file_rev();
-        let has_writes = !request.record["files"].as_array().is_none_or(Vec::is_empty)
-            || !request.record["refused"]
-                .as_array()
-                .is_none_or(Vec::is_empty);
-        if has_writes {
-            self.store_epoch.fetch_add(1, Ordering::SeqCst);
-        }
         let record = store
             .call("runsRecord".to_string(), request.record.to_string())
             .await;
-        if has_writes {
-            self.store_epoch.fetch_add(1, Ordering::SeqCst);
-        }
         let record: Json = match record {
-            Ok(text) => serde_json::from_str(&text).unwrap_or(Json::Null),
+            Ok(text) => match serde_json::from_str(&text) {
+                Ok(record) => record,
+                Err(_) => return,
+            },
             Err(_) => return,
         };
+        if started_on.is_some() && started_on != store.engine_incarnation() {
+            return;
+        }
         let next_file_rev = store.runs_file_rev();
         let (problems, more) = (request.problems, request.more);
         let generation = record["generation"].as_u64().unwrap_or(0);
@@ -1536,7 +1726,8 @@ impl ScoreboardOwned {
         let file_rev_changed = next_file_rev != prev_file_rev;
         let refused_now = record["refused"].as_u64().unwrap_or(0) > 0;
         let (changed, health_changed) = {
-            let mut pass = self.pass.lock().unwrap_or_else(|p| p.into_inner());
+            let mut at = self.pass.lock().unwrap_or_else(|p| p.into_inner());
+            let pass = self.read_pass(at.as_ref());
             // A folder problem that continues keeps its first observed time; a successful
             // listing drops it, and a new problem starts at this pass (M3).
             let problems = merge_pass_problems(&pass.problems, problems);
@@ -1550,13 +1741,30 @@ impl ScoreboardOwned {
                 || pass.state != new_state
                 || pass.more != more
                 || pass.problems != problems;
-            *pass = PassState {
+            let pass = PassState {
                 state: new_state,
                 more,
                 generation,
                 catalog_hash: catalog_hash.clone(),
                 problems,
             };
+            if let (Some(db), Ok(labels)) = (
+                self.scratch(),
+                serde_json::to_vec(&safe_paths.iter().collect::<Vec<_>>()),
+            ) {
+                let _ = db.put("path-labels", &labels);
+            }
+            if let Some(location) = self.put_input(Input::Ingest, "ingest", &pass) {
+                *at = Some(PassHead::new(location, &pass));
+                if full && pass.state == "ok" {
+                    *last_full = FullScan {
+                        at: now,
+                        incarnation: store.engine_incarnation().unwrap_or(0),
+                    };
+                }
+            } else {
+                return;
+            }
             (changed, health_changed)
         };
         if changed {
@@ -1585,12 +1793,18 @@ impl ScoreboardOwned {
     /// service-clock stamp a few ms later has no date fact and the compose declines.
     /// Scan the catalog when this owner has none yet, so a store-off answer is not `stale`.
     fn ensure_catalog(&self, now: u64) {
-        if self
-            .catalog_state
+        let current = self
+            .store
+            .as_ref()
+            .and_then(|host| host.engine_incarnation());
+        let wanted = current.map_or(InputLocation::Scratch, InputLocation::Store);
+        let published = self
+            .catalog
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .is_null()
-        {
+            .as_ref()
+            .map(|head| head.location);
+        if published != Some(wanted) {
             self.catalog_pass(now);
         }
     }
@@ -1840,33 +2054,8 @@ impl ScoreboardOwned {
         self.state_with(held, picked, clock, true).await
     }
 
-    /// The store's facts as of now: held until the next `runsRecord` (see `store_epoch`); a
-    /// read that overlaps a write is used once and not held.
-    async fn store_facts(&self) -> Arc<StoreFacts> {
-        let facts_key = || {
-            let epoch = self.store_epoch.load(Ordering::SeqCst);
-            let inc = self
-                .store
-                .as_ref()
-                .and_then(|s| s.engine_incarnation())
-                .unwrap_or(0);
-            let rev = self
-                .store
-                .as_ref()
-                .and_then(|s| s.runs_file_rev())
-                .unwrap_or(0);
-            (epoch, inc, rev)
-        };
-        let key = facts_key();
-        if let Some((at, facts)) = self
-            .store_facts
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .as_ref()
-            && *at == key
-        {
-            return facts.clone();
-        }
+    /// Read the legacy input routes' metadata from the Store when a caller asks.
+    async fn store_facts(&self) -> StoreFacts {
         let call = |method: &'static str| async move {
             self.store
                 .as_ref()?
@@ -1884,16 +2073,11 @@ impl ScoreboardOwned {
             .await
             .map(|status| status["runs"].clone())
             .unwrap_or(Json::Null);
-        let facts = Arc::new(StoreFacts {
+        StoreFacts {
             refused,
             identity,
             status_runs,
-        });
-        if facts_key() == key && key.0.is_multiple_of(2) {
-            *self.store_facts.lock().unwrap_or_else(|p| p.into_inner()) =
-                Some((key, facts.clone()));
         }
-        facts
     }
 
     /// [`Self::state_of`]; without `receipts` the state leaves out `accepted` (the composer
@@ -1934,8 +2118,10 @@ impl ScoreboardOwned {
     ) -> Result<Json, DocLoadError> {
         let store_facts = self.store_facts().await;
         let refused = &store_facts.refused;
-        let safe_paths = self.safe_paths.lock().unwrap_or_else(|p| p.into_inner());
-        let pass = self.pass.lock().unwrap_or_else(|p| p.into_inner());
+        let (pass, safe_paths) = {
+            let at = self.pass.lock().unwrap_or_else(|p| p.into_inner());
+            (self.read_pass(at.as_ref()), self.safe_paths())
+        };
         // After a restart the scan's path map starts empty, but a refused file that shares its
         // path with a retained run is still that run's file: the refusal names it again so the
         // row's warning matches. Other refused paths stay withheld (M2).
@@ -1971,7 +2157,6 @@ impl ScoreboardOwned {
             problems.extend(pass.problems.iter().cloned());
         }
         problems.extend(held.problems.iter().cloned());
-        drop(safe_paths);
         let mut writers = std::collections::HashSet::new();
         for &index in picked {
             writers.insert(held.rows[index].writer());
@@ -2177,11 +2362,7 @@ impl ScoreboardOwned {
                 return Ok((presentation, id.clone()));
             }
         }
-        let seed_failures = self
-            .seed_failures
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone();
+        let seed_failures = self.seed_failures();
         let key = FactsKey {
             held_seq: held.seq,
             rows: held.rows.len(),
@@ -2652,11 +2833,7 @@ impl ScoreboardOwned {
         // The sequence of the snapshot this answer is composed from, not a later read: a
         // rescan that lands after `held` returned must not stamp this view with its sequence.
         let seq = held.seq;
-        let catalog = self
-            .catalog_state
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone();
+        let catalog = self.catalog_snapshot();
         if catalog.is_null() {
             return Err(Decline::Stale);
         }
@@ -2885,12 +3062,8 @@ impl ScoreboardOwned {
                     .collect()
             })
             .unwrap_or_default();
-        let importing = self.pass.lock().unwrap_or_else(|p| p.into_inner()).more;
-        let seed_failures = self
-            .seed_failures
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone();
+        let importing = self.pass_state().more;
+        let seed_failures = self.seed_failures();
         // Moved in, not `json!`-serialized (a deep copy of every row and doc).
         let mut data = Map::new();
         data.insert("now".to_string(), json!(feed.now));
@@ -3000,29 +3173,27 @@ impl ScoreboardOwned {
         if_none_match: Option<&str>,
     ) -> Option<Result<EncodedView, Decline>> {
         self.ensure_catalog(now);
-        let mut catalog = self
-            .catalog_state
+        let catalog_head = self
+            .catalog
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .clone();
-        if catalog.is_null() {
-            return Some(Err(Decline::Stale));
-        }
-        let (mut pass_state, mut pass_more, mut pass_problems) = {
-            let pass = self.pass.lock().unwrap_or_else(|p| p.into_inner());
-            (pass.state.clone(), pass.more, pass.problems.clone())
+            .clone()?;
+        let pass_head = self.pass.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        let (state, more, problems_hash) = pass_head.as_ref().map_or_else(
+            || (String::new(), false, sha256_text("[]")),
+            |head| (head.state.clone(), head.more, head.problems_hash.clone()),
+        );
+        let seed_hash = self
+            .seed
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .map_or_else(|| sha256_text("[]"), |head| head.fingerprint.clone());
+        let is_catalog_stale = |scanned_at: Option<i64>| {
+            scanned_at.is_some_and(|at| {
+                aac_num::ecma::math_round((feed.now - at) as f64 / 1000.0) > 180.0
+            })
         };
-        let mut seed_failures = self
-            .seed_failures
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone();
-        let mut catalog_fp = catalog_fingerprint(&catalog);
-        let mut catalog_stale = catalog["scannedAt"]
-            .as_i64()
-            .is_some_and(|at| aac_num::ecma::math_round((feed.now - at) as f64 / 1000.0) > 180.0);
-        let mut pass_problems_hash = sha256_text(&Json::Array(pass_problems.clone()).to_string());
-        let mut seed_hash = sha256_text(&Json::Array(seed_failures.clone()).to_string());
         let build_cache_key = |generation_id: u64,
                                cat_hash: &str,
                                file_rev: u64,
@@ -3059,11 +3230,11 @@ impl ScoreboardOwned {
             catalog_hash,
             store_file_rev,
             store_incarnation,
-            &catalog_fp,
-            catalog_stale,
-            &pass_state,
-            pass_more,
-            &pass_problems_hash,
+            &catalog_head.fingerprint,
+            is_catalog_stale(catalog_head.scanned_at),
+            &state,
+            more,
+            &problems_hash,
             &seed_hash,
         );
         let filter_key = json!([
@@ -3155,6 +3326,25 @@ impl ScoreboardOwned {
             }
         };
 
+        let mut catalog = self.catalog_snapshot();
+        if catalog.is_null() {
+            return None;
+        }
+        let (pass, mut safe_paths_map) = {
+            let at = self.pass.lock().unwrap_or_else(|p| p.into_inner());
+            (
+                self.read_pass(at.as_ref()),
+                self.safe_paths().into_iter().collect::<HashMap<_, _>>(),
+            )
+        };
+        let (mut pass_state, mut pass_more, mut pass_problems) =
+            (pass.state, pass.more, pass.problems);
+        let mut seed_failures = self.seed_failures();
+        let mut catalog_fp = catalog_fingerprint(&catalog);
+        let mut catalog_stale = is_catalog_stale(catalog["scannedAt"].as_i64());
+        let mut pass_problems_hash = sha256_text(&Json::Array(pass_problems.clone()).to_string());
+        let mut seed_hash = sha256_text(&Json::Array(seed_failures.clone()).to_string());
+
         let (from_ms, to_ms) = if feed.to_ms.is_some_and(|t| t < 0) {
             // Empty range when `toMs < 0` (all stored cursors are non-negative `u64`).
             (Some(1u64), Some(0u64))
@@ -3187,10 +3377,6 @@ impl ScoreboardOwned {
                 .collect()
         };
         let mut extra_problems = to_extra_problems(&pass_problems);
-        let mut safe_paths_map: HashMap<String, String> = {
-            let guard = self.safe_paths.lock().unwrap_or_else(|p| p.into_inner());
-            guard.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
-        };
 
         #[cfg(test)]
         {
@@ -3244,11 +3430,7 @@ impl ScoreboardOwned {
             }
             // Snapshot moved between admission and store read: re-snapshot coherent inputs and
             // retry if pass problems / safe paths or the store moved again.
-            let fresh_catalog = self
-                .catalog_state
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .clone();
+            let fresh_catalog = self.catalog_snapshot();
             if !fresh_catalog.is_null() {
                 catalog = fresh_catalog;
                 catalog_fp = catalog_fingerprint(&catalog);
@@ -3256,22 +3438,19 @@ impl ScoreboardOwned {
                     aac_num::ecma::math_round((feed.now - at) as f64 / 1000.0) > 180.0
                 });
             }
-            let (new_pass_state, new_pass_more, new_pass_problems) = {
-                let pass = self.pass.lock().unwrap_or_else(|p| p.into_inner());
-                (pass.state.clone(), pass.more, pass.problems.clone())
+            let (pass, new_safe_paths) = {
+                let at = self.pass.lock().unwrap_or_else(|p| p.into_inner());
+                (
+                    self.read_pass(at.as_ref()),
+                    self.safe_paths().into_iter().collect::<HashMap<_, _>>(),
+                )
             };
+            let (new_pass_state, new_pass_more, new_pass_problems) =
+                (pass.state, pass.more, pass.problems);
             let new_pass_problems_hash =
                 sha256_text(&Json::Array(new_pass_problems.clone()).to_string());
-            let new_seed_failures = self
-                .seed_failures
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .clone();
+            let new_seed_failures = self.seed_failures();
             let new_seed_hash = sha256_text(&Json::Array(new_seed_failures.clone()).to_string());
-            let new_safe_paths: HashMap<String, String> = {
-                let guard = self.safe_paths.lock().unwrap_or_else(|p| p.into_inner());
-                guard.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
-            };
             let inputs_shifted =
                 new_pass_problems_hash != pass_problems_hash || new_safe_paths != safe_paths_map;
             pass_state = new_pass_state;
@@ -3428,11 +3607,7 @@ impl ScoreboardOwned {
         for attempt in 0..2 {
             let (generation, catalog_hash) = self.generation();
             let held = self.held(None).await?;
-            let catalog = self
-                .catalog_state
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .clone();
+            let catalog = self.catalog_snapshot();
             let picked: Vec<usize> = (0..held.rows.len()).collect();
             let runs = match self
                 .state_rows_checked(&held, &picked, now_ms(), true, true)
@@ -3471,11 +3646,7 @@ impl ScoreboardOwned {
             } else {
                 self.store_facts().await.identity.clone()
             };
-            let seed_failures = self
-                .seed_failures
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .clone();
+            let seed_failures = self.seed_failures();
             return Ok(json!({
                 "generation": generation,
                 "catalogHash": catalog_hash,
@@ -4048,7 +4219,7 @@ pub(crate) async fn ingest_jobs(
         if stop.load(Ordering::Acquire) {
             return;
         }
-        let more = owner.pass.lock().unwrap_or_else(|p| p.into_inner()).more;
+        let more = owner.pass_state().more;
         tokio::time::sleep(std::time::Duration::from_millis(if more {
             MORE_MS
         } else {
@@ -4459,6 +4630,50 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn owner_inputs_are_projected_into_the_open_store() {
+        use aac_store::scoreboard_inputs::{self, Input};
+        use sha2::{Digest, Sha256};
+
+        let now = large_now();
+        let root = tempfile::tempdir().expect("share");
+        std::fs::create_dir_all(root.path().join("v1/catalog")).expect("catalog");
+        write_bench(root.path());
+        let ccs = tempfile::tempdir().expect("store root");
+        let store = StoreHost::new(boot(ccs.path().join("store")));
+        store.open_at_boot();
+        let owner = owner(root.path().to_path_buf(), Some(Arc::clone(&store)));
+        owner.seed().await;
+        owner.catalog_pass(now);
+        owner.ingest_pass_at(false, now).await;
+
+        let engine = store.engine_for_test().expect("store open");
+        let scope = Sha256::digest(root.path().as_os_str().as_encoded_bytes()).into();
+        let catalog = |scope, input| {
+            let bytes = scoreboard_inputs::get(&engine, scope, input)
+                .expect("input readable")
+                .expect("input written");
+            serde_json::from_slice::<serde_json::Value>(&bytes).expect("JSON input")
+        };
+        assert_eq!(catalog(&scope, Input::Seed), json!([]));
+        let ingest = catalog(&scope, Input::Ingest);
+        assert_eq!(ingest["state"], json!("ok"));
+        assert_eq!(ingest["generation"], json!(owner.generation().0));
+        assert!(ingest["generation"].as_u64().is_some_and(|value| value > 0));
+        assert_eq!(catalog(&scope, Input::Catalog)["scannedAt"], json!(now));
+        assert!(
+            scoreboard_inputs::get(&engine, &[0; 32], Input::Catalog)
+                .expect("scope check")
+                .is_none()
+        );
+
+        owner.catalog_pass(now + 30_000);
+        assert_eq!(
+            catalog(&scope, Input::Catalog)["scannedAt"],
+            json!(now + 30_000)
+        );
+    }
+
+    #[tokio::test]
     async fn store_off_still_returns_the_share_run() {
         let root = tempfile::tempdir().expect("reports");
         write_bench(root.path());
@@ -4509,11 +4724,7 @@ mod tests {
         let owner = owner(root.path().to_path_buf(), None);
         owner.catalog_pass(1_790_000_000_000);
         let held = owner.held(Some(1_790_000_000_000)).await.expect("held");
-        let catalog = owner
-            .catalog_state
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone();
+        let catalog = owner.catalog_snapshot();
         assert!(!catalog.is_null(), "catalog");
         let prepared = owner
             .held_docs(&held, &catalog, "test-catalog")
@@ -4940,11 +5151,7 @@ mod tests {
         own.answer(&feed_text_bare(now, "UTC"))
             .await
             .expect("fixture");
-        own.pass
-            .lock()
-            .expect("fixture")
-            .problems
-            .push(json!({"file":"fixture", "since":now}));
+        own.edit_pass(|pass| pass.problems.push(json!({"file":"fixture", "since":now})));
         let (entered, mut entered_rx) = tokio::sync::oneshot::channel();
         let (release, release_rx) = tokio::sync::oneshot::channel();
         *own.before_store_read.lock().expect("fixture") = Some((entered, release_rx));
@@ -5565,8 +5772,6 @@ mod tests {
     /// grows with every distinct path ever ingested.
     #[test]
     fn safe_paths_are_capped_fifo() {
-        let root = tempfile::tempdir().expect("reports");
-        let owner = owner(root.path().to_path_buf(), None);
         let files: Vec<serde_json::Value> = (0..5_000)
             .map(|i| {
                 json!({
@@ -5585,7 +5790,7 @@ mod tests {
             "problems": [],
             "more": false,
         });
-        let mut safe_paths = owner.safe_paths.lock().unwrap_or_else(|p| p.into_inner());
+        let mut safe_paths = super::SafePaths::new();
         let _ = super::ingest_request(&scan, 1, &mut safe_paths);
         assert!(
             safe_paths.len() <= 4_096,
@@ -5945,16 +6150,13 @@ mod tests {
             .await
             .expect("first answer");
         // An ingest pass problem appears with a new `since` timestamp without changing generation.
-        owner
-            .pass
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .problems
-            .push(json!({
+        owner.edit_pass(|pass| {
+            pass.problems.push(json!({
                 "file": "writers/vm.lead/runs/2026-11-04/broken.json",
                 "reason": "invalid json",
                 "since": now + 15_000,
             }));
+        });
         owner
             .views
             .lock()
@@ -5996,11 +6198,7 @@ mod tests {
             catalog_hash: None,
             facts: None,
         };
-        let catalog = owner
-            .catalog_state
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone();
+        let catalog = owner.catalog_snapshot();
         let picked: Vec<usize> = (0..held.rows.len()).collect();
         let runs = owner
             .state_rows(held, &picked, now, false, false)
@@ -6063,11 +6261,7 @@ mod tests {
             .catalog_hash()
             .expect("the store names its catalog");
         // A catalog-only transition the owner's pass has not caught up with yet.
-        owner
-            .pass
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .catalog_hash = "00ff".repeat(8);
+        owner.edit_pass(|pass| pass.catalog_hash = "00ff".repeat(8));
         let held = owner.held(Some(now)).await.expect("held");
         assert_eq!(
             held.key.1, store_hash,
@@ -6650,11 +6844,7 @@ mod tests {
         let now_date =
             Date::of_now(feed.now, feed.clock.clone(), feed.day.clone()).expect("now_date");
         let held = owner.held(Some(now)).await.expect("held");
-        let catalog = owner
-            .catalog_state
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone();
+        let catalog = owner.catalog_snapshot();
         let (_, catalog_hash) = owner.generation();
         let mut query = Map::new();
         if let Some(from_ms) = feed.from_ms {
@@ -6747,12 +6937,8 @@ mod tests {
                     .collect()
             })
             .unwrap_or_default();
-        let importing = owner.pass.lock().unwrap_or_else(|p| p.into_inner()).more;
-        let seed_failures = owner
-            .seed_failures
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone();
+        let importing = owner.pass_state().more;
+        let seed_failures = owner.seed_failures();
         let data = json!({
             "now": feed.now,
             "timeZone": feed.time_zone,
@@ -7707,10 +7893,11 @@ mod tests {
         // Set generation to match store without re-populating `safe_paths`.
         {
             let cur = own.generation();
-            let mut p = restarted.pass.lock().expect("restarted pass lock");
-            p.state = "ok".to_string();
-            p.generation = cur.0;
-            p.catalog_hash = cur.1;
+            restarted.edit_pass(|pass| {
+                pass.state = "ok".to_string();
+                pass.generation = cur.0;
+                pass.catalog_hash = cur.1;
+            });
         }
         let (restart_bytes, restart_etag) = restarted
             .answer(&build_feed)
@@ -8628,7 +8815,7 @@ mod tests {
 
         let held = own.held(Some(now)).await.expect("held");
         assert_eq!(held.rows.len(), 80);
-        let catalog = own.catalog_state.lock().expect("cat").clone();
+        let catalog = own.catalog_snapshot();
         let (_, cat_hash) = own.generation();
 
         HELD_DOC_LIVE.with(|c| c.set(0));

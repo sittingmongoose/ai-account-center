@@ -450,6 +450,11 @@ impl StoreHost {
         self.engine()
     }
 
+    /// The local Scoreboard publishes its derived inputs through the current Engine.
+    pub(crate) fn scoreboard_engine(&self) -> Option<Arc<Engine>> {
+        self.engine()
+    }
+
     /// Unique incarnation id of the currently open `Engine`, or `None` when closed.
     pub(crate) fn engine_incarnation(&self) -> Option<u64> {
         self.engine().map(|engine| engine.incarnation())

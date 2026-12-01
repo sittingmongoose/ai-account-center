@@ -4,6 +4,7 @@
 
 use aac_files::read::Stat;
 use aac_status::read_context::PROTO_NAMES;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as Json};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
@@ -12,7 +13,7 @@ use std::fmt;
 /// A SHA-256 digest stored inline as 32 bytes when it is canonical 64-char lowercase hex,
 /// falling back to a boxed string for non-hex synthetic test fixtures so round-trips are
 /// 100% lossless.
-#[derive(Clone, PartialEq, Eq, Hash)]
+#[derive(Deserialize, Serialize, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum CompactSha {
     Hex32([u8; 32]),
     Other(Box<str>),
@@ -136,7 +137,7 @@ fn canon_f64_bits(value: f64) -> u64 {
 
 /// Allocation-free equivalent of `aac_status::share::stat_key(&stat)`
 /// (`size:mtime_ms:inode:ctime_ms`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Deserialize, Serialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct StatStamp {
     size: u64,
     mtime_bits: u64,
@@ -174,7 +175,7 @@ impl MtimeSizeStamp {
 }
 
 /// Compact named problem (relative file path + reason + first-seen epoch ms).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Deserialize, Serialize, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CompactProblem {
     pub(crate) file: Box<str>,
     pub(crate) reason: Box<str>,
@@ -234,7 +235,7 @@ impl CompactRegistryProblem {
 }
 
 /// Consecutive transient miss tracker using compact `Box<str>` keys.
-#[derive(Default)]
+#[derive(Deserialize, Serialize, Default)]
 pub(crate) struct CompactTransientMisses {
     first: HashMap<Box<str>, u64>,
 }

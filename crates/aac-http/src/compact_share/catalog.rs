@@ -13,24 +13,35 @@ use aac_status::share::{
     MISSING_GRACE_MS, PERSISTENT_SHARE_ERROR, ReadError, ShareFs, compare, is_missing,
     is_transient, js_text,
 };
-use indexmap::IndexMap;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as Json, json};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 
+#[derive(Deserialize, Serialize)]
 struct CompactCatalogEntry {
     stamp: Option<StatStamp>,
     /// Compact `js_text` UTF-8 bytes of the projected catalog file + digest.
-    good: Option<(Box<[u8]>, u64, CompactSha)>,
+    good: Option<(Box<str>, u64, CompactSha)>,
     problem: Option<CompactProblem>,
     missing_since: Option<u64>,
 }
 
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum CatalogState {
+    Ok,
+    Missing,
+    Error,
+}
+
+#[derive(Deserialize, Serialize)]
 pub(crate) struct CompactCatalogReader {
+    #[serde(skip)]
     root: PathBuf,
-    entries: IndexMap<Box<str>, CompactCatalogEntry>,
+    entries: BTreeMap<Box<str>, CompactCatalogEntry>,
     misses: CompactTransientMisses,
-    state: &'static str,
+    state: CatalogState,
     scanned_at: Option<u64>,
     failed_since: Option<u64>,
 }
@@ -39,12 +50,18 @@ impl CompactCatalogReader {
     pub(crate) fn new(root: PathBuf) -> Self {
         Self {
             root,
-            entries: IndexMap::new(),
+            entries: BTreeMap::new(),
             misses: CompactTransientMisses::default(),
-            state: "missing",
+            state: CatalogState::Missing,
             scanned_at: None,
             failed_since: None,
         }
+    }
+
+    pub(crate) fn restore(root: PathBuf, bytes: &[u8]) -> Option<Self> {
+        let mut reader: Self = serde_json::from_slice(bytes).ok()?;
+        reader.root = root;
+        Some(reader)
     }
 
     fn entry(&mut self, file: &str) -> &mut CompactCatalogEntry {
@@ -155,7 +172,7 @@ impl CompactCatalogReader {
                 return self.set_problem(file, &reason, Some(stamp), now);
             }
         };
-        let encoded: Box<[u8]> = js_text(&doc).into_bytes().into_boxed_slice();
+        let encoded: Box<str> = js_text(&doc).into_boxed_str();
         let sha = CompactSha::digest_bytes(&bytes);
         let entry = self.entry(file);
         let changed = entry.problem.is_some()
@@ -189,7 +206,7 @@ impl CompactCatalogReader {
             }
             let missing_since = *entry.missing_since.get_or_insert(now);
             if now.saturating_sub(missing_since) >= MISSING_GRACE_MS {
-                self.entries.shift_remove(&file);
+                self.entries.remove(&file);
                 changed = true;
             }
         }
@@ -203,10 +220,10 @@ impl CompactCatalogReader {
         let mut changed = false;
         let listed: HashSet<String> = match fs.list(&dir) {
             Ok(entries) => {
-                if self.state != "ok" || self.failed_since.is_some() {
+                if self.state != CatalogState::Ok || self.failed_since.is_some() {
                     changed = true;
                 }
-                self.state = "ok";
+                self.state = CatalogState::Ok;
                 self.failed_since = None;
                 entries.into_iter().map(|entry| entry.name).collect()
             }
@@ -215,15 +232,15 @@ impl CompactCatalogReader {
                     return false;
                 }
                 let next = if is_missing(&error) {
-                    "missing"
+                    CatalogState::Missing
                 } else {
-                    "error"
+                    CatalogState::Error
                 };
                 if self.state != next {
                     changed = true;
                 }
                 self.state = next;
-                if self.state == "error" {
+                if self.state == CatalogState::Error {
                     if self.failed_since.is_none() {
                         changed = true;
                     }
@@ -269,7 +286,7 @@ impl CompactCatalogReader {
                 .get(format!("catalog/{name}").as_str())?
                 .good
                 .as_ref()?;
-            let doc: Json = serde_json::from_slice(bytes).ok()?;
+            let doc: Json = serde_json::from_str(bytes).ok()?;
             (doc["kind"] == json!(kind)).then_some(doc)
         };
         let mut problems: Vec<&CompactProblem> = self

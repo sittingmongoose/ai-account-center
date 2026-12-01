@@ -49,3 +49,34 @@ pub fn put(engine: &Engine, scope: &[u8; 32], input: Input, bytes: &[u8]) -> Res
         Ok(())
     })
 }
+
+/// Session-local projections for the share-only path and inputs that must never
+/// reach a durable Store backup. The caller supplies an anonymous private file.
+pub struct Scratch(redb::Database);
+
+impl Scratch {
+    pub fn open(file: std::fs::File) -> Result<Self> {
+        let backend = redb::backends::FileBackend::new(file)?;
+        let db = redb::Builder::new()
+            .set_cache_size(1 << 20)
+            .create_with_backend(backend)?;
+        let write = db.begin_write()?;
+        write.open_table(TABLE)?;
+        write.commit()?;
+        Ok(Self(db))
+    }
+
+    pub fn get(&self, key: &str) -> Result<Option<Vec<u8>>> {
+        let read = self.0.begin_read()?;
+        let table = read.open_table(TABLE)?;
+        Ok(table.get(key)?.map(|v| v.value().to_vec()))
+    }
+
+    pub fn put(&self, key: &str, bytes: &[u8]) -> Result<()> {
+        let mut write = self.0.begin_write()?;
+        write.set_durability(redb::Durability::None)?;
+        write.open_table(TABLE)?.insert(key, bytes)?;
+        write.commit()?;
+        Ok(())
+    }
+}
