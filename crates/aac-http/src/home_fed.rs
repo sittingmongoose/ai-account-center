@@ -54,7 +54,7 @@ fn uri_decode(text: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-fn context(text: &str, platform: &str) -> Result<HomeContext, Decline> {
+pub(crate) fn context(text: &str, platform: &str) -> Result<HomeContext, Decline> {
     let json = uri_decode(text).ok_or(Decline::Shape)?;
     let ctx: HomeContext = serde_json::from_str(&json).map_err(|_| Decline::Shape)?;
     if ctx.platform == platform {
@@ -145,12 +145,14 @@ pub(crate) struct Answer {
     pub(crate) etag: String,
 }
 
-/// The answer of one fed Home request. Runs on the blocking pool (it reads the manifest).
+/// The answer of one fed Home request (or one account's Details view, when `details` names it). Runs on the blocking
+/// pool (it reads the manifest).
 pub(crate) fn answer(
     feeds: &Feeds,
     root: &Path,
     feed: &str,
     page: Option<&str>,
+    details: Option<&str>,
 ) -> Result<Answer, Decline> {
     let header: Feed = crate::json_object::from_slice(
         feed.as_bytes(),
@@ -197,7 +199,7 @@ pub(crate) fn answer(
     let manifest = crate::profile_reads::desktop_manifest(root).ok_or(Decline::Unsupported)?;
     let rows = profiles(manifest, &opens_gen, opens)?;
     let manifest_digest = rows.digest;
-    let bytes = fed::respond(fed::Request {
+    let request = fed::Request {
         dashboard,
         antigravity,
         profiles: &rows.profiles,
@@ -205,7 +207,13 @@ pub(crate) fn answer(
         context: context.as_ref(),
         now: header.now,
         updated_at: &header.updated_at,
-    })?;
+    };
+    let bytes = match details {
+        Some(id) => {
+            serde_json::to_vec(&fed::details(request, id)?).map_err(|_| Decline::Internal)?
+        }
+        None => fed::respond(request)?,
+    };
     let mut hash = Sha256::new();
     for part in [
         concat!("home@3\0", env!("AAC_BUILD_COMMIT"), "\0").as_bytes(),
@@ -215,6 +223,8 @@ pub(crate) fn answer(
         &manifest_digest,
         b"\0",
         page.unwrap_or("-").as_bytes(),
+        b"\0",
+        details.unwrap_or("-").as_bytes(),
         b"\0",
         bytes.as_slice(),
     ] {

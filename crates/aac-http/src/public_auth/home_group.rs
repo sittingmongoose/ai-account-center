@@ -69,6 +69,8 @@ impl Home {
         router
             .route("/api/views/home", axum::routing::any(home_route))
             .route("/api/views/home/", axum::routing::any(home_route))
+            .route("/api/views/details", axum::routing::any(details_route))
+            .route("/api/views/details/", axum::routing::any(details_route))
             .layer(Extension(self.clone()))
     }
 }
@@ -78,6 +80,60 @@ async fn home_route(Extension(home): Extension<Arc<Home>>, request: Request) -> 
         return service_error();
     };
     home.get(&access, request).await
+}
+
+async fn details_route(Extension(home): Extension<Arc<Home>>, request: Request) -> Reply {
+    let Some(access) = request.extensions().get::<DashboardAccess>().cloned() else {
+        return service_error();
+    };
+    home.details(&access, request).await
+}
+
+/// One Details request's query: the platform, the account and the `updatedAt` of the dashboard data the page drew.
+struct DetailsQuery {
+    platform: &'static str,
+    id: String,
+    at: String,
+}
+
+/// `platform`, `id` and `at`, each at most once, and no other member.
+fn details_query(request: &Request) -> Option<DetailsQuery> {
+    let mut platform = "mac";
+    let mut seen_platform = false;
+    let mut id: Option<String> = None;
+    let mut at: Option<String> = None;
+    let query = request.uri().query().unwrap_or_default();
+    for (key, value) in url::form_urlencoded::parse(query.as_bytes()) {
+        match key.as_ref() {
+            "platform" if !seen_platform => {
+                platform = match value.as_ref() {
+                    "mac" => "mac",
+                    "windows" => "windows",
+                    _ => return None,
+                };
+                seen_platform = true;
+            }
+            "id" if id.is_none() => {
+                if value.is_empty() || value.len() > 512 {
+                    return None;
+                }
+                id = Some(value.into_owned());
+            }
+            "at" if at.is_none() => {
+                if value.is_empty() || value.len() > 64 {
+                    return None;
+                }
+                at = Some(value.into_owned());
+            }
+            "" | "platform" | "id" | "at" => return None,
+            _ => return None,
+        }
+    }
+    Some(DetailsQuery {
+        platform,
+        id: id?,
+        at: at?,
+    })
 }
 
 /// `mac`/`windows` and `true`/`false`, and no other query member, exactly as the TS route checks.
@@ -113,26 +169,115 @@ fn query(request: &Request) -> Option<(&'static str, bool)> {
     Some((platform, refresh))
 }
 
+/// The read admission both view routes share: main's rules, with open mode readable on the network for GET/HEAD
+/// (owner's F4 = B) and every other request keeping its 401/403.
+fn admit_read(access: &DashboardAccess, method: &Method) -> Option<Reply> {
+    match access.principal {
+        DashboardPrincipal::Anonymous if access.open_read(method) => None,
+        DashboardPrincipal::Anonymous => Some(super::error(
+            401,
+            "auth_required",
+            "Authentication required",
+        )),
+        DashboardPrincipal::Device { .. } => Some(super::error(
+            403,
+            "device_scope",
+            "This action needs a signed-in dashboard session.",
+        )),
+        DashboardPrincipal::Browser { .. } => None,
+    }
+}
+
 impl Home {
+    /// `GET /api/views/details`: one account's Details view from this boot's own owners, for the dashboard data the
+    /// page drew (`at` is that answer's `updatedAt`; a newer generation declines so the page draws its own).
+    async fn details(&self, access: &DashboardAccess, request: Request) -> Reply {
+        if request.method() == Method::OPTIONS {
+            return super::lifecycle::options("GET, HEAD", "9");
+        }
+        if let Some(refused) = admit_read(access, request.method()) {
+            return refused;
+        }
+        if !matches!(*request.method(), Method::GET | Method::HEAD) {
+            return super::plain(404, "API endpoint was not found.");
+        }
+        let Some(query) = details_query(&request) else {
+            return super::plain(400, INVALID_QUERY);
+        };
+        let head = request.method() == Method::HEAD;
+        let accept_gzip = crate::compress::accepts_gzip(request.headers());
+        let page = header(request.headers(), CONTEXT_HEADER).map(str::to_owned);
+        // The page must have sent a context this platform can read; the view is built in it.
+        if page
+            .as_deref()
+            .and_then(|p| crate::home_fed::context(p, query.platform).ok())
+            .is_none()
+        {
+            return super::plain(400, INVALID_QUERY);
+        }
+        self.read_details(access, &query, page.as_deref(), accept_gzip, head)
+            .await
+            .map(set_no_store)
+            .unwrap_or_else(|| set_no_store(super::plain(404, "No account view is available.")))
+    }
+
+    async fn read_details(
+        &self,
+        access: &DashboardAccess,
+        query: &DetailsQuery,
+        page: Option<&str>,
+        accept_gzip: bool,
+        head: bool,
+    ) -> Option<Reply> {
+        let secure = access.secure_transport;
+        let host = self.host.upgrade()?;
+        let cache = host.public_owners().and_then(|owners| owners.usage_cache());
+        let (dashboard, updated) = match cache.as_ref() {
+            Some(cache) => dashboard_of(cache, query.platform, secure, false).await?,
+            None => {
+                self.adopted_dashboard(access, query.platform, false)
+                    .await?
+            }
+        };
+        if updated != query.at {
+            return None;
+        }
+        let now = aac_core::UtcMs::now().ok()?.get() as i64;
+        let dashboard = offered_views(dashboard);
+        let root = self.root.clone();
+        let antigravity =
+            tokio::task::spawn_blocking(move || crate::profile_reads::antigravity_inventory(&root))
+                .await
+                .ok()
+                .flatten()
+                .unwrap_or(Value::Null);
+        let inputs = Inputs {
+            platform: query.platform.into(),
+            secure,
+            dashboard,
+            opens: self.open.open_pairs(),
+            antigravity,
+        };
+        let produced = self.producer.produce(&self.feeds, &inputs).ok()?;
+        let feed = feed_header(query.platform, secure, now, &updated, &produced)?;
+        self.fed(
+            &feed,
+            page,
+            None,
+            accept_gzip,
+            head,
+            Some(&query.id),
+            "details@1",
+        )
+        .await
+    }
+
     async fn get(&self, access: &DashboardAccess, request: Request) -> Reply {
         if request.method() == Method::OPTIONS {
             return super::lifecycle::options("GET, HEAD", "9");
         }
-        match access.principal {
-            // Open mode has no sessions: this read is open to any peer that can reach the port
-            // (owner's F4 = B). A write keeps main's 401 via the predicate's method check.
-            DashboardPrincipal::Anonymous if access.open_read(request.method()) => {}
-            DashboardPrincipal::Anonymous => {
-                return super::error(401, "auth_required", "Authentication required");
-            }
-            DashboardPrincipal::Device { .. } => {
-                return super::error(
-                    403,
-                    "device_scope",
-                    "This action needs a signed-in dashboard session.",
-                );
-            }
-            DashboardPrincipal::Browser { .. } => {}
+        if let Some(refused) = admit_read(access, request.method()) {
+            return refused;
         }
         if !matches!(*request.method(), Method::GET | Method::HEAD) {
             return super::plain(404, "API endpoint was not found.");
@@ -214,7 +359,9 @@ impl Home {
         let produced = self.producer.produce(&self.feeds, &inputs).ok();
         if let Some(produced) = produced
             && let Some(feed) = feed_header(platform, secure, now, &updated, &produced)
-            && let Some(answer) = self.fed(&feed, page, validators, accept_gzip, head).await
+            && let Some(answer) = self
+                .fed(&feed, page, validators, accept_gzip, head, None, "home@3")
+                .await
         {
             return Some(answer);
         }
@@ -258,14 +405,17 @@ impl Home {
         validators: Option<&str>,
         accept_gzip: bool,
         head: bool,
+        details: Option<&str>,
+        version: &str,
     ) -> Option<Reply> {
         let feeds = self.feeds.clone();
         let root = self.root.clone();
         let feed = feed.to_owned();
         let has_context = page.is_some();
         let page = page.map(str::to_owned);
+        let details = details.map(str::to_owned);
         let answer = tokio::task::spawn_blocking(move || {
-            crate::home_fed::answer(&feeds, &root, &feed, page.as_deref())
+            crate::home_fed::answer(&feeds, &root, &feed, page.as_deref(), details.as_deref())
         })
         .await
         .ok()?
@@ -304,7 +454,7 @@ impl Home {
         Some(super::native_group::fed_bytes(
             answer.bytes,
             &answer.etag,
-            "home@3",
+            version,
             validators,
             accept_gzip,
             head,
@@ -318,15 +468,28 @@ async fn local_dashboard(
     secure: bool,
     refresh: bool,
 ) -> Option<(Value, String)> {
+    dashboard_of(cache, platform, secure, refresh).await
+}
+
+/// The held dashboard, and whether this read may ask the collector for a refresh (a Details read never does).
+async fn dashboard_of(
+    cache: &AccountUsageCache,
+    platform: &str,
+    secure: bool,
+    trigger: bool,
+) -> Option<(Value, String)> {
     use crate::account_usage::Desktop;
     let desktop = match platform {
         "windows" => Desktop::Windows,
         _ => Desktop::Mac,
     };
-    if refresh {
+    if trigger {
         cache.request_refresh();
     }
     if cache.generation(desktop, secure).is_none() {
+        if !trigger {
+            return None;
+        }
         cache.request_refresh();
         if !cache
             .await_generation(desktop, secure, std::time::Duration::from_secs(12))
@@ -417,6 +580,113 @@ fn set_no_store(mut reply: Reply) -> Reply {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::http::Method;
+
+    fn access(auth_enabled: bool, principal: DashboardPrincipal) -> DashboardAccess {
+        DashboardAccess {
+            auth_enabled,
+            principal,
+            secure_transport: true,
+            same_origin: true,
+            origin_present: true,
+            local_access: false,
+            session_id: None,
+            credential_transport: "insecure",
+            direct_loopback: false,
+            lan_proxy: false,
+            client_address: Some("192.168.1.50".to_owned()),
+        }
+    }
+
+    fn request(method: Method, uri: &str) -> Request {
+        Request::builder()
+            .method(method)
+            .uri(uri)
+            .body(axum::body::Body::empty())
+            .expect("request")
+    }
+
+    #[test]
+    fn the_details_query_is_the_contract_the_page_sends() {
+        let q = details_query(&request(
+            Method::GET,
+            "/api/views/details?platform=windows&id=codex%3Aone&at=2026-11-30T12%3A00%3A00.000Z",
+        ))
+        .expect("a valid query");
+        assert_eq!(q.platform, "windows");
+        assert_eq!(q.id, "codex:one");
+        assert_eq!(q.at, "2026-11-30T12:00:00.000Z");
+        // The defaults: mac, and the account and the generation are both required.
+        assert!(
+            details_query(&request(
+                Method::GET,
+                "/api/views/details?platform=mac&id=a&at=2026-11-30T12:00:00.000Z"
+            ))
+            .is_some()
+        );
+        // No platform member reads mac, as Home's query does.
+        assert!(
+            details_query(&request(
+                Method::GET,
+                "/api/views/details?id=a&at=2026-11-30T12:00:00.000Z"
+            ))
+            .is_some()
+        );
+        for bad in [
+            "/api/views/details?platform=mac&at=x",
+            "/api/views/details?platform=mac&id=a",
+            "/api/views/details?platform=mac&id=&at=x",
+            "/api/views/details?platform=linux&id=a&at=x",
+            "/api/views/details?platform=mac&id=a&id=b&at=x",
+            "/api/views/details?platform=mac&id=a&at=x&refresh=true",
+            "/api/views/details?platform=mac&id=a&at=x&",
+        ] {
+            assert!(details_query(&request(Method::GET, bad)).is_none(), "{bad}");
+        }
+        let long = "x".repeat(513);
+        assert!(
+            details_query(&request(
+                Method::GET,
+                &format!("/api/views/details?platform=mac&id={long}&at=x")
+            ))
+            .is_none(),
+            "an oversized id is refused"
+        );
+    }
+
+    #[test]
+    fn open_mode_reads_reach_the_details_route_and_writes_keep_the_gate() {
+        let open = access(false, DashboardPrincipal::Anonymous);
+        assert!(admit_read(&open, &Method::GET).is_none());
+        assert!(admit_read(&open, &Method::HEAD).is_none());
+        assert_eq!(
+            admit_read(&open, &Method::POST).map(|r| r.status().as_u16()),
+            Some(401)
+        );
+        let auth_on = access(true, DashboardPrincipal::Anonymous);
+        assert_eq!(
+            admit_read(&auth_on, &Method::GET).map(|r| r.status().as_u16()),
+            Some(401)
+        );
+        let device = access(
+            false,
+            DashboardPrincipal::Device {
+                id: "d".into(),
+                platform: "mac".into(),
+            },
+        );
+        assert_eq!(
+            admit_read(&device, &Method::GET).map(|r| r.status().as_u16()),
+            Some(403)
+        );
+        let browser = access(
+            true,
+            DashboardPrincipal::Browser {
+                username: "owner".into(),
+            },
+        );
+        assert!(admit_read(&browser, &Method::GET).is_none());
+    }
 
     #[test]
     fn an_unavailable_antigravity_inventory_stays_null() {

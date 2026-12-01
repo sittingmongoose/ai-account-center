@@ -1476,6 +1476,7 @@ mod tests {
         ));
         assert!(owns_route(&Method::GET, "/api/scoreboard"));
         assert!(!owns_route(&Method::GET, "/api/views/home"));
+        assert!(!owns_route(&Method::GET, "/api/views/details"));
     }
 
     #[test]

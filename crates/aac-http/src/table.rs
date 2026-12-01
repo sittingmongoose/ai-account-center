@@ -19,6 +19,8 @@ pub(crate) enum Handler {
     WriteVisibility,
     WritePreferences,
     Home,
+    /// One account's Details view (`GET /api/views/details`), from the fed generation Home used.
+    Details,
     Accounts,
     Dashboard,
     Profiles,
@@ -79,6 +81,7 @@ impl Handler {
             "write-visibility" => Handler::WriteVisibility,
             "write-preferences" => Handler::WritePreferences,
             "home" => Handler::Home,
+            "details" => Handler::Details,
             "accounts" => Handler::Accounts,
             "dashboard" => Handler::Dashboard,
             "profiles" => Handler::Profiles,
