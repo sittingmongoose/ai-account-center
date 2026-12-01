@@ -2056,8 +2056,7 @@ mod tests {
         );
         // A replay of an already-accepted continuation must add nothing.
         both_ways(&whole, &parts, &[("cursor", answer(second, 100))], 0);
-        let cache = Cache::load(&whole, "fixture").expect("cache after replay");
-        assert_eq!(cache.rows[0].events, 4100);
+        assert_eq!(Cache::load(&whole, "fixture").unwrap().rows[0].events, 4100);
     }
 
     #[test]
