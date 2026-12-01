@@ -602,3 +602,82 @@ test('installFrameAnalytics stops a previous install and keeps the e2e view', as
   assert.equal(first.state().stopped, true);
   second.stop();
 });
+
+// M4: the view must be composed with the dashboard read beside it. The fake composer below draws one
+// quota row per account the dashboard it was sent leaves visible (the server's own hidden rules:
+// `accounts[].hidden`, `settings.hiddenProviders`, `settings.hiddenAccountIds`).
+const fixtureDashboard = (ids, { hiddenIds = [], hiddenProviders = [] } = {}) => ({
+  schemaVersion: 1,
+  updatedAt: new Date(NOW - 60_000).toISOString(),
+  accounts: ids.map((id) => ({ id, provider: 'codex', label: id, status: 'ok', windows: [] })),
+  settings: { refreshIntervalSeconds: 120, hiddenProviders, hiddenAccountIds: hiddenIds },
+});
+const visibleIdsOf = (d) => {
+  if (!d || !Array.isArray(d.accounts)) return [];
+  const providers = new Set(d.settings?.hiddenProviders || []);
+  const ids = new Set(d.settings?.hiddenAccountIds || []);
+  return d.accounts.filter((a) => a?.hidden !== true && !providers.has(a?.provider) && !ids.has(a?.id)).map((a) => a.id);
+};
+const composingRoutes = (getDashboard) => defaultRoutes({
+  // a fresh object per read, as a parsed answer is
+  '/api/accounts/dashboard': () => ({ status: 200, body: JSON.parse(JSON.stringify(getDashboard())) }),
+  '/api/views/analytics': (url, opts) => {
+    const context = contextOf(opts);
+    const ids = visibleIdsOf(context.dashboard);
+    const body = answerFor({ page: context.page || {}, facts: { key: url.searchParams.get('range') || '7d', accountIds: ids } });
+    body.view.quota = { groups: ids.length ? [{ provider: 'codex', rows: ids.map((id) => ({ id })) }] : [] };
+    return { status: 200, body };
+  },
+});
+const quotaRowIds = (sent) => (JSON.parse(last(sent, 'analytics'))?.quota?.groups || []).flatMap((g) => g.rows.map((r) => r.id));
+const viewCalls = (server) => server.calls.filter((p) => p.startsWith('/api/views/analytics')).length;
+
+test('the refresh interval composes with the dashboard it just read (M4)', async () => {
+  const ids = ['fixture-1', 'fixture-2', 'fixture-3'];
+  let current = fixtureDashboard(ids);
+  const { controller, server, sent, c } = make(composingRoutes(() => current));
+  controller.show();
+  await flushFakeResponses();
+  assert.deepEqual(quotaRowIds(sent), ids, 'three visible accounts at first');
+  // one account is hidden elsewhere; the next dashboard read knows
+  current = fixtureDashboard(ids, { hiddenIds: ['fixture-2'] });
+  await c.run(120_000); // the visible tab's refresh interval (120 s, from the dashboard settings)
+  await flushFakeResponses();
+  assert.deepEqual(quotaRowIds(sent), ['fixture-1', 'fixture-3'], 'the interval composition uses the dashboard read beside it');
+  const context = contextOf(server.raw.filter((x) => x.path.startsWith('/api/views/analytics')).at(-1));
+  assert.deepEqual(visibleIdsOf(context.dashboard), ['fixture-1', 'fixture-3'], 'the composer was sent the new dashboard');
+  controller.stop();
+});
+
+test('a fast return to the tab recomposes when the dashboard read hides an account (M4)', async () => {
+  const ids = ['fixture-1', 'fixture-2', 'fixture-3'];
+  let current = fixtureDashboard(ids);
+  const { controller, server, sent } = make(composingRoutes(() => current));
+  controller.show();
+  await flushFakeResponses();
+  assert.deepEqual(quotaRowIds(sent), ids);
+  controller.hide();
+  current = fixtureDashboard(ids, { hiddenIds: ['fixture-2'] });
+  const before = viewCalls(server);
+  controller.show(); // the held answer is fresh: the fast return reads the dashboard first
+  await flushFakeResponses();
+  await flushFakeResponses();
+  assert.ok(viewCalls(server) > before, 'the view is composed again, not redrawn as it was');
+  assert.deepEqual(quotaRowIds(sent), ['fixture-1', 'fixture-3']);
+  controller.stop();
+});
+
+test('a fast return with the same dashboard redraws without composing again (M4 guard)', async () => {
+  const ids = ['fixture-1', 'fixture-2', 'fixture-3'];
+  const current = fixtureDashboard(ids);
+  const { controller, server, sent } = make(composingRoutes(() => current));
+  controller.show();
+  await flushFakeResponses();
+  controller.hide();
+  const before = viewCalls(server);
+  controller.show();
+  await flushFakeResponses();
+  assert.equal(viewCalls(server), before, 'nothing changed: nothing to recompose');
+  assert.deepEqual(quotaRowIds(sent), ids);
+  controller.stop();
+});
