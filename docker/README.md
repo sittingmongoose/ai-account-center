@@ -61,7 +61,7 @@ manifests.
 To run the isolated end-to-end smoke test (builds `aac-d1-smoke:local`, starts
 an isolated container on an ephemeral loopback port, checks `/api/health`,
 authenticated `/app/home`, `dist/build-info.json`, live `deployed-build.json`,
-all three target artifacts inside the container, `stage-dashboard-package.js --verify-release-artifacts`,
+all three target artifacts inside the container, `cargo run -p aac-xtask -- release stage --verify-release-artifacts`,
 and removes all test resources on exit):
 
 ```bash

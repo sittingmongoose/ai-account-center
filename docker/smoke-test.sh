@@ -37,7 +37,7 @@ Options:
   --release-tgz-name <file>  Tarball filename inside --release-dir (default: sittingmongoose-ai-account-center-8.10.0.tgz)
   --commit <40-hex>          Expected AAC_BUILD_COMMIT (default: read from tarball dist/build-info.json)
   --sha256 <64-hex>          Expected tarball SHA-256 (default: read from SHA256SUMS if present)
-  --skip-checkout-verify     Skip host-side stage-dashboard-package.js --verify-release-artifacts check
+  --skip-checkout-verify     Skip the host-side `aac-xtask release stage --verify-release-artifacts` check
 EOF
 }
 
@@ -430,9 +430,10 @@ docker exec "$CONTAINER" /app/dist/native/aac-cursor-account/x86_64-unknown-linu
 docker exec "$CONTAINER" /app/dist/native/aac-usage/x86_64-unknown-linux-gnu/aac-usage-scan --version | grep -q '"target":"x86_64-unknown-linux-gnu"'
 
 # Run the repository's official --verify-release-artifacts gate against the container's /app.
-if [[ "$VERIFY_AGAINST_CHECKOUT" != "off" && -f "$ROOT/scripts/stage-dashboard-package.js" ]] && command -v node >/dev/null 2>&1; then
+if [[ "$VERIFY_AGAINST_CHECKOUT" != "off" ]] && command -v node >/dev/null 2>&1 && command -v cargo >/dev/null 2>&1; then
   docker cp "$CONTAINER:/app" "$TEMP_DIR/container-app"
-  node "$ROOT/scripts/stage-dashboard-package.js" --verify-release-artifacts "$TEMP_DIR/container-app"
+  # The Rust stager owns the check (the Node copy was deleted with the Cursor reader's port).
+  ( cd "$ROOT" && cargo run --locked -q -p aac-xtask -- release stage --verify-release-artifacts "$TEMP_DIR/container-app" )
   node -e 'require(process.argv[1]).verifyLocalDist(process.argv[2])' \
     "$ROOT/scripts/build-usage-scan.js" \
     "$TEMP_DIR/container-app/dist/native/aac-usage"
