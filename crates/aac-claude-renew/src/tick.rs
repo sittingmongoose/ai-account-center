@@ -152,7 +152,7 @@ pub fn renew_one(
         &cfg.agent_desktop,
     );
     browser.waits = deps.waits;
-    let outcome = browser.authorize(&email, &link);
+    let outcome = browser.authorize(&email, &link, deps.now);
     drop(link);
     match outcome {
         Authorize::Code(code) => {
@@ -378,10 +378,7 @@ pub fn tick(
                     st.need_person(
                         &email,
                         "renewal_failing",
-                        &format!(
-                            "Renewing {key} keeps failing ({word}). Run `aac-claude-renew renew --host {} --profile {}` and watch, or sign in there by hand.",
-                            host.name, reading.profile
-                        ),
+                        &hand_sign_in(cfg, &key, &email, word),
                         now,
                     );
                 }
@@ -394,6 +391,17 @@ pub fn tick(
     }
     st.last_tick_at = Some((deps.now)());
     report
+}
+
+/// What to do by hand when a sign-in keeps failing: sign in on the browser computer's own
+/// Chrome profile for this account. The renewal's command-line binary is not installed on a
+/// served install (only the dashboard is), so its name is never the hand path.
+fn hand_sign_in(cfg: &Config, key: &str, email: &str, word: &str) -> String {
+    format!(
+        "Renewing {key} keeps failing ({word}). Sign in to claude.ai as {email} by hand in its Chrome profile on {browser} (`open -na 'Google Chrome' --args --user-data-dir=\"{profiles}/{email}\"` there).",
+        browser = cfg.browser_host,
+        profiles = cfg.profiles_dir,
+    )
 }
 
 /// Step 3: the `host/profile` keys of these scans that may be renewed (`None`: every one).
@@ -524,6 +532,8 @@ mod tests {
     #[derive(Default)]
     struct World {
         renewed: bool,
+        /// The browser shows no Authorize button, so every renewal fails there.
+        fail_browser: bool,
         /// A second profile of the same account on the Windows computer.
         twin: bool,
         code_seen: Option<String>,
@@ -591,6 +601,9 @@ mod tests {
                 return ok(r#"{"data":[{"id":"w-1","pid":77,"accessible":true,"bounds":{"width":900.0}}]}"#.into());
             }
             if text.contains("--name 'Authorize'") {
+                if self.0.lock().expect("lock").fail_browser {
+                    return ok(r#"{"data":{"matches":[]}}"#.into());
+                }
                 return ok(
                     r#"{"data":{"matches":[{"name":"Authorize","ref_id":"@a:e1"}]}}"#.into(),
                 );
@@ -716,6 +729,50 @@ mod tests {
         assert_eq!(
             st.accounts["p@x.party"].session_ends_at,
             Some(NOW + 20 * 24 * HOUR_MS)
+        );
+    }
+
+    #[test]
+    fn a_failing_renewal_names_a_hand_sign_in_the_install_can_run() {
+        // The live install serves the dashboard only: `aac-claude-renew` is not on its PATH, so
+        // the by-hand advice must be the browser profile's own Chrome on the browser computer.
+        let world = Arc::new(Mutex::new(World {
+            fail_browser: true,
+            ..World::default()
+        }));
+        let fake = Fake(world.clone());
+        let log = |_: &str| {};
+        let now = || NOW;
+        let deps = Deps {
+            remote: &fake,
+            now: &now,
+            log: &log,
+            waits: fast(),
+            local: None,
+        };
+        let mut st = State::default();
+        for _ in 0..3 {
+            tick(
+                &cfg(),
+                &mut st,
+                &deps,
+                Some(("windows", "party")),
+                true,
+                false,
+            );
+        }
+        let acc = &st.accounts["p@x.party"];
+        assert_eq!(acc.needs.as_deref(), Some("renewal_failing"));
+        let how = acc.needs_how.as_deref().expect("the hand path");
+        assert!(how.contains("--user-data-dir"), "{how}");
+        assert!(
+            how.contains("/p@x.party"),
+            "the profile folder is named: {how}"
+        );
+        assert!(how.contains(" on mac "), "the browser computer: {how}");
+        assert!(
+            !how.contains("aac-claude-renew"),
+            "the served install has no such command: {how}"
         );
     }
 

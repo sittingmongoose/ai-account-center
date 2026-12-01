@@ -453,29 +453,33 @@ sqlite3 "file:$D/Default/Cookies?immutable=1" "select max(expires_utc) from cook
 
     /// Opens the authorize link in the account's profile, checks the page names this account,
     /// presses Authorize and reads the code the page shows.
-    pub fn authorize(&self, email: &str, url: &str) -> Authorize {
+    ///
+    /// The link often lands on claude.ai's own login page (`?reauth=1&from=logout&returnTo=…`),
+    /// which is the page a person signs in on: its email sign-in is done here, in that same
+    /// window, and the link is then opened again so the authorize step can finish. A profile
+    /// that is already signed in can still be sent through that page, so the login page is never
+    /// taken as "signed out" on its own: only a sign-in that went through and still left the
+    /// login page on screen is.
+    pub fn authorize(&self, email: &str, url: &str, now_secs: impl Fn() -> i64) -> Authorize {
         if !self.open(email, url) {
             return Authorize::Failed("browser_open_failed");
         }
-        let start = Instant::now();
+        let mut start = Instant::now();
         let mut check_since: Option<Instant> = None;
         let mut found: Option<(String, Element)> = None;
-        let mut signed_out_seen = 0;
+        let mut asked_by_mail = false;
+        let mut login_page = false;
         while found.is_none() && start.elapsed() < self.waits.page {
             self.sleep();
             let (_, windows) = self.windows(email);
             let mut check_now = false;
+            login_page = false;
             for w in &windows {
                 if let Some(button) = self.find(w, "button", Some("Authorize")).into_iter().next() {
                     found = Some((w.clone(), button));
                     break;
                 }
-                if !self
-                    .find(w, "button", Some("Continue with email"))
-                    .is_empty()
-                {
-                    signed_out_seen += 1;
-                }
+                login_page |= self.email_field(w).is_some() || self.email_button(w).is_some();
                 if shows_check(&self.texts(w)) {
                     check_now = true;
                 }
@@ -483,9 +487,22 @@ sqlite3 "file:$D/Default/Cookies?immutable=1" "select max(expires_utc) from cook
             if found.is_some() {
                 break;
             }
-            if signed_out_seen >= 2 {
-                self.quit(email);
-                return Authorize::SignedOut;
+            if login_page && !asked_by_mail {
+                asked_by_mail = true;
+                match self.sign_in_by_mail_here(email, &now_secs) {
+                    SignInByMail::SignedIn => {
+                        // The profile is signed in now: ask for the flow page again so the
+                        // authorize step can answer on it.
+                        if !self.open(email, url) {
+                            return Authorize::Failed("browser_open_failed");
+                        }
+                        start = Instant::now();
+                        check_since = None;
+                        continue;
+                    }
+                    SignInByMail::Check => return Authorize::Check,
+                    SignInByMail::Failed(word) => return Authorize::Failed(word),
+                }
             }
             if check_now {
                 let since = *check_since.get_or_insert_with(Instant::now);
@@ -498,7 +515,11 @@ sqlite3 "file:$D/Default/Cookies?immutable=1" "select max(expires_utc) from cook
         }
         let Some((window, button)) = found else {
             self.quit(email);
-            return Authorize::Failed("no_authorize_button");
+            return if asked_by_mail && login_page {
+                Authorize::SignedOut
+            } else {
+                Authorize::Failed("no_authorize_button")
+            };
         };
         // The account line renders a moment after the button.
         let mut who = signed_in_as(&self.texts(&window));
@@ -569,6 +590,13 @@ sqlite3 "file:$D/Default/Cookies?immutable=1" "select max(expires_utc) from cook
         if !self.open(email, "https://claude.ai/login") {
             return SignInByMail::Failed("browser_open_failed");
         }
+        self.sign_in_by_mail_here(email, &now_secs)
+    }
+
+    /// The same sign-in on whatever page the profile already shows: the authorize link's own
+    /// login page is where the email box appears (the bare `claude.ai/login` of a signed-in
+    /// profile redirects to the app, which has no box to fill).
+    fn sign_in_by_mail_here(&self, email: &str, now_secs: &dyn Fn() -> i64) -> SignInByMail {
         let start = Instant::now();
         let mut asked = false;
         let mut saw_field = false;
@@ -877,7 +905,7 @@ mod tests {
         );
         fast(&mut b);
         assert_eq!(
-            b.authorize("a@b.com", URL),
+            b.authorize("a@b.com", URL, || 0),
             Authorize::Code("abcdefghijABCDEFGHIJ1234#abcdefghijABCDEFGHIJ1234".into())
         );
         let log = fake.log.lock().expect("lock").clone();
@@ -888,7 +916,7 @@ mod tests {
     }
 
     #[test]
-    fn authorize_refuses_another_account_and_reports_signed_out() {
+    fn authorize_refuses_another_account() {
         let host = mac();
         let wrong = Fake {
             log: Mutex::new(vec![]),
@@ -900,7 +928,7 @@ mod tests {
         let mut b = Browser::new(&wrong, &host, "~/p", "/ad");
         fast(&mut b);
         assert_eq!(
-            b.authorize("a@b.com", URL),
+            b.authorize("a@b.com", URL, || 0),
             Authorize::WrongAccount(Some("other@b.com".into()))
         );
         assert!(
@@ -910,19 +938,8 @@ mod tests {
                 .expect("lock")
                 .contains(&"press".to_owned())
         );
-
-        let out = Fake {
-            log: Mutex::new(vec![]),
-            stage: Mutex::new(0),
-            page_email: "a@b.com",
-            signed_out: true,
-            late_lines: Mutex::new(0),
-        };
-        let mut b = Browser::new(&out, &host, "~/p", "/ad");
-        fast(&mut b);
-        assert_eq!(b.authorize("a@b.com", URL), Authorize::SignedOut);
         assert_eq!(
-            b.authorize("a@b.com", "https://evil.example/x"),
+            b.authorize("a@b.com", "https://evil.example/x", || 0),
             Authorize::Failed("browser_open_failed")
         );
     }
@@ -937,6 +954,10 @@ mod tests {
         /// The press that reveals the field: the button's name and the fields it shows.
         reveal: Option<(&'static str, Vec<&'static str>)>,
         refuse_set: bool,
+        /// Whether the mailed link signed this profile in (the app answers on the flow page).
+        signed_in: Mutex<bool>,
+        /// A flow page that still asks to sign in after the mail link signed the profile in.
+        flow_still_login: bool,
     }
 
     impl Login {
@@ -951,6 +972,8 @@ mod tests {
                 buttons: Mutex::new(buttons),
                 reveal,
                 refuse_set: false,
+                signed_in: Mutex::new(false),
+                flow_still_login: false,
             }
         }
 
@@ -1002,8 +1025,17 @@ mod tests {
                 self.log.lock().expect("lock").push(format!("open {url}"));
                 if url.contains("magic-link") {
                     // Following the mailed link lands on a signed-in page.
+                    *self.signed_in.lock().expect("lock") = true;
                     self.fields.lock().expect("lock").clear();
                     self.buttons.lock().expect("lock").clear();
+                }
+                if url.contains("oauth/authorize") && *self.signed_in.lock().expect("lock") {
+                    *self.fields.lock().expect("lock") = vec![];
+                    *self.buttons.lock().expect("lock") = if self.flow_still_login {
+                        vec!["Continue with email"]
+                    } else {
+                        vec!["Authorize"]
+                    };
                 }
                 return ok("AACOPENED\n");
             }
@@ -1037,7 +1069,11 @@ mod tests {
                 return ok(&matches(&shown));
             }
             if s.contains("--role statictext") {
-                return ok(&matches(&["Sign in to Claude"]));
+                return if *self.signed_in.lock().expect("lock") {
+                    ok(&matches(&["Logged in as ", "a@b.com"]))
+                } else {
+                    ok(&matches(&["Sign in to Claude"]))
+                };
             }
             if let Some(rest) = s.split("click '@s1:e").nth(1) {
                 let index: usize = rest
@@ -1068,7 +1104,11 @@ mod tests {
                 return ok(r#"{"ok":true}"#);
             }
             if s.contains("snapshot") {
-                return ok("{}");
+                return if *self.signed_in.lock().expect("lock") {
+                    ok(r#"{"value":"abcdefghijABCDEFGHIJ1234#abcdefghijABCDEFGHIJ1234"}"#)
+                } else {
+                    ok("{}")
+                };
             }
             if s.contains("kill -TERM 4242") {
                 self.log.lock().expect("lock").push("quit".into());
@@ -1161,6 +1201,73 @@ mod tests {
     }
 
     #[test]
+    fn authorize_signs_the_flow_page_in_by_mail_then_presses_authorize() {
+        // The live shape: the CLI's authorize link lands on claude.ai's own login page
+        // (`?reauth=1&from=logout&returnTo=…`), not on the Authorize page, and a bare
+        // claude.ai/login in the same profile redirects to the app, which has no box at all.
+        // The window that has the login page is the one to sign in on; the flow link is then
+        // opened again so the authorize step can finish.
+        let fake = Login::new(
+            vec![],
+            vec!["Continue with Google", "Continue with email"],
+            Some(("Continue with email", vec!["Email"])),
+        );
+        let b = login_browser(&fake);
+        assert_eq!(
+            b.authorize("a@b.com", URL, || 0),
+            Authorize::Code("abcdefghijABCDEFGHIJ1234#abcdefghijABCDEFGHIJ1234".into())
+        );
+        let log = fake.logged();
+        let asked = log
+            .iter()
+            .position(|l| l == "press Continue with email")
+            .expect("the email choice is pressed on the flow page");
+        let filled = log
+            .iter()
+            .position(|l| l == "set-value")
+            .expect("the address is entered on the flow page");
+        let linked = log
+            .iter()
+            .position(|l| l.contains("magic-link"))
+            .expect("the mailed link is opened");
+        assert_eq!(
+            log.iter().filter(|l| *l == &format!("open {URL}")).count(),
+            2,
+            "the flow link is opened again: {log:?}"
+        );
+        let again = log
+            .iter()
+            .rposition(|l| *l == format!("open {URL}"))
+            .expect("the flow link is opened again");
+        let pressed = log
+            .iter()
+            .position(|l| l == "press Authorize")
+            .expect("Authorize is pressed");
+        assert!(
+            asked < filled && filled < linked && linked < again && again < pressed,
+            "{log:?}"
+        );
+    }
+
+    #[test]
+    fn authorize_reports_signed_out_when_the_sign_in_leaves_the_login_page() {
+        // Signed out means the profile stayed on the login page after the mail sign-in went
+        // through, not that a login button was on screen: an already signed-in profile is sent
+        // through that page too.
+        let mut fake = Login::new(
+            vec![],
+            vec!["Continue with email"],
+            Some(("Continue with email", vec!["Email"])),
+        );
+        fake.flow_still_login = true;
+        let b = login_browser(&fake);
+        assert_eq!(b.authorize("a@b.com", URL, || 0), Authorize::SignedOut);
+        let log = fake.logged();
+        assert!(log.contains(&"set-value".to_owned()), "{log:?}");
+        assert!(!log.iter().any(|l| l == "press Authorize"), "{log:?}");
+    }
+
+    #[test]
     fn authorize_waits_for_the_account_line_that_renders_after_the_button() {
         let fake = Fake {
             log: Mutex::new(vec![]),
@@ -1173,7 +1280,7 @@ mod tests {
         let mut b = Browser::new(&fake, &host, "~/p", "/ad");
         fast(&mut b);
         assert_eq!(
-            b.authorize("a@b.com", URL),
+            b.authorize("a@b.com", URL, || 0),
             Authorize::Code("abcdefghijABCDEFGHIJ1234#abcdefghijABCDEFGHIJ1234".into())
         );
     }
