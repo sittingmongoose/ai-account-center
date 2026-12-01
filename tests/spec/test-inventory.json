@@ -3710,24 +3710,6 @@
       "behaviourTest": "uncovered"
     },
     {
-      "file": "web-dashboard/tests/account-actions.test.mjs",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
-    },
-    {
-      "file": "web-dashboard/tests/accounts-controller.test.mjs",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
-    },
-    {
-      "file": "web-dashboard/tests/accounts-view.test.mjs",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
-    },
-    {
       "file": "web-dashboard/tests/antigravity-data.test.mjs",
       "kind": "internal",
       "evidence": [],
