@@ -2,6 +2,7 @@
 // view (GET /api/views/analytics) with made-up data. The controller builds no view: these tests cover what it owns —
 // the page state, the read scheduling, the saved answers, the header tick, the freshness strip and the session.
 import assert from 'node:assert/strict';
+import { setImmediate } from 'node:timers/promises';
 import { test } from 'node:test';
 // The frame header's line is the runtime's (`dash.rs` `chromeView`): the seam stands in for wasm in Node.
 import { installWasmSeam } from './wasm-seam-stub.mjs';
@@ -151,12 +152,13 @@ function clock() {
           due.delete(id);
           d.fn();
         }
-      await settle();
-      await settle();
+      await flushFakeResponses();
     },
   };
 }
-const settle = () => new Promise((r) => setTimeout(r, 0));
+// Fake responses finish through promises. An event-loop checkpoint drains the whole
+// microtask queue, and the manual clock owns every controller timer.
+const flushFakeResponses = () => setImmediate();
 
 function storage() {
   const map = new Map();
@@ -184,13 +186,15 @@ function make(routes = defaultRoutes(), opts = {}) {
 const keys = (sent) => sent.map(([k]) => k);
 const last = (sent, key) => [...sent].reverse().find(([k]) => k === key)?.[1];
 
-test('shown, it reads the dashboard, then serves the view: a loading state first, never zeros', async () => {
+test('shown, it reads the dashboard, then serves the view: a loading state first, never zeros', async ({ mock }) => {
+  mock.method(globalThis, 'setTimeout', () => {
+    assert.fail('the Analytics fixture must drive timers through its manual clock');
+  });
   const { controller, server, sent, views } = make();
   controller.show();
   // before any answer: only the loading state; no view, and the header says nothing until there is a reading
   assert.deepEqual(sent, [['analytics-loading', JSON.stringify({ loading: true, error: '' })]]);
-  await settle();
-  await settle();
+  await flushFakeResponses();
   const order = server.calls;
   assert.ok(order.some((p) => p === '/api/accounts/dashboard?platform=mac&refresh=false'));
   assert.ok(order.some((p) => p.startsWith('/api/views/analytics?platform=mac&range=7d')));
@@ -223,8 +227,7 @@ test('the request carries the page facts the composer needs: probe, the wide zon
     })
   );
   controller.show();
-  await settle();
-  await settle();
+  await flushFakeResponses();
   controller.act('analytics-layout', 'trend,800,300');
   controller.act('analytics-layout', 'focus,900,270');
   await c.run(LAYOUT_SETTLE_MS);
@@ -257,8 +260,7 @@ test('the display time zone is applied before the view is requested', async () =
     })
   );
   controller.show();
-  await settle();
-  await settle();
+  await flushFakeResponses();
   assert.equal(getDisplayTimeZone(), 'Europe/Berlin');
   const context = contextOf(server.raw.filter((c) => c.path.startsWith('/api/views/analytics')).at(-1));
   assert.ok(context.zoneName, 'the zone name the words are written in');
@@ -268,12 +270,10 @@ test('the display time zone is applied before the view is requested', async () =
 test('a range the served view does not hold is read; a page-state change composes a new view', async () => {
   const { controller, server, sent } = make();
   controller.show();
-  await settle();
-  await settle();
+  await flushFakeResponses();
   const before = server.calls.length;
   assert.equal(controller.act('analytics-range', '30d'), true);
-  await settle();
-  await settle();
+  await flushFakeResponses();
   assert.equal(controller.state().range, '30d');
   assert.ok(server.calls.slice(before).some((p) => p.includes('range=30d')), 'a 30-day range is read');
   assert.equal(JSON.parse(last(sent, 'analytics')).state.range, '30d');
@@ -281,8 +281,7 @@ test('a range the served view does not hold is read; a page-state change compose
   // a provider change moves the composed blocks: a new view, never a local re-draw
   const n = server.calls.length;
   controller.act('analytics-provider', 'codex');
-  await settle();
-  await settle();
+  await flushFakeResponses();
   assert.ok(server.calls.length > n, 'the provider change is composed');
   const context = contextOf(server.raw.filter((c) => c.path.startsWith('/api/views/analytics')).at(-1));
   assert.equal(context.page.prov, 'codex');
@@ -292,22 +291,20 @@ test('a range the served view does not hold is read; a page-state change compose
   assert.equal(controller.act('analytics-range', 'forever'), true);
   assert.equal(controller.act('analytics-provider', 'Not An Id'), true);
   assert.equal(controller.act('analytics-focus', 'no-such-account'), true);
-  await settle();
+  await flushFakeResponses();
   assert.equal(server.calls.length, m);
   assert.equal(controller.state().prov, 'codex');
   assert.equal(controller.act('remove', 'codex:one'), false);
   // a known account opens its focus chart: composed
   controller.act('analytics-focus', 'codex-1');
-  await settle();
-  await settle();
+  await flushFakeResponses();
   assert.equal(server.calls.length > m, true);
 });
 
 test('a layout report composes once after it settles; the same box again reads nothing', async () => {
   const { controller, server, c, views } = make();
   controller.show();
-  await settle();
-  await settle();
+  await flushFakeResponses();
   const drawn = views.length;
   const n = server.calls.length;
   controller.act('analytics-layout', 'trend,800,300');
@@ -337,19 +334,16 @@ test('a trend with the same sample count and box glides (morph); a different one
     })
   );
   controller.show();
-  await settle();
-  await settle();
+  await flushFakeResponses();
   controller.act('analytics-layout', 'trend,800,300');
   await c.run(LAYOUT_SETTLE_MS);
   assert.equal(last(sent, 'analytics-motion'), 'static', 'the trend box changed: no glide');
   controller.act('analytics-provider', 'codex');
-  await settle();
-  await settle();
+  await flushFakeResponses();
   assert.equal(last(sent, 'analytics-motion'), 'morph', 'same shape and box still glides');
   paths = 'M0 0L10 10L20 5';
   controller.act('analytics-provider', 'claude');
-  await settle();
-  await settle();
+  await flushFakeResponses();
   assert.equal(last(sent, 'analytics-motion'), 'static', 'a different sample count cannot glide');
 });
 
@@ -366,8 +360,7 @@ test('reduced motion never glides', async () => {
     { reducedMotion: () => true }
   );
   controller.show();
-  await settle();
-  await settle();
+  await flushFakeResponses();
   controller.act('analytics-layout', 'trend,800,300');
   await c.run(LAYOUT_SETTLE_MS);
   assert.equal(n > 1, true);
@@ -392,8 +385,7 @@ test('a loading answer polls on the read steps, then once a minute with totals',
     })
   );
   controller.show();
-  await settle();
-  await settle();
+  await flushFakeResponses();
   const first = server.calls.length;
   await c.run(2000);
   assert.ok(server.calls.length > first, 'the first numbers are read again after 2 s');
@@ -423,15 +415,14 @@ test('a retryable 503 reads again after its Retry-After, and the strip says the 
     })
   );
   controller.show();
-  await settle();
-  await settle();
+  await flushFakeResponses();
   assert.equal(JSON.parse(last(sent, 'analytics-loading')).error.includes('could not be read safely'), true);
   const n = server.calls.length;
   await c.run(2000);
   assert.ok(server.calls.length > n, 'the retry-after is honoured');
   fail = false;
   await c.run(2000);
-  await settle();
+  await flushFakeResponses();
   assert.equal(JSON.parse(last(sent, 'analytics-loading')).loading, false);
   assert.ok(last(sent, 'analytics'), 'the view is drawn after the retry');
 });
@@ -448,12 +439,10 @@ test('a failed read over numbers on screen words the strip, never a blank page',
     })
   );
   controller.show();
-  await settle();
-  await settle();
+  await flushFakeResponses();
   fail = true;
   controller.act('analytics-provider', 'codex');
-  await settle();
-  await settle();
+  await flushFakeResponses();
   const fresh = JSON.parse(last(sent, 'analytics-fresh'));
   assert.equal(fresh.failed, true);
   assert.match(fresh.note, /^Couldn't update · data from /);
@@ -471,12 +460,10 @@ test('offline says so; the numbers stay', async () => {
     })
   );
   controller.show();
-  await settle();
-  await settle();
+  await flushFakeResponses();
   off = true;
   controller.act('analytics-provider', 'codex');
-  await settle();
-  await settle();
+  await flushFakeResponses();
   const fresh = JSON.parse(last(sent, 'analytics-fresh'));
   assert.match(fresh.note, /^Offline · data from /);
 });
@@ -484,8 +471,7 @@ test('offline says so; the numbers stay', async () => {
 test('the 15-second tick rewrites the relative read word from the served instant, without a request', async () => {
   const { controller, server, sent, c } = make();
   controller.show();
-  await settle();
-  await settle();
+  await flushFakeResponses();
   // the served head says "read"; the frame words it from facts.readAt (9 s old at this clock)
   assert.equal(JSON.parse(last(sent, 'analytics-head')).read, 'just now');
   const n = server.raw.length;
@@ -499,8 +485,7 @@ test('saved answers are drawn at once on the next visit, said to be older, while
   const routes = defaultRoutes();
   const first = make(routes, { storage: store });
   first.controller.show();
-  await settle();
-  await settle();
+  await flushFakeResponses();
   first.controller.hide();
   const kept = JSON.parse(store.getItem('aac.analytics.saved.v1'));
   assert.equal(kept.v, 2);
@@ -513,8 +498,7 @@ test('saved answers are drawn at once on the next visit, said to be older, while
   const fresh = JSON.parse(last(second.sent, 'analytics-fresh'));
   assert.equal(fresh.stale, true);
   assert.match(fresh.note, /Updating · data from /);
-  await settle();
-  await settle();
+  await flushFakeResponses();
   assert.equal(JSON.parse(last(second.sent, 'analytics-fresh')).stale, false, 'the read settles it');
 });
 
@@ -525,32 +509,29 @@ test('a 401 ends the session: no further reads are sent', async () => {
     })
   );
   controller.show();
-  await settle();
-  await settle();
+  await flushFakeResponses();
   assert.deepEqual(ended(), [null]);
   const n = server.calls.length;
-  await settle();
+  await flushFakeResponses();
   controller.act('analytics-provider', 'codex');
-  await settle();
+  await flushFakeResponses();
   assert.equal(server.calls.length, n);
 });
 
 test('stopped, it sends nothing more', async () => {
   const { controller, server } = make();
   controller.show();
-  await settle();
-  await settle();
+  await flushFakeResponses();
   const n = server.calls.length;
   controller.stop();
-  await settle();
+  await flushFakeResponses();
   assert.equal(server.calls.length, n);
 });
 
 test('a dashboard change while the tab is away is composed when it comes back', async () => {
   const { controller, c, server } = make();
   controller.show();
-  await settle();
-  await settle();
+  await flushFakeResponses();
   controller.hide();
   const n = server.calls.length;
   controller.dashboardChanged();
@@ -562,8 +543,7 @@ test('a dashboard change while the tab is away is composed when it comes back', 
   );
   const m = server.calls.length;
   controller.show();
-  await settle();
-  await settle();
+  await flushFakeResponses();
   assert.ok(server.calls.length > m, 'the view is composed again for the new dashboard');
 });
 
