@@ -10,7 +10,13 @@ pub(super) fn original_names(
     extra: &[PathBuf],
 ) -> BTreeSet<String> {
     let mut walk = Collector::new(0, 2.0, Map::new());
-    let plan = discover::claude_roots(home, env, extra, &discover::t3_instances(home), walk.deadline());
+    let plan = discover::claude_roots(
+        home,
+        env,
+        extra,
+        &discover::t3_instances(home),
+        walk.deadline(),
+    );
     let candidates: Vec<_> = plan
         .defaults
         .into_iter()
