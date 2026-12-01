@@ -1,5 +1,5 @@
 //! The JSON-value scanner state of the base commit (before typed prints and answers), kept as
-//! the parity oracle: the typed cache must apply every answer and build every request as it did.
+//! the parity oracle for legacy answers, with the current capabilities in its request builder.
 #![cfg(test)]
 use super::{REQUEST_BYTES, Window, fold, json_len};
 use aac_store::scan_row::{Interner, ScanRow};
@@ -32,7 +32,10 @@ pub(super) fn requests(
     now: i64,
 ) -> Vec<(Vec<String>, Value)> {
     let slot = now.max(0) as u64 / aac_usage::collector::SETTLED_CHECK_MS;
-    let settings = json!({ "settledBefore": settled, "settledSlot": slot });
+    let mut settings = json!({ "settledBefore": settled, "settledSlot": slot });
+    if kinds.iter().any(|kind| kind == "cursor") {
+        settings["cursorIncremental"] = json!(true);
+    }
     args["fingerprints"] = json!(fingerprints);
     args["fingerprints"]["_store"] = settings.clone();
     if json_len(&args) <= REQUEST_BYTES {

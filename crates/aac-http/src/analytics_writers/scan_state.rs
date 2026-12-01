@@ -355,7 +355,13 @@ impl Requests {
     /// The request arguments without prints, and the store settings sent with them.
     fn frame(args: Value, settled: &HashMap<String, u64>, now: i64) -> (Map<String, Value>, Value) {
         let slot = now.max(0) as u64 / aac_usage::collector::SETTLED_CHECK_MS;
-        let settings = json!({ "settledBefore": settled, "settledSlot": slot });
+        let mut settings = json!({ "settledBefore": settled, "settledSlot": slot });
+        if args["kinds"]
+            .as_array()
+            .is_some_and(|kinds| kinds.iter().any(|kind| kind == "cursor"))
+        {
+            settings["cursorIncremental"] = Value::Bool(true);
+        }
         let mut args = match args {
             Value::Object(args) => args,
             _ => Map::new(),
@@ -890,8 +896,88 @@ enum Outcome {
     },
 }
 
-fn outcome(print: &Print, old: Option<&Print>) -> Outcome {
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum CursorSnapshot {
+    Legacy,
+    Whole,
+    Delta,
+}
+
+impl CursorSnapshot {
+    fn of(kind: &str, meta: &Value) -> Self {
+        match (kind, meta["cursorSnapshot"].as_str()) {
+            ("cursor", Some("whole")) => Self::Whole,
+            ("cursor", Some("delta")) => Self::Delta,
+            _ => Self::Legacy,
+        }
+    }
+
+    fn save(self, print: Print) -> Print {
+        let saved = if print.fields().read_from.is_some() {
+            print.without("readFrom")
+        } else {
+            print
+        };
+        if self == Self::Delta {
+            saved.without("readState")
+        } else {
+            saved
+        }
+    }
+}
+
+fn cursor_continues(old: &scan_print::Fields<'_>, fresh: &scan_print::Fields<'_>) -> bool {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Resume<'a> {
+        #[serde(borrow)]
+        cursor_prefix: &'a RawValue,
+        #[serde(borrow)]
+        cursor_min_date_ms: &'a RawValue,
+    }
+
+    let Some(from) = scan_print::as_u64(fresh.read_from) else {
+        return false;
+    };
+    let base = scan_print::text(fresh.read_state)
+        .and_then(|raw| serde_json::from_str::<Resume<'_>>(raw).ok());
+    scan_print::is_string(old.file_identity)
+        && scan_print::same(old.file_identity, fresh.file_identity)
+        && scan_print::is_string(old.head)
+        && scan_print::same(old.head, fresh.head)
+        && scan_print::is_string(old.tail)
+        && base.is_some_and(|base| {
+            scan_print::same(old.tail, Some(base.cursor_prefix))
+                && scan_print::same(old.sqlite_min_date_ms, Some(base.cursor_min_date_ms))
+        })
+        && scan_print::as_u64(old.read_through) == Some(from)
+        && scan_print::is_string(fresh.tail)
+        && scan_print::as_u64(fresh.read_through).is_some_and(|to| to >= from)
+}
+
+fn outcome(print: &Print, old: Option<&Print>, snapshot: CursorSnapshot) -> Outcome {
     let fields = print.fields();
+    match snapshot {
+        CursorSnapshot::Whole => {
+            return Outcome::Accepted {
+                cursor: false,
+                changed: true,
+                whole: true,
+            };
+        }
+        CursorSnapshot::Delta => {
+            return if old.is_some_and(|old| cursor_continues(&old.fields(), &fields)) {
+                Outcome::Accepted {
+                    cursor: true,
+                    changed: false,
+                    whole: false,
+                }
+            } else {
+                Outcome::Rejected
+            };
+        }
+        CursorSnapshot::Legacy => {}
+    }
     if scan_print::is_true(fields.settled_confirmed) {
         let slot = fields.settled_checked_slot.unwrap_or(RawValue::NULL);
         return match old {
@@ -937,6 +1023,7 @@ struct Plan {
     rejected: HashSet<Arc<str>>,
     /// Whether only the answer's prints are kept (otherwise the saved ones it left stay).
     enumerated: bool,
+    snapshot: CursorSnapshot,
 }
 
 /// The pass's change to one computer's checkpoint, inside one store transaction: each tool is
@@ -1149,10 +1236,11 @@ impl Change<'_, '_, '_> {
         mut complete: bool,
     ) -> Result<bool> {
         let state = answer.read(kind);
-        if matches!(
-            state["state"].as_str(),
-            Some("pending" | "error" | "unreadable")
-        ) || kind == "antigravity" && state["unreadable"] == true
+        if CursorSnapshot::of(kind, &state) != CursorSnapshot::Whole
+            && (matches!(
+                state["state"].as_str(),
+                Some("pending" | "error" | "unreadable")
+            ) || kind == "antigravity" && state["unreadable"] == true)
         {
             return Ok(false);
         }
@@ -1165,6 +1253,7 @@ impl Change<'_, '_, '_> {
         };
         let metadata = read.meta.clone();
         let state = &metadata;
+        let snapshot = CursorSnapshot::of(kind, state);
         let mut replace: HashSet<Arc<str>> = read
             .replaced
             .iter()
@@ -1177,7 +1266,16 @@ impl Change<'_, '_, '_> {
                 .or_default()
                 .push((key, print));
         }
-        let held: HashSet<u32> = self.buckets(kind).into_iter().collect();
+        let mut held: HashSet<u32> = self.buckets(kind).into_iter().collect();
+        if let Some(loose) = &self.loose {
+            held.extend(loose.keys().copied());
+        }
+        if snapshot == CursorSnapshot::Delta
+            && held.iter().any(|bucket| !by_bucket.contains_key(bucket))
+        {
+            return Ok(false);
+        }
+        let mut prior_count = 0;
         let mut accepted: HashSet<Arc<str>> = HashSet::new();
         let mut rejected: HashSet<Arc<str>> = HashSet::new();
         // Accepted files read whole (no `readFrom`): their cached rows are replaced.
@@ -1186,8 +1284,9 @@ impl Change<'_, '_, '_> {
         let mut kept: HashSet<Arc<str>> = HashSet::new();
         for (bucket, entries) in &by_bucket {
             let prior = self.prior(kind, *bucket, held.contains(bucket))?;
+            prior_count += prior.len();
             for (key, print) in entries {
-                match outcome(print, prior.get(key)) {
+                match outcome(print, prior.get(key), snapshot) {
                     Outcome::Settled { .. } => {
                         kept.insert(Arc::clone(key));
                     }
@@ -1220,7 +1319,12 @@ impl Change<'_, '_, '_> {
         // Cursor deduplicates run IDs across every database it reads. With a full
         // inventory, only confirmed paths may contribute, even if some records in
         // those databases were unreadable. A limited inventory keeps missing paths.
-        let enumerated = complete
+        if snapshot == CursorSnapshot::Delta && (!rejected.is_empty() || prior_count != kept.len())
+        {
+            return Ok(false);
+        }
+        let enumerated = snapshot != CursorSnapshot::Legacy
+            || complete
             || kind == "cursor"
                 && truncated == false
                 && state["state"] == "ok"
@@ -1269,6 +1373,7 @@ impl Change<'_, '_, '_> {
             replace,
             rejected,
             enumerated,
+            snapshot,
         });
         Ok(complete)
     }
@@ -1325,7 +1430,7 @@ impl Change<'_, '_, '_> {
                 Some(plan) => {
                     let mut prints = Prints::default();
                     for (key, print) in plan.fresh.remove(&bucket).unwrap_or_default() {
-                        let saved = match outcome(&print, prior.get(&key)) {
+                        let saved = match outcome(&print, prior.get(&key), plan.snapshot) {
                             Outcome::Settled { edit: true } => {
                                 let slot = print
                                     .fields()
@@ -1337,13 +1442,7 @@ impl Change<'_, '_, '_> {
                             }
                             Outcome::Settled { edit: false } => prior.swap_remove(&key),
                             Outcome::Unsaved | Outcome::Rejected => None,
-                            Outcome::Accepted { .. } => {
-                                Some(if print.fields().read_from.is_some() {
-                                    print.without("readFrom")
-                                } else {
-                                    print
-                                })
-                            }
+                            Outcome::Accepted { .. } => Some(plan.snapshot.save(print)),
                         };
                         if let Some(saved) = saved {
                             prints.insert(key, saved);
@@ -1768,10 +1867,11 @@ impl Cache {
         cutoff: i64,
     ) -> bool {
         let state = answer.read(kind);
-        if matches!(
-            state["state"].as_str(),
-            Some("pending" | "error" | "unreadable")
-        ) || kind == "antigravity" && state["unreadable"] == true
+        if CursorSnapshot::of(kind, &state) != CursorSnapshot::Whole
+            && (matches!(
+                state["state"].as_str(),
+                Some("pending" | "error" | "unreadable")
+            ) || kind == "antigravity" && state["unreadable"] == true)
         {
             return false;
         }
@@ -1784,6 +1884,7 @@ impl Cache {
         };
         let metadata = read.meta.clone();
         let state = &metadata;
+        let snapshot = CursorSnapshot::of(kind, state);
         let mut prior = self
             .fingerprints
             .get_mut(kind)
@@ -1800,64 +1901,57 @@ impl Cache {
         let mut whole: HashSet<Arc<str>> = HashSet::new();
         let mut prints = Prints::default();
         for (key, print) in fresh.0 {
-            let fields = print.fields();
-            let old = prior.get(&key);
-            if scan_print::is_true(fields.settled_confirmed) {
-                let slot = fields.settled_checked_slot.unwrap_or(RawValue::NULL);
-                let edited = match prior.get(&key) {
-                    Some(saved) if saved.is_object() => {
-                        let same = saved.fields().settled_checked_slot.map(RawValue::get)
-                            == Some(slot.get());
-                        (!same).then(|| saved.with("settledCheckedSlot", slot))
+            match outcome(&print, prior.get(&key), snapshot) {
+                Outcome::Settled { edit } => {
+                    if let Some(saved) = prior.swap_remove(&key) {
+                        let slot = print
+                            .fields()
+                            .settled_checked_slot
+                            .unwrap_or(RawValue::NULL);
+                        let saved = if edit {
+                            saved.with("settledCheckedSlot", slot)
+                        } else {
+                            saved
+                        };
+                        prints.insert(key, saved);
                     }
-                    _ => {
-                        complete = false;
-                        continue;
-                    }
-                };
-                if let Some(saved) = edited.or_else(|| prior.swap_remove(&key)) {
-                    prints.insert(key, saved);
                 }
-                continue;
-            }
-            if let Some(from) = scan_print::as_u64(fields.read_from) {
-                let matches = old.is_some_and(|old| {
-                    let old = old.fields();
-                    (scan_print::as_u64(old.read_through) == Some(from)
-                        && scan_print::same_file(&old, &fields))
-                        || (scan_print::text(old.read_through).is_none()
-                            && old.append_state.is_some()
-                            && scan_print::as_u64(old.size) == Some(from)
-                            && scan_print::is_string(fields.file_identity)
-                            && scan_print::same(old.file_identity, fields.file_identity))
-                });
-                if !matches {
+                Outcome::Unsaved => complete = false,
+                Outcome::Rejected => {
                     replace.remove(&key);
-                    rejected.insert(key);
+                    rejected.insert(Arc::clone(&key));
                     complete = false;
-                    continue;
                 }
-                replace.remove(&key);
-            } else {
-                if !old.is_some_and(|old| scan_print::same_file(&old.fields(), &fields)) {
-                    replace.insert(Arc::clone(&key));
-                }
-                if scan_print::text(fields.read_from).is_none() {
-                    whole.insert(Arc::clone(&key));
+                Outcome::Accepted {
+                    cursor,
+                    changed,
+                    whole: read_whole,
+                } => {
+                    if cursor {
+                        replace.remove(&key);
+                    }
+                    if changed {
+                        replace.insert(Arc::clone(&key));
+                    }
+                    if read_whole {
+                        whole.insert(Arc::clone(&key));
+                    }
+                    accepted.insert(Arc::clone(&key));
+                    prints.insert(key, snapshot.save(print));
                 }
             }
-            let saved = if fields.read_from.is_some() {
-                print.without("readFrom")
-            } else {
-                print
-            };
-            accepted.insert(Arc::clone(&key));
-            prints.insert(key, saved);
+        }
+        if snapshot == CursorSnapshot::Delta
+            && (!rejected.is_empty() || prior.len() != prints.len())
+        {
+            self.fingerprints.insert(kind.to_owned(), prior);
+            return false;
         }
         // Cursor deduplicates run IDs across every database it reads. With a full
         // inventory, only confirmed paths may contribute, even if some records in
         // those databases were unreadable. A limited inventory keeps missing paths.
-        let enumerated = complete
+        let enumerated = snapshot != CursorSnapshot::Legacy
+            || complete
             || kind == "cursor"
                 && truncated == false
                 && state["state"] == "ok"
@@ -2100,6 +2194,167 @@ mod tests {
         });
         assert!(!cache.apply_value("cursor", &inaccessible, false, 0));
         assert!(cache.rows.iter().any(|row| *row.file == *key));
+    }
+
+    #[test]
+    fn cursor_store_set_applies_deltas_and_replacements_through_both_caches() {
+        use rusqlite::{Connection, params};
+        use std::fs;
+
+        const USAGE: &str = r#"{"inputTokens":10,"outputTokens":5,"cacheReadTokens":0,
+            "cacheWriteTokens":0,"totalTokens":15}"#;
+        let home = tempfile::tempdir().expect("fixture home");
+        let projects = home.path().join(".cursor/projects");
+        let db = |name: &str| {
+            let path = projects.join(name).join("sdk-agent-store/a/index.db");
+            fs::create_dir_all(path.parent().expect("store parent")).expect("create store");
+            path
+        };
+        let a = db("a");
+        let b = db("b");
+        let at = aac_num::ecma::to_iso_string(aac_store::engine::now_ms() as i64 - 3_600_000)
+            .expect("run time");
+        let open = |path: &std::path::Path| Connection::open(path).expect("run store");
+        let schema = |conn: &Connection| {
+            conn.execute_batch(
+                "CREATE TABLE runs (run_id TEXT PRIMARY KEY, agent_id TEXT, model TEXT,
+                started_at TEXT, finished_at TEXT, usage_json TEXT);",
+            )
+            .expect("runs schema");
+        };
+        let insert = |conn: &Connection, id: usize, model: &str, usage: &str| {
+            conn.execute(
+                "INSERT INTO runs VALUES (?, 'fixture-agent', ?, ?, ?, ?)",
+                params![format!("run-{id}"), model, at, at, usage],
+            )
+            .expect("run insert");
+        };
+        let mut writer = open(&a);
+        schema(&writer);
+        let tx = writer.transaction().expect("fixture transaction");
+        for n in 0..4_100 {
+            insert(&tx, n, "fixture-original", USAGE);
+        }
+        tx.commit().expect("fixture commit");
+        drop(writer);
+        fs::copy(&a, &b).expect("copy database");
+
+        let whole_home = tempfile::tempdir().expect("whole folder");
+        let parts_home = tempfile::tempdir().expect("parts folder");
+        let whole = fixture_store(whole_home.path());
+        let parts = fixture_store(parts_home.path());
+        let scan = || {
+            let prior = Cache::load(&whole, "fixture").expect("whole cache");
+            let request = json!({"kinds":["cursor"],"minDateMs":0,"fingerprints":{
+                "_store":{"cursorIncremental":true},
+                "cursor":prior.fingerprints.get("cursor"),
+            }});
+            let request = aac_usage::protocol::parse_request(request.to_string().as_bytes())
+                .expect("scanner request");
+            aac_usage::protocol::scan(&request, home.path(), &aac_usage::discover::Env::new())
+        };
+        let events = |answer: &Value| {
+            answer["rows"]
+                .as_array()
+                .expect("rows")
+                .iter()
+                .map(|row| row["n"].as_u64().expect("events"))
+                .sum::<u64>()
+        };
+        let apply = |answer: &Value, complete: bool, expected: u64, model: &str| {
+            let mut cache = Cache::load(&whole, "fixture").expect("whole cache");
+            let applied = cache.apply_value("cursor", answer, complete, 0);
+            assert_eq!(
+                cache.rows.iter().map(|row| row.events).sum::<u64>(),
+                expected
+            );
+            assert!(cache.rows.iter().all(|row| row.model.as_ref() == model));
+            cache.save(&whole, "fixture").expect("save whole cache");
+            let mut checkpoint = Checkpoint::load(&parts, "fixture").expect("parts checkpoint");
+            let changed = checkpoint
+                .change(&parts, "fixture", 0, None, |change| {
+                    let mut cache = change.tool("cursor")?;
+                    let accepted = change.apply(
+                        "cursor",
+                        &mut cache,
+                        &mut Answer::from_value(answer),
+                        complete,
+                    )?;
+                    assert_eq!(accepted, applied);
+                    assert_eq!(
+                        cache.rows.iter().map(|row| row.events).sum::<u64>(),
+                        expected
+                    );
+                    assert!(cache.rows.iter().all(|row| row.model.as_ref() == model));
+                    change.put("cursor", cache)?;
+                    Ok(((), true))
+                })
+                .expect("update checkpoint");
+            changed
+                .saved
+                .expect("checkpoint saved")
+                .expect("checkpoint write");
+            same_store(&stored(&parts), &stored(&whole));
+        };
+
+        let original = scan();
+        assert_eq!(events(&original), 4_100);
+        apply(&original, true, 4_100, "fixture-original");
+        // A run added to both copies and a run added only to the second copy both count once.
+        insert(&open(&a), 4_100, "fixture-original", USAGE);
+        insert(&open(&b), 4_100, "fixture-original", USAGE);
+        insert(&open(&b), 4_101, "fixture-original", USAGE);
+        let delta = scan();
+        assert_eq!(events(&delta), 2);
+        apply(&delta, true, 4_102, "fixture-original");
+        apply(&delta, true, 4_102, "fixture-original");
+        insert(&open(&a), 4_102, "fixture-original", USAGE);
+        let next = scan();
+        assert_eq!(events(&next), 1);
+        apply(&next, true, 4_103, "fixture-original");
+        let quiet = scan();
+        assert_eq!(events(&quiet), 0);
+        apply(&quiet, true, 4_103, "fixture-original");
+
+        // Once the first copy disappears, the second copy owns all its visible runs.
+        fs::remove_file(&a).expect("remove first copy");
+        let remaining = scan();
+        assert_eq!(events(&remaining), 4_102);
+        apply(&remaining, true, 4_102, "fixture-original");
+
+        fs::copy(&b, &a).expect("restore first copy");
+        let copied_again = scan();
+        apply(&copied_again, true, 4_102, "fixture-original");
+        fs::remove_file(&a).expect("remove cached copy before a partial read");
+
+        // Open the writer only on this separate fixture. The copied replacement has a
+        // nonempty WAL and an unusable shared-memory path on every permission profile.
+        let stage = home.path().join("replacement.db");
+        let writer = open(&stage);
+        schema(&writer);
+        insert(&writer, 0, "fixture-replacement", USAGE);
+        writer
+            .execute_batch("PRAGMA journal_mode=WAL")
+            .expect("enable WAL");
+        insert(&writer, 1, "fixture-replacement", USAGE);
+        let replacement = b.with_extension("replacement");
+        fs::copy(&stage, &replacement).expect("copy checkpoint");
+        fs::rename(&replacement, &b).expect("replace original store");
+        let wal = b.with_file_name("index.db-wal");
+        let shm = b.with_file_name("index.db-shm");
+        fs::copy(home.path().join("replacement.db-wal"), &wal).expect("copy unread WAL");
+        fs::create_dir(&shm).expect("block shared-memory path");
+        let blind = scan();
+        assert_eq!(blind["kinds"]["cursor"]["walUnread"], true);
+        assert_eq!(blind["kinds"]["cursor"]["partial"], true);
+        assert_eq!(events(&blind), 1);
+        apply(&blind, false, 1, "fixture-replacement");
+
+        fs::remove_dir(&shm).expect("restore shared-memory path");
+        fs::copy(home.path().join("replacement.db-shm"), &shm).expect("copy shared memory");
+        let recovered = scan();
+        assert_eq!(events(&recovered), 2);
+        apply(&recovered, true, 2, "fixture-replacement");
     }
 
     #[test]

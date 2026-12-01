@@ -47,6 +47,10 @@ pub(super) struct Fields<'a> {
     #[serde(default, borrow, deserialize_with = "present")]
     pub read_from: Option<&'a RawValue>,
     #[serde(default, borrow, deserialize_with = "present")]
+    pub read_state: Option<&'a RawValue>,
+    #[serde(default, borrow, deserialize_with = "present")]
+    pub sqlite_min_date_ms: Option<&'a RawValue>,
+    #[serde(default, borrow, deserialize_with = "present")]
     pub settled_confirmed: Option<&'a RawValue>,
     #[serde(default, borrow, deserialize_with = "present")]
     pub settled_checked_slot: Option<&'a RawValue>,
