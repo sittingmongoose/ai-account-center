@@ -669,7 +669,7 @@ export function createFrameDashboard({
       authenticated = true;
       username = typeof name === 'string' ? name : '';
       authCheck = check && typeof check === 'object' ? check : null;
-      // what the frame's session learned while signing in (frame-session.mjs keeps it in the same storage)
+      // what the frame's session learned while signing in (leptos/src/session keeps it in the same storage)
       sessionHours = rememberedSessionHours(storage) || sessionHours;
       if (!authCheck) await refreshAuthCheck();
       else void refreshAuthCheck().then(() => renderAccounts());
@@ -850,37 +850,10 @@ export function installFrameDashboard(win = globalThis) {
   // the page captured or lost the install prompt (leptos/index.html), or the app was installed while open
   win.addEventListener?.('aac-install', onInstall);
   try { standaloneQuery?.addEventListener?.('change', onInstall); } catch {}
-  // ---- accounts-changed hints (/ws): the server says the accounts changed; the dashboard re-reads so Home draws
-  // them without a reload. The socket reconnects with a growing delay, up to a minute; a reconnect reads through
-  // any hint it missed.
-  let hintSocket = null, hintRetry = 0, hintDelay = 1_000, hintOpened = false, hintsStopped = false;
-  const connectHints = () => {
-    if (hintsStopped) return;
-    let socket;
-    try { socket = new win.WebSocket(`${win.location.protocol === 'https:' ? 'wss' : 'ws'}://${win.location.host}/ws`); }
-    catch { hintRetry = win.setTimeout(connectHints, hintDelay); hintDelay = Math.min(hintDelay * 2, 60_000); return; }
-    hintSocket = socket;
-    socket.onopen = () => {
-      hintDelay = 1_000;
-      if (hintOpened) controller.accountsChanged();
-      hintOpened = true;
-    };
-    socket.onmessage = (event) => {
-      try { if (JSON.parse(event.data)?.type === 'accounts-changed') controller.accountsChanged(); } catch { /* Not an account hint. */ }
-    };
-    socket.onclose = (event) => {
-      hintSocket = null;
-      if (hintsStopped) return;
-      // The server closes a live hint socket with 4001 "Signed out" the moment its session ends
-      // (aac-http websocket.rs): every reconnect after that only collects authentication failures,
-      // so stop quietly instead of retrying a session this page can no longer use.
-      if (event?.code === 4001) { hintsStopped = true; return; }
-      hintRetry = win.setTimeout(connectHints, hintDelay);
-      hintDelay = Math.min(hintDelay * 2, 60_000);
-    };
-  };
-  if (typeof win.WebSocket === 'function') connectHints();
-  // It starts from the frame session's check and user (frame-session.mjs): they were read to sign in.
+  // ---- accounts-changed hints (/ws): the frame owns one socket for every hint kind (leptos/src/hints.rs); its
+  // accounts-changed subscription calls this controller's `accountsChanged`, so Home draws a write made in another
+  // browser without a reload. The controller no longer opens a socket of its own.
+  // It starts from the frame session's check and user (leptos/src/session): they were read to sign in.
   const start = controller.start;
   controller.start = (options = {}) => {
     let check = null;
@@ -899,9 +872,6 @@ export function installFrameDashboard(win = globalThis) {
     win.removeEventListener?.('offline', onOffline);
     win.removeEventListener?.('aac-install', onInstall);
     try { standaloneQuery?.removeEventListener?.('change', onInstall); } catch {}
-    hintsStopped = true;
-    win.clearTimeout?.(hintRetry);
-    if (hintSocket) { hintSocket.onopen = hintSocket.onmessage = hintSocket.onclose = null; hintSocket.close(); }
     stop();
   };
   controller.id = ++installs;

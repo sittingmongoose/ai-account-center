@@ -18,9 +18,17 @@
 use crate::Page;
 use crate::refreshing::Done;
 use leptos::prelude::*;
+use std::cell::RefCell;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use wasm_bindgen::{JsCast, JsValue};
+
+// The frame's accounts-changed subscription, held for this page's lifetime (its socket is the frame's one `/ws`).
+// The `Subscription` is the browser's own (`Rc`), so it lives here rather than in a cleanup closure, which Leptos
+// requires to be `Send + Sync`.
+thread_local! {
+    static ACCOUNT_HINTS: RefCell<Option<crate::hints::Subscription>> = const { RefCell::new(None) };
+}
 
 /// How many times a page asked for Details: a click outside the open panel that asked for another account swaps it
 /// instead of closing it (details.rs, as bridge.js `detailsOpens` did for the canvas).
@@ -167,6 +175,13 @@ impl DashCtx {
         )
         .and_then(|v| v.as_bool())
         .unwrap_or(false)
+    }
+
+    /// The server's accounts-changed hint (`hints::ACCOUNTS`, the frame's one `/ws`): the controller re-reads so Home
+    /// draws a key saved in another browser without a reload. Its own rules hold here: a burst coalesces into one read
+    /// and a read in flight is superseded. Nothing runs before the controller has started (it has no data to change).
+    pub fn accounts_changed(&self) {
+        call_on(self.controller.get_untracked(), "accountsChanged", &[]);
     }
 
     /// The header's Refresh or Update apps. Held until the controller has started, then run once.
@@ -333,6 +348,11 @@ pub(crate) fn start(dash: DashCtx, route: Signal<Page>, noted: impl Fn(Note) + '
             None => deliver(&dash, &key, json, FOLLOW_DASHBOARD),
         }
     });
+    // The server's accounts-changed hint reaches the controller through the frame's one socket, not a second one.
+    let hints = crate::hints::subscribe(crate::hints::ACCOUNTS, move || dash.accounts_changed());
+    ACCOUNT_HINTS.with(|slot| {
+        *slot.borrow_mut() = Some(hints);
+    });
     let load = js_sys::Reflect::get(&window(), &"aacLoadDashboard".into())
         .ok()
         .and_then(|f| f.dyn_into::<js_sys::Function>().ok())
@@ -388,6 +408,10 @@ pub(crate) fn start(dash: DashCtx, route: Signal<Page>, noted: impl Fn(Note) + '
         true
     });
     on_cleanup(move || {
+        // Dropping the subscription unsubscribes, and the frame's socket stops with its last subscriber.
+        ACCOUNT_HINTS.with(|slot| {
+            slot.borrow_mut().take();
+        });
         alive.store(false, Ordering::Relaxed);
         listener.remove();
         call_on(own.load(Ordering::Relaxed), "stop", &[]);

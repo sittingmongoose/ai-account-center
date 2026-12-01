@@ -1,11 +1,12 @@
 //! One `/ws` connection for the frame, shared by the pages that need hints: the Status page's `status-changed`
-//! re-read and the reset channel's `reset-claims-changed` invalidation (the module `reset-live.mjs` used to install
-//! from `index.html`).
+//! re-read, the reset channel's `reset-claims-changed` invalidation (the module `reset-live.mjs` used to install from
+//! `index.html`), and the dashboard's `accounts-changed` re-read (the socket `frame-dashboard.mjs` opened itself until
+//! row 40 of the port).
 //!
 //! The connection starts with the first subscriber and stops with the last, so a page nobody watches opens nothing.
 //! Its rules, all of them held here in plain Rust and testable off the browser:
 //!
-//! - a hint is `{type, id}`; only the two kinds above are dispatched, anything else is ignored;
+//! - a hint is `{type, id}`; only the three kinds above are dispatched, anything else is ignored;
 //! - a reset hint's id is remembered, at most the newest 128, so a hint seen twice (the socket and a peer tab, or a
 //!   peer's storage echo) notifies once;
 //! - a socket hint is relayed to the other tabs (`BroadcastChannel`, then `localStorage`), a peer's is not;
@@ -28,6 +29,8 @@ use wasm_bindgen::{JsCast, JsValue};
 pub const STATUS: &str = "status-changed";
 /// The reset channel's hint kind.
 pub const RESETS: &str = "reset-claims-changed";
+/// The dashboard's hint kind: accounts were written (a key saved in another browser, a visibility save, a collection).
+pub const ACCOUNTS: &str = "accounts-changed";
 /// The cross-tab relay's `BroadcastChannel` and `localStorage` key.
 const BUS_KEY: &str = "aac-reset-claims-changed";
 /// The reset channel's de-dupe bound: the newest ids remembered.
@@ -42,6 +45,8 @@ pub(crate) enum Received {
     Status,
     /// A `reset-claims-changed` hint: relaying it to the peers is the caller's decision.
     Reset,
+    /// An `accounts-changed` hint: the dashboard reads its accounts again.
+    Accounts,
 }
 
 /// One subscribed callback and the kind it reads.
@@ -93,11 +98,13 @@ impl Core {
         }
     }
 
-    /// Notify every listener: the socket opened, so anything on screen reads again.
-    fn notify_all(&self) {
-        let calls: Vec<Rc<dyn Fn()>> = self.listeners.iter().map(|at| at.call.clone()).collect();
-        for call in calls {
-            call();
+    /// The socket opened: anything on screen reads again, through any hint it missed. The dashboard's listeners hear
+    /// it only on a re-open, as the JS socket it replaced did (its first read is already under way when it connects).
+    fn notify_open(&self, again: bool) {
+        self.notify(STATUS);
+        self.notify(RESETS);
+        if again {
+            self.notify(ACCOUNTS);
         }
     }
 
@@ -149,6 +156,10 @@ impl Core {
                 self.notify(RESETS);
                 Received::Reset
             }
+            ACCOUNTS => {
+                self.notify(ACCOUNTS);
+                Received::Accounts
+            }
             _ => Received::Ignored,
         }
     }
@@ -186,6 +197,8 @@ struct State {
     running: Cell<bool>,
     /// `/api/auth/check` said this connection may not open `/ws`: no more attempts until a new start.
     blocked: Cell<bool>,
+    /// This page's socket has opened once (a re-open re-reads the dashboard's accounts).
+    opened: Cell<bool>,
 }
 
 thread_local! {
@@ -212,6 +225,7 @@ fn shared() -> Hints {
                     generation: Cell::new(0),
                     running: Cell::new(false),
                     blocked: Cell::new(false),
+                    opened: Cell::new(false),
                 }),
             })
             .clone()
@@ -438,8 +452,10 @@ fn connect(state: &Rc<State>) {
     let me = state.clone();
     let on_open = Closure::<dyn FnMut()>::new(move || {
         me.delay.set(1_000);
+        let again = me.opened.get();
+        me.opened.set(true);
         // The connection (re)opened: anything on screen reads again, through any missed hint.
-        me.core.borrow().notify_all();
+        me.core.borrow().notify_open(again);
     });
     socket.set_onopen(Some(on_open.as_ref().unchecked_ref()));
 
@@ -513,8 +529,10 @@ mod tests {
         let mut core = Core::default();
         let (status, on_status) = counted();
         let (resets, on_reset) = counted();
+        let (accounts, on_accounts) = counted();
         core.subscribe(STATUS, on_status);
         core.subscribe(RESETS, on_reset);
+        core.subscribe(ACCOUNTS, on_accounts);
         assert_eq!(
             core.receive("{\"type\":\"status-changed\"}"),
             Received::Status
@@ -525,6 +543,12 @@ mod tests {
             Received::Reset
         );
         assert_eq!((status.get(), resets.get()), (1, 1));
+        // The dashboard's hint reads its accounts again; it is not relayed to the other tabs (only a reset is).
+        assert_eq!(
+            core.receive("{\"type\":\"accounts-changed\"}"),
+            Received::Accounts
+        );
+        assert_eq!((accounts.get(), status.get(), resets.get()), (1, 1, 1));
         // Everything else is ignored, including unreadable text and a bare string.
         for text in [
             "{\"type\":\"hello\"}",
@@ -534,7 +558,25 @@ mod tests {
         ] {
             assert_eq!(core.receive(text), Received::Ignored, "{text}");
         }
-        assert_eq!((status.get(), resets.get()), (1, 1));
+        assert_eq!((status.get(), resets.get(), accounts.get()), (1, 1, 1));
+    }
+
+    #[test]
+    fn a_socket_opens_and_reopens_the_reads_it_holds() {
+        let mut core = Core::default();
+        let (status, on_status) = counted();
+        let (resets, on_reset) = counted();
+        let (accounts, on_accounts) = counted();
+        core.subscribe(STATUS, on_status);
+        core.subscribe(RESETS, on_reset);
+        core.subscribe(ACCOUNTS, on_accounts);
+        // The first open: the page's own first read is already under way, so the dashboard is not told (the JS
+        // socket it replaced skipped it too); Status and the reset channel read again as they always did.
+        core.notify_open(false);
+        assert_eq!((status.get(), resets.get(), accounts.get()), (1, 1, 0));
+        // A re-open: anything on screen reads again, through any hint it missed — the dashboard too.
+        core.notify_open(true);
+        assert_eq!((status.get(), resets.get(), accounts.get()), (2, 2, 1));
     }
 
     #[test]

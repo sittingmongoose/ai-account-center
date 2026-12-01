@@ -69,12 +69,12 @@ reading in a page, never add or average across accounts, never turn a missing va
   (`analytics/feed.rs`). A page draws its loading state until the first view, never zeros. The sign-in has no event
   any more: `session/mod.rs` owns its view as a signal (and still installs `window.aacFrameSession` for the controller
   and the kit).
-- **Live re-reads**: the dashboard controller listens for the server's `accounts-changed` hint on `/ws`
-  (`installFrameDashboard`): an account write in any browser triggers one coalesced re-read, so Home redraws
-  without a reload; the interval read remains the safety net. Status and the reset channel share the frame's one
-  `/ws` connection (`leptos/src/hints.rs`): `live.rs` subscribes to `status-changed` and keeps its on-screen rules at
-  the callback, while a `reset-claims-changed` hint reaches the Details reset group and the other tabs through the
-  same module's relay.
+- **Live re-reads**: the frame owns one `/ws` connection (`leptos/src/hints.rs`) for every hint kind. `live.rs`
+  subscribes to `status-changed` and keeps its on-screen rules at the callback; a `reset-claims-changed` hint reaches
+  the Details reset group and the other tabs through the same module's relay; and `dash.rs` subscribes to
+  `accounts-changed` and calls the dashboard controller's `accountsChanged`, so an account write in any browser
+  triggers one coalesced re-read and Home redraws without a reload (the interval read remains the safety net). The
+  connection starts with the first subscriber and stops with the last.
 - **Intent comes back through the controller**: a page calls `aacFrameDashboard.act(kind, value)` or
   `aacFrameAnalytics.act(kind, value)` (through `dash.rs` and `feed.rs`, with the controller's id, so a page only
   drives the controller it installed). Only the kinds in `PAGE_ACTIONS` (`public/frame-seam.mjs`) run: Details and
