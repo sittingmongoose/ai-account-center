@@ -15,7 +15,7 @@
     {
       "target": "x86_64-pc-windows-msvc",
       "version": "0.1.0",
-      "sha256": "7e494cf79d37eac8da53c3b33bbefdbbfc9aa08afd8986938fb374605e6afcd2",
+      "sha256": "16e6859eea82eb662e2eaac02accd8a5be49ab48f6ec2844de95317a60bf988f",
       "file": "dist/agent/x86_64-pc-windows-msvc/aac-agent.exe"
     }
   ]
