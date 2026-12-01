@@ -215,11 +215,10 @@ page's display zone, ISO epochs, and the ranks of the account ids and sign-in pr
 `compose()` forwards it, and `read_routes` dispatches it to `aac_views::home::compose`. Rust joins the
 words in the style the probe proves (Chrome and Node, U+202F before AM/PM, or iOS Safari's
 `Jan 5 at 12:07 AM`), compares ASCII ids by the envelope's ranks, and admits only date strings with an
-explicit zone. Anything it cannot prove equal to `web-dashboard/public/view-model.mjs` (another locale,
-a local-time or date-only date, a non-ASCII sort pair, a missing fact, a Claude Open in progress, an
-unexpected shape) is the shared fallback, and `view` is null: the page then builds its own view, as it
-does for an unreadable context, missing profiles, a context that changed while the view was read, and
-any route failure but a sign-out. The page remembers the offer, so the first read after a reload asks
+explicit zone. Anything it cannot prove equal to `web-dashboard/public/time-format.mjs`'s formatters and zone
+offsets (another locale, a local-time or date-only date, a non-ASCII sort pair, a missing fact, a Claude Open in
+progress, an unexpected shape) is the shared fallback, and `view` is null: the page draws the server's own refusal
+line (`Decline::refusal`, frame-7) or, with no reason, its preparing state; it never composes one of its own. The page remembers the offer, so the first read after a reload asks
 too; while the switch is off nothing is stored.
 
 The spec is `tests/spec/views/home` (`cases.json` from the dashboard's own JS tests plus zone, edge,
