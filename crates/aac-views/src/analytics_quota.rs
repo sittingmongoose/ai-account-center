@@ -23,7 +23,7 @@ pub const ANTIGRAVITY_APP_WEEKLY: &str = "gemini-weekly";
 /// The canonical weekly window of a provider, if it has one (`MAIN_WINDOW` in the page's script).
 /// The provider table carries no weekly-window field, so the three keys live here; membership is
 /// still the table's answer (`aac_providers::provider`), never a second provider list.
-fn main_window_key(provider: &str) -> Option<&'static str> {
+pub(crate) fn main_window_key(provider: &str) -> Option<&'static str> {
     aac_providers::provider(provider)?;
     match provider {
         "codex" | "claude" => Some("seven_day"),
