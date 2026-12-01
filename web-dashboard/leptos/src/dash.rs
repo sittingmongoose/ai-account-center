@@ -38,8 +38,11 @@ pub static DETAILS_ASKS: std::sync::atomic::AtomicU64 = std::sync::atomic::Atomi
 /// show their loading state, never zeros.
 #[derive(Clone, Copy)]
 pub struct DashCtx {
-    /// View model v3 (`set_dashboard`).
+    /// Home (v3, `set_dashboard`); a server refusal (`home-refusal`) is what Home draws when the served view was declined.
     pub dashboard: RwSignal<String>,
+    /// The served Home answer's own refusal line (`Decline::refusal`): set when the answer had `view: null` and named a
+    /// reason, cleared when the frame has a view to show. Empty with an empty dashboard is the preparing state.
+    pub home_refusal: RwSignal<String>,
     /// Accounts & Settings v4 (`set_accounts`).
     pub accounts: RwSignal<String>,
     /// The change-password strength (`set_accounts_strength`).
@@ -72,6 +75,7 @@ impl DashCtx {
     pub(crate) fn new() -> Self {
         DashCtx {
             dashboard: RwSignal::new(String::new()),
+            home_refusal: RwSignal::new(String::new()),
             accounts: RwSignal::new(String::new()),
             strength: RwSignal::new(String::new()),
             details: RwSignal::new(String::new()),
@@ -92,6 +96,9 @@ impl DashCtx {
         crate::ui::reconcile_overlay_focus(|| match key {
             "dashboard" => {
                 let _ = self.dashboard.try_set(json);
+            }
+            "home-refusal" => {
+                let _ = self.home_refusal.try_set(json);
             }
             "accounts" => {
                 let _ = self.accounts.try_set(json);
@@ -600,7 +607,10 @@ mod tests {
         let dash = DashCtx::new();
         dash.failed();
         assert!(matches!(
-            crate::home::parse(&dash.dashboard.get_untracked()),
+            crate::home::parse(
+                &dash.dashboard.get_untracked(),
+                &dash.home_refusal.get_untracked(),
+            ),
             crate::home::HomeState::Refused(_)
         ));
         assert!(crate::accounts::model::parse(&dash.accounts.get_untracked()).is_err());

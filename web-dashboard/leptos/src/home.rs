@@ -36,7 +36,16 @@ pub enum HomeState {
     Ready(DashboardView),
 }
 
-pub fn parse(json: &str) -> HomeState {
+/// What the page draws from the seam's `dashboard` JSON and the served answer's own refusal line
+/// (`home-refusal`). The page composes nothing: a served view is drawn, a reason is drawn as the server
+/// wrote it, and an answer with neither a view nor a reason is the preparing state.
+///
+/// A reason beats a view: the frame sets the reason before it takes a view away, and clears it before it
+/// pushes a new one, so a stale view is never drawn under a fresh refusal.
+pub fn parse(json: &str, refusal: &str) -> HomeState {
+    if !refusal.is_empty() {
+        return HomeState::Refused(refusal.to_owned());
+    }
     if json.trim().is_empty() {
         return HomeState::Waiting;
     }
@@ -136,7 +145,10 @@ fn on_key_activate(ev: &web_sys::KeyboardEvent) -> bool {
 pub fn HomePage() -> impl IntoView {
     crate::ui::meter::provide_meter_tips();
     let dash = expect_context::<DashCtx>();
-    let state = Memo::new(move |_| dash.dashboard.with(|json| parse(json)));
+    let state = Memo::new(move |_| {
+        let refusal = dash.home_refusal.get();
+        dash.dashboard.with(|json| parse(json, &refusal))
+    });
     let vm = Memo::new(move |_| match state.get() {
         HomeState::Ready(view) => Some(view),
         _ => None,
@@ -714,16 +726,36 @@ mod tests {
 
     #[test]
     fn another_version_is_refused_and_an_empty_push_waits() {
-        assert_eq!(parse(""), HomeState::Waiting);
+        assert_eq!(parse("", ""), HomeState::Waiting);
         assert!(matches!(
-            parse(r#"{"version":2,"sections":[]}"#),
+            parse(r#"{"version":2,"sections":[]}"#, ""),
             HomeState::Refused(_)
         ));
-        assert!(matches!(parse("not json"), HomeState::Refused(_)));
-        let HomeState::Ready(view) = parse(r#"{"version":3,"sections":null,"cards":[]}"#) else {
+        assert!(matches!(parse("not json", ""), HomeState::Refused(_)));
+        let HomeState::Ready(view) = parse(r#"{"version":3,"sections":null,"cards":[]}"#, "")
+        else {
             panic!("version 3 draws");
         };
         assert!(view.sections.is_empty());
+    }
+
+    #[test]
+    fn a_served_refusal_is_drawn_in_the_servers_words_and_beats_a_stale_view() {
+        // The reason alone: the no-generation answer's preparing state is gone, and the line is the server's own.
+        let line = "Home cannot be shown: this browser's number or date formats could not be proven. Refresh to try again.";
+        assert_eq!(parse("", line), HomeState::Refused(line.into()));
+        // A view the page still held from an earlier read is never drawn under a newer refusal.
+        assert_eq!(
+            parse(r#"{"version":3,"sections":[],"cards":[]}"#, line),
+            HomeState::Refused(line.into())
+        );
+        // The frame clears the reason before it pushes a view: then the view draws.
+        assert!(matches!(
+            parse(r#"{"version":3,"sections":[],"cards":[]}"#, ""),
+            HomeState::Ready(_)
+        ));
+        // Neither a view nor a reason: the answer has nothing to draw yet, so the page keeps preparing.
+        assert_eq!(parse("", ""), HomeState::Waiting);
     }
 
     #[test]
@@ -734,7 +766,7 @@ mod tests {
             "rows":[{"id":"codex:a","provider":"codex","profile":"a","email":"a@example.invalid",
             "cells":[{"key":"codex:a|five_hour","hasValue":false,"value":null,"naText":"Unavailable"}]}]}],
             "cards":[],"chrome":{"statusLead":"Updated"}}"#;
-        let HomeState::Ready(view) = parse(json) else {
+        let HomeState::Ready(view) = parse(json, "") else {
             panic!("reads")
         };
         let s = &view.sections[0];
