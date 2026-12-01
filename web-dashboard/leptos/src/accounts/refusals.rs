@@ -672,10 +672,6 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    /// The `errorText` switch, read from the page's own module at compile time.
-    #[test]
-    #[test]
-    #[test]
     #[test]
     fn the_bodies_fill_in_the_context_the_caller_has() {
         let claude = Ctx {

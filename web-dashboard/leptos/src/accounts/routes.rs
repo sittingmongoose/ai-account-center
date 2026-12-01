@@ -522,8 +522,6 @@ mod tests {
         ]
     }
 
-    /// The action names the page's `requests` table has, read from its source.
-    #[test]
     /// A route template as one shape: every `:name` and `{name}` becomes `:param`, so a builder's path can be
     /// compared with an inventory's template whatever the parameter is called.
     fn normalize(path: &str) -> String {
