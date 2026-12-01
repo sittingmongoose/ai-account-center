@@ -3870,6 +3870,12 @@
       ]
     },
     {
+      "file": "web-dashboard/tests/browser/checks/sheet-scrim.check.mjs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "web-dashboard/tests/browser/checks/smoke.check.mjs",
       "kind": "HTTP",
       "evidence": [
