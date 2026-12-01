@@ -225,7 +225,9 @@ fn an_interior_rewrite_uses_the_current_store_rows() {
         .execute("UPDATE runs SET model = ?1 WHERE run_id = 'run-00001'", [MODEL_B])
         .unwrap();
     drop(connection);
-    fs::File::open(&db)
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&db)
         .unwrap()
         .set_modified(
             std::time::UNIX_EPOCH
