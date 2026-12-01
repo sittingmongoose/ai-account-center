@@ -2591,6 +2591,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "crates/aac-views/src/analytics_usage.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "crates/aac-views/src/analytics_view.rs",
       "kind": "internal",
       "evidence": [],
@@ -2693,6 +2699,13 @@
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
+    },
+    {
+      "file": "crates/aac-views/tests/analytics_usage_spec.rs",
+      "kind": "table",
+      "evidence": [
+        "table"
+      ]
     },
     {
       "file": "crates/aac-views/tests/home_expired_antigravity.rs",

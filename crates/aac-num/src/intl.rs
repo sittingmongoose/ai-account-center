@@ -194,6 +194,17 @@ pub fn decimal1(x: f64) -> Option<String> {
     decimal1_with(x, split)
 }
 
+/// `new Intl.NumberFormat('en-US', {maximumFractionDigits: 0}).format(x)` for any finite double (a composer's count).
+pub fn decimal0_any(x: f64) -> Option<String> {
+    decimal0_with(x, |x| Some(split_any(x)))
+}
+
+/// `new Intl.NumberFormat('en-US', {minimumFractionDigits: 1, maximumFractionDigits: 1}).format(x)` for any finite
+/// double: a composer's own computed share needs no domain proof (the digits are the shortest repr's).
+pub fn decimal1_any(x: f64) -> Option<String> {
+    decimal1_with(x, |x| Some(split_any(x)))
+}
+
 fn decimal1_with(x: f64, split: fn(f64) -> Option<Split>) -> Option<String> {
     if !x.is_finite() {
         return non_finite(x, "");
@@ -218,6 +229,13 @@ fn non_finite(x: f64, prefix: &str) -> Option<String> {
 /// Same domain as [`decimal2`].
 pub fn usd(x: f64) -> Option<String> {
     usd_with(x, split)
+}
+
+/// `new Intl.NumberFormat('en-US', {style: 'currency', currency: 'USD', maximumFractionDigits: 2}).format(x)` for
+/// any finite double: a composer's own computed sum (a KPI total) is not a page reading, so it needs no domain proof
+/// — the digits are the shortest round-trip repr's, which is what the engine formats. A reading uses [`usd`].
+pub fn usd_any(x: f64) -> Option<String> {
+    usd_with(x, |x| Some(split_any(x)))
 }
 
 fn usd_with(x: f64, split: fn(f64) -> Option<Split>) -> Option<String> {
@@ -268,6 +286,12 @@ fn compact_with(x: f64, split: fn(f64) -> Option<Split>) -> Option<String> {
 /// writes `12.35K`). Same domain as [`decimal2`].
 pub fn compact_sig3(x: f64) -> Option<String> {
     compact_rounded(x, split, |d| round_sig(d, 3))
+}
+
+/// `new Intl.NumberFormat('en-US', {notation: 'compact', maximumFractionDigits: 1}).format(x)` for any finite
+/// double: the axis labels a composer computes (round axis values), needing no reading's domain proof.
+pub fn compact1_any(x: f64) -> Option<String> {
+    compact_rounded(x, |x| Some(split_any(x)), |d| round(d, 1))
 }
 
 /// The shared body of the compact words: `place` rounds the scaled significand.

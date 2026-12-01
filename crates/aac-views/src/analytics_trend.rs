@@ -17,7 +17,7 @@
 //! The path strings are what the renderer keeps morphing between ranges, so a coordinate is rounded to a tenth by
 //! `Math.round` and written by `String(x)` — [`TrendPaths`] is byte-identical to the script's.
 
-use crate::analytics_charts::{MonoFn, band_d, cost_scale, line_d, nice_scale, point};
+use crate::analytics_charts::{MonoFn, Scale, band_d, cost_scale, line_d, nice_scale, point};
 use crate::analytics_stats::{BlockRange, Bucket, TINY};
 
 /// The trend plot's padding, px (`TREND_PAD`).
@@ -115,6 +115,10 @@ pub struct TrendPlot {
     pub geo: Geo,
     /// `empty`: no bucket, or no token and no cost in any of them.
     pub empty: bool,
+    /// The token axis both tick columns share (`ts`).
+    pub token: Scale,
+    /// The dollar axis (`cs`).
+    pub cost_scale: Scale,
 }
 
 /// One bucket's count for level `j` (`TYPES`' order: in, out, cache write, cache read).
@@ -385,6 +389,8 @@ pub fn trend_geometry(input: &TrendInput) -> TrendPlot {
             flat,
         },
         empty,
+        token: token_scale,
+        cost_scale: cost_scale_used,
     }
 }
 

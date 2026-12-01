@@ -1,0 +1,895 @@
+//! The Analytics cost-by-model block and its donut: `analytics-usage.mjs`'s `pageModels`, `modelShades`,
+//! `modelRows` and `donutView`.
+//!
+//! Models are the division: every provider's rows of one model merge into one row, whose parts still add up to its
+//! logged cost — at the parts' own rates when every part reconciles, else by token shares of the logged cost. A
+//! model nothing is known about is `none`: its cost says "Not logged" (or "Unavailable"), never `$0.00`. The donut's
+//! arcs are the models' shares (cost or tokens), the small ones grouped, and its legend has a row per arc.
+
+use crate::analytics_stats::TINY;
+use crate::analytics_usage::{
+    by_provider_order, ActivityData, Model, PageState, Rate, Tok, TYPES, TOOLS,
+};
+use crate::analytics_time;
+use crate::analytics_usage_head::{and_list, money_text, share1, share2, tokc, tokx};
+use crate::analytics_usage_providers::mark_of;
+use crate::analytics_view;
+use crate::js::{self, R, Zone};
+use aac_num::{ecma, intl};
+use serde_json::{json, Value};
+
+/// `NOT_LOGGED`: a cost the logs do not carry and no listed rate prices.
+pub const NOT_LOGGED: &str = "Not logged";
+/// `FREE`: a listed zero rate's cost (a known price, never unknown).
+pub const FREE: &str = "Free";
+
+/// `isFreeRate`: a listed all-zero rate.
+pub fn is_free_rate(rate: Option<&Rate>) -> bool {
+    rate.is_some_and(|r| {
+        r.source != "fallback"
+            && r.input == 0.0
+            && r.output == 0.0
+            && r.cache_write == 0.0
+            && r.cache_read == 0.0
+    })
+}
+
+/// One page model row (`pageModels`'s return row).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PageModel {
+    /// `model`.
+    pub model: String,
+    /// `key`.
+    pub key: String,
+    /// `provider`: the mark of the only provider, or Muse for a muse-spark model, else empty.
+    pub provider: String,
+    /// `providers`: every provider that served it, in page order.
+    pub providers: Vec<String>,
+    /// `tools`: the tools whose logs hold it.
+    pub tools: Vec<String>,
+    /// The four token counts.
+    pub tok: Tok,
+    /// `total`.
+    pub total: f64,
+    /// `logged`.
+    pub logged: f64,
+    /// `unk`.
+    pub unk: bool,
+    /// `na`.
+    pub na: bool,
+    /// The four type costs.
+    pub cost: Tok,
+    /// `rate`.
+    pub rate: Option<Rate>,
+    /// `"rates"` or `"shares"`.
+    pub mode: &'static str,
+    /// `unreconciled`.
+    pub unreconciled: bool,
+    /// `none`: nothing known (every part not logged or missing).
+    pub none: bool,
+}
+
+/// `provOK` for the page state.
+fn kept(state: &PageState, provider: &str) -> bool {
+    state.prov.is_empty() || state.prov == "all" || state.prov == provider
+}
+
+/// `/^muse-spark([-_]|$)/i`.
+fn muse_spark(model: &str) -> bool {
+    let lower = model.to_lowercase();
+    lower
+        .strip_prefix("muse-spark")
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('-') || rest.starts_with('_'))
+}
+
+/// `pageModels`: every provider's rows of one model merged into one.
+pub fn page_models(data: &ActivityData, state: &PageState) -> Vec<PageModel> {
+    let mut groups: Vec<(String, Vec<&Model>)> = Vec::new();
+    for m in &data.models {
+        if !kept(state, &m.provider) {
+            continue;
+        }
+        match groups.iter_mut().find(|(model, _)| *model == m.model) {
+            Some((_, parts)) => parts.push(m),
+            None => groups.push((m.model.clone(), vec![m])),
+        }
+    }
+    groups
+        .into_iter()
+        .map(|(model, parts)| {
+            let mut providers: Vec<String> = Vec::new();
+            for m in &parts {
+                if !providers.contains(&m.provider) {
+                    providers.push(m.provider.clone());
+                }
+            }
+            let only = if providers.len() == 1 {
+                providers[0].clone()
+            } else if muse_spark(&model) && providers.iter().any(|p| p == "muse") {
+                "muse".to_owned()
+            } else {
+                String::new()
+            };
+            let mut tools: Vec<String> = Vec::new();
+            for m in &parts {
+                for t in &m.tools {
+                    if !tools.contains(t) {
+                        tools.push(t.clone());
+                    }
+                }
+            }
+            let tok = Tok {
+                input: parts.iter().map(|m| m.tok.input).sum(),
+                output: parts.iter().map(|m| m.tok.output).sum(),
+                cache_write: parts.iter().map(|m| m.tok.cache_write).sum(),
+                cache_read: parts.iter().map(|m| m.tok.cache_read).sum(),
+            };
+            let total = tok.total();
+            let logged: f64 = parts.iter().map(|m| m.logged.unwrap_or(0.0)).sum();
+            let unk = parts.iter().any(|m| m.unk);
+            let na = parts.iter().any(|m| m.logged.is_none());
+            let exact = !unk && !na && parts.iter().all(|m| m.mode == "rates");
+            let cost = if exact {
+                Tok {
+                    input: parts.iter().map(|m| m.cost.input).sum(),
+                    output: parts.iter().map(|m| m.cost.output).sum(),
+                    cache_write: parts.iter().map(|m| m.cost.cache_write).sum(),
+                    cache_read: parts.iter().map(|m| m.cost.cache_read).sum(),
+                }
+            } else {
+                let share = |value: f64| if total > 0.0 { value / total * logged } else { 0.0 };
+                Tok {
+                    input: share(tok.input),
+                    output: share(tok.output),
+                    cache_write: share(tok.cache_write),
+                    cache_read: share(tok.cache_read),
+                }
+            };
+            let r0 = parts.first().and_then(|m| m.rate.clone());
+            let rate = r0.filter(|r0| {
+                parts.iter().all(|m| {
+                    m.rate.as_ref().is_some_and(|r| {
+                        r.source == r0.source
+                            && r.input == r0.input
+                            && r.output == r0.output
+                            && r.cache_write == r0.cache_write
+                            && r.cache_read == r0.cache_read
+                    })
+                })
+            });
+            let unreconciled = parts.iter().any(|m| {
+                data.unreconciled
+                    .iter()
+                    .any(|u| u.provider == m.provider && u.model == m.model)
+            });
+            providers.sort_by(|a, b| by_provider_order(a, b));
+            PageModel {
+                model: model.clone(),
+                key: model,
+                provider: mark_of(only.as_str()).to_owned(),
+                providers,
+                tools,
+                tok,
+                total,
+                logged,
+                unk,
+                na,
+                cost,
+                rate,
+                mode: if exact { "rates" } else { "shares" },
+                unreconciled,
+                none: (unk || na) && logged <= TINY,
+            }
+        })
+        .collect()
+}
+
+/// `active`: a model with usage, logged cost or a gap note.
+fn active(m: &PageModel) -> bool {
+    m.total > 0.0 || m.logged > 0.0 || m.unk
+}
+
+/// `modelsShown`: the active models, by cost or tokens.
+pub fn models_shown(data: &ActivityData, state: &PageState) -> Vec<PageModel> {
+    let mut list: Vec<PageModel> = page_models(data, state)
+        .into_iter()
+        .filter(active)
+        .collect();
+    if state.cbm_sort == "tokens" {
+        list.sort_by(|a, b| {
+            b.total
+                .total_cmp(&a.total)
+                .then_with(|| b.logged.total_cmp(&a.logged))
+                .then_with(|| intl::collate(&a.model, &b.model))
+        });
+    } else {
+        list.sort_by(|a, b| {
+            b.logged
+                .total_cmp(&a.logged)
+                .then_with(|| b.total.total_cmp(&a.total))
+                .then_with(|| intl::collate(&a.model, &b.model))
+        });
+    }
+    list
+}
+
+/// `hiddenModels`: the models with nothing to show.
+pub fn hidden_models(data: &ActivityData, state: &PageState) -> Vec<PageModel> {
+    page_models(data, state)
+        .into_iter()
+        .filter(|m| !active(m))
+        .collect()
+}
+
+/// `modelCost`.
+fn model_cost(m: &PageModel) -> String {
+    if m.none {
+        if m.unk {
+            NOT_LOGGED.to_owned()
+        } else {
+            "Unavailable".to_owned()
+        }
+    } else if is_free_rate(m.rate.as_ref()) && m.logged <= TINY {
+        FREE.to_owned()
+    } else {
+        money_text(m.logged)
+    }
+}
+
+/// `modelShades`: one colour per model in its family, full tone for the largest and lighter steps after it.
+pub fn model_shades(list: &[PageModel]) -> Vec<(String, f64)> {
+    let mixes = [1.0, 0.66, 0.42, 0.24];
+    let mut sorted = list.to_vec();
+    sorted.sort_by(|a, b| {
+        b.logged
+            .total_cmp(&a.logged)
+            .then_with(|| b.total.total_cmp(&a.total))
+            .then_with(|| intl::collate(&a.model, &b.model))
+    });
+    let neutral = sorted.iter().filter(|m| m.provider.is_empty()).count();
+    let half = neutral.div_ceil(2);
+    let mut counts: Vec<(String, usize)> = Vec::new();
+    let mut out: Vec<(String, f64)> = Vec::new();
+    for m in &sorted {
+        let family = m.provider.clone();
+        let i = match counts.iter_mut().find(|(f, _)| *f == family) {
+            Some((_, n)) => {
+                *n += 1;
+                *n
+            }
+            None => {
+                counts.push((family.clone(), 1));
+                1
+            }
+        };
+        let value = if !family.is_empty() || neutral <= mixes.len() {
+            mixes[(i - 1).min(3)]
+        } else {
+            let k = if (i - 1) % 2 == 0 {
+                (i - 1) as f64 / 2.0
+            } else {
+                half as f64 + (i - 2) as f64 / 2.0
+            };
+            (ecma::math_round((1.0 - 0.72 * k / (neutral - 1) as f64) * 1000.0) / 1000.0) as f64
+        };
+        out.push((m.key.clone(), value));
+    }
+    out
+}
+
+fn shade_of(shades: &[(String, f64)], key: &str) -> f64 {
+    shades
+        .iter()
+        .find(|(k, _)| k == key)
+        .map(|(_, v)| *v)
+        .unwrap_or(1.0)
+}
+
+/// `ioStatus`.
+fn io_status(r: f64) -> &'static str {
+    if r >= 200.0 {
+        "Extended thinking or large context loading. Expected for reasoning models."
+    } else if r >= 50.0 {
+        "More input than output. Typical for analysis tasks."
+    } else if r >= 5.0 {
+        "Balanced input to output ratio for typical coding tasks."
+    } else {
+        "More output than input. A generation-heavy workload."
+    }
+}
+
+/// `ioTxt`: a whole number at ten and above, else two decimals (the composer's own ratio).
+fn io_txt(v: f64) -> String {
+    if v >= 10.0 {
+        analytics_view::int_text(v).unwrap_or_else(|| "Unavailable".to_owned())
+    } else {
+        aac_num::intl::decimal2_any(v).unwrap_or_else(|| "Unavailable".to_owned())
+    }
+}
+
+/// `RATE_SOURCE`.
+fn rate_source(source: &str) -> &'static str {
+    match source {
+        "builtin" => "CCS pricing table",
+        "models-dev" => "models.dev rates, as CCS resolves them",
+        "fallback" => "CCS fallback rate for models it does not list, an estimate with a fallback rate",
+        _ => "CCS rate",
+    }
+}
+
+/// `rateText`.
+fn rate_text(m: &PageModel) -> String {
+    if is_free_rate(m.rate.as_ref()) {
+        return "Free: this model has no per-token charge at its listed rate, so its cost is $0. It is a known price, never unknown.".to_owned();
+    }
+    if let Some(rate) = &m.rate {
+        let base = format!(
+            "{} in, {} out, {} cache write, {} cache read per million tokens; {}.",
+            money_text(rate.input),
+            money_text(rate.output),
+            money_text(rate.cache_write),
+            money_text(rate.cache_read),
+            rate_source(&rate.source)
+        );
+        return format!(
+            "{base}{}",
+            if m.mode == "rates" {
+                " The four parts add up to the logged estimate."
+            } else {
+                " These rates do not reconcile with the logged estimate, so the split shows token shares."
+            }
+        );
+    }
+    if m.none && m.unk {
+        return "No cost is logged for this model and CCS lists no rate for it, so its cost is not logged. It is never counted as $0.".to_owned();
+    }
+    if m.unk {
+        return "Part of this cost was logged with the usage; the rest has no logged cost and no listed rate, so it is not logged. The split shows token shares of the logged part.".to_owned();
+    }
+    "CCS lists no rate for this model; the cost was logged with the usage. The split shows token shares.".to_owned()
+}
+
+/// `toolNames`: "OMP and zcode"-style tool words.
+fn tool_names(tools: &[String]) -> String {
+    let words: Vec<String> = TOOLS
+        .iter()
+        .filter(|(id, _)| tools.iter().any(|t| t == id))
+        .map(|(_, label)| (*label).to_owned())
+        .collect();
+    and_list(&words)
+}
+
+/// `modelRows`: one row per shown model, with its split, ratio and rate words.
+pub fn model_rows(data: &ActivityData, state: &PageState, window_text: &str) -> R<Vec<Value>> {
+    let list = models_shown(data, state);
+    let max = list
+        .iter()
+        .map(|m| m.logged.max(0.0))
+        .fold(0.0_f64, f64::max)
+        .max(f64::MIN_POSITIVE);
+    let max = if max > 0.0 { max } else { 1.0 };
+    let logged_total = list.iter().map(|m| m.logged.max(0.0)).sum::<f64>();
+    let total = if logged_total > 0.0 { logged_total } else { 1.0 };
+    let tot_tok: f64 = list.iter().map(|m| m.total).sum();
+    let mut rows: Vec<Value> = Vec::new();
+    for (i, m) in list.iter().enumerate() {
+        let sum = m.cost.input + m.cost.output + m.cost.cache_write + m.cost.cache_read;
+        let frac = |value: f64| if sum > 0.0 { value / sum } else { 0.0 };
+        let io = if m.tok.output > 0.0 {
+            Some(m.tok.input / m.tok.output)
+        } else {
+            None
+        };
+        let io_ctx = if m.tok.output > 0.0 {
+            Some((m.tok.input + m.tok.cache_read + m.tok.cache_write) / m.tok.output)
+        } else {
+            None
+        };
+        let max_type = [m.cost.input, m.cost.output, m.cost.cache_write, m.cost.cache_read]
+            .into_iter()
+            .fold(0.0_f64, f64::max)
+            .max(f64::MIN_POSITIVE);
+        let max_type = if max_type > 0.0 { max_type } else { 1.0 };
+        let partial = (m.unk || m.na) && !m.none;
+        let free = !m.none && is_free_rate(m.rate.as_ref()) && m.logged <= TINY;
+        let type_cost = |key: &str| -> String {
+            if m.none {
+                if m.unk {
+                    NOT_LOGGED.to_owned()
+                } else {
+                    "Unavailable".to_owned()
+                }
+            } else if free {
+                FREE.to_owned()
+            } else {
+                money_text(cost_of(&m.cost, key))
+            }
+        };
+        let tools = if m.tools.is_empty() {
+            String::new()
+        } else {
+            format!(" · {} logs", tool_names(&m.tools))
+        };
+        let labels: Vec<String> = m.providers.iter().map(|p| data.label(p)).collect();
+        let from = format!("{}{tools}", and_list(&labels));
+        let types: Vec<Value> = TYPES
+            .iter()
+            .map(|(key, _, _, long)| {
+                let value = tok_of(&m.tok, key);
+                json!({
+                    "key": key,
+                    "label": long,
+                    "tok": if value != 0.0 { tokc(value) } else { "None".to_owned() },
+                    "tip": tokx(value),
+                    "cost": if value != 0.0 { type_cost(key) } else { money_text(0.0) },
+                    "w": if cost_of(&m.cost, key) > 0.0 { (cost_of(&m.cost, key) / max_type * 100.0).max(1.5) } else { 0.0 },
+                    "none": value == 0.0,
+                })
+            })
+            .collect();
+        rows.push(json!({
+            "key": m.key,
+            "name": m.model,
+            "provider": m.provider,
+            "idx": i,
+            "w": if m.none { 0.0 } else { ((m.logged.max(0.0)) / max * 100.0).max(0.4) },
+            "fin": frac(m.cost.input),
+            "fout": frac(m.cost.output),
+            "fcw": frac(m.cost.cache_write),
+            "fcr": frac(m.cost.cache_read),
+            "tipIn": format!("Input: {} for {}", type_cost("in"), tokx(m.tok.input)),
+            "tipOut": format!("Output: {} for {}", type_cost("out"), tokx(m.tok.output)),
+            "tipCw": format!("Cache write: {} for {}", type_cost("cw"), tokx(m.tok.cache_write)),
+            "tipCr": format!("Cache read: {} for {}", type_cost("cr"), tokx(m.tok.cache_read)),
+            "tok": tokc(m.total),
+            "tokTip": format!("{} · {from}", tokx(m.total)),
+            "cost": model_cost(m),
+            "costNa": m.none,
+            "partial": partial,
+            "share": if m.none { String::new() } else { share1((m.logged.max(0.0)) / total * 100.0) },
+            "sub": format!("{from} · {window_text}"),
+            "usage": share1(if tot_tok != 0.0 { m.total / tot_tok * 100.0 } else { 0.0 }),
+            "types": types,
+            "io": match io {
+                Some(v) => format!("{} to 1", io_txt(v)),
+                None => "Unavailable".to_owned(),
+            },
+            "ioNote": match io {
+                Some(v) => io_status(v).to_owned(),
+                None => "No output was logged, so there is no ratio.".to_owned(),
+            },
+            "ioQuiet": match io {
+                None => String::new(),
+                Some(_) => format!(
+                    "Uncached input divided by output, as in the original. Counting cache reads and writes as input, it is {} to 1: {}% of this model's input side arrived through the cache.",
+                    io_txt(io_ctx.unwrap_or(0.0)),
+                    share2((m.tok.cache_read + m.tok.cache_write) / (m.tok.input + m.tok.cache_read + m.tok.cache_write).max(1.0) * 100.0)
+                ),
+            },
+            "rate": format!("{}{}", rate_text(m), if partial { " The cost shown is partial." } else { "" }),
+        }));
+    }
+    Ok(rows)
+}
+
+fn tok_of(tok: &Tok, key: &str) -> f64 {
+    match key {
+        "in" => tok.input,
+        "out" => tok.output,
+        "cw" => tok.cache_write,
+        _ => tok.cache_read,
+    }
+}
+
+fn cost_of(cost: &Tok, key: &str) -> f64 {
+    match key {
+        "in" => cost.input,
+        "out" => cost.output,
+        "cw" => cost.cache_write,
+        _ => cost.cache_read,
+    }
+}
+
+/// `donutView`: the model shares, their legend and the per-degree lookup.
+pub fn donut_view(
+    data: &ActivityData,
+    state: &PageState,
+    shades: &[(String, f64)],
+) -> Value {
+    let cost = state.donut == "cost";
+    let list = models_shown(data, state);
+    let drawn: Vec<&PageModel> = if cost {
+        list.iter().filter(|m| m.logged > TINY).collect()
+    } else {
+        list.iter().collect()
+    };
+    let value = |m: &PageModel| if cost { m.logged.max(0.0) } else { m.total };
+    let total: f64 = drawn.iter().map(|m| value(m)).sum();
+    let mut sorted = drawn.clone();
+    sorted.sort_by(|a, b| value(b).total_cmp(&value(a)));
+    let mut segs: Vec<&PageModel> = Vec::new();
+    let mut small: Vec<&PageModel> = Vec::new();
+    for m in &sorted {
+        if total > 0.0 && value(m) / total < 0.01 {
+            small.push(m);
+        } else {
+            segs.push(m);
+        }
+    }
+    let idx_of = |m: &PageModel| list.iter().position(|x| x.key == m.key).map_or(-1, |i| i as i64);
+    let segment = |m: &PageModel| -> Value {
+        json!({
+            "key": m.key, "name": m.model, "provider": m.provider,
+            "mix": shade_of(shades, &m.key), "other": false, "v": value(m),
+            "model": m.key, "tip": "", "idx": idx_of(m),
+        })
+    };
+    let mut out: Vec<Value> = segs.iter().map(|m| segment(m)).collect();
+    if small.len() == 1 {
+        out.push(segment(small[0]));
+    } else if !small.is_empty() {
+        let v: f64 = small.iter().map(|m| value(m)).sum();
+        out.push(json!({
+            "key": "_other", "name": format!("{} smaller models", small.len()), "provider": "",
+            "mix": 1.0, "other": true, "v": v, "model": "",
+            "tip": small.iter().map(|m| m.model.clone()).collect::<Vec<_>>().join(", "), "idx": -1,
+        }));
+    }
+    let mut a = 0.0;
+    let mut rows: Vec<Value> = Vec::new();
+    for s in out {
+        let v = s["v"].as_f64().unwrap_or(0.0);
+        let span = if total > 0.0 { v / total * std::f64::consts::PI * 2.0 } else { 0.0 };
+        let share_num = if total > 0.0 { v / total * 100.0 } else { 0.0 };
+        let mut row = s.clone();
+        row["a0"] = json!(a);
+        row["a1"] = json!(a + span);
+        row["share"] = json!(share1(share_num));
+        row["shareNum"] = json!(share_num);
+        row["value"] = if cost { json!(money_text(v)) } else { json!(tokc(v)) };
+        row["valueTip"] = if cost { json!("") } else { json!(tokx(v)) };
+        row["label"] = json!(total > 0.0 && v / total >= 0.05);
+        if let Some(map) = row.as_object_mut() {
+            map.remove("v");
+        }
+        a += span;
+        rows.push(row);
+    }
+    let lut: Vec<i64> = (0..360)
+        .map(|deg| {
+            let a = (deg as f64 + 0.5) / 180.0 * std::f64::consts::PI;
+            rows.iter()
+                .position(|r| {
+                    let a0 = r["a0"].as_f64().unwrap_or(0.0);
+                    let a1 = r["a1"].as_f64().unwrap_or(0.0);
+                    a >= a0 && a < a1
+                })
+                .map_or(-1, |i| i as i64)
+        })
+        .collect();
+    let partial = cost && list.iter().any(|m| m.unk || m.na);
+    let all_none = cost && drawn.is_empty() && list.iter().any(|m| m.unk);
+    let all_free = cost && drawn.is_empty() && !all_none && !list.is_empty() && list.iter().all(|m| !m.unk && !m.na);
+    let open = &state.donut_open;
+    let leg = |seg: Value, kind: &str, arc: i64, is_open: bool| -> Value {
+        json!({ "seg": seg, "kind": kind, "open": is_open, "arc": arc })
+    };
+    let child = |m: &PageModel, arc: i64, value_text: String, share_text: String| -> Value {
+        leg(
+            json!({
+                "key": format!("{}:child", m.key), "name": m.model, "provider": m.provider,
+                "mix": shade_of(shades, &m.key), "other": false, "model": m.key, "tip": "",
+                "a0": 0.0, "a1": 0.0, "share": share_text, "shareNum": 0.0,
+                "value": value_text, "valueTip": tokx(m.total), "label": false, "idx": idx_of(m),
+            }),
+            "child",
+            arc,
+            false,
+        )
+    };
+    let mut legend: Vec<Value> = Vec::new();
+    for (i, r) in rows.iter().enumerate() {
+        if r["other"] == true {
+            legend.push(leg(r.clone(), "group", i as i64, open.iter().any(|k| k == r["key"].as_str().unwrap_or(""))));
+            if open.iter().any(|k| k == r["key"].as_str().unwrap_or("")) {
+                for m in &small {
+                    legend.push(child(
+                        m,
+                        i as i64,
+                        if cost { money_text(value(m)) } else { tokc(value(m)) },
+                        share1(if total > 0.0 { value(m) / total * 100.0 } else { 0.0 }),
+                    ));
+                }
+            }
+        } else {
+            legend.push(leg(r.clone(), "seg", i as i64, false));
+        }
+    }
+    let undrawn: Vec<&PageModel> = if cost {
+        list.iter().filter(|m| m.logged <= TINY).collect()
+    } else {
+        Vec::new()
+    };
+    if !undrawn.is_empty() {
+        let all_unk = undrawn.iter().all(|m| m.unk || m.na);
+        let n = undrawn.len();
+        let name = format!("{n} model{} not drawn", if n == 1 { "" } else { "s" });
+        let why = if all_unk {
+            "their cost is not logged"
+        } else {
+            "their cost is $0.00 or not logged"
+        };
+        legend.push(leg(
+            json!({
+                "key": "_undrawn", "name": name, "provider": "", "mix": 1.0, "other": true, "model": "",
+                "tip": format!("No arc: a share of cost needs a logged or listed cost above $0.00, and {why}. Open to list them; each one's tip has its tokens."),
+                "a0": 0.0, "a1": 0.0, "share": "", "shareNum": 0.0,
+                "value": if all_unk { NOT_LOGGED.to_owned() } else { String::new() },
+                "valueTip": tokx(undrawn.iter().map(|m| m.total).sum()),
+                "label": false, "idx": -1,
+            }),
+            "group",
+            -1,
+            open.iter().any(|k| k == "_undrawn"),
+        ));
+        if open.iter().any(|k| k == "_undrawn") {
+            let mut sorted_undrawn = undrawn.clone();
+            sorted_undrawn.sort_by(|a, b| b.total.total_cmp(&a.total));
+            for m in sorted_undrawn {
+                legend.push(child(m, -1, model_cost(m), String::new()));
+            }
+        }
+    }
+    let centre = if cost {
+        if all_none {
+            NOT_LOGGED.to_owned()
+        } else if all_free {
+            FREE.to_owned()
+        } else {
+            money_text(total)
+        }
+    } else {
+        tokc(total)
+    };
+    let centre_label = if cost {
+        if all_free {
+            "estimated cost, free models".to_owned()
+        } else {
+            format!(
+                "estimated cost, {}",
+                if partial {
+                    "partial".to_owned()
+                } else if rows.len() > 1 {
+                    "all models".to_owned()
+                } else {
+                    "1 model".to_owned()
+                }
+            )
+        }
+    } else {
+        format!(
+            "tokens, {}",
+            if rows.len() > 1 { "all models" } else { "1 model" }
+        )
+    };
+    json!({
+        "mode": if cost { "cost" } else { "tokens" },
+        "segs": rows,
+        "lut": lut,
+        "legend": legend,
+        "centre": centre,
+        "centreLabel": centre_label,
+        "centreShort": if cost { "cost" } else { "tokens" },
+        "unit": if cost { "" } else { " tokens" },
+        "empty": rows.is_empty() && !all_none && !all_free,
+        "emptyText": if all_none {
+            "No model in these logs has a logged cost.".to_owned()
+        } else if all_free {
+            "All model usage in these logs is free.".to_owned()
+        } else {
+            "No model activity in the logs.".to_owned()
+        },
+    })
+}
+
+/// `doubleReasoningNote`: the one line about hours whose output counts reasoning twice (the retired Codex cache).
+pub fn double_reasoning_note(data: &ActivityData, zone: &Zone, style: intl::Style) -> R<Option<String>> {
+    let _ = style;
+    let Some(history) = &data.history else { return Ok(None) };
+    let flagged: Vec<&Value> = history
+        .quality
+        .iter()
+        .filter(|q| {
+            q.get("flags")
+                .and_then(Value::as_array)
+                .is_some_and(|flags| flags.iter().any(|f| f.as_str() == Some("outputIncludesReasoningTwice")))
+        })
+        .collect();
+    if flagged.is_empty() {
+        return Ok(None);
+    }
+    let last = flagged
+        .iter()
+        .filter_map(|q| q.get("to").and_then(Value::as_i64))
+        .max()
+        .unwrap_or(0)
+        - 1;
+    let before = analytics_time::add_days(
+        zone,
+        analytics_time::day_start(zone, last).ok_or(js::Decline("zone"))?,
+        1,
+    )
+    .ok_or(js::Decline("zone"))?;
+    let mut tools: Vec<String> = Vec::new();
+    for q in &flagged {
+        let tool = q.get("tool").and_then(Value::as_str).unwrap_or("");
+        if !tool.is_empty() && !tools.iter().any(|t| t == tool) {
+            tools.push(tool.to_owned());
+        }
+    }
+    Ok(Some(format!(
+        "{} output before {} counts reasoning twice (old cache).",
+        and_list(&tools),
+        analytics_view::md_txt(zone, before).ok_or(js::Decline("locale"))?
+    )))
+}
+
+/// The per-model block's range note (`wholeNote('models')`), empty when the answer matches the page range.
+pub fn whole_note(data: &ActivityData, state: &PageState, zone: &Zone, now: i64) -> R<String> {
+    let api_matches = if ["24h", "7d", "30d", "90d", "all"].contains(&state.range.as_str()) {
+        data.api_preset == state.range
+    } else if state.range == "custom" {
+        data.api_key.starts_with("custom:")
+            && data.api_key == crate::analytics_usage::api_range_for(state, now, zone)?
+    } else {
+        false
+    };
+    if api_matches || !data.available {
+        return Ok(String::new());
+    }
+    let range_name = if state.range == "custom" {
+        "custom".to_owned()
+    } else {
+        [("24h", "24H"), ("7d", "7D"), ("30d", "30D"), ("90d", "90D"), ("month", "Month"), ("all", "All")]
+            .iter()
+            .find(|(id, _)| *id == state.range)
+            .map(|(_, label)| (*label).to_owned())
+            .unwrap_or_default()
+    };
+    Ok(format!(
+        "Per-model data cover the logs read for {}, not the {range_name} range.",
+        analytics_view::day_pair(zone, data.win0, data.win1.min(now), now)
+            .ok_or(js::Decline("locale"))?
+    ))
+}
+
+/// `provWords`: the provider's name and a trailing space, or none under All.
+pub fn prov_words(data: &ActivityData, state: &PageState) -> String {
+    if state.prov.is_empty() || state.prov == "all" {
+        String::new()
+    } else {
+        format!("{} ", data.label(&state.prov))
+    }
+}
+
+/// The `cbm` block: cost by model.
+pub fn cbm_json(
+    data: &ActivityData,
+    state: &PageState,
+    now: i64,
+    zone: &Zone,
+    style: intl::Style,
+) -> R<Value> {
+    let shown = models_shown(data, state);
+    let hidden = hidden_models(data, state);
+    let unreconciled: Vec<&PageModel> = shown.iter().filter(|m| m.unreconciled).collect();
+    let not_logged_models: Vec<&PageModel> = shown.iter().filter(|m| m.unk).collect();
+    let window_text = analytics_view::day_pair(zone, data.win0, data.win1.min(now), now)
+        .ok_or(js::Decline("locale"))?;
+    let mut foot: Vec<String> = Vec::new();
+    if !hidden.is_empty() {
+        foot.push(format!(
+            "{} {} left out: no tokens or cost logged.",
+            if hidden.len() == 1 {
+                hidden[0].model.clone()
+            } else {
+                format!("{} entries", hidden.len())
+            },
+            if hidden.len() == 1 { "is" } else { "are" }
+        ));
+    }
+    if !unreconciled.is_empty() {
+        foot.push(format!(
+            "{}: rates do not reconcile with the logged cost, so the split shows token shares.",
+            unreconciled
+                .iter()
+                .map(|m| m.model.clone())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    if !not_logged_models.is_empty() {
+        let names = if not_logged_models.len() <= 3 {
+            and_list(
+                &not_logged_models
+                    .iter()
+                    .map(|m| m.model.clone())
+                    .collect::<Vec<_>>(),
+            )
+        } else {
+            format!("{} models", not_logged_models.len())
+        };
+        foot.push(format!(
+            "{names} {} cost with no logged amount and no listed rate: it shows as not logged and is left out of the totals.",
+            if not_logged_models.len() == 1 { "has" } else { "have" }
+        ));
+    }
+    let models_twice = double_reasoning_note(data, zone, style)?
+        .map(|note| format!("{}; those hours are left out here.", note.trim_end_matches('.')))
+        .unwrap_or_default();
+    let note = [whole_note(data, state, zone, now)?, models_twice]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let status_note = if data.available {
+        String::new()
+    } else if data.message.is_empty() {
+        "CLI usage logs are unavailable.".to_owned()
+    } else {
+        data.message.clone()
+    };
+    let empty = if data.available {
+        format!(
+            "No model activity {}in the logs.",
+            if state.prov.is_empty() || state.prov == "all" {
+                String::new()
+            } else {
+                format!("for {} ", data.label(&state.prov))
+            }
+        )
+    } else {
+        status_note
+    };
+    Ok(json!({
+        "sub": format!(
+            "{} · {} model{} by {} · select one for detail",
+            window_text,
+            shown.len(),
+            if shown.len() == 1 { "" } else { "s" },
+            if state.cbm_sort == "tokens" { "tokens" } else { "cost" }
+        ),
+        "note": note,
+        "sort": if state.cbm_sort == "tokens" { "tokens" } else { "cost" },
+        "rows": model_rows(data, state, &window_text)?,
+        "foot": foot.join(" "),
+        "empty": empty,
+    }))
+}
+
+/// The `donut` block: the share of the logs read, with its legend.
+pub fn donut_json(
+    data: &ActivityData,
+    state: &PageState,
+    now: i64,
+    zone: &Zone,
+    style: intl::Style,
+) -> R<Value> {
+    let shown = models_shown(data, state);
+    let shades = model_shades(&shown);
+    let window_text = analytics_view::day_pair(zone, data.win0, data.win1.min(now), now)
+        .ok_or(js::Decline("locale"))?;
+    let models_twice = double_reasoning_note(data, zone, style)?
+        .map(|note| format!("{}; those hours are left out here.", note.trim_end_matches('.')))
+        .unwrap_or_default();
+    let note = [whole_note(data, state, zone, now)?, models_twice]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut value = donut_view(data, state, &shades);
+    value["sub"] = json!(format!("Share of the logs read for {window_text}"));
+    value["note"] = json!(note);
+    Ok(value)
+}
+

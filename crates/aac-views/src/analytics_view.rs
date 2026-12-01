@@ -38,6 +38,37 @@ pub fn money(value: f64) -> Option<String> {
     aac_num::intl::usd(finite(value)?)
 }
 
+/// `share1` for the composer's own computed share (a KPI's cache share): the same clamps, over any finite double.
+#[allow(clippy::manual_range_contains)]
+pub fn share1_any(value: f64) -> Option<String> {
+    let value = finite(value)?;
+    if value > 0.0 && value < 0.05 {
+        return Some("<0.1".to_owned());
+    }
+    if value < 100.0 && value >= 99.95 {
+        return Some(">99.9".to_owned());
+    }
+    aac_num::intl::decimal1_any(value)
+}
+
+/// `share2` for the composer's own computed share: the same clamps, over any finite double.
+#[allow(clippy::manual_range_contains)]
+pub fn share2_any(value: f64) -> Option<String> {
+    let value = finite(value)?;
+    if value > 0.0 && value < 0.005 {
+        return Some("<0.01".to_owned());
+    }
+    if value < 100.0 && value > 99.995 {
+        return Some(">99.99".to_owned());
+    }
+    aac_num::intl::decimal2_any(value)
+}
+
+/// `money` for the composer's own computed totals (a KPI sum), where no page reading has to be proved.
+pub fn money_any(value: f64) -> Option<String> {
+    aac_num::intl::usd_any(finite(value)?)
+}
+
 /// `moneyAxis`: an axis label — whole dollars unless the step keeps cents.
 pub fn money_axis(value: f64, step: f64) -> Option<String> {
     let value = finite(value)?;

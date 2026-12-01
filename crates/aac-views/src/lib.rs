@@ -18,6 +18,16 @@ pub mod analytics_spark;
 pub mod analytics_stats;
 pub mod analytics_time;
 pub mod analytics_trend;
+pub mod analytics_usage;
+pub mod analytics_usage_grids;
+pub mod analytics_usage_included;
+pub mod analytics_usage_head;
+pub mod analytics_usage_models;
+pub mod analytics_usage_providers;
+pub mod analytics_usage_sessions;
+pub mod analytics_usage_tokens;
+pub mod analytics_usage_trend;
+pub mod analytics_usage_view;
 pub mod analytics_view;
 #[cfg(feature = "server")]
 pub mod antigravity;

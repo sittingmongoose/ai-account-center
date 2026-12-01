@@ -15,7 +15,7 @@ installWasmSeam();
 import {
 	createAnalyticsPage,
 } from '../../../../web-dashboard/public/analytics-page.mjs';
-import { usageView, usageHead, trendPaths } from '../../../../web-dashboard/public/analytics-usage.mjs';
+import { usageView, usageHead, trendPaths, activityData, pageRange, zoneName } from '../../../../web-dashboard/public/analytics-usage.mjs';
 import { quotaView, agendaView } from '../../../../web-dashboard/public/analytics-quota.mjs';
 import { analyticsSlintModel } from '../../../../web-dashboard/public/analytics-data.mjs';
 import { homeFormatProbe, homeZoneFacts } from '../../../../web-dashboard/public/view-model.mjs';
@@ -95,6 +95,20 @@ function pageFor(state) {
 	return page;
 }
 
+/** The validated rows and page range the usage blocks stand on, without the two function members. */
+function dataRecord(A) {
+	return {
+		available: A.available, status: A.status, refreshing: A.refreshing, refreshingRemote: A.refreshingRemote,
+		message: A.message, hours: A.hours, models: A.models, unreconciled: A.unreconciled, blend: A.blend,
+		sessions: A.sessions, sessionTotal: A.sessionTotal, sessionSample: A.sessionSample,
+		sessionsTruncated: A.sessionsTruncated, costMissing: A.costMissing, others: A.others,
+		providers: A.providers, labels: A.providers.map((p) => [p, A.label(p)]),
+		tools: A.providers.map((p) => [p, A.tools(p)]), apiPreset: A.apiPreset, apiKey: A.apiKey,
+		apiFrom: A.apiFrom, fetched: A.fetched, resolution: A.resolution, history: A.history,
+		availableFrom: A.availableFrom, win0: A.win0, win1: A.win1,
+	};
+}
+
 /** The view frame-analytics.mjs sends for one answer and one page state, at NOW. */
 function compose(payload, page, dashboard) {
 	const usage = usageView(payload, page, { now: NOW, sizes: page.sizes });
@@ -106,12 +120,15 @@ function compose(payload, page, dashboard) {
 	});
 	const agenda = agendaView(payload, { now: minute, dashboard });
 	const view = analyticsSlintModel(null, { usage, quota, agenda, state: page, paths: trendPaths(usage.trend.geo) });
+	const A = activityData(payload, NOW);
 	return {
 		head: usageHead(payload, page, { now: NOW }),
 		usage,
 		quota,
 		agenda,
 		view,
+		data: dataRecord(A),
+		range: pageRange(page, A, NOW),
 	};
 }
 
@@ -134,9 +151,10 @@ const cases = PAGE_STATES.map((state) => {
 // The seam carries facts, not formatters (PORT-SEAM-DESIGN §2.1): the page's own format probe and its zone offsets
 // over a window that covers every instant these cases write. A Rust composer proves both before it writes a word.
 const record = {
-	version: 1, now: NOW, timeZone: 'America/New_York',
+	version: 1, now: NOW, timeZone: 'America/New_York', zoneName: zoneName(NOW),
 	probe: homeFormatProbe(),
-	zone: homeZoneFacts('America/New_York', NOW),
+	// the calendar can reach the oldest stored day (ten years back): the facts must cover what the view writes
+	zone: homeZoneFacts('America/New_York', NOW, 3700, 400),
 	cases,
 };
 const text = `${JSON.stringify(record)}\n`;
