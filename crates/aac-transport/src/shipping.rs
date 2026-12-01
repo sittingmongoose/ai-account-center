@@ -21,60 +21,6 @@ pub fn artifact_cap() -> usize {
     })
 }
 
-/// The agent swap the dashboard sends, as the exact text a host runs. `__AAC_AGENT_SHA256__`
-/// and `__AAC_MODE__` are the only substitutions, and the hash is the 64 lowercase hex
-/// [`AgentArtifact::load`] already validated. Both scripts end every path with one `readback:`
-/// line describing the bytes on disk, so a caller can report what the host saw instead of the
-/// step that failed.
-#[doc(hidden)]
-pub fn shipping_script(os: OperatingSystem, hash: &str, mode: &str) -> String {
-    let text = if os == OperatingSystem::Windows {
-        include_str!("shipping-windows.ps1")
-    } else {
-        include_str!("shipping-posix.sh")
-    };
-    text.replace("__AAC_AGENT_SHA256__", hash)
-        .replace("__AAC_MODE__", mode)
-}
-
-/// The launch kit's outcome for "a verified agent is live, but not the requested bytes".
-const EXIT_AGENT_REPLACED: i32 = 3;
-/// The launch kit's outcome for "no launchable agent is live"; its read-back names the copies.
-const EXIT_AGENT_ABSENT: i32 = 4;
-
-/// The launcher's first line: what the script read back from disk, or nothing when it printed
-/// none (a host whose script predates the read-back, or a mode that only executes).
-fn readback_line(stdout: &[u8]) -> &[u8] {
-    let Some(end) = stdout.iter().position(|c| *c == b'\n') else {
-        return &[];
-    };
-    let line = &stdout[..end];
-    if line.starts_with(b"readback: ") && line.len() <= 2048 {
-        line
-    } else {
-        &[]
-    }
-}
-
-/// The agent's own handshake: everything a launcher printed after its read-back line.
-fn handshake_line(stdout: &[u8]) -> &[u8] {
-    let line = readback_line(stdout);
-    match line.len() {
-        0 => stdout,
-        end => &stdout[end + 1..],
-    }
-}
-
-/// A failure detail built from the host's read-back, falling back to the caller's summary when
-/// the script reported none. Nothing here is inferred from the step that failed.
-fn readback_detail(stdout: &[u8], fallback: &str) -> String {
-    let line = readback_line(stdout);
-    if line.is_empty() {
-        return fallback.to_owned();
-    }
-    format!("{fallback}: {}", String::from_utf8_lossy(line))
-}
-
 /// An artifact verified locally against an explicit SHA-256 manifest and handshake.
 /// Binary contents are never formatted in diagnostics; the source path is used only for SCP.
 #[derive(Clone)]
@@ -219,15 +165,12 @@ impl AgentClient {
             return self.handshake(output);
         }
         if output.code != Some(EXIT_AGENT_MISSING) {
-            return Err(Failure::new(
-                Cause::AgentMismatch,
-                &readback_detail(&output.stdout, "agent launcher failed"),
-            ));
+            return Err(Failure::new(Cause::AgentMismatch, "agent launcher failed"));
         }
         if !self.allow_shipping {
             return Err(Failure::new(
                 Cause::AgentMismatch,
-                &readback_detail(&output.stdout, "existing agent missing or damaged"),
+                "existing agent missing or damaged",
             ));
         }
         let prepared = self
@@ -281,34 +224,7 @@ impl AgentClient {
             .computer
             .execute(&self.launcher("commit"), &[], options)
             .await?;
-        // Each refused outcome is the read-back's own verdict: 87 nothing moved, 3 a different
-        // verified agent is live, 4 no launchable agent is live. The detail names what the host
-        // read, so an operator sees the copies without an SSH session.
-        match installed.code {
-            Some(0) => self.handshake(installed),
-            Some(EXIT_AGENT_MISSING) => Err(Failure::new(
-                Cause::AgentMismatch,
-                &readback_detail(
-                    &installed.stdout,
-                    "agent commit refused the staged artifact",
-                ),
-            )),
-            Some(EXIT_AGENT_REPLACED) => Err(Failure::new(
-                Cause::AgentMismatch,
-                &readback_detail(
-                    &installed.stdout,
-                    "agent commit left a different agent live",
-                ),
-            )),
-            Some(EXIT_AGENT_ABSENT) => Err(Failure::new(
-                Cause::AgentMissing,
-                &readback_detail(&installed.stdout, "no launchable agent is live"),
-            )),
-            _ => Err(Failure::new(
-                Cause::AgentMismatch,
-                &readback_detail(&installed.stdout, "agent commit failed"),
-            )),
-        }
+        self.handshake(installed)
     }
 
     async fn verify(&self, options: &CallOptions) -> Result<(), Failure> {
@@ -589,11 +505,10 @@ impl AgentClient {
     }
 
     fn handshake(&self, output: ProcessOutput) -> Result<(), Failure> {
-        let reply = handshake_line(&output.stdout);
-        if output.code != Some(0) || reply.len() > 4096 {
+        if output.code != Some(0) || output.stdout.len() > 4096 {
             return Err(Failure::new(Cause::AgentMismatch, "agent handshake failed"));
         }
-        let actual: Handshake = serde_json::from_slice(reply)
+        let actual: Handshake = serde_json::from_slice(&output.stdout)
             .map_err(|_| Failure::new(Cause::AgentMismatch, "invalid agent handshake"))?;
         if actual != self.artifact.expected {
             return Err(Failure::new(
@@ -605,8 +520,15 @@ impl AgentClient {
     }
 
     fn launcher(&self, mode: &str) -> Vec<OsString> {
-        let script = shipping_script(self.computer.config.os, &self.artifact.hash, mode);
+        let hash = &self.artifact.hash;
         if self.computer.config.os == OperatingSystem::Windows {
+            let script = format!(
+                r#"$ErrorActionPreference='Stop'; $d=Join-Path $env:LOCALAPPDATA 'ai-account-center\bin'; $f=Join-Path $d 'aac-agent.exe'; $p=Join-Path $d 'aac-agent-{hash}.part'; $h='{hash}'; $mode='{mode}';
+if ($mode -eq 'prepare') {{ New-Item -ItemType Directory -Force -Path $d | Out-Null; [Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); @{{partPath=$p}} | ConvertTo-Json -Compress; exit 0 }}
+if ($mode -eq 'commit') {{ if (!(Test-Path -LiteralPath $p -PathType Leaf) -or (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLowerInvariant() -ne $h) {{ exit 87 }}; if (Test-Path -LiteralPath $f) {{ [System.IO.File]::Replace($p,$f,$null) }} else {{ [System.IO.File]::Move($p,$f) }} }}
+if (!(Test-Path -LiteralPath $f -PathType Leaf) -or (Get-FileHash -LiteralPath $f -Algorithm SHA256).Hash.ToLowerInvariant() -ne $h) {{ exit 87 }}
+if ($mode -eq 'run') {{ & $f }} else {{ & $f --version }}; exit $LASTEXITCODE"#
+            );
             vec![
                 "powershell.exe".into(),
                 "-NoProfile".into(),
@@ -615,6 +537,21 @@ impl AgentClient {
                 crate::process::encode_powershell(&script).into(),
             ]
         } else {
+            let script = format!(
+                r#"set -eu
+umask 077
+d="$HOME/.cache/ai-account-center/bin"
+f="$d/aac-agent"
+p="$d/aac-agent-{hash}.part"
+h='{hash}'
+hash_file() {{ if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d ' ' -f 1; else shasum -a 256 "$1" | cut -d ' ' -f 1; fi; }}
+case '{mode}' in
+prepare) mkdir -p "$d"; [ ! -L "$d" ]; chmod 700 "$d"; exit 0 ;;
+commit) [ -f "$p" ] && [ ! -L "$p" ] && [ "$(hash_file "$p")" = "$h" ] || exit 87; chmod 700 "$p"; mv -f "$p" "$f" ;;
+esac
+[ -f "$f" ] && [ ! -L "$f" ] && [ "$(hash_file "$f")" = "$h" ] || exit 87
+if [ '{mode}' = run ]; then exec "$f"; else exec "$f" --version; fi"#
+            );
             vec!["sh".into(), "-c".into(), script.into()]
         }
     }

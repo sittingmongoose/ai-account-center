@@ -889,16 +889,20 @@ async fn l5_second_call_reuses_a_verified_handshake() {
         .call(&request, &fixture.options())
         .await
         .unwrap();
-    // The fixture records the stage the launcher asked for; the script text names every stage,
-    // so the count reads the recorded stage rather than the command line.
-    let stages: Vec<Value> = std::fs::read_to_string(fixture.root.path().join("stages.jsonl"))
-        .unwrap_or_default()
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
-    let probes = stages
+    let traces = fixture.traces();
+    let probes = traces
         .iter()
-        .filter(|stage| stage["tool"] == "ssh" && stage["stage"] == "probe")
+        .filter(|t| {
+            t["tool"] == "ssh"
+                && t["argv"]
+                    .as_array()
+                    .unwrap()
+                    .last()
+                    .unwrap()
+                    .as_str()
+                    .unwrap()
+                    .contains("probe")
+        })
         .count();
     assert_eq!(probes, 1, "one verified handshake per shared client");
 }

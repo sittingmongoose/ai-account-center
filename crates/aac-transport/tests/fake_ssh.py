@@ -46,18 +46,13 @@ elif mode == "shipping":
         outer = base64.b64decode(command[-1]).decode("utf-16-le")
         encoded = re.findall(r"'([^']*)'", outer)[-1]
         script = base64.b64decode(encoded).decode("utf-16-le")
+        match = re.search(r"\$mode='(probe|prepare|commit|run)'", script)
     else:
         script = command[-1]
-    # Both launchers spell their stage as `mode='<stage>'`; the shell syntax around it differs,
-    # and tests/shipping_swap.rs runs the real POSIX text rather than this imitation.
-    match = re.search(r"\bmode='(probe|prepare|commit|run)'", script)
+        match = re.search(r"case '(probe|prepare|commit|run)'", script)
     if not match:
         raise RuntimeError("unexpected launcher command")
     stage = match[1]
-    # The stage the launcher asked for, in its own file so a test can pick one out without
-    # matching shell text and without changing what `trace.jsonl` already means.
-    with (root / "stages.jsonl").open("a") as log:
-        log.write(json.dumps({"tool": tool, "stage": stage}) + "\n")
     if stage == "prepare":
         if windows:
             if "partPath" in scenario:
