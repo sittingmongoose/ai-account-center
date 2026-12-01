@@ -398,6 +398,7 @@ impl Home {
         Some((dashboard, updated))
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn fed(
         &self,
         feed: &str,
