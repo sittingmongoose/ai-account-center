@@ -85,7 +85,7 @@ export async function startRustBuilder(binary, _repo) {
 	const analytics = async (payload, context) => {
 		const answer = await call('/api/views/analytics', {
 			headers: { 'content-type': 'application/json' },
-			body: JSON.stringify({ payload, context: String(context || '') }),
+			body: JSON.stringify({ payload, context: decodeURIComponent(context || '') }),
 		});
 		if (answer.status === 200 && answer.json && answer.json.view && answer.json.view.version === 7) {
 			stats.views++;

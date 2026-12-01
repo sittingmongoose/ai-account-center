@@ -27,7 +27,7 @@ const PINNED_SIZES = {
 /** The context with the page's clock and measured boxes replaced by `FIXED_NOW`/`PINNED_SIZES`. */
 function pinned(context) {
 	if (!context || typeof context !== 'object') return null;
-	return JSON.stringify({ ...context, now: FIXED_NOW, sizes: structuredClone(PINNED_SIZES) });
+	return encodeURIComponent(JSON.stringify({ ...context, now: FIXED_NOW, sizes: structuredClone(PINNED_SIZES) }));
 }
 
 /** The composer's answers this context received, with the page context the frame sent. */
@@ -37,7 +37,7 @@ async function serveRecording(t, seen) {
 		const url = new URL(request.url());
 		const sent = request.headers()['x-aac-analytics-context'] || '';
 		let context = null;
-		try { context = JSON.parse(sent); } catch {}
+		try { context = JSON.parse(decodeURIComponent(sent)); } catch {}
 		const payload = analyticsFixture({ range: url.searchParams.get('range') || '7d', accounts: ANALYTICS_ACCOUNTS, now: FIXED_NOW });
 		const answer = await t.app.rustAnalytics(payload, pinned(context) ?? sent);
 		seen.push({ context, answer });
@@ -57,6 +57,31 @@ function viewBytes(answer) {
 }
 
 export const tests = {
+	async 'analytics: localized context reaches the public view route'(t) {
+		const label = 'Quota\u202fwith\u00a0spaces';
+		for (const viewport of [{ width: 402, height: 874 }, { width: 1920, height: 1080 }]) {
+			await t.newContext({ viewport, serviceWorkers: 'block' });
+			await t.app.signIn();
+			// Supply only dashboard labels. The view request goes to the fixture dashboard's actual
+			// public server and through its private Analytics read.
+			await t.app.stub('/api/accounts/dashboard', {
+				...ANALYTICS_DASHBOARD,
+				accounts: [{ ...ANALYTICS_DASHBOARD.accounts[0], label }],
+			});
+			const [response] = await Promise.all([
+				t.page.waitForResponse((r) => new URL(r.url()).pathname === '/api/views/analytics', { timeout: 30000 }),
+				t.goto('/app/analytics?e2e', { settleMs: 300 }),
+			]);
+			const encoded = (await response.request().allHeaders())['x-aac-analytics-context'];
+			const context = JSON.parse(decodeURIComponent(encoded));
+			await t.check(`${viewport.width}px: Unicode words crossed the public header`,
+				context.dashboard.accounts[0].label === label && encoded.includes('%E2%80%AF') && encoded.includes('%C2%A0'));
+			await t.check(`${viewport.width}px: the public route served Analytics`, response.status() === 200,
+				`HTTP ${response.status()}`, { hard: true });
+			const envelope = await response.json();
+			await t.check(`${viewport.width}px: the public view has the expected version`, envelope.view.version === 7);
+		}
+	},
 	async 'analytics: a de-DE and fr-FR browser get the same served view as en-US'(t) {
 		const views = new Map();
 		const probes = new Map();

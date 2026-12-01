@@ -581,7 +581,7 @@ export function createFrameAnalytics({
     if (force) query.set('refresh', 'true');
     const context = viewContext(page, now());
     if (dashboard) context.dashboard = dashboard;
-    return read(`/api/views/analytics?${query}`, { 'x-aac-analytics-context': JSON.stringify(context) }).then((r) => {
+    return read(`/api/views/analytics?${query}`, { 'x-aac-analytics-context': encodeURIComponent(JSON.stringify(context)) }).then((r) => {
       if (r && typeof r === 'object' && typeof r.head !== 'undefined') return r;
       throw new Error('Unsupported analytics response.');
     });

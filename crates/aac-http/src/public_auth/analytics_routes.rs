@@ -587,7 +587,7 @@ async fn composed(
     unavailable()
 }
 
-/// The page-state facts the frame sends with the view request (`x-aac-analytics-context`).
+/// The URI-encoded JSON page-state facts the frame sends with the view request (`x-aac-analytics-context`).
 pub(super) const CONTEXT_HEADER: &str = "x-aac-analytics-context";
 
 #[derive(Deserialize)]
@@ -730,9 +730,11 @@ pub(super) async fn analytics_view(
             "The page context is too large.",
         );
     }
-    let context: ViewContext = match serde_json::from_str(&context) {
-        Ok(context) => context,
-        Err(_) => {
+    let context: ViewContext = match crate::home_fed::uri_decode(&context)
+        .and_then(|json| serde_json::from_str(&json).ok())
+    {
+        Some(context) => context,
+        None => {
             return refused(
                 400,
                 "analytics_context_invalid",

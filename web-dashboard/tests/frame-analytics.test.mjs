@@ -114,14 +114,14 @@ function fakeServer(routes) {
   return { fetch, raw: calls, get calls() { return calls.map((c) => c.path); } };
 }
 
-const contextOf = (call) => JSON.parse(call.headers['x-aac-analytics-context'] || '{}');
+const contextOf = (call) => JSON.parse(decodeURIComponent(call?.headers?.['x-aac-analytics-context'] || '{}'));
 
 function defaultRoutes(overrides = {}) {
   return (path, opts) => {
     const url = new URL(path, 'http://x');
     if (overrides[url.pathname]) return overrides[url.pathname](url, opts);
     if (url.pathname === '/api/views/analytics') {
-      const context = JSON.parse(opts?.headers?.['x-aac-analytics-context'] || '{}');
+      const context = contextOf(opts);
       const key = url.searchParams.get('range') || '7d';
       return { status: 200, body: answerFor({ page: context.page || {}, facts: { key, rangeFrom: context.page?.from ?? NOW - 7 * D } }) };
     }
@@ -252,6 +252,20 @@ test('the request carries the page facts the composer needs: probe, the wide zon
   setDisplayTimeZone('UTC');
 });
 
+test('the Analytics context header encodes Unicode dashboard words', async () => {
+  const label = 'Quota\u202fwith\u00a0spaces';
+  const { controller, server } = make(defaultRoutes({
+    '/api/accounts/dashboard': () => ({ status: 200, body: dashboard({ accounts: [{ label }] }) }),
+  }));
+  controller.show();
+  await flushFakeResponses();
+  const call = server.raw.findLast(({ path }) => path.startsWith('/api/views/analytics'));
+  const encoded = call.headers['x-aac-analytics-context'];
+  assert.match(encoded, /^%7B[\x20-\x7e]+$/);
+  assert.equal(JSON.parse(decodeURIComponent(encoded)).dashboard.accounts[0].label, label);
+  controller.stop();
+});
+
 test('the display time zone is applied before the view is requested', async () => {
   setDisplayTimeZone('America/New_York');
   const { controller, server } = make(
@@ -328,7 +342,7 @@ test('a trend with the same sample count and box glides (morph); a different one
   const { controller, sent, c } = make(
     defaultRoutes({
       '/api/views/analytics': (url, opts) => {
-        const context = JSON.parse(opts?.headers?.['x-aac-analytics-context'] || '{}');
+        const context = contextOf(opts);
         return { status: 200, body: answerFor({ page: context.page || {}, paths }) };
       },
     })
@@ -352,7 +366,7 @@ test('reduced motion never glides', async () => {
   const { controller, sent, c } = make(
     defaultRoutes({
       '/api/views/analytics': (url, opts) => {
-        const context = JSON.parse(opts?.headers?.['x-aac-analytics-context'] || '{}');
+        const context = contextOf(opts);
         n++;
         return { status: 200, body: answerFor({ page: context.page || {}, paths: 'M0 0L10 10' }) };
       },
@@ -372,7 +386,7 @@ test('a loading answer polls on the read steps, then once a minute with totals',
   const { controller, server, c } = make(
     defaultRoutes({
       '/api/views/analytics': (url, opts) => {
-        const context = JSON.parse(opts?.headers?.['x-aac-analytics-context'] || '{}');
+        const context = contextOf(opts);
         calls++;
         return {
           status: 200,
@@ -408,7 +422,7 @@ test('a retryable 503 reads again after its Retry-After, and the strip says the 
   const { controller, server, sent, c } = make(
     defaultRoutes({
       '/api/views/analytics': (url, opts) => {
-        const context = JSON.parse(opts?.headers?.['x-aac-analytics-context'] || '{}');
+        const context = contextOf(opts);
         if (fail) return { status: 503, headers: { 'Retry-After': '2' }, body: { error: 'Account analytics could not be read safely. Try again.', code: 'analytics_unavailable' } };
         return { status: 200, body: answerFor({ page: context.page || {} }) };
       },
@@ -432,7 +446,7 @@ test('a failed read over numbers on screen words the strip, never a blank page',
   const { controller, sent, c } = make(
     defaultRoutes({
       '/api/views/analytics': (url, opts) => {
-        const context = JSON.parse(opts?.headers?.['x-aac-analytics-context'] || '{}');
+        const context = contextOf(opts);
         if (fail) return { status: 500, body: { error: 'Analytics read failed.' } };
         return { status: 200, body: answerFor({ page: context.page || {} }) };
       },
@@ -454,7 +468,7 @@ test('offline says so; the numbers stay', async () => {
   const { controller, sent } = make(
     defaultRoutes({
       '/api/views/analytics': (url, opts) => {
-        const context = JSON.parse(opts?.headers?.['x-aac-analytics-context'] || '{}');
+        const context = contextOf(opts);
         return off ? 'offline' : { status: 200, body: answerFor({ page: context.page || {} }) };
       },
     })

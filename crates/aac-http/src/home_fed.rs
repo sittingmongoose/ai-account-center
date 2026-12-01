@@ -37,7 +37,7 @@ struct Feed {
 }
 
 /// `decodeURIComponent` of what `encodeURIComponent` wrote: `%XX` escapes of UTF-8 bytes. Anything else declines.
-fn uri_decode(text: &str) -> Option<String> {
+pub(crate) fn uri_decode(text: &str) -> Option<String> {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;

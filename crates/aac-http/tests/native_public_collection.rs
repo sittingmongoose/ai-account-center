@@ -5,7 +5,9 @@
 use futures_util::StreamExt;
 use reqwest::{Client, Response, StatusCode, header};
 use serde_json::{Value, json};
-use std::{fs, os::unix::fs::PermissionsExt, path::Path, process::Stdio, time::Duration};
+use std::{
+    fmt::Write as _, fs, os::unix::fs::PermissionsExt, path::Path, process::Stdio, time::Duration,
+};
 use tokio::{
     io::{AsyncBufReadExt, BufReader},
     process::Command,
@@ -1027,4 +1029,26 @@ async fn check_saved_quota_history(client: &Client, base: &str, cookie: &str) {
     assert_eq!(account["status"], "unavailable");
     assert_eq!(account["windows"][0]["usedPercent"], Value::Null);
     assert_eq!(account["windows"][0]["points"][0]["usedPercent"], 37);
+
+    let context = json!({
+        "probe": aac_num::intl::probe(aac_num::intl::STYLES[1]),
+        "zone": {"from":0,"to":aac_num::ecma::MAX_TIME,"offsets":[[0,0]]},
+        "zoneName":"UTC\u{00a0}",
+        "page":{"range":"7d"}
+    })
+    .to_string();
+    // Percent-encode the same UTF-8 bytes the browser sends via encodeURIComponent.
+    let mut encoded = String::new();
+    for byte in context.bytes() {
+        write!(encoded, "%{byte:02X}").unwrap();
+    }
+    let view = client
+        .get(format!("{base}/api/views/analytics?platform=windows&range=7d&provider=zai&account=fixture-account&tz=UTC"))
+        .header(header::COOKIE, cookie)
+        .header("x-aac-analytics-context", encoded)
+        .send()
+        .await
+        .unwrap();
+    let view = json_reply(view, StatusCode::OK, true).await;
+    assert_eq!(view["view"]["version"], 7);
 }
