@@ -504,12 +504,32 @@ mod tests {
         let mut flipped = files.clone();
         flipped.insert("usage-hub-key".into(), "rust-service".into());
         assert!(Owners::from_boot(&rows, &flipped).is_err());
+        // HD-13: the refusal names the row and the two words, so a boot log says which row is
+        // wrong without a second read of the registry.
+        let failure = Owners::from_boot(&rows, &flipped).unwrap_err();
+        for word in [
+            "usage-hub-key",
+            "rust-service",
+            "boot owners differ from the registry",
+        ] {
+            assert!(
+                failure.detail.as_str().contains(word),
+                "`{word}` missing from: {failure}"
+            );
+        }
         let mut missing = files.clone();
         missing.remove(&rows[2].id);
         assert!(Owners::from_boot(&rows, &missing).is_err());
         let mut unknown = files.clone();
         unknown.insert("zz-unknown".into(), "ts".into());
         assert!(Owners::from_boot(&rows, &unknown).is_err());
+        let failure = Owners::from_boot(&rows, &missing).unwrap_err();
+        assert!(
+            failure.detail.as_str().contains(&rows[2].id),
+            "{failure}"
+        );
+        let failure = Owners::from_boot(&rows, &unknown).unwrap_err();
+        assert!(failure.detail.as_str().contains("zz-unknown"), "{failure}");
         // Only the owner claims: TS's row is never the service's.
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
