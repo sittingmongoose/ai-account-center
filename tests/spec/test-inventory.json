@@ -3175,12 +3175,6 @@
       ]
     },
     {
-      "file": "tests/unit/scripts/rust-home-builder.test.ts",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
-    },
-    {
       "file": "tests/unit/scripts/scratch-space.test.ts",
       "kind": "helper",
       "evidence": [
