@@ -22,9 +22,9 @@ describe('pr ci workflow', () => {
     // default branch changes, including the current feat/activate-in-place.
     expect(workflow).not.toMatch(/^\s+branches:/m);
     // Every source-executing job is gated: validate (matrix), build, test and rust-tests.
-    expect(workflow.split(trustedAuthorGate).length - 1).toBe(4);
-    expect(workflow).toContain('needs: [validate, build, test, rust-tests]');
-    expect(workflow).toContain('for result in "$VALIDATE" "$BUILD" "$TEST" "$RUST_TESTS"; do');
+    expect(workflow.split(trustedAuthorGate).length - 1).toBe(5);
+    expect(workflow).toContain('needs: [validate, build, test, rust-tests, windows-tests]');
+    expect(workflow).toContain('for result in "$VALIDATE" "$BUILD" "$TEST" "$RUST_TESTS" "$WINDOWS_TESTS"; do');
     // The whole Rust workspace is tested, from the lockfile.
     expect(workflow).toContain('run: cargo test --workspace --locked');
     expect(workflow).toContain('group: ci-${{ github.ref }}');

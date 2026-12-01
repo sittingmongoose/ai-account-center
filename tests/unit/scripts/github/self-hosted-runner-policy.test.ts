@@ -42,8 +42,9 @@ describe('workflow execution safety', () => {
           );
           continue;
         }
-        expect(source, `${file}:${name} must have an available hosted Linux runner`).toMatch(
-          /^\s*runs-on: ubuntu-latest\s*$/m
+        // Hosted runners only: ubuntu-latest everywhere, and windows-latest for the Windows job.
+        expect(source, `${file}:${name} must have an available hosted runner`).toMatch(
+          /^\s*runs-on: (ubuntu|windows)-latest\s*$/m
         );
         expect(source).not.toContain('self-hosted');
       }
