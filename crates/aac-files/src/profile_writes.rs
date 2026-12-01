@@ -381,7 +381,9 @@ impl AntigravityMaintenanceLease {
 
     /// The verified descriptor used by the existing provider writer.
     pub fn writer(&self) -> &LegacyLease {
-        self.lease.as_ref().expect("the lease is released only in Drop")
+        self.lease
+            .as_ref()
+            .expect("the lease is released only in Drop")
     }
 
     /// Whether `.transaction-lock` exists and is held by a live (non-stale) process.
@@ -648,7 +650,10 @@ impl Drop for AntigravityMaintenanceLease {
             .holder
             .as_ref()
             .is_some_and(|holder| matches_named(holder, &file, false).unwrap_or(false));
-        let lease = self.lease.as_ref().expect("the lease is released only in Drop");
+        let lease = self
+            .lease
+            .as_ref()
+            .expect("the lease is released only in Drop");
         if !ours || lease.check(&self.marker).is_err() {
             return;
         }
