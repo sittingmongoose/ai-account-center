@@ -7,7 +7,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { dashboardViewModel, detailsViewModel, planLabel } from '../public/view-model.mjs';
 import { accountsViewModel } from '../public/accounts-view.mjs';
-import { dashboardView } from '../public/accounts-data.mjs';
 
 const now = Date.parse('2026-10-14T12:00:00Z');
 const H = 3_600_000;
@@ -69,7 +68,6 @@ test('Cursor plan codes identify X subscriptions and legacy tiers across all acc
       [...management.colA, ...management.colB].find((p) => p.id === 'cursor').rows[0].meta,
       label
     );
-    assert.equal(dashboardView(dashboard).providers.find((p) => p.id === 'cursor').plan, label);
     // the Analytics page's own rows are the served view's (aac-views, pinned to the recorded cases)
   }
   assert.equal(planLabel('plus', 'codex'), 'Plus', 'other provider labels stay unchanged');

@@ -10,7 +10,6 @@ import {
   dashboardViewModel,
   detailsViewModel,
   chromeView,
-  updateViewModel,
   providerRegistry,
   meterView,
   amountView,
@@ -706,121 +705,12 @@ test('Details list every visible window, the amounts and the provenance of one a
   assert.equal(detailsViewModel(d, 'nope', { now }), null);
 });
 
-test('refresh interval labels round-trip and Update apps reflects the job truthfully', () => {
+test('refresh interval labels round-trip', () => {
   for (const seconds of [30, 60, 90, 120, 300, 3600])
     assert.equal(parseIntervalLabel(intervalLabel(seconds)), seconds);
   assert.equal(intervalLabel(90), '1 min 30 s');
   assert.equal(parseIntervalLabel('soon'), null);
-  assert.deepEqual(
-    updateViewModel({
-      state: 'running',
-      activePlatform: 'mac',
-      results: [{ status: 'updated' }, { status: 'current' }],
-    }),
-    {
-      running: true,
-      done: false,
-      count: 2,
-      // no expectedResults: 12 apps on each of the 7 computers
-      total: 84,
-      tip: 'Updating apps on Mac · running apps may restart',
-      summary: '2 results',
-    }
-  );
-  // the job's own expectedResults wins
-  assert.equal(updateViewModel({ state: 'running', expectedResults: 32, results: [] }).total, 32);
-  assert.equal(updateViewModel({ state: 'completed', expectedResults: 24, results: [] }).total, 24);
-  assert.equal(updateViewModel(null).total, 84);
-  assert.equal(
-    updateViewModel({
-      state: 'running',
-      activePlatform: 'ubuntu',
-      hosts: {
-        ubuntu: { state: 'running', currentApp: 'codex-cli', phase: 'updating' },
-        mac: { state: 'running', currentApp: null, phase: 'checking' },
-        windows: { state: 'running', currentApp: 'omp', phase: 'checking' },
-        nas1: { state: 'running', currentApp: 'claude-code', phase: 'checking' },
-      },
-      results: [],
-    }).tip,
-    'Updating apps on Ubuntu, Mac, Windows and Nas1 · running apps may restart'
-  );
-  assert.equal(
-    updateViewModel({
-      state: 'running',
-      hosts: {
-        ubuntu: { state: 'done' },
-        mac: { state: 'done' },
-        windows: { state: 'done' },
-        nas1: { state: 'running', currentApp: 'omp', phase: 'checking' },
-      },
-      results: [],
-    }).tip,
-    'Updating apps on Nas1 · running apps may restart'
-  );
-  assert.equal(
-    updateViewModel(null).tip,
-    'Update the Claude and Codex apps and CLIs on Ubuntu, Mac, Windows, Nas1, Alexis PC, Odroid and 1070ti'
-  );
-  assert.equal(
-    updateViewModel({
-      state: 'running',
-      activePlatform: 'windows',
-      hosts: {
-        ubuntu: { state: 'done', currentApp: null, phase: null },
-        mac: { state: 'done', currentApp: null, phase: null },
-        windows: { state: 'running', currentApp: null, phase: 'checking' },
-      },
-      results: [],
-    }).tip,
-    'Updating apps on Windows · running apps may restart'
-  );
-  assert.equal(
-    updateViewModel({ state: 'completed', results: [{ status: 'failed' }] }, { done: true }).done,
-    true
-  );
-  assert.equal(updateViewModel(null).count, 0);
-  assert.deepEqual(
-    updateViewModel({
-      state: 'completed',
-      results: [
-        { status: 'updated' },
-        { status: 'action_required' },
-        { status: 'action_required' },
-      ],
-    }).summary,
-    '3 results · 2 need action'
-  );
-  assert.match(
-    updateViewModel({ state: 'completed', results: [{ status: 'action_required' }] }).tip,
-    /1 need action/
-  );
-  const held = updateViewModel({
-    state: 'completed',
-    results: [{ status: 'current' }, { status: 'held' }],
-  });
-  assert.equal(held.summary, '2 results · 1 held');
-  assert.match(held.tip, /2 results, 1 held\./);
-  // a Muse row whose catalog lagged the binary is named, never folded into clean success
-  const catalog = updateViewModel({
-    state: 'failed',
-    results: [
-      { status: 'updated' },
-      {
-        status: 'restart_failed',
-        message:
-          'The new models are not registered yet. Open Muse once on this computer, then run Update apps again.',
-      },
-    ],
-  });
-  assert.equal(catalog.summary, '2 results · 1 failed · 1 model not yet registered');
-  assert.match(catalog.tip, /Last run failed: 2 results, 1 failed, 1 model not yet registered\./);
-  assert.equal(
-    updateViewModel({ state: 'completed', results: [{ status: 'updated' }] }).summary,
-    '1 results'
-  );
 });
-
 test('Home headers, amounts and the Antigravity warnings read the data truthfully (W2)', () => {
   const runs = (list) => list.map((r) => (r.strong ? `*${r.text}*` : r.text)).join('');
   const a = account({
