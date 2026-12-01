@@ -2,8 +2,9 @@
 // all throughout aac"). Marks with their own light artwork (Codex, Cursor, Qwen, Z.ai, OpenCode Go; icons.rs
 // `has_light_art`) are two <img class="mk lt|dk"> layers and the theme hides one. `.pmark .mk { display: block }` used to
 // win over `.mk.dk { display: none }`, so in the light theme the dark drawing showed as a faded copy under the mark.
-// For Home, Accounts, Analytics and the Scoreboard, light and dark, at 402 and 1024 CSS pixels, every mark holder shows
-// exactly one visible layer, and that layer sits inside its box (the box is its declared size, nothing hangs below).
+// For Home, Accounts, Analytics and the Scoreboard, light and dark, at 402 and 1024 CSS pixels and at the two reported
+// poses (the Duo open on its side, 951x669, and the phone turned, 874x402), every mark holder shows exactly one visible
+// layer, and that layer sits inside its box (the box is its declared size, nothing hangs below).
 // Real test server and sign-in (the kit's temporary home); every reading is made-up data answered in the page.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -18,6 +19,9 @@ const fixture = (name) => JSON.parse(fs.readFileSync(path.join(LEPTOS, 'fixtures
 const WIDTHS = [
 	{ name: '402', viewport: { width: 402, height: 874 }, isMobile: true, hasTouch: true },
 	{ name: '1024', viewport: { width: 1024, height: 800 } },
+	// the reported poses (AF analytics-icons-dup, MASTER 39): the Duo open on its side and the phone turned
+	{ name: 'duo-landscape 951x669', viewport: { width: 951, height: 669 }, isMobile: true, hasTouch: true },
+	{ name: 'phone-landscape 874x402', viewport: { width: 874, height: 402 }, isMobile: true, hasTouch: true },
 ];
 
 const at = (minutes) => new Date(Date.now() + minutes * 60_000).toISOString();
