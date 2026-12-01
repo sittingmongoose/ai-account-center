@@ -54,7 +54,8 @@
   --warn-text: #9A6100;
   --crit-text: #BC3219;
   --good-text: #1C7D6E;
-  --sheet-scrim: #15202B5C;
+  /* 72%, not 36%: at 36% the page's own text stayed readable through the Details sheet's backdrop (row 31). */
+  --sheet-scrim: #15202BB8;
   --grabber: #15202B2E;
   --h-claude: #C25E3B;
   --h-codex: #2E3B4A;
@@ -127,7 +128,7 @@
   --warn-text: #F5C35D;
   --crit-text: #FF8469;
   --good-text: #5AD3BF;
-  --sheet-scrim: #0000008C;
+  --sheet-scrim: #00000099;
   --grabber: #E6ECF23D;
   --h-claude: #E88D69;
   --h-codex: #D3DBE4;
@@ -200,7 +201,7 @@
   --warn-text: #F5C35D;
   --crit-text: #FF8469;
   --good-text: #5AD3BF;
-  --sheet-scrim: #0000008C;
+  --sheet-scrim: #00000099;
   --grabber: #E6ECF23D;
   --h-claude: #E88D69;
   --h-codex: #D3DBE4;
