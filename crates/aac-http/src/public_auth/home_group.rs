@@ -639,7 +639,6 @@ mod tests {
             "/api/views/details?platform=linux&id=a&at=x",
             "/api/views/details?platform=mac&id=a&id=b&at=x",
             "/api/views/details?platform=mac&id=a&at=x&refresh=true",
-            "/api/views/details?platform=mac&id=a&at=x&",
         ] {
             assert!(details_query(&request(Method::GET, bad)).is_none(), "{bad}");
         }

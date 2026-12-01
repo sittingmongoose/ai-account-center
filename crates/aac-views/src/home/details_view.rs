@@ -343,7 +343,7 @@ fn details(
     if provider == "claude" {
         facts.extend(claude_sign_in_facts(cx, data, email)?);
     }
-    let launch = launcher(profiles, &capability_profile);
+    let launch = launcher(profiles, capability_profile);
     let (can_mac, can_windows) = if provider == "claude" {
         let mac = get(launch, "mac");
         let win = get(launch, "windows");
@@ -390,7 +390,7 @@ fn details(
         amounts: amount_views,
         facts,
         section_id: section_id.into(),
-        resets_mode: resets_mode(&provider).into(),
+        resets_mode: resets_mode(provider).into(),
         reset_rows,
         balances,
         reading: Some(reading_group(cx, account, &profile)?),

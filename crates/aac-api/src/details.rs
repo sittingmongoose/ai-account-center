@@ -177,7 +177,7 @@ mod tests {
     #[test]
     fn the_view_reads_with_nulls_and_missing_values() -> serde_json::Result<()> {
         let v: DetailsView = serde_json::from_str(
-            r#"{"id":"a","provider":"claude","title":null,"subLead":null,"canMac":true,
+            r#"{"id":"a","provider":"claude","title":null,"subLead":null,"canMac":true,"resetsMode":"claim",
             "meters":[{"key":"a|five_hour","hasValue":false,"value":null}],"facts":null,
             "resetRows":[{"key":"a|reset_credit_available_grant_1","state":"ready","left":2,"count":2,"expiresAtMs":null}],
             "reading":{"rows":null},"signIns":null}"#,
