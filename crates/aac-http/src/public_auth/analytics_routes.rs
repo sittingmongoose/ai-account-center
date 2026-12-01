@@ -736,7 +736,8 @@ pub(super) async fn analytics_view(
     } else {
         crate::home_fed::uri_decode(&context)
     };
-    let context: ViewContext = match context_json.and_then(|json| serde_json::from_str(&json).ok()) {
+    let context: ViewContext = match context_json.and_then(|json| serde_json::from_str(&json).ok())
+    {
         Some(context) => context,
         None => {
             return refused(

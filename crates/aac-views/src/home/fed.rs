@@ -586,7 +586,12 @@ mod tests {
         assert_eq!(codex["rows"][0]["amountsLine"], "Credits unavailable");
 
         let sheet = details(request(), "codex:fixture").expect("Details answers");
-        assert!(sheet.meters.iter().any(|meter| meter.value_text == "100.01"));
+        assert!(
+            sheet
+                .meters
+                .iter()
+                .any(|meter| meter.value_text == "100.01")
+        );
         assert!(
             sheet
                 .meters
