@@ -172,10 +172,10 @@ impl Store {
             && Self::sidecars(&self.db).map(Result::ok).map(Option::flatten) == self.sidecars
     }
 
-    pub(super) fn schema(&self, cwd: bool) -> rusqlite::Result<Option<(&'static str, Option<String>)>> {
+    pub(super) fn schema(&self, cwd: bool, messages: bool) -> rusqlite::Result<Option<(&'static str, Option<String>)>> {
         let mut hash = Sha256::new();
         hash.update(b"aac-cursor-schema-v1");
-        hash.update([u8::from(cwd)]);
+        hash.update([u8::from(cwd), u8::from(messages)]);
         let mut statement = self.connection.prepare(
             "SELECT name, sql FROM sqlite_master WHERE name IN ('runs', 'agents') AND type = 'table' ORDER BY name",
         )?;

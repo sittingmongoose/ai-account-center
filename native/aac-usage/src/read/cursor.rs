@@ -368,7 +368,7 @@ fn read_delta(
     let previous_cutoff = prior.sqlite_min_date_ms()?;
     let cutoff = collector.min_date_ms;
     let through = prior.read_through()?;
-    if cutoff < previous_cutoff || prior.wal_unread() || collector.messages_wanted {
+    if cutoff < previous_cutoff || prior.wal_unread() {
         return None;
     }
     let mut store = Store::open(db, collector.deadline())?;
@@ -376,7 +376,7 @@ fn read_delta(
     if !prior.file_identity_eq_str(identity) || store.print.wal_unread == Some(true) {
         return None;
     }
-    let (join, creation) = store.schema(collector.capture_cwd).ok()??;
+    let (join, creation) = store.schema(collector.capture_cwd, collector.messages_wanted).ok()??;
     let creation = creation?;
     if !prior.head_eq(&creation) {
         return None;
@@ -428,7 +428,7 @@ fn read_delta(
         return None;
     }
     store.print.head = creation;
-    let delta = collector.cursor_incremental;
+    let delta = collector.cursor_incremental && !collector.messages_wanted;
     let resume = delta.then_some(Resume {
         through,
         prefix: before,
@@ -460,7 +460,7 @@ fn read_full(
     let mut store_agents = HashMap::new();
     let messages_cut = collector.messages_cut;
     let read: rusqlite::Result<_> = (|| {
-        if let Some((join, creation)) = store.schema(collector.capture_cwd)? {
+        if let Some((join, creation)) = store.schema(collector.capture_cwd, collector.messages_wanted)? {
             let mut prefix = Prefix::default();
             let mut seal = creation.is_some();
             store.rows(join, seal, Bound::Unbounded, |rowid, row| {
@@ -476,7 +476,7 @@ fn read_full(
                 }
                 Ok(())
             })?;
-            if let Some(creation) = creation.filter(|_| seal) {
+            if let Some(creation) = creation.filter(|_| seal && !collector.messages_cut) {
                 store.print.head = creation;
                 finish_print(&mut store.print, prefix, collector.min_date_ms, None);
             }
@@ -641,7 +641,11 @@ pub fn collect(collector: &mut Collector, home: &Path, extra: &[PathBuf]) -> &'s
 
     if let Some(deltas) = deltas {
         seen.committed.extend(owners.into_keys());
-        collector.cursor_snapshot = Some(if collector.cursor_incremental { "delta" } else { "same" });
+        collector.cursor_snapshot = Some(if collector.cursor_incremental && !collector.messages_wanted {
+            "delta"
+        } else {
+            "same"
+        });
         for delta in deltas {
             let mut unreadable = sqlite::unreadable_before(collector, "cursor", &delta.key);
             for run in delta.runs {
