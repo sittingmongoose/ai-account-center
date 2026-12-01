@@ -218,7 +218,7 @@ export function applyAnalyticsLayout(page, value) {
 }
 
 /** The page facts the composer needs from this browser: its proven style, its wide zone window, its clock and state. */
-function viewContext(page, now, headOnly) {
+function viewContext(page, now) {
   const sizes = page.sizes;
   return {
     probe: homeFormatProbe(),
@@ -236,7 +236,6 @@ function viewContext(page, now, headOnly) {
       heat: sizes.heat ? { w: sizes.heat.w, h: sizes.heat.h ?? 0, cellW: sizes.heat.cellW } : null,
       focus: sizes.focus ? { w: sizes.focus.w, h: sizes.focus.h } : null,
     },
-    headOnly: !!headOnly,
   };
 }
 
@@ -538,9 +537,16 @@ export function createFrameAnalytics({
     schedulePoll();
   }
 
+  /**
+   * The header line. Its words are served; only the relative "read 2m ago" moves between answers, so the tick rewrites
+   * it from the served instant (`facts.readAt`) instead of a read every 15 seconds (an idle Analytics tab sends
+   * nothing).
+   */
   function renderHead() {
     if (!answer?.head || stopped) return;
-    push('analytics-head', JSON.stringify(answer.head));
+    const at = answer.facts?.readAt;
+    const read = finite(at) ? (now() - at < 10_000 ? 'just now' : relTxt(at, now())) : 'not read yet';
+    push('analytics-head', JSON.stringify({ ...answer.head, read }));
   }
 
   /** While the server is still reading, the page reads again (analyticsPollDelay). */
@@ -558,12 +564,12 @@ export function createFrameAnalytics({
     }, ms);
   }
 
-  /** The served answer for the page's state (`headOnly`: the header words alone, for the tick). */
-  function readView(headOnly, force) {
+  /** The served answer for the page's state. */
+  function readView(force) {
     const key = apiRangeFor(page, now());
     const query = new URLSearchParams({ platform, ...apiQueryFor(key), provider: 'all', account: 'all' });
     if (force) query.set('refresh', 'true');
-    const context = viewContext(page, now(), headOnly);
+    const context = viewContext(page, now());
     if (dashboard) context.dashboard = dashboard;
     return read(`/api/views/analytics?${query}`, { 'x-aac-analytics-context': JSON.stringify(context) }).then((r) => {
       if (r && typeof r === 'object' && typeof r.head !== 'undefined') return r;
@@ -593,7 +599,7 @@ export function createFrameAnalytics({
       fetching = true;
       rangeRead = !quiet && !!answer && answer.facts?.key !== range;
       renderFresh();
-      return readView(false, force).then((r) => ({ r }), (error) => ({ error })).finally(() => { fetching = false; rangeRead = false; });
+      return readView(force).then((r) => ({ r }), (error) => ({ error })).finally(() => { fetching = false; rangeRead = false; });
     };
     let result;
     if (force) {
@@ -713,26 +719,14 @@ export function createFrameAnalytics({
     if (retrying || !answer || answer.facts?.key !== key) await refresh(false, 'morph', { side: false });
   }
 
-  /** The 15-second tick: the header line and the freshness strip, from the served head. */
-  async function readHead() {
-    if (!answer || stopped || !shown || fetching) return;
-    const gen = generation;
-    try {
-      const r = await readView(true, false);
-      if (gen !== generation || gone() || !r?.head || !r?.facts) return;
-      answer = { ...answer, head: r.head, facts: r.facts };
-      renderHead();
-      renderFresh();
-    } catch {}
-  }
-
   function armTick() {
     clear('tick');
     if (!shown) return;
     timers.tick = later(() => {
       timers.tick = 0;
       renderChrome();
-      void readHead();
+      renderHead();
+      renderFresh();
       armTick();
     }, HEAD_EVERY_MS);
   }

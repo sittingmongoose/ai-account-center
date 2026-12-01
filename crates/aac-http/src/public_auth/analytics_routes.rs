@@ -650,19 +650,12 @@ struct ViewContext {
     sizes: ViewSizes,
     #[serde(default)]
     dashboard: Option<Value>,
-    /// The 15-second tick asks for the header words only: the whole view lays out every block.
-    #[serde(default)]
-    head_only: bool,
 }
 
-/// The answer's shape, for both the public route and the private fixture read: the version-7 view (unless only the
-/// header was asked for), the header words the 15-second tick rewrites, and the facts the frame decides freshness,
-/// coverage and polling from.
-fn envelope(view: Option<Value>, head: Value, facts: Value) -> Value {
-    match view {
-        Some(view) => json!({ "view": view, "head": head, "facts": facts }),
-        None => json!({ "head": head, "facts": facts }),
-    }
+/// The answer's shape, for both the public route and the private fixture read: the version-7 view, the header words
+/// the page draws between refreshes, and the facts the frame decides freshness, coverage and polling from.
+fn envelope(view: Value, head: Value, facts: Value) -> Value {
+    json!({ "view": view, "head": head, "facts": facts })
 }
 
 fn view_unavailable() -> Reply {
@@ -811,18 +804,6 @@ fn compose(payload: &Value, context: &ViewContext, now: i64) -> Option<Value> {
     let page = page_state(context);
     let minute = now.div_euclid(60_000) * 60_000;
     let dashboard = context.dashboard.as_ref();
-    if context.head_only {
-        let (head, data) = aac_views::analytics_usage_head::usage_head_with_data(
-            payload,
-            &page,
-            now,
-            &context.zone_name,
-            &zone,
-            style,
-        )
-        .ok()?;
-        return Some(envelope(None, head, facts(payload, &data)));
-    }
     let (usage, paths, data) = aac_views::analytics_usage_view::usage_view_with_data(
         payload,
         &page,
@@ -864,7 +845,7 @@ fn compose(payload: &Value, context: &ViewContext, now: i64) -> Option<Value> {
         &aac_views::analytics_accounts::agenda_json(&agenda),
         &paths,
     );
-    Some(envelope(Some(view), head, facts(payload, &data)))
+    Some(envelope(view, head, facts(payload, &data)))
 }
 
 /// The facts the frame decides freshness, coverage, polling and check-in from, in the shape its page rules read.
@@ -917,6 +898,7 @@ fn facts(payload: &Value, data: &aac_views::analytics_usage::ActivityData) -> Va
         "activity": { "status": data.status.clone(), "refreshing": data.refreshing, "totals": totals, "scanning": scanning },
         "refreshingRemote": data.refreshing_remote.clone(),
         "scanning": scanning_tools,
+        "readAt": data.fetched,
         "rangeFrom": data.api_from,
         "resolution": data.resolution,
         "availableFrom": data.available_from,
@@ -1125,6 +1107,10 @@ mod tests {
         );
         assert_eq!(answer["facts"]["refreshing"], false);
         assert_eq!(answer["facts"]["stale"], false);
+        assert!(
+            answer["facts"]["readAt"].as_i64().is_some(),
+            "the instant the header's relative words are written from"
+        );
     }
 
     /// The page's recorded context, in the header's shape.
@@ -1235,24 +1221,6 @@ mod tests {
                 String::from_utf8_lossy(body)
             );
         }
-    }
-
-    #[test]
-    fn the_head_only_read_leaves_the_view_out() {
-        let record: Value = serde_json::from_str(include_str!(
-            "../../../../tests/spec/views/analytics/cases.json"
-        ))
-        .expect("the recorded cases parse");
-        let case = &record["cases"][0];
-        let mut context = recorded_context(&record, case);
-        context["headOnly"] = json!(true);
-        let body = json!({ "payload": case["payload"].clone(), "context": context.to_string() })
-            .to_string();
-        let bytes = compose_envelope(body.as_bytes()).expect("the header composer answers");
-        let answer: Value = serde_json::from_slice(&bytes).expect("the header answer parses");
-        assert!(answer.get("view").is_none(), "no block is laid out");
-        assert_eq!(answer["head"], case["views"]["head"]);
-        assert_eq!(answer["facts"]["key"], "7d");
     }
 
     #[tokio::test]

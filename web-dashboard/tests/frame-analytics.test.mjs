@@ -64,6 +64,7 @@ const factsFor = (over = {}) => ({
   activity: { status: 'ok', refreshing: false, totals: true, scanning: false },
   refreshingRemote: [],
   scanning: [],
+  readAt: NOW - 9_000,
   rangeFrom: NOW - 7 * D,
   resolution: 'hour',
   availableFrom: NOW - 30 * D,
@@ -116,7 +117,6 @@ function defaultRoutes(overrides = {}) {
     if (overrides[url.pathname]) return overrides[url.pathname](url, opts);
     if (url.pathname === '/api/views/analytics') {
       const context = JSON.parse(opts?.headers?.['x-aac-analytics-context'] || '{}');
-      if (context.headOnly) return { status: 200, body: { head: headFor({ read: 'just now' }), facts: factsFor() } };
       const key = url.searchParams.get('range') || '7d';
       return { status: 200, body: answerFor({ page: context.page || {}, facts: { key, rangeFrom: context.page?.from ?? NOW - 7 * D } }) };
     }
@@ -199,7 +199,7 @@ test('shown, it reads the dashboard, then serves the view: a loading state first
   const view = JSON.parse(last(sent, 'analytics'));
   assert.equal(view.version, 7);
   assert.equal(last(sent, 'analytics-motion'), 'static');
-  assert.equal(JSON.parse(last(sent, 'analytics-head')).read, '1m ago');
+  assert.equal(JSON.parse(last(sent, 'analytics-head')).read, 'just now', 'the served read instant, worded here');
   assert.deepEqual(JSON.parse(last(sent, 'analytics-loading')), { loading: false, error: '' });
   assert.equal(views.length, 1);
   const chrome = JSON.parse(last(sent, 'chrome'));
@@ -239,7 +239,6 @@ test('the request carries the page facts the composer needs: probe, the wide zon
   assert.ok(context.sizes.trend, 'the chart boxes the page reported');
   assert.equal(context.sizes.focus.w, 900);
   assert.equal(context.dashboard.schemaVersion, 1, 'the dashboard the view is composed with');
-  assert.equal(context.headOnly, false);
   setDisplayTimeZone('UTC');
 });
 
@@ -475,18 +474,17 @@ test('offline says so; the numbers stay', async () => {
   assert.match(fresh.note, /^Offline · data from /);
 });
 
-test('the 15-second tick asks for the header alone and rewrites it', async () => {
+test('the 15-second tick rewrites the relative read word from the served instant, without a request', async () => {
   const { controller, server, sent, c } = make();
   controller.show();
   await settle();
   await settle();
-  assert.equal(JSON.parse(last(sent, 'analytics-head')).read, '1m ago');
+  // the served head says "read"; the frame words it from facts.readAt (9 s old at this clock)
+  assert.equal(JSON.parse(last(sent, 'analytics-head')).read, 'just now');
   const n = server.raw.length;
   await c.run(HEAD_EVERY_MS);
-  const calls = server.raw.slice(n).filter((c) => c.path.startsWith('/api/views/analytics'));
-  assert.equal(calls.length, 1, 'one header read');
-  assert.equal(contextOf(calls[0]).headOnly, true, 'the header alone is composed');
-  assert.equal(JSON.parse(last(sent, 'analytics-head')).read, 'just now');
+  assert.equal(server.raw.length, n, 'an idle tab sends nothing');
+  assert.equal(JSON.parse(last(sent, 'analytics-head')).read, '24s ago');
 });
 
 test('saved answers are drawn at once on the next visit, said to be older, while the read runs', async () => {
