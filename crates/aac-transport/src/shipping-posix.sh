@@ -108,21 +108,18 @@ commit)
   # inside it and the read-back would have to explain a name it changed without meaning to.
   if [ -L "$f" ] || { [ -e "$f" ] && [ ! -f "$f" ]; }; then finish live-not-a-file 87; fi
 
-  # The agent being replaced keeps a verified copy named by its own digest. A copy that already
-  # holds these bytes is used as it is; a different file that squats the digest name is left
-  # alone, and this run writes a name of its own instead of overwriting or deleting evidence.
   keep=
   if [ -f "$f" ] && [ ! -L "$f" ]; then
     old=$(state "$f")
     if [ "${#old}" = 64 ]; then
       keep="$d/aac-agent-$old.keep"
-      if [ -e "$keep" ] && [ "$(state "$keep")" != "$old" ]; then
-        keep="$d/aac-agent-$old.$$.keep"
-      fi
       if [ ! -f "$keep" ]; then
         ln -f "$f" "$keep" 2>/dev/null || cp -p "$f" "$keep" 2>/dev/null || keep=
       fi
-      if [ -n "$keep" ] && [ "$(state "$keep")" != "$old" ]; then keep=; fi
+      if [ -n "$keep" ] && [ "$(state "$keep")" != "$old" ]; then
+        rm -f "$keep" 2>/dev/null
+        keep=
+      fi
     fi
     if [ -z "$keep" ]; then finish no-keep 3; fi
   fi
@@ -150,7 +147,6 @@ commit)
     want=${k##*/}
     want=${want#aac-agent-}
     want=${want%.keep}
-    case "$want" in *.[0-9]*) want=${want%.*} ;; esac
     [ "${#want}" = 64 ] || continue
     [ "$(state "$k")" = "$want" ] || continue
     cand="$d/aac-agent-recover-$want"
