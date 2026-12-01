@@ -780,8 +780,6 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    const PAGE_MODEL: &str = include_str!("../../../../public/view-model.mjs");
-
     fn stub_parse(value: &str) -> Option<f64> {
         match value {
             "" => None,
