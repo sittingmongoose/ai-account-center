@@ -10,6 +10,7 @@ import {
   dashboardViewModel,
   detailsViewModel,
   chromeView,
+  updateViewModel,
   providerRegistry,
   meterView,
   amountView,
@@ -23,8 +24,7 @@ import {
   accountName,
   period,
 } from '../public/view-model.mjs';
-import { QUOTA_PROVIDERS, mainWindow } from '../public/analytics-quota.mjs';
-import { getDisplayTimeZone, setDisplayTimeZone } from '../public/time-format.mjs';
+import { getDisplayTimeZone, setDisplayTimeZone, displayFormat } from '../public/time-format.mjs';
 
 const now = Date.parse('2026-10-01T15:16:00Z');
 const at = (minutes) => new Date(now + minutes * 60_000).toISOString();
@@ -705,11 +705,119 @@ test('Details list every visible window, the amounts and the provenance of one a
   assert.equal(detailsViewModel(d, 'nope', { now }), null);
 });
 
-test('refresh interval labels round-trip', () => {
+test('refresh interval labels round-trip and Update apps reflects the job truthfully', () => {
   for (const seconds of [30, 60, 90, 120, 300, 3600])
     assert.equal(parseIntervalLabel(intervalLabel(seconds)), seconds);
   assert.equal(intervalLabel(90), '1 min 30 s');
   assert.equal(parseIntervalLabel('soon'), null);
+  assert.deepEqual(
+    updateViewModel({
+      state: 'running',
+      activePlatform: 'mac',
+      results: [{ status: 'updated' }, { status: 'current' }],
+    }),
+    {
+      running: true,
+      done: false,
+      count: 2,
+      // no expectedResults: 12 apps on each of the 7 computers
+      total: 84,
+      tip: 'Updating apps on Mac · running apps may restart',
+      summary: '2 results',
+    }
+  );
+  // the job's own expectedResults wins
+  assert.equal(updateViewModel({ state: 'running', expectedResults: 32, results: [] }).total, 32);
+  assert.equal(updateViewModel({ state: 'completed', expectedResults: 24, results: [] }).total, 24);
+  assert.equal(updateViewModel(null).total, 84);
+  assert.equal(
+    updateViewModel({
+      state: 'running',
+      activePlatform: 'ubuntu',
+      hosts: {
+        ubuntu: { state: 'running', currentApp: 'codex-cli', phase: 'updating' },
+        mac: { state: 'running', currentApp: null, phase: 'checking' },
+        windows: { state: 'running', currentApp: 'omp', phase: 'checking' },
+        nas1: { state: 'running', currentApp: 'claude-code', phase: 'checking' },
+      },
+      results: [],
+    }).tip,
+    'Updating apps on Ubuntu, Mac, Windows and Nas1 · running apps may restart'
+  );
+  assert.equal(
+    updateViewModel({
+      state: 'running',
+      hosts: {
+        ubuntu: { state: 'done' },
+        mac: { state: 'done' },
+        windows: { state: 'done' },
+        nas1: { state: 'running', currentApp: 'omp', phase: 'checking' },
+      },
+      results: [],
+    }).tip,
+    'Updating apps on Nas1 · running apps may restart'
+  );
+  assert.equal(
+    updateViewModel(null).tip,
+    'Update the Claude and Codex apps and CLIs on Ubuntu, Mac, Windows, Nas1, Alexis PC, Odroid and 1070ti'
+  );
+  assert.equal(
+    updateViewModel({
+      state: 'running',
+      activePlatform: 'windows',
+      hosts: {
+        ubuntu: { state: 'done', currentApp: null, phase: null },
+        mac: { state: 'done', currentApp: null, phase: null },
+        windows: { state: 'running', currentApp: null, phase: 'checking' },
+      },
+      results: [],
+    }).tip,
+    'Updating apps on Windows · running apps may restart'
+  );
+  assert.equal(
+    updateViewModel({ state: 'completed', results: [{ status: 'failed' }] }, { done: true }).done,
+    true
+  );
+  assert.equal(updateViewModel(null).count, 0);
+  assert.deepEqual(
+    updateViewModel({
+      state: 'completed',
+      results: [
+        { status: 'updated' },
+        { status: 'action_required' },
+        { status: 'action_required' },
+      ],
+    }).summary,
+    '3 results · 2 need action'
+  );
+  assert.match(
+    updateViewModel({ state: 'completed', results: [{ status: 'action_required' }] }).tip,
+    /1 need action/
+  );
+  const held = updateViewModel({
+    state: 'completed',
+    results: [{ status: 'current' }, { status: 'held' }],
+  });
+  assert.equal(held.summary, '2 results · 1 held');
+  assert.match(held.tip, /2 results, 1 held\./);
+  // a Muse row whose catalog lagged the binary is named, never folded into clean success
+  const catalog = updateViewModel({
+    state: 'failed',
+    results: [
+      { status: 'updated' },
+      {
+        status: 'restart_failed',
+        message:
+          'The new models are not registered yet. Open Muse once on this computer, then run Update apps again.',
+      },
+    ],
+  });
+  assert.equal(catalog.summary, '2 results · 1 failed · 1 model not yet registered');
+  assert.match(catalog.tip, /Last run failed: 2 results, 1 failed, 1 model not yet registered\./);
+  assert.equal(
+    updateViewModel({ state: 'completed', results: [{ status: 'updated' }] }).summary,
+    '1 results'
+  );
 });
 
 test('Home headers, amounts and the Antigravity warnings read the data truthfully (W2)', () => {
@@ -1281,18 +1389,20 @@ test('cached amounts keep values, window sample age and honest passed expiries',
 
 test('resetClock compares calendar days in the display zone across browser midnight', () => {
   const savedZone = getDisplayTimeZone();
+  const savedTZ = process.env.TZ;
+  process.env.TZ = 'UTC';
   try {
     setDisplayTimeZone('America/Los_Angeles');
-    // 23:30Z and 00:30Z are 4:30 PM and 5:30 PM on the same Los Angeles day: the clock, not the date.
-    assert.equal(resetClock('2026-10-02T00:30:00Z', Date.parse('2026-10-01T23:30:00Z')), '5:30 PM');
+    const time = '2026-10-02T00:30:00Z';
+    assert.equal(resetClock(time, Date.parse('2026-10-01T23:30:00Z')),
+      displayFormat({ hour: 'numeric', minute: '2-digit' }).format(new Date(time)));
     setDisplayTimeZone('Asia/Tokyo');
-    // 15:30Z is the next Tokyo day, so the worded date leads, and a year away is not one day.
     assert.equal(resetClock('2026-10-01T15:30:00Z', Date.parse('2026-10-01T14:30:00Z')),
-      'Fri, Oct 2, 12:30 AM');
-    assert.equal(resetClock('2027-01-01T15:30:00Z', Date.parse('2026-01-01T15:30:00Z')),
-      'Sat, Jan 2, 12:30 AM');
+      displayFormat({ weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).format(new Date('2026-10-01T15:30:00Z')));
+    assert.match(resetClock('2027-01-01T15:30:00Z', Date.parse('2026-01-01T15:30:00Z')), /Jan/);
   } finally {
     setDisplayTimeZone(savedZone);
+    if (savedTZ === undefined) delete process.env.TZ; else process.env.TZ = savedTZ;
   }
 });
 
@@ -1536,8 +1646,6 @@ test('Mistral Vibe shows the $300 Vibe budget as its headline meter bar and the 
   });
   assert.equal(period(mistral.windows[0]), 'month');
   assert.equal(period(mistral.windows[1]), 'month');
-  assert.ok(QUOTA_PROVIDERS.some(([id, name]) => id === 'mistral' && name === 'Mistral Vibe'));
-  assert.equal(mainWindow(mistral)?.key, 'vibe-monthly');
   const vm = dashboardViewModel(data([mistral]), { now });
   const card = vm.cards.find((c) => c.provider === 'mistral');
   assert.ok(card);

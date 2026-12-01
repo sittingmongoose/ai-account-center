@@ -42,13 +42,30 @@ const FORMATS = [
 	{ name: 'duo-landscape', width: 951, height: 669, safe: '0,84,34,0', mobile: true },
 ];
 
+/**
+ * The served view for a made-up answer: the kit's own Rust composer (GET /api/views/analytics's private fixture read),
+ * exactly as the product's route composes it. A view the composer refuses is the route's own retryable 503, never a
+ * blank page.
+ */
+async function serveView(t, payloadFor) {
+	await t.page.route((u) => new URL(u).pathname === '/api/views/analytics', async (r) => {
+		const request = r.request();
+		const payload = await payloadFor(new URL(request.url()), request);
+		const answer = await t.app.rustAnalytics(payload, request.headers()['x-aac-analytics-context']);
+		if (!answer) {
+			await r.fulfill({ status: 503, headers: { 'retry-after': '1' }, json: { error: 'the kit\'s composer refused this answer', code: 'analytics_view_unavailable' } });
+			return;
+		}
+		await r.fulfill({ json: answer });
+	});
+}
+
 async function stubData(t, { keptDays = 120, gapAll = false } = {}) {
 	await t.app.stub('/api/accounts/dashboard', DASHBOARD);
-	await t.page.route((u) => new URL(u).pathname === '/api/accounts/analytics', (r) => {
-		const url = new URL(r.request().url());
+	await serveView(t, (url) => {
 		const range = url.searchParams.get('range') || '7d';
 		const days = url.searchParams.get('from') ? { from: url.searchParams.get('from'), to: url.searchParams.get('to') } : null;
-		return r.fulfill({ json: analyticsFixture({ range, days, accounts: ACCOUNTS, keptDays, gapAll }) });
+		return analyticsFixture({ range, days, accounts: ACCOUNTS, keptDays, gapAll });
 	});
 }
 
@@ -129,7 +146,7 @@ const settled = (range) => {
 
 async function stubSettled(t) {
 	await t.app.stub('/api/accounts/dashboard', DASHBOARD);
-	await t.page.route((u) => new URL(u).pathname === '/api/accounts/analytics', (r) => r.fulfill({ json: settled(new URL(r.request().url()).searchParams.get('range') || '7d') }));
+	await serveView(t, (url) => settled(url.searchParams.get('range') || '7d'));
 }
 
 /**
@@ -140,13 +157,18 @@ async function holdData(t, answer = settled) {
 	let release;
 	const gate = new Promise((resolve) => { release = resolve; });
 	const held = { count: 0, answered: 0 };
-	const data = new Set(['/api/accounts/analytics', '/api/accounts/dashboard', '/api/accounts/preferences']);
+	const data = new Set(['/api/views/analytics', '/api/accounts/dashboard', '/api/accounts/preferences']);
 	await t.page.route((u) => data.has(new URL(u).pathname), async (r) => {
 		held.count++;
 		await gate;
 		held.answered++;
 		const url = new URL(r.request().url());
-		if (url.pathname === '/api/accounts/analytics') return r.fulfill({ json: answer(url.searchParams.get('range') || '7d') });
+		if (url.pathname === '/api/views/analytics') {
+			const view = await t.app.rustAnalytics(answer(url.searchParams.get('range') || '7d'), r.request().headers()['x-aac-analytics-context']);
+			return view
+				? r.fulfill({ json: view })
+				: r.fulfill({ status: 503, headers: { 'retry-after': '1' }, json: { error: 'the kit\'s composer refused this answer', code: 'analytics_view_unavailable' } });
+		}
 		if (url.pathname === '/api/accounts/dashboard') return r.fulfill({ json: DASHBOARD });
 		return r.fulfill({ json: { timeZone: 'UTC' } });
 	});
@@ -558,7 +580,7 @@ export const tests = {
 				await t.newContext({ viewport: { width: f.width, height: f.height }, isMobile: f.mobile, hasTouch: f.mobile, serviceWorkers: 'block' });
 				await t.app.signIn();
 				await t.app.stub('/api/accounts/dashboard', { ...DASHBOARD, accounts: cmpAccounts });
-				await t.page.route((u) => new URL(u).pathname === '/api/accounts/analytics', (r) => r.fulfill({ json: analyticsFixture({ range: new URL(r.request().url()).searchParams.get('range') || '7d', accounts: cmpAccounts }) }));
+				await serveView(t, (url) => analyticsFixture({ range: url.searchParams.get('range') || '7d', accounts: cmpAccounts }));
 				await openAnalytics(t, f.safe);
 				await t.page.locator('button.qh-row[data-probe="qrow:claude-one"]').click();
 				await t.until('focus chart drawn', () => !!document.querySelector('.focus-box svg path'), null, { timeout: 15000 });
@@ -920,10 +942,7 @@ export const tests = {
 				await t.newContext({ viewport: { width: f.width, height: f.height }, isMobile: f.mobile, hasTouch: f.mobile, deviceScaleFactor: 1, serviceWorkers: 'block' });
 				await t.app.signIn();
 				await t.app.stub('/api/accounts/dashboard', rich);
-				await t.page.route((u) => new URL(u).pathname === '/api/accounts/analytics', (r) => {
-					const url = new URL(r.request().url());
-					return r.fulfill({ json: analyticsFixture({ range: url.searchParams.get('range') || '7d', accounts: rich.accounts }) });
-				});
+				await serveView(t, (url) => analyticsFixture({ range: url.searchParams.get('range') || '7d', accounts: rich.accounts }));
 				await openAnalytics(t, f.safe);
 				const rows = await t.page.evaluate(() => [...document.querySelectorAll('.ax-page button.qh-row')].map((row) => {
 					const box = row.getBoundingClientRect();

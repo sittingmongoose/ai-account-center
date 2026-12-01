@@ -1,13 +1,11 @@
-// D7: a Rust service (aac-http) of the test harness's own, for Home data that never reaches the server under test (the
-// kit's stubs, the device fixture proxy). The server builds Home itself from what it reads, so the harness hands its
-// made-up data to this service the way the front door does: the page's context header and the three answers become
-// the M3 presentation envelope, sent as GET /api/views/home's body to the shared read dispatch; the page is answered
-// with the Rust view. The service gets a private temporary root, a random boot secret on stdin and no TCP port, as
-// the server's own does. Made-up data only.
-//
-// The envelope was computed by the front door's own `homeReadInput`, which ran tests/spec/views/home/envelope.ts under
-// Bun; that recorder was deleted with src/ (b30b40a19) and nothing native has replaced it, so startRustBuilder refuses
-// at setup rather than let `--set rustHome=1` count a failed read per answer.
+// D7: a Rust service (aac-http) of the test harness's own, for Home and Analytics data that never reaches the server
+// under test (the kit's stubs, the device fixture proxy). The server builds both views itself from what it reads, so
+// the harness hands its made-up data to this service the way the front door does. Home: the page's context header and
+// the three answers become the M3 presentation envelope (the real `homeReadInput`, run by tests/spec/views/home/
+// envelope.ts under Bun), sent as GET /api/views/home's body to the shared read dispatch. Analytics: the made-up answer
+// and the page's context go to GET /api/views/analytics's private fixture read, through the same composer the public
+// route runs. The service gets a private temporary root, a random boot secret on stdin and no TCP port, as the
+// server's own does. Made-up data only.
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -18,13 +16,6 @@ import { randomBytes } from 'node:crypto';
 /** Starts `binary` (aac-http) on a private socket; `repo` is the checkout whose front-door code builds envelopes. */
 export async function startRustBuilder(binary, repo) {
 	const helper = path.join(repo, 'tests', 'spec', 'views', 'home', 'envelope.ts');
-	// The front door's envelope recorder went with src/ (b30b40a19, 2026-11-27) and no native recorder has replaced it:
-	// the M3 presentation facts it computed are frozen in tests/spec/views/home/cases.json, which is a case table and
-	// not a recorder. Refuse here, with the reason and the flag, instead of starting a service that can only answer
-	// `noContext` for every read and failing the check that asked for the view.
-	if (!fs.existsSync(helper)) {
-		throw new Error(`rustHome: the front door's envelope recorder ${helper} was deleted with src/ (b30b40a19) and no native recorder has replaced it, so --set rustHome=1 (or rustHomeFed=1) cannot build a Home view; run without it`);
-	}
 	const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'aacr-')));
 	const bootId = randomBytes(12).toString('hex');
 	const secret = randomBytes(32).toString('hex');
@@ -40,7 +31,7 @@ export async function startRustBuilder(binary, repo) {
 		await new Promise((resolve) => setTimeout(resolve, 20));
 	}
 	const principal = JSON.stringify({ kind: 'session', id: 'harness-home-builder', role: 'admin' });
-	const stats = { built: 0, refused: 0, noContext: 0, failed: 0 };
+	const stats = { built: 0, refused: 0, noContext: 0, failed: 0, views: 0, viewsRefused: 0, viewsFailed: 0 };
 	/** The Rust view for this envelope, or null (the shared read fallback: Rust refused it). */
 	const build = (envelope) => {
 		const body = JSON.stringify(envelope);
@@ -60,6 +51,28 @@ export async function startRustBuilder(binary, repo) {
 			req.end(body);
 		});
 	};
+	/**
+	 * The served Analytics view for a page's answer and context (the same body the public route composes from), or
+	 * null when the composer refused it. The context is the page's own `x-aac-analytics-context` text.
+	 */
+	const analytics = (payload, context) => {
+		const body = JSON.stringify({ payload, context: String(context || '') });
+		return new Promise((resolve) => {
+			const req = http.request({ socketPath, path: '/api/views/analytics', method: 'GET', headers: { 'x-aac-boot-secret': secret, 'x-aac-principal': principal, 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) } }, (res) => {
+				const chunks = [];
+				res.on('data', (c) => chunks.push(c));
+				res.on('end', () => {
+					let json = null;
+					try { json = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch {}
+					if (res.statusCode === 200 && json && json.view && json.view.version === 7) { stats.views++; resolve(json); return; }
+					stats.viewsRefused++;
+					resolve(null);
+				});
+			});
+			req.on('error', () => { stats.viewsFailed++; resolve(null); });
+			req.end(body);
+		});
+	};
 	/** The front door's envelope for a page's request (null: unreadable context or no profiles). */
 	const envelopeFor = (input) => new Promise((resolve) => {
 		const proc = execFile(process.env.BUN || 'bun', [helper, 'front-door'], { cwd: repo, maxBuffer: 256 * 1024 * 1024 }, (error, stdout) => {
@@ -71,6 +84,7 @@ export async function startRustBuilder(binary, repo) {
 	return {
 		stats,
 		build,
+		analytics,
 		/** The dashboard answer offering the server view (`server.views`), as the switch-on server sends it. */
 		offered(dashboard) {
 			return dashboard && typeof dashboard === 'object' && Array.isArray(dashboard.accounts)

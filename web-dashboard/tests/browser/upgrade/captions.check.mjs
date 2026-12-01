@@ -1,16 +1,30 @@
 // The same synthetic Analytics data and Safari-width poses as max round 2, with actual text ranges,
 // served through the native Rust dashboard server with real test sign-in and synthetic Analytics payload.
-import { analyticsFixture } from '../device/analytics-fixture.mjs';
-import { homeAccounts } from '../home-fixture.mjs';
-import { usageView } from '../../../public/analytics-usage.mjs';
+import { readFileSync } from 'node:fs';
 
-// The captions are what this build reports for the synthetic Analytics payload (one window ending 2026-11-16T02:00Z),
-// read here through the page's own model and default page state: expected text follows the fixture, never frozen text.
-const PAYLOAD = analyticsFixture({ range: '7d', now: Date.parse('2026-11-16T02:00:00Z'), accounts: homeAccounts().accounts });
-const PAGE = { range: '7d', from: null, to: null, prov: 'all', split: false, cache: false, donut: 'tokens', heat: 'cost', cbmSort: 'cost' };
-const HOUR = 3_600_000;
-/** The KPI sub-line for `key` at `now`, as the page's Analytics model words it. */
-const captionAt = (now, key) => usageView(PAYLOAD, PAGE, { now }).kpis.find((kpi) => kpi.key === key).sub.map((run) => run.text).join('');
+// The captions are the served view's own KPI sub-lines: the recorded Analytics view (tests/spec/views/analytics/
+// cases.json, the JS composer's answer before the cutover and the Rust composer's own since). No composer runs here.
+const RECORD = JSON.parse(readFileSync(new URL('../../../../tests/spec/views/analytics/cases.json', import.meta.url), 'utf8'));
+const CASE = RECORD.cases[0];
+const VIEW = CASE.views.view;
+const HEAD = CASE.views.head;
+const FACTS = {
+  key: '7d',
+  updatedAt: new Date(RECORD.now).toISOString(),
+  asOf: RECORD.now,
+  stale: false,
+  refreshError: null,
+  refreshing: false,
+  activity: { status: 'ok', refreshing: false, totals: true, scanning: false },
+  refreshingRemote: [],
+  scanning: [],
+  rangeFrom: RECORD.now - 7 * 86_400_000,
+  resolution: 'hour',
+  availableFrom: RECORD.now - 30 * 86_400_000,
+  accountIds: [],
+};
+/** The KPI sub-line for `key`, as the served view words it. */
+const captionAt = (key) => (VIEW.usage.kpis.find((kpi) => kpi.key === key)?.sub ?? []).map((run) => run.text).join('');
 
 export const tests = {
   async 'Analytics KPI captions stay inside dense phone and Duo cards'(t) {
@@ -30,7 +44,7 @@ export const tests = {
       await t.goto('/__upgrade/ready');
       await t.app.signIn();
       await t.app.control({ uiVersion: 'current', oldWorker: false, delayClassicMs: 0, failPath: null });
-      await t.page.route((u) => new URL(u).pathname === '/api/accounts/analytics', (r) => r.fulfill({ json: PAYLOAD }));
+      await t.page.route((u) => new URL(u).pathname === '/api/views/analytics', (r) => r.fulfill({ json: { view: VIEW, head: HEAD, facts: FACTS } }));
       await t.goto('/app/analytics?e2e&safe=' + pose.safe);
       await t.page.waitForSelector('.kpi-sub');
       await t.page.evaluate(() => document.fonts.ready);
@@ -51,15 +65,11 @@ export const tests = {
           return { text: caption.textContent, bad };
         })
       );
-      // The input total steps on the hour (the range's start moves with the clock), so the hour before this read is
-      // accepted too: a page rendered a moment before a boundary reported the older one. The cost line moves by the
-      // minute for the same reason, so only its wording is asserted.
-      const now = await t.page.evaluate(() => Date.now());
-      const inputs = [captionAt(now, 'in'), captionAt(now - HOUR, 'in')].filter((text) => text.length > 0);
+      const inputs = [captionAt('in'), captionAt('cost')].filter((text) => text.length > 0);
       await t.check(
-        pose.name + ': both reported captions are present',
-        inputs.some((text) => info.some((c) => c.text.includes(text))) && info.some((c) => c.text.includes('API-equivalent estimate')),
-        JSON.stringify({ expected: { input: inputs, cost: 'API-equivalent estimate' }, info })
+        pose.name + ': the served captions are drawn',
+        inputs.length === 2 && inputs.every((text) => info.some((c) => c.text.includes(text))),
+        JSON.stringify({ expected: inputs, info })
       );
       await t.check(pose.name + ': every caption stays inside its card', info.length > 0 && info.every((c) => c.bad.length === 0), JSON.stringify(info));
       await t.shot('captions-' + pose.name, 'Synthetic Analytics captions at ' + pose.width + ' CSS pixels, no clipping or hidden text.');

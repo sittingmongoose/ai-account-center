@@ -84,9 +84,10 @@ export default (ctx) => {
 				const { seedKitPin } = await import('./kit-pins.mjs');
 				await seedKitPin({ home, reports });
 			}
-			// D7 (`--set rustHome=1`): the kit's own Rust service builds Home from the data checks stub in the page
-			// (rust-home-builder.mjs); the server under test never sees that data.
-			if (rustHome) builder = await startRustBuilder(rustBinary, root);
+			// The kit's own Rust service (rust-home-builder.mjs): Home's view from the data checks stub in the page
+			// (`--set rustHome=1`), and Analytics' served view from the answer a check stubs (always, so the page can
+			// be drawn from made-up data the server under test never sees). It needs a built aac-http.
+			if (fs.existsSync(rustBinary)) builder = await startRustBuilder(rustBinary, root);
 			return { home, reports, port: +ctx.args.port || (await ctx.freePort()) };
 		},
 		// CCS_HOME alone is not enough: some provider collectors read the real home (CLI logins, usage files, ssh keys
@@ -164,7 +165,7 @@ export default (ctx) => {
 			// view (and the page is told it was offered before, so its first read asks), and the kit's Rust service
 			// builds that view from the stubbed data (startRustBuilder above).
 			async stub(t, apiPath, json) {
-				if (!builder || !HOME_INPUTS.has(apiPath)) {
+				if (!rustHome || !builder || !HOME_INPUTS.has(apiPath)) {
 					await t.page.route((u) => new URL(u).pathname === apiPath, (r) => r.fulfill({ json }));
 					return;
 				}
@@ -198,6 +199,10 @@ export default (ctx) => {
 			},
 			/** `--set rustHome=1`: what the kit's Rust service built and refused so far (null with the switch off). */
 			rustHome() { return builder ? structuredClone(builder.stats) : null; },
+			/** The served Analytics view for a made-up answer and the page's context header (null: refused). */
+			rustAnalytics(payload, context) { return builder ? builder.analytics(payload, context) : Promise.resolve(null); },
+			/** What the kit's Rust service served for Analytics so far (null: no builder). */
+			rustAnalyticsStats() { return builder ? structuredClone(builder.stats) : null; },
 			// Details reads each account's reset inventory (GET /api/accounts/<id>/reset-claims). A server without the
 			// native reset backend (the VM) answers 503; this answers as a backend with nothing to report ('unavailable'),
 			// so Details draws the dashboard's own reset rows, as on that 503, without a console error. For checks of

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { visibleUsageWindows, clearsText } from '../public/visible-usage.mjs';
 import { dashboardViewModel, windowLabel, fullWindowLabel, amountView } from '../public/view-model.mjs';
-import { mainWindow, bindingWeekly } from '../public/analytics-quota.mjs';
+import { usageView, accountView } from '../public/accounts-data.mjs';
 
 test('dashboardViewModel guards per-item: one null window does not take down the whole dashboard', () => {
   const account = {
@@ -62,19 +62,12 @@ test('visibleUsageWindows filters null and primitive windows', () => {
   assert.equal(qwen.length, 1);
 });
 
-test('analytics-quota mainWindow handles null windows and windowMinutes:null', () => {
-  const acct = { provider: 'claude', windows: [
-    null,
-    { key: 'seven_day_opus', label: 'Weekly Opus usage', windowMinutes: null, usedPercent: 50 },
-    { key: 'seven_day', label: 'Weekly usage', windowMinutes: 10080, usedPercent: 20 },
-  ] };
-  const main = mainWindow(acct);
-  assert.equal(main?.key, 'seven_day');
-  const binding = bindingWeekly(acct);
-  // binding considers both weeklies, picks higher used (50 opus)
-  assert.equal(binding?.key, 'seven_day_opus');
-  // null windows alone
-  assert.equal(mainWindow({ provider: 'claude', windows: [null, 42] }), null);
+test('accounts-data usageView handles null window', () => {
+  const view = usageView(null);
+  assert.equal(view.amount, 'Usage unavailable');
+  assert.equal(view.hasPercent, false);
+  const view2 = usageView(undefined);
+  assert.equal(view2.amount, 'Usage unavailable');
 });
 
 test('claudeSection with windowMinutes:null scoped weeklies renders without throwing', () => {
@@ -92,4 +85,14 @@ test('claudeSection with windowMinutes:null scoped weeklies renders without thro
   assert.ok(sec.columns.some(c => c.key === 'seven_day_opus'));
   assert.ok(sec.columns.some(c => c.key === 'seven_day_fable_code'));
   assert.ok(sec.rows[0].cells.length >= 2);
+});
+
+test('accountView never borrows a scoped weekly for the aggregate weekly', () => {
+  const acct = { id: 'claude:scoped', provider: 'claude', plan: 'pro', windows: [
+    { key: 'seven_day_opus', label: 'Weekly Opus usage', windowMinutes: 10080, usedPercent: 75 },
+    { key: 'seven_day', label: 'Weekly usage', windowMinutes: 10080, usedPercent: 24 },
+  ] };
+  const view = accountView(acct, [], 'mac');
+  assert.equal(view.weekly.amount, '24% used');
+  assert.equal(view.five.hasPercent, false);
 });
