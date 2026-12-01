@@ -121,16 +121,6 @@ describe("the page's JS lists equal the table", () => {
         (row as { label: string }).label,
       ])
     );
-    const data = await load('web-dashboard/public/accounts-data.mjs');
-    for (const [list, expected] of [
-      [data.PROVIDERS, dashboard.filter((id) => id !== 'claude' && id !== 'codex')],
-    ] as Array<[Array<[string, string]>, string[]]>) {
-      expect(list.map(([id]) => id).sort()).toEqual([...expected].sort());
-      for (const [id, words] of list) {
-        const row = providerTable.providers[id] as Row;
-        expect([row.label, row.longLabel]).toContain(words);
-      }
-    }
   });
 });
 

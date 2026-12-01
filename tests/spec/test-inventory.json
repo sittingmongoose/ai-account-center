@@ -3698,6 +3698,13 @@
       ]
     },
     {
+      "file": "web-dashboard/tests/browser/checks/analytics-locale.check.mjs",
+      "kind": "HTTP",
+      "evidence": [
+        "HTTP"
+      ]
+    },
+    {
       "file": "web-dashboard/tests/browser/checks/analytics-marks.check.mjs",
       "kind": "HTTP",
       "evidence": [
