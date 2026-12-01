@@ -1292,6 +1292,13 @@
       ]
     },
     {
+      "file": "crates/aac-http/src/public_auth/native_settings.rs",
+      "kind": "safety",
+      "evidence": [
+        "safety"
+      ]
+    },
+    {
       "file": "crates/aac-http/src/public_auth/owner_host.rs",
       "kind": "safety",
       "evidence": [
@@ -2492,12 +2499,6 @@
       ]
     },
     {
-      "file": "crates/aac-transport/tests/shipping_swap.rs",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
-    },
-    {
       "file": "crates/aac-transport/tests/ssh_loopback.rs",
       "kind": "helper",
       "evidence": [
@@ -2656,6 +2657,12 @@
     },
     {
       "file": "crates/aac-xtask/src/release.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "crates/aac-xtask/src/sw_route.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
