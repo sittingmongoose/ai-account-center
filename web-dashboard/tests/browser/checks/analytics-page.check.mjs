@@ -77,6 +77,12 @@ async function openAnalytics(t, safe = '') {
 		const page = document.querySelector('.ax-page');
 		return !!page && page.querySelectorAll('.kpi').length === 5 && !!page.querySelector('.trend-svg path[d^="M"]') && page.querySelectorAll('.qh-group').length > 0;
 	}, null, { timeout: 60000, hard: true });
+	// The page reports its chart boxes after it draws; the charts (and their labels) are composed for those pixels.
+	// Measuring before that answer lands reads a view laid out for other boxes, so wait for the two to agree.
+	await t.until('the view is composed for the boxes the page reported', () => {
+		const s = window.aacFrameAnalytics?.state?.();
+		return !!s && s.hasPayload && !!s.composedSizes && JSON.stringify(s.composedSizes) === JSON.stringify(s.sizes);
+	}, null, { timeout: 30000, hard: true });
 }
 
 /** Text boxes that overlap inside each chart (SVG and HTML labels), measured in the DOM. */

@@ -310,6 +310,9 @@ test('a layout report composes once after it settles; the same box again reads n
   await c.run(LAYOUT_SETTLE_MS);
   assert.equal(views.length, drawn + 1);
   assert.ok(server.calls.length > n);
+  // the state says which boxes the answer on screen was composed for (the kit waits for that)
+  assert.deepEqual(controller.state().sizes.trend, { w: 800, h: 300 });
+  assert.deepEqual(controller.state().composedSizes.trend, { w: 800, h: 300 });
   // the page reports the same box again: nothing to compose
   const m = server.calls.length;
   controller.act('analytics-layout', 'trend,800,300');

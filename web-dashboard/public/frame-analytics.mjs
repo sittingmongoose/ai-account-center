@@ -319,6 +319,8 @@ export function createFrameAnalytics({
   let rangeRead = false;
   // the dashboard changed while the tab was away: the composed view no longer holds its hidden accounts
   let dashboardDirty = false;
+  // the chart boxes the answer on screen was composed for (the page reports its boxes after it draws)
+  let composedSizes = null;
   let lastSaved = -Infinity;
   const timers = { poll: 0, retry: 0, layout: 0, tick: 0, interval: 0, side: 0, save: 0 };
   const pushed = new Map();
@@ -586,6 +588,7 @@ export function createFrameAnalytics({
     const range = apiRangeFor(page, now());
     // another range's read failed: this range's read is under way, so the strip says "Updating", not that failure
     if (!quiet && readError !== null && readErrorRange !== range) readError = null;
+    const sizesAtRead = JSON.stringify(page.sizes);
     const analytics = () => {
       fetching = true;
       rangeRead = !quiet && !!answer && answer.facts?.key !== range;
@@ -614,6 +617,7 @@ export function createFrameAnalytics({
       answer = result.r;
       restored = false;
       dashboardDirty = false;
+      composedSizes = sizesAtRead;
       readError = null;
       renderHead();
       render(mode);
@@ -808,7 +812,13 @@ export function createFrameAnalytics({
     },
     /** For tests and the kit: the page state and what is held. */
     state() {
-      return { range: page.range, prov: page.prov, shown, stopped, hasPayload: !!answer, intervalSeconds };
+      return {
+        range: page.range, prov: page.prov, shown, stopped, hasPayload: !!answer, intervalSeconds,
+        // the chart boxes the page reported, and the ones the answer on screen was composed for (the kit waits for
+        // the two to agree before it measures a chart)
+        sizes: JSON.parse(JSON.stringify(page.sizes)),
+        composedSizes: composedSizes ? JSON.parse(composedSizes) : null,
+      };
     },
   };
 }
