@@ -871,6 +871,40 @@ mod tests {
         );
     }
 
+    #[test]
+    fn the_scheduled_log_keeps_no_address_even_from_an_old_log() {
+        // R21-1: the production logger, a real scheduled tick and a log an earlier release
+        // wrote with an ordinary address (one-letter final label).
+        let dir = tempfile::tempdir().expect("dir");
+        std::fs::write(
+            dir.path().join("renew.log"),
+            "2026-01-01T00:00:00 old-worker@mx.a: renewing (logged_out)\n",
+        )
+        .expect("seed");
+        let log = crate::service::logger(dir.path(), false);
+        let world = Arc::new(Mutex::new(World {
+            fail_browser: true,
+            ..World::default()
+        }));
+        let fake = Fake(world);
+        let now = || NOW;
+        let deps = Deps {
+            remote: &fake,
+            now: &now,
+            log: &log,
+            waits: fast(),
+            local: None,
+        };
+        let mut config = cfg();
+        config.step3 = Step3::RenewOnly("windows".into());
+        let mut st = state_with_a_reverted_renewal();
+        tick(&config, &mut st, &deps, None, false, false);
+        let text = std::fs::read_to_string(dir.path().join("renew.log")).expect("renew.log");
+        assert!(!text.contains("p@x.party"), "{text}");
+        assert!(!text.contains("old-worker@mx.a"), "{text}");
+        assert!(text.contains("renewing"), "{text}");
+    }
+
     fn state_with_a_reverted_renewal() -> State {
         let mut st = State::default();
         st.profiles.insert(

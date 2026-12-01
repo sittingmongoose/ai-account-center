@@ -88,6 +88,23 @@ mod tests {
     }
 
     #[test]
+    fn scrub_covers_the_status_parsers_whole_address_grammar() {
+        // R21-1: `config::safe_email` (the status parser's guard) accepts a one-letter final
+        // label and the `._+-` alphabet; the scrubber must cover every shape it lets through.
+        for address in [
+            "x@mx.a",
+            "a+b@c.d",
+            "one.two-three_four@mx.a",
+            "first@second@third.d",
+        ] {
+            let text = format!("{address}: renewing (logged_out)");
+            let out = scrub(&text);
+            assert!(!out.contains(address), "{address}: {out}");
+            assert!(out.contains("renewing"), "{address}: {out}");
+        }
+    }
+
+    #[test]
     fn the_renewal_log_keeps_no_address_and_names_the_phase() {
         let dir = tempfile::tempdir().expect("dir");
         let log = crate::service::logger(dir.path(), false);
