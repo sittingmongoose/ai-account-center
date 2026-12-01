@@ -14,6 +14,7 @@ pub mod analytics_stats;
 pub mod analytics_time;
 pub mod analytics_trend;
 pub mod analytics_view;
+#[cfg(feature = "server")]
 pub mod antigravity;
 pub mod claude_desktop;
 pub mod codex_profiles;
