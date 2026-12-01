@@ -357,6 +357,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "crates/aac-api/src/details.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "crates/aac-api/src/home.rs",
       "kind": "internal",
       "evidence": [],
@@ -2658,6 +2664,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "crates/aac-views/src/home/details_view.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "crates/aac-views/src/home/fed.rs",
       "kind": "internal",
       "evidence": [],
@@ -3492,6 +3504,12 @@
     },
     {
       "file": "web-dashboard/leptos/src/live.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "web-dashboard/leptos/src/overlay_history.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
