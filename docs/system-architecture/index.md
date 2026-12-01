@@ -228,10 +228,15 @@ admin session. Set the password from the setup page as the first thing after sta
 dashboard, before the port is exposed, and keep the code file (`~/.ccs/auth/setup-code`, 0600)
 private while auth is unconfigured.
 
-**A destructive change needs a hop that is not plain.** The destructive routes (delete, purge,
-reset spend, install, update) require `secure_transport`, which counts a trusted local network as
-secure. A plain hop is refused even then: a session minted on a plain trusted-LAN hop can be
-replayed from a peer the trust ranges do not cover, and the transport it recorded is `plain`.
+**A destructive change needs a hop that is not plain, unless the peer is trusted.** The
+destructive routes (delete, purge, reset spend, install, update, and the settings, preferences and
+visibility saves) ask one predicate: the hop is secure and not plain, or it is plain and the
+request's own peer is in `trusted_networks` with `trust_local_network` on. Loopback and TLS always
+pass, and so does a signed-in browser on the owner's LAN address (`http://<server IP>:port`). A
+plain hop from a peer the trust ranges do not cover is refused: a session minted on a plain
+trusted-LAN hop can be replayed from there, and the transport it recorded is `plain`. The session,
+Origin, mutation-body, typed-confirmation and approval checks run on every one of these requests,
+whatever the hop.
 
 A Claude Open whose profile has a verified [history policy](../claude-history-sync.md)
 is tracked as an operation, and the profile list reports its progress as

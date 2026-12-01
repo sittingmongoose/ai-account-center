@@ -142,8 +142,9 @@ fn admission(request: &Request, cap: usize, class: Class) -> Result<(), Reply> {
 /// A trusted local network is not a hop: `Connection::secure` counts `trusted` for the credential
 /// rules, so with `trust_local_network: true` a plain LAN peer reads as secure — and a session
 /// minted on that hop can be replayed from a peer the trust ranges do not cover, where the
-/// transport it recorded is `plain` (AU-1). A plain hop therefore never carries a destructive
-/// change, however the network is trusted.
+/// transport it recorded is `plain` (AU-1). So the peer's own standing decides: a plain hop from a
+/// peer inside `trusted_networks` carries the change (the owner's signed-in LAN dashboard), and a
+/// plain hop from any other peer never does.
 pub(super) fn secure_hop(access: &DashboardAccess) -> Result<(), Reply> {
     if destructive_hop(access) {
         return Ok(());
@@ -155,13 +156,15 @@ pub(super) fn secure_hop(access: &DashboardAccess) -> Result<(), Reply> {
     ))
 }
 
-/// Whether this hop may carry a destructive change: secure, and not a plain network hop (AU-1).
+/// Whether this hop may carry a destructive change (AU-1): secure and not a plain network hop, or
+/// a plain hop whose own peer is inside the install's `trusted_networks`.
 ///
 /// Every destructive route asks this one question, so none can answer it differently: the
-/// lifecycle bodies through [`secure_hop`], the reset grant and claim in `reset_routes`, and the
-/// saved web-session deletion in `native_owners::lifecycle_sessions`.
+/// lifecycle bodies through [`secure_hop`], the reset grant and claim in `reset_routes`, the saved
+/// web-session deletion in `native_owners::lifecycle_sessions`, and the settings, preferences and
+/// visibility saves in `native_settings`.
 pub(super) fn destructive_hop(access: &DashboardAccess) -> bool {
-    access.secure_transport && !access.plain_transport
+    access.secure_transport && (!access.plain_transport || access.trusted_peer)
 }
 
 fn signin_command(query: &str) -> Reply {
