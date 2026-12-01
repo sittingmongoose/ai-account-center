@@ -179,7 +179,7 @@ pub(super) fn usage(i: &Inputs, source: &V) -> Option<V> {
             let at_limit = number(&w["usedPercent"]).is_some_and(|n| n >= 100.0) && !reset_passed && !stale;
             let burn = if reset_passed { &V::Null } else { &w["burn"] };
             let full = i.at(&burn["projectedFullAt"]);
-            accounts.push(json!({"id":account["id"],"provider":account["provider"],"label":account["label"],"host":account["host"],"active":account["active"],"window":w["label"],"kind":w["kind"],"usedPct":round1(&w["usedPercent"]),"remaining":w["remaining"],"limit":w["limit"],"unit":w["unit"],"resetsAt":w["resetAt"],"projectedFullAt":burn["projectedFullAt"],"runsOutBeforeReset":burn["runsOutBeforeReset"],"atLimit":at_limit,"stale":stale,"resetPassed":reset_passed}));
+            accounts.push(json!({"id":account["id"],"provider":account["provider"],"label":account["label"],"host":account["host"],"active":account["active"],"window":w["label"],"kind":w["kind"],"usedPct":round1(&w["usedPercent"]),"remaining":w["remaining"],"limit":w["limit"],"unit":w["unit"],"resetsAt":w["resetAt"],"asOf":i.iso(reading_at),"ageSeconds":i.age(reading_at),"projectedFullAt":burn["projectedFullAt"],"runsOutBeforeReset":burn["runsOutBeforeReset"],"atLimit":at_limit,"stale":stale,"resetPassed":reset_passed}));
             if stale {
                 continue;
             }
@@ -257,6 +257,89 @@ mod tests {
             "accounts": [account(window)]
         }));
         usage(&i, &json!({"state": "ok"})).expect("usage composes")
+    }
+
+    /// The same composer over an explicit account (its own `sampledAt`) and a dated presentation.
+    fn usage_with(sample: V, facts: V) -> V {
+        let facts = serde_json::from_value(facts).unwrap();
+        let mut i = inputs(sample);
+        i.ctx = Context::new(facts);
+        usage(&i, &json!({"state": "ok"})).expect("usage composes")
+    }
+
+    /// The reading's own time and age travel with the row; the account's sample stands in when
+    /// the window has none, and an unknown time stays null rather than a guessed age.
+    #[test]
+    fn a_usage_row_carries_its_readings_time_and_age() {
+        const NOW: i64 = 1_700_000_000_000;
+        let facts = |iso: &str, clock: &str| {
+            json!({
+                "dates": {
+                    "1699989200000": {"iso": iso, "clock": clock, "day": "Nov 14"},
+                    "1699997000000": {"iso": "2023-11-14T21:23:20.000Z", "clock": "9:23 PM", "day": "Nov 14"},
+                    "1700000000000": {"iso": "2023-11-14T22:13:20.000Z", "clock": "10:13 PM", "day": "Nov 14"}
+                },
+                "epochs": {
+                    "2023-11-14T19:13:20.000Z": 1_699_989_200_000i64,
+                    "2023-11-14T21:23:20.000Z": 1_699_997_000_000i64,
+                    "2023-11-14T22:13:20.000Z": 1_700_000_000_000i64
+                }, "order": {}
+            })
+        };
+        // The window's own 3-hour-old sample wins over the account's 10-minute-old one.
+        let view = usage_with(
+            json!({
+                "sampledAt": NOW,
+                "staleAfterSeconds": 180,
+                "accounts": [{
+                    "id": "acct-1", "provider": "claude", "label": "Work", "host": "vm", "active": true,
+                    "status": "cached", "sampledAt": "2023-11-14T21:23:20.000Z",
+                    "windows": [{
+                        "kind": "rate_limit", "label": "session", "usedPercent": 40, "cached": true,
+                        "sampledAt": "2023-11-14T19:13:20.000Z"
+                    }]
+                }]
+            }),
+            facts("2023-11-14T19:13:20.000Z", "7:13 PM"),
+        );
+        let row = &view["accounts"][0];
+        assert_eq!(row["asOf"], "2023-11-14T19:13:20.000Z");
+        assert_eq!(row["ageSeconds"], 10_800.0);
+
+        // A window with no time of its own takes the account's, so ten minutes and three hours
+        // never look alike.
+        let account_sampled = usage_with(
+            json!({
+                "sampledAt": NOW,
+                "staleAfterSeconds": 180,
+                "accounts": [{
+                    "id": "acct-1", "provider": "claude", "label": "Work", "host": "vm", "active": true,
+                    "status": "cached", "sampledAt": "2023-11-14T21:23:20.000Z",
+                    "windows": [{"kind": "rate_limit", "label": "session", "usedPercent": 40, "cached": true}]
+                }]
+            }),
+            facts("2023-11-14T19:13:20.000Z", "7:13 PM"),
+        );
+        assert_eq!(
+            account_sampled["accounts"][0]["ageSeconds"], 3_000.0,
+            "the account's own sample time is the reading's when the window has none"
+        );
+
+        // No time anywhere: unknown stays blank, never a made-up age.
+        let unknown = usage_with(
+            json!({
+                "sampledAt": null,
+                "staleAfterSeconds": 180,
+                "accounts": [{
+                    "id": "acct-1", "provider": "claude", "label": "Work", "host": "vm", "active": true,
+                    "status": "ok", "sampledAt": null,
+                    "windows": [{"kind": "rate_limit", "label": "session", "usedPercent": 40}]
+                }]
+            }),
+            facts("2023-11-14T19:13:20.000Z", "7:13 PM"),
+        );
+        assert!(unknown["accounts"][0]["asOf"].is_null());
+        assert!(unknown["accounts"][0]["ageSeconds"].is_null());
     }
 
     #[test]
