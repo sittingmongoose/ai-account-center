@@ -151,6 +151,63 @@ fn ledger_last(engine: &Engine) -> u64 {
         .unwrap_or(0)
 }
 
+#[test]
+fn scoreboard_input_schema_reopens_without_changing_run_history() {
+    use redb::TableDefinition;
+    const INPUTS: TableDefinition<&str, &[u8]> = TableDefinition::new("scoreboard_inputs_v1");
+
+    let share = Share::new("scoreboard-inputs-share");
+    share.run(
+        "vm.lead",
+        "first",
+        1,
+        T0,
+        "gpt-6.1-sol",
+        None,
+        Some("codex"),
+        Some("build"),
+    );
+    let dir = temp_dir("scoreboard-inputs-store");
+    let engine = open(&dir);
+    let (_, recorded) = pass(&engine, &share, T0, 100, true);
+    assert_eq!(recorded["recorded"], json!(1));
+    let original = call(&engine, "runsQuery", json!({}));
+    assert_eq!(original["runs"].as_array().unwrap().len(), 1);
+    engine
+        .with_db(|db| {
+            // Read before writing. This fails against the previous schema even though
+            // redb would silently create the missing table as part of a normal write.
+            let read = db.begin_read()?;
+            assert!(read.open_table(INPUTS)?.get("synthetic/catalog")?.is_none());
+            let write = aac_store::engine::begin(db)?;
+            write
+                .open_table(INPUTS)?
+                .insert("synthetic/catalog", b"fixture".as_slice())?;
+            write.commit()?;
+            Ok(())
+        })
+        .unwrap();
+
+    engine.close().unwrap();
+    drop(engine);
+    let engine = open(&dir);
+    let (_, replay) = pass(&engine, &share, T0, 100, true);
+    assert_eq!(replay["recorded"], json!(0));
+    engine
+        .with_db(|db| {
+            let read = db.begin_read()?;
+            let meta = read.open_table(aac_store::db::META)?;
+            assert_eq!(meta.get("store_schema_version")?.unwrap().value(), b"2");
+            assert_eq!(
+                read.open_table(INPUTS)?.get("synthetic/catalog")?.unwrap().value(),
+                b"fixture"
+            );
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(call(&engine, "runsQuery", json!({}))["runs"], original["runs"]);
+}
+
 /// Every row of the run tables, for equality checks.
 fn dump(engine: &Engine) -> Vec<(String, Vec<u8>, Vec<u8>)> {
     engine

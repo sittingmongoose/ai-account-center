@@ -69,6 +69,7 @@ pub fn create_tables(txn: &WriteTransaction) -> Result<()> {
     }
     crate::activity::create_tables(txn)?;
     txn.open_table(crate::analytics_cache::TABLE)?;
+    txn.open_table(crate::scoreboard_inputs::TABLE)?;
     // Agent-report runs (Scoreboard v2): the runs projector's own tables.
     crate::runs::create_tables(txn)?;
     Ok(())

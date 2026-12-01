@@ -31,6 +31,7 @@ pub mod runs;
 pub mod sampler;
 pub mod scan_row;
 pub mod scoreboard_agg;
+pub mod scoreboard_inputs;
 #[path = "../../../native/shared/secret_policy.rs"]
 pub mod secret_policy;
 // Compatibility for callers from the original capture implementation.

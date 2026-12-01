@@ -1,0 +1,51 @@
+//! Derived Scoreboard inputs. The table name versions its format independently of the
+//! Store schema: older readers can open the same history and ignore these rows.
+
+use crate::engine::{self, Engine};
+use crate::error::Result;
+use redb::{ReadableDatabase, TableDefinition};
+
+pub(crate) const TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("scoreboard_inputs_v1");
+
+/// Independently refreshed inputs. Each slot keeps only the current share's bytes.
+#[derive(Clone, Copy)]
+pub enum Input {
+    Catalog,
+    Ingest,
+    Seed,
+}
+
+impl Input {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Catalog => "catalog",
+            Self::Ingest => "ingest",
+            Self::Seed => "seed",
+        }
+    }
+}
+
+/// Read the bytes only if they belong to this share. The owner supplies a hash of its
+/// configured root, so the Store keeps no additional copy of the absolute share path.
+pub fn get(engine: &Engine, scope: &[u8; 32], input: Input) -> Result<Option<Vec<u8>>> {
+    engine.with_db(|db| {
+        let txn = db.begin_read()?;
+        let table = txn.open_table(TABLE)?;
+        Ok(table
+            .get(input.key())?
+            .and_then(|value| value.value().strip_prefix(scope.as_slice()).map(<[u8]>::to_vec)))
+    })
+}
+
+/// Publish one complete input; a failed write leaves its previous bytes readable.
+pub fn put(engine: &Engine, scope: &[u8; 32], input: Input, bytes: &[u8]) -> Result<()> {
+    engine.with_db(|db| {
+        let txn = engine::begin(db)?;
+        let mut value = Vec::with_capacity(scope.len() + bytes.len());
+        value.extend_from_slice(scope);
+        value.extend_from_slice(bytes);
+        txn.open_table(TABLE)?.insert(input.key(), value.as_slice())?;
+        txn.commit()?;
+        Ok(())
+    })
+}
