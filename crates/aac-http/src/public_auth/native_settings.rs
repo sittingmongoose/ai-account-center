@@ -330,12 +330,21 @@ impl Settings {
             .get("origin")
             .and_then(|value| value.to_str().ok())
             .unwrap_or_default();
-        let same = request
-            .extensions()
-            .get::<DashboardAccess>()
+        let access = request.extensions().get::<DashboardAccess>().cloned();
+        let same = access
+            .as_ref()
             .is_some_and(|access| access.origin_present && access.same_origin);
         if origin.is_empty() || !same {
             return Err(no_store(origin_refusal(family)));
+        }
+        // F2 (AUTH-AUDIT): a save is a change. A trusted plain network hop may read these
+        // routes but never write them; loopback and an encrypted hop still may. The predicate
+        // is the lifecycle routes' own (`destructive_hop`), so the four writers cannot drift.
+        if !access
+            .as_ref()
+            .is_some_and(super::lifecycle::destructive_hop)
+        {
+            return Err(no_store(secure_refusal(family)));
         }
         if !json_content(&request) {
             return Err(no_store(media_refusal(family)));
@@ -377,6 +386,24 @@ fn origin_refusal(family: Family) -> Reply {
             403,
             "origin_required",
             "This change requires the dashboard origin.",
+        ),
+    }
+}
+
+fn secure_refusal(family: Family) -> Reply {
+    match family {
+        Family::Settings => super::plain(
+            403,
+            "Settings need the secure dashboard address (HTTPS or a tunnel).",
+        ),
+        Family::Preferences => super::plain(
+            403,
+            "Preferences need the secure dashboard address (HTTPS or a tunnel).",
+        ),
+        Family::Visibility => super::error(
+            403,
+            "secure_transport_required",
+            "This change needs the secure dashboard address (HTTPS or a tunnel).",
         ),
     }
 }
@@ -526,7 +553,7 @@ async fn owner_route(
     settings.handle(&access, family, request).await
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
@@ -550,10 +577,7 @@ mod tests {
     async fn a_plain_hop_cannot_write_settings_preferences_or_visibility() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
-        let settings = Settings::new(
-            root,
-            DashboardEvents(tokio::sync::broadcast::channel(4).0),
-        );
+        let settings = Settings::new(root, DashboardEvents(tokio::sync::broadcast::channel(4).0));
         let bodies = [
             (Family::Settings, "{\"refreshIntervalSeconds\":120}", 4096),
             (Family::Preferences, "{}", 8 * 1024),
@@ -561,9 +585,7 @@ mod tests {
         ];
         for (family, body, cap) in bodies {
             for plain in [true, false] {
-                let reply = settings
-                    .write(admitted(plain, body), family, cap)
-                    .await;
+                let reply = settings.write(admitted(plain, body), family, cap).await;
                 if plain {
                     let reply = reply.expect_err("a plain hop must not change settings");
                     assert_eq!(reply.status(), 403);
