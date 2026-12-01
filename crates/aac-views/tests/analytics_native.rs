@@ -265,7 +265,7 @@ fn the_7d_ascii_activity_bytes_are_unchanged() {
     );
 }
 
-const GOLDEN_7D_ACTIVITY: &str = r#"{"status":"ok","refreshing":false,"refreshingRemote":[],"scope":"multi-host-cli","timezone":"UTC","accountAttribution":"unavailable","costBasis":"estimated-api-equivalent","fetchedAt":"2026-11-19T00:00:00.000Z","message":"CLI activity kept in AAC's history (UTC hourly buckets; days are grouped in UTC). Cost is an API-equivalent estimate, not a subscription charge.","totals":{"inputTokens":2000,"outputTokens":1000,"cacheCreationTokens":0,"cacheReadTokens":0,"estimatedCostUsd":3,"fallbackCostUsd":0,"costByType":null,"costByTypeReconciled":false},"providers":[{"provider":"claude","label":"Claude","totals":{"inputTokens":2000,"outputTokens":1000,"cacheCreationTokens":0,"cacheReadTokens":0,"estimatedCostUsd":3,"fallbackCostUsd":0,"costByType":null,"costByTypeReconciled":false},"usageEvents":2,"sessionCount":0,"tools":["claude"]}],"byDay":[{"date":"2026-11-17","provider":"claude","inputTokens":2000,"outputTokens":1000,"cacheCreationTokens":0,"cacheReadTokens":0,"estimatedCostUsd":3,"fallbackCostUsd":0,"costByType":null,"costByTypeReconciled":false,"requestCount":2}],"byHour":[{"hour":"2026-11-17T00:00:00Z","provider":"claude","inputTokens":2000,"outputTokens":1000,"cacheCreationTokens":0,"cacheReadTokens":0,"estimatedCostUsd":3,"fallbackCostUsd":0,"costByType":null,"costByTypeReconciled":false,"requestCount":2}],"models":[{"model":"gpt-4o","provider":"claude","inputTokens":1000,"outputTokens":500,"cacheCreationTokens":0,"cacheReadTokens":0,"estimatedCostUsd":2,"fallbackCostUsd":0,"costByType":null,"costByTypeReconciled":false,"rates":null,"tools":["claude"]},{"model":"ascii-model","provider":"claude","inputTokens":1000,"outputTokens":500,"cacheCreationTokens":0,"cacheReadTokens":0,"estimatedCostUsd":1,"fallbackCostUsd":0,"costByType":null,"costByTypeReconciled":false,"rates":null,"tools":["claude"]}],"byDayModel":[{"date":"2026-11-17","provider":"claude","model":"gpt-4o","inputTokens":1000,"outputTokens":500,"cacheCreationTokens":0,"cacheReadTokens":0,"estimatedCostUsd":2,"fallbackCostUsd":0,"costByType":null,"costByTypeReconciled":false},{"date":"2026-11-17","provider":"claude","model":"ascii-model","inputTokens":1000,"outputTokens":500,"cacheCreationTokens":0,"cacheReadTokens":0,"estimatedCostUsd":1,"fallbackCostUsd":0,"costByType":null,"costByTypeReconciled":false}],"sessions":{"total":0,"sample":[],"truncated":false},"anomalies":{"thresholds":{"costSpikeMultiplier":2,"highInputTokens":10000000,"highIoRatio":100,"highCacheReadTokens":1000000000},"items":[],"summary":{"totalAnomalies":0,"highInputDays":0,"highIoRatioDays":0,"costSpikeDays":0,"highCacheReadDays":0}},"sources":[],"history":{"computers":[{"host":"ubuntu","oldestAt":"2026-08-11T00:00:00.000Z","newestAt":"2026-11-19T00:00:00.000Z","lastReadAt":"2026-11-19T00:00:00.000Z","gaps":[]}],"sources":[],"backfill":{"running":false,"sources":[]},"quality":[]},"resolution":"hour"}"#;
+const GOLDEN_7D_ACTIVITY: &str = r#"{"status":"ok","refreshing":false,"refreshingRemote":[],"scope":"multi-host-cli","timezone":"UTC","accountAttribution":"unavailable","costBasis":"estimated-api-equivalent","fetchedAt":"2026-11-19T00:00:00.000Z","message":"CLI activity kept in AAC's history (UTC hourly buckets; days are grouped in UTC). Cost is an API-equivalent estimate, not a subscription charge.","totals":{"inputTokens":2000,"outputTokens":1000,"cacheCreationTokens":0,"cacheReadTokens":0,"estimatedCostUsd":3,"fallbackCostUsd":0,"costByType":null,"costByTypeReconciled":false},"providers":[{"provider":"claude","label":"Claude","totals":{"inputTokens":2000,"outputTokens":1000,"cacheCreationTokens":0,"cacheReadTokens":0,"estimatedCostUsd":3,"fallbackCostUsd":0,"costByType":null,"costByTypeReconciled":false},"usageEvents":2,"sessionCount":0,"tools":["claude"]}],"byDay":[{"date":"2026-11-17","provider":"claude","inputTokens":2000,"outputTokens":1000,"cacheCreationTokens":0,"cacheReadTokens":0,"estimatedCostUsd":3,"fallbackCostUsd":0,"costByType":null,"costByTypeReconciled":false,"requestCount":2}],"byHour":[{"hour":"2026-11-17T00:00:00Z","provider":"claude","inputTokens":2000,"outputTokens":1000,"cacheCreationTokens":0,"cacheReadTokens":0,"estimatedCostUsd":3,"fallbackCostUsd":0,"costByType":null,"costByTypeReconciled":false,"requestCount":2}],"models":[{"model":"gpt-4o","provider":"claude","inputTokens":1000,"outputTokens":500,"cacheCreationTokens":0,"cacheReadTokens":0,"estimatedCostUsd":2,"fallbackCostUsd":0,"costByType":null,"costByTypeReconciled":false,"rates":null,"tools":["claude"]},{"model":"ascii-model","provider":"claude","inputTokens":1000,"outputTokens":500,"cacheCreationTokens":0,"cacheReadTokens":0,"estimatedCostUsd":1,"fallbackCostUsd":0,"costByType":null,"costByTypeReconciled":false,"rates":null,"tools":["claude"]}],"byDayModel":[{"date":"2026-11-17","provider":"claude","model":"gpt-4o","inputTokens":1000,"outputTokens":500,"cacheCreationTokens":0,"cacheReadTokens":0,"estimatedCostUsd":2,"fallbackCostUsd":0,"costByType":null,"costByTypeReconciled":false},{"date":"2026-11-17","provider":"claude","model":"ascii-model","inputTokens":1000,"outputTokens":500,"cacheCreationTokens":0,"cacheReadTokens":0,"estimatedCostUsd":1,"fallbackCostUsd":0,"costByType":null,"costByTypeReconciled":false}],"sessions":{"total":0,"sample":[],"truncated":false},"anomalies":{"thresholds":{"costSpikeMultiplier":2,"highInputTokens":10000000,"highIoRatio":100,"highCacheReadTokens":1000000000},"items":[],"summary":{"totalAnomalies":0,"highInputDays":0,"highIoRatioDays":0,"costSpikeDays":0,"highCacheReadDays":0}},"sources":[],"history":{"computers":[{"host":"ubuntu","oldestAt":"2026-08-11T00:00:00.000Z","newestAt":"2026-11-19T00:00:00.000Z","lastReadAt":"2026-11-19T00:00:00.000Z","gaps":[],"toolGaps":[]}],"sources":[],"backfill":{"running":false,"sources":[]},"quality":[]},"resolution":"hour"}"#;
 
 #[test]
 fn analytics_deep_all_keeps_one_bound_when_older_activity_arrives() {
@@ -382,24 +382,26 @@ fn quota_pipeline_sha256_parity() {
                 .map(|b| format!("{b:02x}"))
                 .collect();
             let expected = match (historical, preset) {
+                // Re-pinned for the history-L3 contract addition (each computer's answer now
+                // carries `toolGaps`): the composer is otherwise byte-identical.
                 (false, "24h") => {
-                    "f815403298f00ed10c92c60d905c52ba98d56e300833c75ca38c54e3895c9dc2"
+                    "c94e7fac6fa47b1cb6a19002df52b28fe3d7a29215b69a3bc6115e8e88280671"
                 }
-                (false, "7d") => "3535ef3cb83fcd2b4c3d8b0ebdbc69849e6dfce745420f066489991c80af1e1d",
+                (false, "7d") => "fc1a8c8c8e55d974e84614755d325c4a1a983c3320324bda0ee38af4eaf14ed1",
                 (false, "30d") => {
-                    "de27ab38a6afdf87dd70536d2f40d975cbd91af707cb2d06a72863236784ff18"
+                    "c68c55aec3a3ab5b8684df18c74f3ee26f9758cffaed92870ac8b8210dc1cea7"
                 }
                 (false, "90d") => {
-                    "e3d23ac1968df77b0f55a362e5808f5407ba85650774798bdf002f4c8f395f7d"
+                    "5ca923dc957fc5187c25c4e0b8ad5c499c7e2573326539759db72d5da0e78eac"
                 }
                 (false, "all") => {
-                    "ec24d0cbb2ccab543022a5a10e41cd24acaee289c63b1bd999a8be130a205943"
+                    "e5f6033f55fcd3505609c9ccb06e801d504ccaee7690670c75a6a781b2360bb5"
                 }
-                (true, "24h") => "043b32859553ac29925c57148692d2dcdcdd55c7f7a4aef4fc1f04251a9fcda2",
-                (true, "7d") => "0192e901699ea38d9215aa7e6363a59fb49a8a044751cb8dc1fbc9b9b42b01f8",
-                (true, "30d") => "c3055124baf7cbe352555919592c27d112fe320569c1d8bd8aeb038f09d43be5",
-                (true, "90d") => "892e346bcc1fc65fe5b304030266e278804a6a971634f3889ff9c4fa40f9ae50",
-                (true, "all") => "f7d1ee21c9b0c821d292a71a86063ac59b6473d7cc3e0d50a29f6e28e5008e30",
+                (true, "24h") => "f9d2ad6951dd40d9f862f8485f2f5f7964dbfe19d2335f9dd82c3d7c360cc201",
+                (true, "7d") => "dcd3526af28d475af786250a4eb4ef7bec7b095218ff9995d3d6eb5a628bcdea",
+                (true, "30d") => "a6a209654cbf05b6fd4100292ce77bc7839f293b7f69e3cb2d9320cd8ca4e303",
+                (true, "90d") => "336610b4a97bf7fc9d08d832a904663ae860ec118bb0bce442db122cf2c2e9c1",
+                (true, "all") => "9c422a0836c2a2d2ce8752616652d275d6e4e1d85d8f0d9cbd63273312c64a26",
                 _ => unreachable!(),
             };
             assert_eq!(hash, expected, "{historical} {preset}");

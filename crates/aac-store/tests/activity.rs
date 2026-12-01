@@ -844,3 +844,45 @@ fn a_future_dated_record_never_freezes_live_writes() {
     assert_eq!(sample[0]["sessionKey"], SESSION_A);
     assert!(sample[0]["lastMs"].as_u64().unwrap() <= wall_now() + 5 * 60_000);
 }
+
+/// History-L3: the per-computer union hides a single tool's failure (Codex reads failing while
+/// Claude reads work). `toolGaps` names the tool that left the hole while the union stays empty.
+#[test]
+fn a_single_tool_gap_is_named_beside_the_computers_union() {
+    let dir = temp_dir("act-tool-gaps");
+    let engine = open(&dir);
+    let day1 = T0 + 40 * D;
+    // Codex read through day1, Claude through day1 + 12 h: the union covers the query, so the
+    // computer has no gap, but Codex's own history stops at day1.
+    let mut codex = complete(
+        "mac",
+        day1,
+        vec![cell(day1 - 5 * H, Some(SESSION_A), "gpt-6", 5)],
+    );
+    codex["tool"] = json!("codex");
+    let mut claude = complete(
+        "mac",
+        day1 + 12 * H,
+        vec![cell(day1 + 9 * H, Some(SESSION_B), "opus", 3)],
+    );
+    claude["tool"] = json!("claude");
+    ingest(&engine, vec![codex, claude]);
+    let s = call(
+        &engine,
+        "activitySources",
+        json!({ "fromMs": day1, "toMs": day1 + 11 * H }),
+    );
+    let computer = &s["computers"][0];
+    assert!(
+        computer["gaps"].as_array().unwrap().is_empty(),
+        "the union of both tools covers the query: {computer}"
+    );
+    let tools = computer["toolGaps"].as_array().unwrap();
+    assert_eq!(tools.len(), 1, "only Codex left a hole: {tools:?}");
+    assert_eq!(tools[0]["tool"], "codex");
+    let gaps = tools[0]["gaps"].as_array().unwrap();
+    assert_eq!(gaps.len(), 1, "{gaps:?}");
+    // Codex's last cover reaches its read hour, so the first unread hour is day1 + 1 h.
+    assert_eq!(gaps[0][0].as_u64(), Some(day1 + H));
+    assert_eq!(gaps[0][1].as_u64(), Some(day1 + 12 * H));
+}
