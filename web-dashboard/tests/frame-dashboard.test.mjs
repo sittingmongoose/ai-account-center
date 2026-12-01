@@ -127,19 +127,82 @@ test('a session that ends under the page says why once, and forgets what it read
   }
 });
 
-test('open access keeps Home usable and Accounts explicitly restricted without ending a session', async () => {
+test('open access reads Home through the same reads and keeps Accounts restricted', async () => {
+  const updated = new Date(Date.now() - 30_000).toISOString();
+  const dashboard = {
+    schemaVersion: 1,
+    updatedAt: updated,
+    accounts: [],
+    providers: [],
+    settings: { refreshIntervalSeconds: 60, hiddenProviders: [], hiddenAccountIds: [], trayHiddenProviders: [] },
+    server: { version: '', commit: null, views: ['home'] },
+  };
+  const served = {
+    version: 3,
+    sections: [],
+    cards: [],
+    registry: [],
+    chrome: { statusLead: 'Updated', statusStrong: '30s ago', statusMore: 'live', statusTip: '', refreshing: false, username: '', host: '' },
+  };
   const server = async (method, path) => {
     if (path === '/api/auth/check') return { payload: { authenticated: false, authRequired: false, accessMode: 'open' } };
+    if (path.startsWith('/api/accounts/dashboard?')) return { payload: dashboard };
+    if (path.startsWith('/api/views/home?')) return { payload: { schemaVersion: 1, dashboard, profiles: [], antigravity: null, view: served } };
+    if (path === '/api/accounts/settings') return { payload: { refreshIntervalSeconds: 60 } };
+    if (path === '/api/accounts/preferences') return { payload: { timeZone: 'UTC' } };
+    if (path === '/api/claude/desktop-profiles') return { payload: { profiles: [] } };
+    if (path === '/api/antigravity/profiles') return { status: 404, payload: { code: 'not_found' } };
     return { status: 401, payload: { error: 'Authentication required', code: 'auth_required' } };
   };
   const ctl = await loadController(server, { page: 'accounts' });
   try {
-    const home = JSON.parse(ctl.last('dashboard'));
-    assert.equal(home.chrome.statusLead, 'Dashboard sign-in is off');
-    assert.deepEqual([home.sections, home.cards], [[], []]);
-    assert.match(JSON.parse(ctl.last('accounts')).accessMessage, /Accounts & Settings needs dashboard sign-in/);
+    // Open mode draws the readings it can read (F4), never a blank "sign-in is off" Home.
+    assert.equal(JSON.parse(ctl.last('dashboard')).chrome.statusLead, 'Updated');
     assert.equal(ctl.emitted.some((e) => e.key === 'signed-out'), false);
-    assert.equal(ctl.calls.some((c) => c.path.includes('/api/accounts/preferences') || c.path.includes('/api/accounts/dashboard')), false);
+    assert.match(JSON.parse(ctl.last('accounts')).accessMessage, /Accounts & Settings needs dashboard sign-in/);
+    // The next read asks for the server's view (the dashboard offered it) and draws exactly it.
+    await ctl.command('refresh');
+    assert.ok(ctl.calls.some((c) => c.path.startsWith('/api/views/home?')));
+    assert.deepEqual(JSON.parse(ctl.last('dashboard')), served);
+  } finally { ctl.c.stop(); }
+});
+
+test('Details draws the sheet the server built for this data, and the page\'s own when the server declines', async () => {
+  const served = {
+    id: 'codex:one', provider: 'codex', title: 'From the server', sub: '', subLead: '', state: 'Live',
+    profile: 'one', canMac: false, canWindows: false, note: '', meters: [], amounts: [], facts: [],
+    sectionId: 'codex', resetsMode: 'claim', resetRows: [], balances: [], reading: null, signIns: null,
+  };
+  const servedHome = {
+    version: 3, sections: [], cards: [], registry: [],
+    chrome: { statusLead: 'Updated', statusStrong: '30s ago', statusMore: 'live', statusTip: '', refreshing: false, username: '', host: '' },
+  };
+  const { server: base } = fixtureServer();
+  let details = { payload: served };
+  const server = async (method, path, body) => {
+    if (path.startsWith('/api/views/home?')) {
+      const answer = await base('GET', '/api/accounts/dashboard?platform=mac&refresh=false');
+      // the cut build's dashboard names the views it builds (`withOfferedViews`)
+      const dashboard = { ...answer.payload, server: { version: '', commit: null, views: ['home'] } };
+      return { payload: { schemaVersion: 1, dashboard, profiles: [], antigravity: null, view: servedHome } };
+    }
+    if (path.startsWith('/api/views/details?')) return details;
+    return base(method, path, body);
+  };
+  const ctl = await loadController(server, { stored: new Map([['aac.homeServerView', '1']]) });
+  try {
+    await ctl.act('details', 'codex:one');
+    const asked = ctl.calls.find((c) => c.path.startsWith('/api/views/details?'));
+    assert.ok(asked, 'the sheet asks the server for this account');
+    assert.match(asked.path, /id=codex%3Aone/);
+    assert.match(asked.path, /at=/);
+    assert.equal(JSON.parse(ctl.last('details')).title, 'From the server');
+
+    // A decline (a newer generation, an Open running) leaves the page's own words on screen.
+    details = { status: 404, payload: { error: 'No account view is available.' } };
+    await ctl.act('details-closed', '');
+    await ctl.act('details', 'codex:one');
+    assert.equal(JSON.parse(ctl.last('details')).title, 'one@example.test');
   } finally { ctl.c.stop(); }
 });
 

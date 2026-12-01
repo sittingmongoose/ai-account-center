@@ -383,25 +383,36 @@ export function createFrameDashboard({
     if (!onlineState && !isRefreshing && chrome.statusLead === 'Updated') chrome.statusLead = 'Offline';
     pushModel('chrome', JSON.stringify({ statusLead: chrome.statusLead, statusStrong: chrome.statusStrong, statusMore: chrome.statusMore }));
   }
+  // The Details panel's served copy: the server builds it from the dashboard answer this page drew (the same data, in
+  // the same context). A newer generation, a Claude Open in progress (its line lives only here) or any refusal leaves
+  // the page's own words in place.
+  let detailsAsked = 0;
+  async function servedDetails(id, sent, generation) {
+    try {
+      const reply = await request(`/api/views/details?platform=${platform}&id=${encodeURIComponent(id)}&at=${encodeURIComponent(sent.updatedAt)}`, { headers: { 'X-AAC-Home-Context': encodeURIComponent(JSON.stringify(homeContext())) } });
+      if (generation !== detailsAsked || openDetailsId !== id || data !== sent) return;
+      if (!reply || typeof reply !== 'object' || reply.id !== id) return;
+      view('details', JSON.stringify(reply));
+    } catch {
+      // the page's own view stays: the server declined for this data (a newer generation, an Open running)
+    }
+  }
   function renderDetails(id) {
     const v = data ? detailsViewModel(data, id, context({ refreshing: false })) : null;
     if (!v) { openDetailsId = ''; view('details', ''); return; }
     openDetailsId = id;
+    const generation = ++detailsAsked;
+    const sent = data;
     view('details', JSON.stringify(v));
+    // Ask for the server's view only where the dashboard offers Home (the cut build): the switched-off build, and the
+    // kit's synthetic data, keep the page's own.
+    if (!homeOffered || !sent || typeof sent.updatedAt !== 'string' || openProgress(claudeOpen.views(), profiles).size > 0) return;
+    void servedDetails(id, sent, generation);
   }
   // ---------------------------------------------------------------- reading (bridge.js refresh)
   /** `gate`: the first read waits for the settings and the time zone, which bridge.js applied before it. */
   async function refresh(force = false, restart = false, gate = null) {
     if (!authenticated) return;
-    if (authCheck?.accessMode === 'open') {
-      renderAccounts();
-      const v = dashboardViewModel(null, context());
-      v.chrome.statusLead = 'Dashboard sign-in is off';
-      v.chrome.statusMore = 'Sign in to read account usage';
-      v.sections = []; v.cards = [];
-      view('dashboard', JSON.stringify(v));
-      return;
-    }
     if (refreshing && !force && !restart) return refreshing;
     const generation = ++refreshGeneration;
     renderChrome(true);
