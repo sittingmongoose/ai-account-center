@@ -33,6 +33,9 @@ const slowTests = [
   // Starts the native store server on loopback and reads the built store module (criteria 2-3):
   // in the mixed fast bucket it measured 1516ms against the 1500ms budget at release 59's gate.
   'tests/unit/web-server/status/status-store-off.test.ts',
+  // Starts the native history store listener on loopback (criterion 2): in the mixed fast
+  // bucket it measured 1505ms against the 1500ms budget at release 60's assembly checks.
+  'tests/unit/store/store-native-routes.test.ts',
 ];
 // CommonJS-heavy JS suites stay slow by default because many of them mutate
 // module cache or process state. Opt them into `test:fast` only after they are
