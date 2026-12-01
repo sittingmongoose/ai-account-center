@@ -499,8 +499,8 @@ fn renewal(data: &Value) -> Option<&Map<String, Value>> {
 }
 
 /// `String(email || '').trim().toLowerCase()`, proven for ASCII only.
-fn address(email: &str) -> R<String> {
-    let t = trim(email);
+fn address(email: Option<&str>) -> R<String> {
+    let t = trim(email.unwrap_or(""));
     if !t.is_ascii() {
         return Err(Decline("case-map"));
     }
@@ -512,7 +512,10 @@ fn needs_for<'a>(data: &'a Value, email: Option<&str>) -> R<Vec<&'a Value>> {
     let Some(r) = renewal(data) else {
         return Ok(Vec::new());
     };
-    let want = email.map(address).transpose()?;
+    let want = match email {
+        Some(email) => Some(address(Some(email))?),
+        None => None,
+    };
     Ok(array(r.get("needsYou"))
         .iter()
         .filter(|need| {
@@ -530,7 +533,10 @@ pub fn sign_ins_for<'a>(cx: &Ctx, data: &'a Value, email: Option<&str>) -> R<Vec
     let Some(r) = renewal(data) else {
         return Ok(Vec::new());
     };
-    let addr = email.map(address).transpose()?.unwrap_or_default();
+    let addr = match email {
+        Some(email) => address(Some(email))?,
+        None => String::new(),
+    };
     if addr.is_empty() {
         return Ok(Vec::new());
     }
@@ -638,7 +644,7 @@ fn need_word(reason: Option<&Value>) -> R<String> {
     };
     Ok(match lookup(&NEED_WORDS, r)? {
         Some(word) => word.into(),
-        None => result_word(Some(reason))?,
+        None => result_word(reason)?,
     })
 }
 
@@ -689,14 +695,15 @@ fn row_words(cx: &Ctx, row: &Value, now: i64) -> R<String> {
         if end <= now { "ended" } else { "ends" },
         cx.fmt.date_time(end)?
     )];
-    match get(Some(row), "lastResult") {
-        Some(Value::String(result)) if result == "renewed" => {
-            if let Some(at) = valid_date(get(Some(row), "lastRenewAt"))? {
-                parts.push(format!("renewed {}", cx.fmt.day(at)?));
-            }
+    let last = get(Some(row), "lastResult");
+    if is_str(last, "renewed") {
+        match valid_date(get(Some(row), "lastRenewAt"))? {
+            Some(at) => parts.push(format!("renewed {}", cx.fmt.day(at)?)),
+            // A renewed row with no readable time is said its own way, as the JS `else if` does.
+            None => parts.push("last try: renewed".into()),
         }
-        Some(v) if truthy(Some(v)) => parts.push(format!("last try: {}", result_word(Some(v))?)),
-        _ => {}
+    } else if truthy(last) {
+        parts.push(format!("last try: {}", result_word(last)?));
     }
     if is_false(get(Some(row), "autoRenew")) {
         parts.push("not renewed automatically".into());
@@ -935,7 +942,6 @@ mod tests {
 
     /// 2026-11-11T14:47:00Z, the instant the JS suites pin (reset-rows.test.mjs).
     const NOW: i64 = 1_794_408_420_000;
-    const TODAY: &str = "2026-11-11T14:47:00Z";
 
     /// The page's path to the words: a UTC zone over the whole time domain and the clock injected, so every
     /// group is testable off the browser.
@@ -954,6 +960,10 @@ mod tests {
         }
     }
 
+    fn acc(account: &Value) -> Acc<'_> {
+        account.as_object().expect("an account")
+    }
+
     fn wins(account: &Value) -> Vec<Win<'_>> {
         array(account.get("windows"))
             .iter()
@@ -961,7 +971,7 @@ mod tests {
             .collect()
     }
 
-    fn facts(account: &Value) -> Vec<(String, String)> {
+    fn facts(account: Acc<'_>) -> Vec<(String, String)> {
         antigravity_plan_facts(account)
             .into_iter()
             .map(|f| (f.label, f.value))
@@ -985,7 +995,7 @@ mod tests {
             }
         });
         assert_eq!(
-            facts(&ultra),
+            facts(acc(&ultra)),
             vec![(
                 "Models".to_string(),
                 "Gemini; Orchestrator; Claude 5.5; GPT-OSS".to_string()
@@ -994,36 +1004,38 @@ mod tests {
         let gemini =
             json!({"provider": "antigravity", "antigravityPlan": {"models": ["Gemini 3.8 Flash"]}});
         assert_eq!(
-            facts(&gemini),
+            facts(acc(&gemini)),
             vec![("Models".to_string(), "Gemini only".to_string())]
         );
         let empty = json!({"provider": "antigravity", "antigravityPlan": {"models": []}});
         assert_eq!(
-            facts(&empty),
+            facts(acc(&empty)),
             vec![("Models".to_string(), "None".to_string())]
         );
         // No plan, another provider, or a plan without a model list: no row.
-        assert!(facts(&json!({"provider": "antigravity"})).is_empty());
+        assert!(facts(acc(&json!({"provider": "antigravity"}))).is_empty());
         assert!(
-            facts(&json!({"provider": "claude", "antigravityPlan": {"models": ["Gemini 4 Neon"]}}))
-                .is_empty()
+            facts(acc(
+                &json!({"provider": "claude", "antigravityPlan": {"models": ["Gemini 4 Neon"]}})
+            ))
+            .is_empty()
         );
         assert!(
-            facts(
+            facts(acc(
                 &json!({"provider": "antigravity", "antigravityPlan": {"models": "Gemini 4 Neon"}})
-            )
+            ))
             .is_empty()
         );
         // Two Claude versions sort and join with "/".
         let two = json!({"provider": "antigravity", "antigravityPlan": {"models": ["Claude Opus 5.5", "Claude Sonnet 5.4"]}});
         assert_eq!(
-            facts(&two),
+            facts(acc(&two)),
             vec![("Models".to_string(), "Claude 5.4/5.5".to_string())]
         );
         // A model the groups do not name keeps its own words, in order.
         let extra = json!({"provider": "antigravity", "antigravityPlan": {"models": ["Gemini 4 Neon", "Llama 7"]}});
         assert_eq!(
-            facts(&extra),
+            facts(acc(&extra)),
             vec![("Models".to_string(), "Gemini; Llama 7".to_string())]
         );
     }
@@ -1038,7 +1050,7 @@ mod tests {
                 "models": ["Gemini 4 Neon", "Orchestrator (Carbon)", "Claude Sonnet 5.5"]
             }
         });
-        let note = antigravity_plan_note(&ultra);
+        let note = antigravity_plan_note(acc(&ultra));
         let flat = note.split_whitespace().collect::<Vec<_>>().join(" ");
         assert!(flat.contains("Refreshes every 5 hours up to a weekly limit."));
         assert!(flat.contains("Models: Gemini 4 Neon, Orchestrator (Carbon), Claude Sonnet 5.5"));
@@ -1046,26 +1058,27 @@ mod tests {
         for line in note.split('\n') {
             assert!(line.encode_utf16().count() <= 40, "{line:?}");
         }
-        // Each paragraph starts after a blank line, as the Slint note's height expects.
-        assert!(note.starts_with('\n'));
-        assert_eq!(note.matches("\n\n").count(), 2);
-        // A pro plan gets no family line; no plan keeps the note empty.
+        // The paragraphs are lines of one note: no blank lines unless a paragraph is empty.
+        assert!(note.starts_with("Refreshes every 5 hours"));
+        assert!(!note.contains("\n\n"));
+        // The four sharing classes get the family line; another class does not; no plan keeps the note empty.
         let pro = json!({"provider": "antigravity", "antigravityPlan": {"class": "pro", "models": ["Gemini 4 Neon"]}});
-        assert!(!antigravity_plan_note(&pro).contains("Family members"));
+        assert!(antigravity_plan_note(acc(&pro)).contains("Family members"));
+        let free = json!({"provider": "antigravity", "antigravityPlan": {"class": "free", "models": ["Gemini 4 Neon"]}});
+        assert!(!antigravity_plan_note(acc(&free)).contains("Family members"));
         assert_eq!(
-            antigravity_plan_note(&json!({"provider": "antigravity"})),
+            antigravity_plan_note(acc(&json!({"provider": "antigravity"}))),
             ""
         );
         // A line reaching 40 keeps its last word; the next word moves to its own line.
         let exact = json!({"provider": "antigravity", "antigravityPlan": {"summary": "1234567890123456789012345678901234 56789"}});
-        let lines: Vec<&str> = antigravity_plan_note(&exact).split('\n').collect();
-        assert_eq!(lines, vec!["", "1234567890123456789012345678901234 56789"]);
+        let note = antigravity_plan_note(acc(&exact));
+        let lines: Vec<&str> = note.split('\n').collect();
+        assert_eq!(lines, vec!["1234567890123456789012345678901234 56789"]);
         let over = json!({"provider": "antigravity", "antigravityPlan": {"summary": "12345678901234567890123456789012345 56789"}});
-        let lines: Vec<&str> = antigravity_plan_note(&over).split('\n').collect();
-        assert_eq!(
-            lines,
-            vec!["", "12345678901234567890123456789012345", "56789"]
-        );
+        let note = antigravity_plan_note(acc(&over));
+        let lines: Vec<&str> = note.split('\n').collect();
+        assert_eq!(lines, vec!["12345678901234567890123456789012345", "56789"]);
     }
 
     #[test]
@@ -1078,7 +1091,7 @@ mod tests {
                 {"key": "gemini-weekly", "status": "ok"}
             ]
         });
-        let notice = antigravity_service_facts(&failed);
+        let notice = antigravity_service_facts(acc(&failed));
         assert_eq!(notice.len(), 1);
         assert_eq!(notice[0].label, "Notice");
         assert_eq!(
@@ -1090,19 +1103,19 @@ mod tests {
             "provider": "antigravity",
             "windows": [{"key": "cli-x", "status": "unavailable"}, {"key": "gemini-x", "status": "unavailable"}]
         });
-        let words: Vec<String> = antigravity_service_facts(&both)
+        let words: Vec<String> = antigravity_service_facts(acc(&both))
             .into_iter()
             .map(|f| f.value)
             .collect();
         assert_eq!(words.len(), 2);
         assert!(words[1].starts_with("The Antigravity app quota could not be read this time;"));
         assert!(
-            antigravity_service_facts(
+            antigravity_service_facts(acc(
                 &json!({"provider": "antigravity", "windows": [{"key": "cli-x", "status": "ok"}]})
-            )
+            ))
             .is_empty()
         );
-        assert!(antigravity_service_facts(&json!({"provider": "claude", "windows": [{"key": "cli-x", "status": "unavailable"}]})).is_empty());
+        assert!(antigravity_service_facts(acc(&json!({"provider": "claude", "windows": [{"key": "cli-x", "status": "unavailable"}]}))).is_empty());
     }
 
     #[test]
@@ -1130,7 +1143,7 @@ mod tests {
         );
         let account: Value = serde_json::from_str(&text).expect("account");
         let wins = wins(&account);
-        let rows = reset_rows_of(&account, &wins).expect("rows");
+        let rows = reset_rows_of(acc(&account), &wins).expect("rows");
         let seen: Vec<(&str, &str, f64)> = rows
             .iter()
             .map(|r| (r.state, r.refills.as_str(), r.left))
@@ -1148,8 +1161,8 @@ mod tests {
         assert_eq!(rows[0].expires_at_ms, Some(1_796_914_020_000));
         assert_eq!(rows[2].expires_at_ms, None);
         assert_eq!(rows[0].count, 1.0);
-        assert!(is_reset_window(&account, &wins[0]));
-        assert!(!is_reset_window(&account, &wins[5]));
+        assert!(is_reset_window(acc(&account), &wins[0]));
+        assert!(!is_reset_window(acc(&account), &wins[5]));
     }
 
     #[test]
@@ -1161,7 +1174,7 @@ mod tests {
             ]}"#,
         )
         .expect("codex");
-        let rows = reset_rows_of(&codex, &wins(&codex)).expect("rows");
+        let rows = reset_rows_of(acc(&codex), &wins(&codex)).expect("rows");
         assert_eq!(rows.len(), 1);
         assert_eq!(
             (rows[0].state, rows[0].left, rows[0].count),
@@ -1177,7 +1190,7 @@ mod tests {
             ]}"#,
         )
         .expect("zai");
-        let rows = reset_rows_of(&zai, &wins(&zai)).expect("rows");
+        let rows = reset_rows_of(acc(&zai), &wins(&zai)).expect("rows");
         let seen: Vec<(&str, &str, f64)> = rows
             .iter()
             .map(|r| (r.refills.as_str(), r.state, r.count))
@@ -1191,9 +1204,9 @@ mod tests {
         );
         assert!(rows.iter().all(|r| r.key.starts_with("zai:a|reset-packs-")));
         // The pack keys are windows; a plain usage window is not.
-        assert!(is_reset_window(&zai, &wins(&zai)[0]));
+        assert!(is_reset_window(acc(&zai), &wins(&zai)[0]));
         assert!(!is_reset_window(
-            &json!({"id":"z","provider":"zai"}),
+            acc(&json!({"id":"z","provider":"zai"})),
             &wins(&json!({"windows":[{"key":"5h"}]}))[0]
         ));
     }
@@ -1206,7 +1219,7 @@ mod tests {
             "source": "Verified quota", "host": "windows",
             "message": "Showing the last successful reading; live usage is unavailable."
         });
-        let g = reading_group(&ctx(), &account, "party").expect("group");
+        let g = reading_group(&ctx(), acc(&account), "party").expect("group");
         assert_eq!(g.lead, "Cached.");
         assert_eq!(
             g.rest,
@@ -1230,17 +1243,17 @@ mod tests {
         // Fetched shows only when it differs from Sampled by more than 90 s.
         let later = json!({"provider": "claude", "status": "cached", "sampledAt": "2026-11-11T14:46:00Z",
             "fetchedAt": "2026-11-11T14:47:00Z", "source": "Verified quota", "host": "windows", "message": ""});
-        let later = reading_group(&ctx(), &later, "").expect("group");
+        let later = reading_group(&ctx(), acc(&later), "").expect("group");
         let labels: Vec<&str> = later.rows.iter().map(|r| r.label.as_str()).collect();
         assert_eq!(labels, vec!["Read from"]);
         let apart = json!({"provider": "claude", "status": "cached", "sampledAt": "2026-11-11T14:46:00Z",
             "fetchedAt": "2026-11-11T14:56:00Z", "source": "Verified quota", "host": "windows", "message": ""});
-        let apart = reading_group(&ctx(), &apart, "").expect("group");
+        let apart = reading_group(&ctx(), acc(&apart), "").expect("group");
         let labels: Vec<&str> = apart.rows.iter().map(|r| r.label.as_str()).collect();
         assert_eq!(labels, vec!["Read from", "Fetched"]);
         // A reading with no message says the word for its status; no sample is said, not invented.
         let bare =
-            reading_group(&ctx(), &json!({"status": "ok", "host": "mac"}), "").expect("group");
+            reading_group(&ctx(), acc(&json!({"status": "ok", "host": "mac"})), "").expect("group");
         assert_eq!(bare.rest, "Read from the provider at the last refresh.");
         assert_eq!(bare.head, "Never sampled");
         assert_eq!(bare.rows[0].value, "On Mac");
@@ -1306,7 +1319,7 @@ mod tests {
                 "Sign-in · Nas1"
             ]
         );
-        assert_eq!(facts[0].value, "Automatic, by the runner on the Mac");
+        assert_eq!(facts[0].value, "Automatic, by the runner on Mac");
         assert!(facts[1].value.starts_with("Signed in until "));
         assert_eq!(
             facts[2].value,
@@ -1368,7 +1381,7 @@ mod tests {
         let facts = claude_sign_in_facts(&ctx(), &stopped, Some("a@example.com")).expect("facts");
         assert_eq!(
             facts[0].value,
-            "Stopped: the runner on the Mac last reported Nov 11, 2:46 PM"
+            "Stopped: the runner on Mac last reported Nov 11, 2:46 PM"
         );
         // A stale runner with no readable report says "long ago", never a made-up time.
         let unreadable = data(renewal(
@@ -1379,7 +1392,7 @@ mod tests {
             claude_sign_in_facts(&ctx(), &unreadable, Some("a@example.com")).expect("facts");
         assert_eq!(
             facts[0].value,
-            "Stopped: the runner on the Mac last reported long ago"
+            "Stopped: the runner on Mac last reported long ago"
         );
     }
 
