@@ -962,3 +962,39 @@ fn mismatched_evidence_receipt_is_rejected_on_a_live_owner() {
         );
     });
 }
+
+/// cl-token-fence L4: a synthetic double click in one JS task (`b.click(); b.click()`) must start
+/// one read, not two. A person cannot make it: the first click moves the dialog out of the expired
+/// state and the button is gone on the next render.
+#[test]
+fn a_second_reopen_click_in_one_task_starts_no_second_read() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    Owner::new().with(|| {
+        let dialog = RwSignal::new(Dialog::Closed);
+        let calls = Rc::new(Cell::new(0));
+        let c = calls.clone();
+        let d = dialog;
+        reopen_expired(d, move || {
+            c.set(c.get() + 1);
+            d.set(Dialog::Opening {
+                grant_key: "grant".into(),
+            });
+        });
+        assert_eq!(calls.get(), 1);
+        assert!(matches!(
+            dialog.get_untracked(),
+            Dialog::Opening { .. }
+        ));
+        let c = calls.clone();
+        let d = dialog;
+        reopen_expired(d, move || {
+            c.set(c.get() + 1);
+        });
+        assert_eq!(
+            calls.get(),
+            1,
+            "the synthetic second click must not start a second read"
+        );
+    });
+}
