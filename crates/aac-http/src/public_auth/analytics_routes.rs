@@ -730,9 +730,13 @@ pub(super) async fn analytics_view(
             "The page context is too large.",
         );
     }
-    let context: ViewContext = match crate::home_fed::uri_decode(&context)
-        .and_then(|json| serde_json::from_str(&json).ok())
-    {
+    // An open dashboard from before the upgrade may still send plain ASCII JSON.
+    let context_json = if context.trim_start().starts_with('{') {
+        Some(context)
+    } else {
+        crate::home_fed::uri_decode(&context)
+    };
+    let context: ViewContext = match context_json.and_then(|json| serde_json::from_str(&json).ok()) {
         Some(context) => context,
         None => {
             return refused(

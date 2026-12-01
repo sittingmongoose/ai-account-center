@@ -1030,25 +1030,28 @@ async fn check_saved_quota_history(client: &Client, base: &str, cookie: &str) {
     assert_eq!(account["windows"][0]["usedPercent"], Value::Null);
     assert_eq!(account["windows"][0]["points"][0]["usedPercent"], 37);
 
-    let context = json!({
+    let mut context = json!({
         "probe": aac_num::intl::probe(aac_num::intl::STYLES[1]),
         "zone": {"from":0,"to":aac_num::ecma::MAX_TIME,"offsets":[[0,0]]},
         "zoneName":"UTC\u{00a0}",
         "page":{"range":"7d"}
-    })
-    .to_string();
+    });
     // Percent-encode the same UTF-8 bytes the browser sends via encodeURIComponent.
     let mut encoded = String::new();
-    for byte in context.bytes() {
+    for byte in context.to_string().bytes() {
         write!(encoded, "%{byte:02X}").unwrap();
     }
-    let view = client
-        .get(format!("{base}/api/views/analytics?platform=windows&range=7d&provider=zai&account=fixture-account&tz=UTC"))
-        .header(header::COOKIE, cookie)
-        .header("x-aac-analytics-context", encoded)
-        .send()
-        .await
-        .unwrap();
-    let view = json_reply(view, StatusCode::OK, true).await;
-    assert_eq!(view["view"]["version"], 7);
+    context["probe"] = json!(aac_num::intl::probe(aac_num::intl::STYLES[0]));
+    context["zoneName"] = json!("UTC (100% fixture)");
+    for context_header in [encoded, context.to_string()] {
+        let view = client
+            .get(format!("{base}/api/views/analytics?platform=windows&range=7d&provider=zai&account=fixture-account&tz=UTC"))
+            .header(header::COOKIE, cookie)
+            .header("x-aac-analytics-context", context_header)
+            .send()
+            .await
+            .unwrap();
+        let view = json_reply(view, StatusCode::OK, true).await;
+        assert_eq!(view["view"]["version"], 7);
+    }
 }

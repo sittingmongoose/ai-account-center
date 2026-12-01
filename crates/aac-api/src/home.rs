@@ -65,7 +65,7 @@ pub struct MeterView {
     pub full_label: String,
     /// A real reading to draw.
     pub has_value: bool,
-    /// Used percent; 0 when there is no reading (`has_value` says which).
+    /// Used percent. A rejected reading has no value. An empty slot can carry 0 with `has_value` false.
     #[serde(serialize_with = "js_number")]
     pub value: Option<f64>,
     /// The percent in words.
