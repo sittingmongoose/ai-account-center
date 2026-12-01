@@ -1,6 +1,6 @@
 // Made-up Analytics data (GET /api/accounts/analytics, schemaVersion 1) for the device checks, the browser kit and
 // the Leptos page's fixtures. Invented accounts and numbers only, shaped like
-// src/web-server/services/account-analytics-types.ts. Deterministic for a given `now` (a seeded generator), and every
+// the native server's Analytics view (crates/aac-http). Deterministic for a given `now` (a seeded generator), and every
 // model's cost is its tokens at the page's own rates, so the cost split reconciles.
 //   analyticsFixture({ range: '7d', now: Date.now(), accounts })   accounts: the dashboard accounts to give history
 import { readFileSync } from 'node:fs';

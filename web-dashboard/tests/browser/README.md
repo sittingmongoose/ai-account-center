@@ -126,7 +126,7 @@ exercise card media, answers, and the Scoreboard's run ingest.
 
 ```js
 export default async function (t) {
-	await t.app.stub('/api/accounts/dashboard', fixture);   // synthetic data, shaped like src/web-server/services/*-types.ts
+	await t.app.stub('/api/accounts/dashboard', fixture);   // synthetic data, shaped like the native server's /api/accounts/dashboard answer
 	await t.app.open({ page: 'analytics' });
 	await t.page.waitForSelector('.ax-page .kpi');
 	await t.crop('quota-head', '.ax-page .quota-head', 'quota header title at 1360 px: not cut off');

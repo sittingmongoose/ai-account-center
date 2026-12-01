@@ -100,9 +100,10 @@ jobs:
       - name: Validate Leptos dashboard
         run: bun run ui:validate
 
-      # The spec suite (tests/spec/read-http-parity.ts) needs the real history store module, as
-      # the landing gate builds it (scripts/ci-parity-gate.sh). Build both Linux modules here and
-      # ship them to the test job in dist/native.
+      # The native-module tests (tests/unit/store, tests/unit/web-server/status) need the real
+      # history store and status reader modules, as the landing gate builds them
+      # (scripts/ci-parity-gate.sh). Build both Linux modules here and ship them to the test job
+      # in dist/native.
       - name: Restore native module build cache
         uses: actions/cache@v4
         with:

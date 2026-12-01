@@ -388,22 +388,22 @@ against both TCP tables; unsigned requests are tested over the real Unix socket.
 
 On the VM use `AAC_NO_LOCAL_RUST_BUILD=1` and a temporary `CCS_HOME`. After
 `bun run build:server`, copy the Nas1-built binary into the ignored
-`dist/native/aac-http` and native fixture modules as described in the contract harness, then run:
+`dist/native/aac-http`, then run the current spec entry points:
 
 ```sh
-export AAC_RUST_SERVICE_BINARY="$PWD/dist/native/aac-http"
-AAC_RUST_SERVICE=off node tests/spec/run.mjs
-AAC_RUST_SERVICE=on node tests/spec/run.mjs
-AAC_RUST_SERVICE=shadow node tests/spec/run.mjs
+export AAC_RUST_PUBLIC_BINARY="$PWD/dist/native/aac-http"
+node tests/spec/run.mjs
 ```
 
-`run.mjs` ends with `tests/spec/rust-lifecycle.mjs`, which runs under Node on `dist/` and the
-real binary: keep-alive (20 requests, one connection), a killed service restarted after its
-backoff, an in-place upgrade never attached, a root too long for a socket path, the sweep, the
-named declines with the bridge diagnostics golden (`contract/l1-bridge-diag.json`), and a feed
-answered by `facts-needed`. The deadline under a stuck read, the pool bound and the cancel are
-checked in `crates/aac-http/tests/lifecycle.rs` with an `LD_PRELOAD` slow-read shim (Linux,
-needs `cc`), and in `limits.rs`.
+`run.mjs` runs the inventory, the shared tables, the one-file policy and the number vectors;
+with `AAC_RUST_PUBLIC_BINARY` it adds the recorded route-contract replays (`m6-tray-parity.ts`,
+`m6-public-contract.ts`). The TypeScript-mode harnesses (`rust-lifecycle.mjs`, the `*-parity.ts`
+suites) went with `src/`; their Rust-side replacements cover the fed paths, the named declines,
+`facts-needed`, a restarted service holding no feed, an over-long socket root, and the deadline
+under a stuck read with the bound on blocking reads, in `crates/aac-http/tests/lifecycle.rs`
+(with an `LD_PRELOAD` slow-read shim on Linux, which needs `cc`). Keep-alive (20 requests, one
+connection), an in-place upgrade never attached and the startup sweep have no automated
+replacement yet.
 
 `account-read-parity.ts` runs the four account read routes through the real TS
 routers in all three modes against `contract/m3-part3-account-reads.json`, then
