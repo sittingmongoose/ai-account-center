@@ -719,6 +719,9 @@ fn row_words(cx: &Ctx, row: &Value, now: i64) -> R<String> {
 
 /// The browser session that approves this account's renewals, or "".
 fn browser_session(cx: &Ctx, r: &Map<String, Value>, email: Option<&str>) -> R<String> {
+    let Some(email) = email else {
+        return Ok(String::new());
+    };
     let addr = address(email)?;
     let Some(session) = array(r.get("browserSessions"))
         .iter()
