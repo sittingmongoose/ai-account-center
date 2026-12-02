@@ -17,7 +17,11 @@ export default async (ctx) => {
       if (s?.home) fs.rmSync(s.home, { recursive: true, force: true });
     },
     server: (_, s) => ({
-      command: [process.execPath, path.join(leptos, 'dev', 'serve.mjs'), String(port)],
+      command: [
+        process.env.AAC_XTASK_BINARY || path.resolve(leptos, '../../target/debug', process.platform === 'win32' ? 'aac-xtask.exe' : 'aac-xtask'),
+        'dev', 'serve', String(port),
+      ],
+      cwd: path.resolve(leptos, '../..'),
       url: `http://${ctx.reachHost}:${port}/app/status`,
       timeoutMs: 30000,
       env: {

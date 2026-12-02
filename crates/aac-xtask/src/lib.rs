@@ -15,6 +15,8 @@ pub mod test_run;
 pub mod ui;
 pub mod wire_words;
 
+mod dev;
+
 use std::error::Error;
 use std::fmt;
 use std::fs;
@@ -69,6 +71,7 @@ pub fn dispatch(root: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
         return Err(Box::new(SilentExit(2)));
     };
     match cmd.as_str() {
+        "dev" => dev::run(root, rest),
         "-h" | "--help" | "help" => {
             print_usage();
             Ok(())
@@ -90,4 +93,5 @@ fn print_usage() {
     println!(
         "Usage: aac-xtask <command> [args...]\n\nCommands:\n  build         Build dashboard UI and native artifacts\n  clean         Remove generated outputs and preserve the built UI\n  ui-validate   Validate built Leptos UI artifacts\n  release       Verify, stage, and rehearse release packages\n  check         Check personal details, line endings, docs, inventory, and wire vocabulary\n  perf          Run memory budget benchmark or generate synthetic fixture\n  fixture       Generate Status or Scoreboard reports\n  test          Run the fast, slow, or all Bun test buckets\n  scratch       Report free scratch space and its biggest entries"
     );
+    println!("  dev           Serve Leptos with local fixture data");
 }

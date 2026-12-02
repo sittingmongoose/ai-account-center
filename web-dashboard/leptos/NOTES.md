@@ -66,6 +66,11 @@ Chrome's checks passed while these were wrong on the phone; test WebKit before c
 - **Tokens live in the stylesheet.** The colour block of `style/app.css` was generated from `theme.slint` while Slint
   shipped; since Slint was retired (2026-11-14) it is the source. `web-dashboard/tests/leptos-style.test.mjs` keeps
   its light and dark sets complete and alike and fails on pills, chips, dots, side bars or tinted boxes.
-- **Dev data:** `dev/serve.mjs` serves `fixtures/status-design-view.json`, with `spend-by-stream.json` and
-  `scoreboard-by-model.json` (the golden output of CONTRACT-spend-bymodel.md's reference scripts) until the server sends them.
+- **Dev data:** From the repository root, run `cargo run --locked -p aac-xtask -- dev serve [port] [fixture.json]`.
+  The default port is 8790. Open `http://127.0.0.1:8790/app/status` after building `web-dashboard/leptos/pkg`.
+  The server loads `fixtures/status-design-view.json` by default with the companion Spend by Stream and Scoreboard
+  by Model fixtures. Answers edit the in-memory Status view. Visit `/__reset` to reload the fixture.
 - **Whole-page images:** `tests/browser/frames/` shoots both pages in the five formats (`--set out=<folder>`).
+  Build the fixture server with `cargo build --locked -p aac-xtask` on a build host. The kit runs
+  `target/debug/aac-xtask` (or `aac-xtask.exe` on Windows). Set `AAC_XTASK_BINARY` to the absolute path
+  of the executable if you use a custom Cargo target directory or copy the binary from a build host.
