@@ -461,9 +461,18 @@ fn claude_target_from_launcher(
     })
 }
 
+/// A runnable Claude credential-host target and its configured role in the profile.
+struct ClaudeHostTarget {
+    target: Target,
+    /// The profile configures a primary (Windows) launcher ahead of this host. Decided from the
+    /// profile, before runnable-target filtering, so a primary that this computer cannot reach
+    /// (a local-only Windows launcher seen from Linux) never promotes the fallback to primary.
+    fallback: bool,
+}
+
 /// `listClaudeDesktopProfiles` + the adapter's lookup: runnable Claude credential-host targets for
 /// `claude:<id ?? email>`, preferring Windows first and falling back to Mac Keychain hosts.
-fn claude_targets(ccs: &Path, account: &str) -> Res<Vec<Target>> {
+fn claude_targets(ccs: &Path, account: &str) -> Res<Vec<ClaudeHostTarget>> {
     let invalid = "inventory-invalid";
     let unavailable = "credential-host-unavailable";
     // Over 4 MiB is over the TS limit of 1 Mi UTF-16 units whatever the characters are.
@@ -498,6 +507,7 @@ fn claude_targets(ccs: &Path, account: &str) -> Res<Vec<Target>> {
         }
     }
     let profile = found.ok_or(unavailable)?;
+    let mac_is_fallback = profile.windows.is_some();
     let mut targets = Vec::new();
     if let Some(windows) = profile.windows
         && let Some(target) = claude_target_from_launcher(
@@ -507,7 +517,10 @@ fn claude_targets(ccs: &Path, account: &str) -> Res<Vec<Target>> {
             windows,
         )
     {
-        targets.push(target);
+        targets.push(ClaudeHostTarget {
+            target,
+            fallback: false,
+        });
     }
     if let Some(mac) = profile.mac
         && let Some(target) = claude_target_from_launcher(
@@ -517,7 +530,10 @@ fn claude_targets(ccs: &Path, account: &str) -> Res<Vec<Target>> {
             mac,
         )
     {
-        targets.push(target);
+        targets.push(ClaudeHostTarget {
+            target,
+            fallback: mac_is_fallback,
+        });
     }
     if targets.is_empty() {
         return Err(unavailable);
@@ -529,6 +545,7 @@ fn claude_profile(ccs: &Path, account: &str) -> Res<Target> {
     claude_targets(ccs, account)?
         .into_iter()
         .next()
+        .map(|host| host.target)
         .ok_or("credential-host-unavailable")
 }
 
@@ -542,6 +559,7 @@ fn resolve_claude_for_write(ccs: &Path, account: &str, write: &Value) -> Res<Tar
     {
         return targets
             .into_iter()
+            .map(|host| host.target)
             .find(|target| match target {
                 Target::Claude {
                     platform, ssh_host, ..
@@ -553,6 +571,7 @@ fn resolve_claude_for_write(ccs: &Path, account: &str, write: &Value) -> Res<Tar
     targets
         .into_iter()
         .next()
+        .map(|host| host.target)
         .ok_or("credential-host-unavailable")
 }
 
@@ -1820,8 +1839,11 @@ pub(crate) fn read(ctx: &SourceContext, db: &Path, account: &str) -> Res<Value> 
         let targets = claude_targets(&ctx.ccs, account)?;
         let mut last_err: Option<&'static str> = None;
         let mut captured: Option<aac_status::reset_claude_source::CapturedIdentity> = None;
-        for (index, target) in targets.iter().enumerate() {
-            match read_claude_target(ctx, db, account, target, index > 0, captured.as_ref()) {
+        for host in &targets {
+            // The configured role, not the position after filtering, decides whether this host
+            // must match the identity already captured or bound on the route.
+            let fallback = host.fallback;
+            match read_claude_target(ctx, db, account, &host.target, fallback, captured.as_ref()) {
                 Ok(snapshot) => return Ok(snapshot),
                 Err(failure) => {
                     if let Some(id) = failure.captured {
@@ -1831,7 +1853,7 @@ pub(crate) fn read(ctx: &SourceContext, db: &Path, account: &str) -> Res<Value> 
                     if !claude_read_fallback_allowed(err) {
                         // A fallback host refusing identity matching still fails closed, but
                         // must not replace the primary host's login-required reason.
-                        if index > 0
+                        if fallback
                             && err == "stale-inventory"
                             && let Some(prev) = last_err
                         {
@@ -2506,6 +2528,35 @@ if action == 'read':
             std::fs::write(&self.state_file, state.to_string()).unwrap();
         }
 
+        /// Rewrite the `dual` profile: `windows` is `None` (Mac-only), `Some(false)` (a
+        /// local-only Windows launcher with no `sshHost`) or `Some(true)` (Windows over SSH).
+        fn set_profile(&self, windows: Option<bool>) {
+            let mut profile = json!({
+                "id": "dual",
+                "email": "fixture@example.com",
+                "mac": {
+                    "launcherName": "Claude (dual)",
+                    "profilePath": "/Users/fixture/Library/Application Support/Claude-dual",
+                    "sshHost": "fixture-mac"
+                }
+            });
+            if let Some(ssh) = windows {
+                let mut launcher = json!({
+                    "launcherName": "Claude (dual)",
+                    "profilePath": "C:\\Users\\fixture\\AppData\\Roaming\\Claude-dual"
+                });
+                if ssh {
+                    launcher["sshHost"] = json!("fixture-win");
+                }
+                profile["windows"] = launcher;
+            }
+            std::fs::write(
+                self.ctx.ccs.join("claude-desktop-profiles.json"),
+                json!({"version": 1, "profiles": [profile]}).to_string(),
+            )
+            .unwrap();
+        }
+
         fn take_calls(&self) -> Vec<Value> {
             let text = std::fs::read_to_string(&self.log_file).unwrap_or_default();
             let _ = std::fs::remove_file(&self.log_file);
@@ -2787,6 +2838,159 @@ if action == 'read':
             let _ = fixture.take_calls();
         }
     }
+    #[cfg(unix)]
+    fn dual_state(win: (&str, &str, &str), mac: (&str, &str, &str)) -> Value {
+        json!({
+            "win": {
+                "mode": win.0,
+                "account": win.1,
+                "org": win.2,
+                "binding": "a".repeat(64),
+                "grantId": "win_grant",
+                "resetsLeft": 1
+            },
+            "mac": {
+                "mode": mac.0,
+                "account": mac.1,
+                "org": mac.2,
+                "binding": "b".repeat(64),
+                "grantId": "mac_grant",
+                "resetsLeft": 3
+            }
+        })
+    }
+
+    /// Release 66 deep review, finding 1: a dual-host profile bound on Windows whose Windows
+    /// launcher then loses its `sshHost`. Linux cannot run that local-only Windows target, so
+    /// the Mac is the only runnable host, but it keeps its configured fallback role: a Mac on
+    /// another organization, or another account under the same email, never replaces the bound
+    /// canonical key and never runs a provider read.
+    #[cfg(unix)]
+    #[test]
+    fn local_only_windows_launcher_keeps_the_mac_a_fallback_for_a_bound_route() {
+        const ACCT_A: &str = "11111111-1111-1111-1111-111111111111";
+        const ACCT_B: &str = "22222222-2222-2222-2222-222222222222";
+        const ORG_W: &str = "33333333-3333-3333-3333-333333333333";
+        const ORG_M: &str = "44444444-4444-4444-4444-444444444444";
+
+        for (mac_acct, mac_org) in [(ACCT_A, ORG_M), (ACCT_B, ORG_W)] {
+            let fixture =
+                DualClaudeFixture::new(dual_state(("ok", ACCT_A, ORG_W), ("ok", ACCT_A, ORG_W)));
+            let first = read(&fixture.ctx, &fixture.db, "claude:dual").unwrap();
+            assert_eq!(first["identity"]["host"], "windows:fixture-win");
+            let first_snap: aac_status::reset::Snapshot = serde_json::from_value(first).unwrap();
+            let mut store = aac_status::reset::Store::open(&fixture.db).unwrap();
+            let inv = store
+                .inventory("claude:dual", &first_snap, 1700000000000, &"1".repeat(64))
+                .unwrap();
+            assert_eq!(inv["status"], "ok");
+            let bound = canonical_claude_key(ACCT_A, ORG_W);
+            assert_eq!(inv["canonicalAccountKey"], bound);
+            let _ = fixture.take_calls();
+
+            fixture.set_profile(Some(false));
+            fixture.set_state(dual_state(("ok", ACCT_A, ORG_W), ("ok", mac_acct, mac_org)));
+            assert_eq!(
+                read(&fixture.ctx, &fixture.db, "claude:dual").map(|snap| snap["identity"].clone()),
+                Err("stale-inventory"),
+                "a mismatched Mac ({mac_acct}, {mac_org}) must fail closed with no snapshot or grants"
+            );
+            let calls = fixture.take_calls();
+            assert_eq!(calls.len(), 1, "{calls:?}");
+            assert_eq!(calls[0]["alias"], "fixture-mac");
+            assert_eq!(calls[0]["action"], "capture");
+            assert!(
+                !calls.iter().any(|c| c["action"] == "read"),
+                "the Mac must never run a provider read: {calls:?}"
+            );
+            let pending = store.pending("claude:dual", 1700000000000).unwrap();
+            assert_eq!(pending["canonicalAccountKey"], bound);
+            assert!(pending.get("reason").is_none(), "{pending}");
+        }
+    }
+
+    /// The success control for the local-only Windows launcher: a Mac on the bound account and
+    /// organization still serves the route as its fallback.
+    #[cfg(unix)]
+    #[test]
+    fn local_only_windows_launcher_still_falls_back_to_a_matching_mac() {
+        const ACCT_A: &str = "11111111-1111-1111-1111-111111111111";
+        const ORG_W: &str = "33333333-3333-3333-3333-333333333333";
+
+        let fixture =
+            DualClaudeFixture::new(dual_state(("ok", ACCT_A, ORG_W), ("ok", ACCT_A, ORG_W)));
+        let first = read(&fixture.ctx, &fixture.db, "claude:dual").unwrap();
+        let first_snap: aac_status::reset::Snapshot = serde_json::from_value(first).unwrap();
+        let mut store = aac_status::reset::Store::open(&fixture.db).unwrap();
+        store
+            .inventory("claude:dual", &first_snap, 1700000000000, &"1".repeat(64))
+            .unwrap();
+        let _ = fixture.take_calls();
+
+        fixture.set_profile(Some(false));
+        let snapshot = read(&fixture.ctx, &fixture.db, "claude:dual").unwrap();
+        assert_eq!(snapshot["identity"]["host"], "mac:fixture-mac");
+        assert_eq!(snapshot["identity"]["account"], ACCT_A);
+        assert_eq!(snapshot["identity"]["organization"], ORG_W);
+        let calls = fixture.take_calls();
+        assert!(
+            calls.iter().all(|c| c["alias"] == "fixture-mac"),
+            "{calls:?}"
+        );
+        let snap: aac_status::reset::Snapshot = serde_json::from_value(snapshot).unwrap();
+        let inv = store
+            .inventory("claude:dual", &snap, 1700000000000, &"2".repeat(64))
+            .unwrap();
+        assert_eq!(inv["status"], "ok");
+        assert_eq!(
+            inv["canonicalAccountKey"],
+            canonical_claude_key(ACCT_A, ORG_W)
+        );
+        assert_eq!(inv["grants"][0]["resetsLeft"], 3);
+    }
+
+    /// A Mac-only profile has no primary ahead of it, so the Mac stays primary: it binds the
+    /// route on its first read and a later capture on another organization rebinds it the way
+    /// any primary host does.
+    #[cfg(unix)]
+    #[test]
+    fn mac_only_profile_keeps_the_mac_primary() {
+        const ACCT_A: &str = "11111111-1111-1111-1111-111111111111";
+        const ORG_W: &str = "33333333-3333-3333-3333-333333333333";
+        const ORG_M: &str = "44444444-4444-4444-4444-444444444444";
+
+        let fixture =
+            DualClaudeFixture::new(dual_state(("ok", ACCT_A, ORG_W), ("ok", ACCT_A, ORG_W)));
+        fixture.set_profile(None);
+        let first = read(&fixture.ctx, &fixture.db, "claude:dual").unwrap();
+        assert_eq!(first["identity"]["host"], "mac:fixture-mac");
+        let first_snap: aac_status::reset::Snapshot = serde_json::from_value(first).unwrap();
+        let mut store = aac_status::reset::Store::open(&fixture.db).unwrap();
+        let inv = store
+            .inventory("claude:dual", &first_snap, 1700000000000, &"1".repeat(64))
+            .unwrap();
+        assert_eq!(inv["status"], "ok");
+        assert_eq!(
+            inv["canonicalAccountKey"],
+            canonical_claude_key(ACCT_A, ORG_W)
+        );
+        let calls = fixture.take_calls();
+        assert!(
+            calls.iter().all(|c| c["alias"] == "fixture-mac"),
+            "{calls:?}"
+        );
+
+        fixture.set_state(dual_state(("ok", ACCT_A, ORG_W), ("ok", ACCT_A, ORG_M)));
+        let moved = read(&fixture.ctx, &fixture.db, "claude:dual")
+            .unwrap_or_else(|e| panic!("a Mac-only primary must rebind, got {e}"));
+        assert_eq!(moved["identity"]["organization"], ORG_M);
+        let pending = store.pending("claude:dual", 1700000000000).unwrap();
+        assert_eq!(
+            pending["canonicalAccountKey"],
+            canonical_claude_key(ACCT_A, ORG_M)
+        );
+    }
+
     /// A synthetic Codex `auth.json`: an id_token naming `account` and `email`, an access token
     /// expiring at `expires_s` and the `last_refresh` stamp (omitted when `None`).
     fn codex_auth(account: &str, email: &str, expires_s: i64, renewed: Option<&str>) -> String {
