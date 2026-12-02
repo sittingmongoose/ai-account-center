@@ -287,7 +287,7 @@ export const tests = {
 		}), section);
 		await t.check('the reading is the newer live sample', /\d:\d\d.*, (just now|\dm ago)$/.test(seen.reading), seen.reading);
 		await t.check('the Grants head is not the quota reading time', seen.head !== `Last reported ${seen.reading}`, JSON.stringify(seen));
-		await t.check('the Grants head carries the grants\' own two-hour-old sample', /^Last reported .*\d:\d\d.*, 2h ago$/.test(seen.head), seen.head);
+		await t.check('the Grants head carries the grants\' own two-hour-old sample', /^Last reported .*\d:\d\d.*, 2h(?: 0m)? ago$/.test(seen.head), seen.head);
 		await t.equal('one shared grant sample needs no row times', seen.rowTimes, 0);
 		await t.shot('grants-retained-sample', 'Retained Claude grants dated by their own two-hour-old sample under a live quota reading. Synthetic data only.');
 	},
