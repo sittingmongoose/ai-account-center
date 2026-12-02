@@ -107,4 +107,15 @@ mod tests {
         assert_eq!(email(b"{}"), None);
         assert_eq!(email(b"broken"), None);
     }
+
+    /// G-02: off Mac the verb is refused, never the dead Python fallback.
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn off_mac_muse_login_is_refused_never_a_python_fallback() {
+        let answer = run(&json!({"homeId":null}));
+        assert!(
+            matches!(answer, Err(ref failure) if failure.cause == Cause::Refused),
+            "{answer:?}"
+        );
+    }
 }

@@ -103,4 +103,15 @@ mod tests {
         assert!(!same_uid("502\n", "501\n"));
         assert!(!same_uid("\n", "\n"));
     }
+
+    /// G-02: off Mac the verb is refused, never the dead Python fallback.
+    #[cfg(not(target_os = "macos"))]
+    #[tokio::test]
+    async fn off_mac_cursor_open_is_refused_never_a_python_fallback() {
+        let answer = run(&json!({})).await;
+        assert!(
+            matches!(answer, Err(ref failure) if failure.cause == Cause::Refused),
+            "{answer:?}"
+        );
+    }
 }
