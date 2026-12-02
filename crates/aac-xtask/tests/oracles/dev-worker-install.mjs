@@ -1,4 +1,3 @@
-// Execute the served worker and fetch every precache entry from the running fixture server.
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { workerGlobals } from '../../../../web-dashboard/tests/fixtures/sw-runtime.mjs';
