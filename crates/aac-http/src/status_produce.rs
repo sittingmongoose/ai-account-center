@@ -3035,6 +3035,60 @@ mod low_tests {
         (scratch, ccs, reports)
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_produced_status_adds_and_clears_login_attention() {
+        let (_scratch, ccs, reports) = scratch();
+        let produce = Produce::new(Feeds::new(), AnswersOwned::new(ccs.clone(), reports), ccs.clone());
+        let now = now_ms();
+        let at = clamp_i64(now);
+        let end = chrono::DateTime::from_timestamp_millis(at + 100_000)
+            .unwrap()
+            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        let mut registry = json!({"version": 1, "checkedAt": null, "logins": [{
+            "loginId": "01234567",
+            "kind": "api-key",
+            "provider": "zai",
+            "account": "zai:fixture",
+            "fingerprint": "sha256:0000000000000000",
+            "expiresAt": end,
+            "createdAt": "2026-11-27T18:00:00Z",
+            "holders": [{
+                "computer": "ubuntu",
+                "fingerprint": "sha256:0000000000000000",
+                "deliveredAt": "2026-11-27T18:00:00Z",
+                "seen": "seen"
+            }],
+        }]});
+        let write_registry = |registry: &Json| {
+            aac_files::share::write_atomically(&ccs, "logins-registry.json", &registry.to_string(), 0o600)
+                .expect("write fixture login registry");
+        };
+        write_registry(&registry);
+        produce.after_scan(scan_with_thread("vm.fixture", now)).await;
+        let read = || {
+            let PublishedState::Ready(published) = produce.current_published().expect("publish") else {
+                panic!("expected a ready generation");
+            };
+            let (clock, day) = published.zone.words(at).expect("zone contains now");
+            let (body, _) =
+                crate::status_fed::answer_generations(&published.generations, at, clock, day)
+                    .expect("compose held generation");
+            serde_json::from_slice::<Json>(&body).expect("Status JSON")
+        };
+        let view = read();
+        assert_eq!(view["loginAttention"]["endingSoon"], 1);
+        let items = view["headline"]["strip"]["items"].as_array().unwrap();
+        assert!(items.iter().any(|item| item["key"] == "login-attention"));
+        registry["logins"] = json!([]);
+        write_registry(&registry);
+        assert!(produce.publish(None, false));
+        let view = read();
+        assert!(view.get("loginAttention").is_none());
+        let items = view["headline"]["strip"]["items"].as_array().unwrap();
+        assert!(items.iter().all(|item| item["key"] != "login-attention"));
+    }
+
     /// L1: a panic inside a coalesced publish pass must not wedge `publish_running`. The RAII
     /// guard clears it on unwind, so the next `trigger_publish` still runs a real pass.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

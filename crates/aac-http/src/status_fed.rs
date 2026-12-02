@@ -52,7 +52,7 @@ fn members(source: &str) -> &'static [&'static str] {
     match source {
         REPORTS => &["reports"],
         QUOTA => &["quota", "spendByStream"],
-        PINNED => &["pinned"],
+        PINNED => &["pinned", "loginAttention"],
         COLLECTED => &["registry", "machines", "browsers", "simlock", "usage"],
         ANSWERS => &["answers", "sends", "answerHistoryProblem"],
         FACTS => &[
