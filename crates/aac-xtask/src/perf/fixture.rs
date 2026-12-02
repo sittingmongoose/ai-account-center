@@ -1,4 +1,6 @@
-//! Deterministic real-sized synthetic fixture generator (`scripts/perf/memory-fixture.mjs`).
+//! Deterministic real-sized synthetic fixture generator (the retired
+//! `scripts/perf/memory-fixture.mjs`; `tests/fixtures/memory-fixture-oracle.json` keeps its
+//! reviewed golden answers).
 //!
 //! Generates zero real data: neutral synthetic identifiers, `@example.invalid` emails,
 //! and seeded Mulberry32 PRNG values only. Migrates directly into `aac-store` via the
@@ -268,7 +270,7 @@ fn provider_specs() -> [ProviderSpec; 3] {
     [claude_spec(), codex_spec(), antigravity_spec()]
 }
 
-/// Default options matching `DEFAULT_OPTIONS` in `scripts/perf/memory-fixture.mjs`.
+/// Default options matching `DEFAULT_OPTIONS` in the retired `memory-fixture.mjs`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FixtureOptions {
     /// Deterministic PRNG seed.
@@ -319,7 +321,7 @@ impl Default for FixtureOptions {
     }
 }
 
-/// Deterministic Mulberry32 PRNG matching `createRng` in `scripts/perf/memory-fixture.mjs`.
+/// Deterministic Mulberry32 PRNG matching `createRng` in the retired `memory-fixture.mjs`.
 #[derive(Debug, Clone)]
 pub struct Rng {
     state: u32,

@@ -551,7 +551,7 @@ fn one_file_policy_oracle() {
         ],
         ["crates/aac-files/src/lib.rs", "fs::write(p, b\"x\");"]
     ]);
-    let code = "import {scan} from './scripts/foundation/one-file-policy.mjs'; console.log(JSON.stringify(scan(JSON.parse(process.argv[1]),[],{})))";
+    let code = "import {scan} from './crates/aac-xtask/tests/oracles/one-file-policy.mjs'; console.log(JSON.stringify(scan(JSON.parse(process.argv[1]),[],{})))";
     let o = Command::new("node")
         .current_dir(root())
         .args(["--input-type=module", "-e", code, &files.to_string()])
@@ -623,7 +623,7 @@ fn repository_file_policy_matches_node() {
     let scratch = scratch();
     let input = scratch.join("inputs.json");
     fs::write(&input, serde_json::to_vec(&files).expect("fixture")).expect("fixture");
-    let output=Command::new("node").current_dir(&root).args(["--input-type=module","-e","import {scan,ALLOWLIST} from './scripts/foundation/one-file-policy.mjs';import fs from 'node:fs';console.log(JSON.stringify(scan(JSON.parse(fs.readFileSync(process.argv[1])),ALLOWLIST,JSON.parse(fs.readFileSync('scripts/foundation/one-file-cut-receipt.json')))))"]).arg(input).output().expect("fixture");
+    let output=Command::new("node").current_dir(&root).args(["--input-type=module","-e","import {scan,ALLOWLIST} from './crates/aac-xtask/tests/oracles/one-file-policy.mjs';import fs from 'node:fs';console.log(JSON.stringify(scan(JSON.parse(fs.readFileSync(process.argv[1])),ALLOWLIST,JSON.parse(fs.readFileSync('crates/aac-xtask/tests/oracles/one-file-cut-receipt.json')))))"]).arg(input).output().expect("fixture");
     assert!(output.status.success());
     let expected: Value = serde_json::from_slice(&output.stdout).expect("fixture");
     let policy: Value =
@@ -994,18 +994,27 @@ fn source_dirty_follows_only_package_inputs() {
     fs::write(dir.join("scripts/b.js"), "x").expect("fixture");
     assert_eq!(dirty(), json!(true));
 }
-/// The Rust policy is the retained script's own allowlist and receipt, until the script is deleted.
+/// The Rust policy is the retained oracle's own allowlist and receipt.
 #[test]
 fn file_policy_data_matches_retained_script() {
     let policy: Value =
         serde_json::from_str(include_str!("../src/file-policy.json")).expect("fixture");
     let allow = node_module(
-        "import {ALLOWLIST} from './scripts/foundation/one-file-policy.mjs';console.log(JSON.stringify(ALLOWLIST));",
+        "import {ALLOWLIST} from './crates/aac-xtask/tests/oracles/one-file-policy.mjs';console.log(JSON.stringify(ALLOWLIST));",
     );
     assert_eq!(policy["allowlist"], allow);
     let receipt: Value = serde_json::from_slice(
-        &fs::read(root().join("scripts/foundation/one-file-cut-receipt.json")).expect("fixture"),
+        &fs::read(root().join("crates/aac-xtask/tests/oracles/one-file-cut-receipt.json"))
+            .expect("fixture"),
     )
     .expect("fixture");
     assert_eq!(policy["receipt"], receipt);
+}
+
+/// `check wire-words --check` reproduces the committed table and its live-source fingerprints
+/// byte for byte; the table ships (agent pin) so a silent reordering is a product change.
+#[test]
+fn wire_words_match_committed_table() {
+    aac_xtask::wire_words::run(&root(), &["--check".to_owned()])
+        .expect("the committed wire vocabulary is current");
 }

@@ -323,98 +323,16 @@ fn fixture_is_byte_identical_to_js_oracle_and_has_no_personal_details() {
         hashes.insert(rel.clone(), Json::String(aac_core::sha256_hex(&norm_a)));
     }
 
-    // Verify exact individual key oracle file digests, which do not follow the Scoreboard
-    // catalog, from `node scripts/perf/memory-fixture.mjs` (updated for Mistral as 8th additionalProvider):
+    // The reviewed golden answers, recorded from the JS oracle before it was deleted. The fixture
+    // follows the live Scoreboard catalog (docs/agent-reports/catalog), so a catalog change
+    // regenerates this golden deliberately and the diff is reviewed; a silent drift fails here.
+    let golden: Json = serde_json::from_str(include_str!("fixtures/memory-fixture-oracle.json"))
+        .expect("fixture golden");
     assert_eq!(
-        hashes["home/.ccs/status/answer-key.pem"].as_str(),
-        Some("c3e6a7f3d4a367bef9dd68a4541d5cf2579aad93b495fd8fc4d38f94dbdfda3b")
+        Json::Object(hashes),
+        golden,
+        "fixture drifted from its reviewed golden"
     );
-    assert_eq!(
-        hashes["home/.ccs/status/answers.jsonl"].as_str(),
-        Some("2a75cd5523918c56674cae75016a8beb954ab8c6fbfc4cf424add3f5cd371729")
-    );
-    assert_eq!(
-        hashes["home/.ccs/models-dev-registry-cache.json"].as_str(),
-        Some("9f8c0bedb1da3c00027343fb7f65d573eec52b82e4bf666b5d36458f3412db2a")
-    );
-    assert_eq!(
-        hashes["agent-reports/v1/quota/report.json"].as_str(),
-        Some("c568f4721e206eb478f8dca1eb9baaaefe6e5db69acb0ff33bf418eba5de208e")
-    );
-    assert_eq!(
-        hashes["usage-logs/quota-history/quota-day-001.json"].as_str(),
-        Some("1a3ea5da710f0d3f8a72b2e203f9795ac3b40431c60125300df466ba3859a23c")
-    );
-    assert_eq!(
-        hashes["usage-logs/activity-claude.jsonl"].as_str(),
-        Some("53015abfed3ea7a07e02a547e03266efb5b4f6ad614eaf6e80232dc67e9b5927")
-    );
-    // The fixture follows the live Scoreboard catalog (docs/agent-reports/catalog), which
-    // changes with every model pin, so a frozen whole-fixture digest goes stale on each catalog
-    // change. Compare every file against the retained JS oracle on the same tree instead. The
-    // oracle's command line has no pricing flags, so call its exported generator directly.
-    let tmp_js = tempfile::tempdir().expect("tempdir js");
-    let out = Command::new("node")
-        .args([
-            "--input-type=module",
-            "-e",
-            "import { generateMemoryFixture } from './scripts/perf/memory-fixture.mjs';
-const m = await generateMemoryFixture(process.argv[1], {
-  seed: 424242, now: 1795608000000, writers: 16, runWriters: 4, runs: 110, registryEntries: 15,
-  days: 3, accounts: 9, quotaSamplesPerDay: 2, activitySessions: 8,
-  pricingProviders: 4, pricingModelsPerProvider: 3, skipStore: true,
-});
-console.log(JSON.stringify(m.counts));",
-        ])
-        .arg(tmp_js.path())
-        .current_dir(repo_root())
-        .output()
-        .expect("node oracle");
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let js_files: Vec<String> = walk_files(tmp_js.path())
-        .into_iter()
-        .filter(|f| f != "fixture-manifest.json")
-        .collect();
-    assert_eq!(js_files, files_a, "file list differs from the JS oracle");
-    let js_root = tmp_js.path().to_string_lossy().to_string();
-    for rel in &files_a {
-        let js = fs::read(tmp_js.path().join(rel)).expect("read js");
-        let rust = fs::read(tmp_a.path().join(rel)).expect("read rust");
-        let is_text = [".json", ".jsonl", ".md", ".pub", ".pem"]
-            .iter()
-            .any(|ext| rel.ends_with(ext));
-        if is_text {
-            let js = String::from_utf8_lossy(&js).replace(&js_root, "<ROOT>");
-            let rust = String::from_utf8_lossy(&rust).replace(&root_a_str, "<ROOT>");
-            assert_eq!(js, rust, "JS oracle mismatch in {rel}");
-        } else {
-            assert_eq!(js, rust, "JS oracle byte mismatch in {rel}");
-        }
-    }
-    let counts: Json = serde_json::from_slice(&out.stdout).expect("oracle counts");
-    for (key, value) in [
-        ("writers", manifest_a.counts.writers),
-        ("runs", manifest_a.counts.runs),
-        ("registryEntries", manifest_a.counts.registry_entries),
-        ("providers", manifest_a.counts.providers),
-        ("accounts", manifest_a.counts.accounts),
-        (
-            "legacySourceAccounts",
-            manifest_a.counts.legacy_source_accounts,
-        ),
-        ("days", manifest_a.counts.days),
-        ("quotaObservations", manifest_a.counts.quota_observations),
-        ("activityEvents", manifest_a.counts.activity_events),
-        ("activitySessions", manifest_a.counts.activity_sessions),
-        ("pricingProviders", manifest_a.counts.pricing_providers),
-        ("pricingModels", manifest_a.counts.pricing_models),
-    ] {
-        assert_eq!(counts[key], json!(value), "JS oracle count {key}");
-    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -426,7 +344,6 @@ console.log(JSON.stringify(m.counts));",
                 & 0o777
         };
         assert_eq!(key_mode(tmp_a.path()), 0o600);
-        assert_eq!(key_mode(tmp_js.path()), 0o600);
     }
 }
 

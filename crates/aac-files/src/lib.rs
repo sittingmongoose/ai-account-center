@@ -1,7 +1,8 @@
 //! One file policy (L2): path admission ([`path`]), the hardened read ([`read`]), the private-file
 //! registry shared with TS ([`registry`]) and durable, leased same-folder replacement
 //! ([`OwnedStore`]). Every Rust reader and writer of a file outside the store goes through here;
-//! `scripts/foundation/one-file-policy.mjs` refuses a raw open, link flag or rename elsewhere.
+//! `cargo run -p aac-xtask -- check one-file-policy` refuses a raw open, link flag or
+//! rename elsewhere.
 use aac_core::{Cause, Failure};
 use fs2::FileExt;
 use serde::{Deserialize, Serialize};

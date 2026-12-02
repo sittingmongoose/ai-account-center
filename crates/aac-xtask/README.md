@@ -14,7 +14,8 @@ X2 adds these commands; `scripts/dev-install.sh` now stages through `release sta
 | `tests/docs/documentation-freshness.js` | `check docs` |
 | `tests/docs/quickstart-parity.sh` | `check quickstart` |
 | `tests/spec/inventory.mjs` | `check inventory [--regenerate]` |
-| `scripts/foundation/one-file-policy.mjs` | `check one-file-policy` |
+| `scripts/foundation/one-file-policy.mjs` (retired; the oracle is `crates/aac-xtask/tests/oracles/one-file-policy.mjs`) | `check one-file-policy` |
+| `scripts/foundation/generate-wire-words.mjs` | `check wire-words` |
 
 The `check` commands accept `--root <directory>` for offline fixtures. Release
 APIs also accept explicit roots, installation directories and ledger directories.

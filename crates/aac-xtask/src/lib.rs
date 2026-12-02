@@ -10,6 +10,7 @@ pub mod perf;
 pub mod release;
 pub mod sw_route;
 pub mod ui;
+pub mod wire_words;
 
 use std::error::Error;
 use std::fmt;
@@ -81,6 +82,6 @@ pub fn dispatch(root: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
 
 fn print_usage() {
     println!(
-        "Usage: aac-xtask <command> [args...]\n\nCommands:\n  build         Build dashboard UI and native artifacts\n  ui-validate   Validate built Leptos UI artifacts\n  release       Verify, stage, and rehearse release packages\n  check         Check personal details, line endings, docs, and inventory\n  perf          Run memory budget benchmark or generate synthetic fixture\n  fixture       Generate Status or Scoreboard reports"
+        "Usage: aac-xtask <command> [args...]\n\nCommands:\n  build         Build dashboard UI and native artifacts\n  ui-validate   Validate built Leptos UI artifacts\n  release       Verify, stage, and rehearse release packages\n  check         Check personal details, line endings, docs, inventory, and wire vocabulary\n  perf          Run memory budget benchmark or generate synthetic fixture\n  fixture       Generate Status or Scoreboard reports"
     );
 }

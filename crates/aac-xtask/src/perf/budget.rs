@@ -1,4 +1,4 @@
-//! Phase 4 dashboard server memory budget runner (`scripts/perf/memory-budget.mjs`).
+//! Phase 4 dashboard server memory budget runner (the retired `scripts/perf/memory-budget.mjs`).
 //!
 //! Boots `dist/native/ai-account-center` against a deterministic real-sized synthetic
 //! fixture in an isolated temporary home, signs in via loopback setup, polls dashboard

@@ -453,6 +453,7 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
     let root = root_arg.as_deref().unwrap_or(root);
     match args.first().map(String::as_str) {
         Some("one-file-policy") => crate::file_policy::run(root),
+        Some("wire-words") => crate::wire_words::run(root, &args[1..]),
         Some("quickstart") => quickstart(root),
         Some("personal") => {
             let p = personal(root)?;
@@ -529,7 +530,7 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
             Ok(())
         }
         _ => Err(
-            "Usage: aac-xtask check personal|line-endings|docs|inventory [--root <directory>]"
+            "Usage: aac-xtask check personal|line-endings|docs|inventory|one-file-policy|wire-words [--root <directory>]"
                 .into(),
         ),
     }

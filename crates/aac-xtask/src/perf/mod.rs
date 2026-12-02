@@ -1,6 +1,6 @@
 //! Performance memory-budget runner and synthetic fixture generator (lane X3).
 //!
-//! Ports `scripts/perf/memory-budget.mjs` and `scripts/perf/memory-fixture.mjs`
+//! Ports the retired `scripts/perf/memory-budget.mjs` and `scripts/perf/memory-fixture.mjs`
 //! into `aac-xtask perf`, linking `aac-store` directly in Rust instead of `.node`.
 
 pub mod base_fixtures;

@@ -17,7 +17,8 @@ AAC_RUST_PUBLIC_BINARY=/path/to/aac-http node tests/spec/run.mjs   # adds the na
   removing a test file, run `node tests/spec/inventory.mjs --regenerate` and review the diff.
 - `tables.test.ts`: `config/tables/*.json` against every remaining hand list (the page's JS,
   the Antigravity column copies and the native bars).
-- `scripts/foundation/one-file-policy.mjs`: no raw file mechanics outside `aac-files`.
+- `cargo run -p aac-xtask -- check one-file-policy`: no raw file mechanics outside `aac-files`
+  (the retained Node oracle is `crates/aac-xtask/tests/oracles/one-file-policy.mjs`).
 - `read-number-vectors.mjs`: the shared number formatting vectors.
 - With `AAC_RUST_PUBLIC_BINARY`: `m6-tray-parity.ts` and `m6-public-contract.ts`, which replay the
   recorded route contracts (`routes.json`, `contract/`) for every caller role against the binary
@@ -30,7 +31,7 @@ dashboard launcher) replays one route group through `m6-public-contract.ts`.
 
 `wire-words.json` is embedded by `crates/aac-core` and is part of the agent's pinned source hash,
 so it changes only with an agent rebuild. Rows whose source is retired are kept as frozen
-provenance. `node scripts/foundation/generate-wire-words.mjs --check` regenerates the table
+provenance. `cargo run -p aac-xtask -- check wire-words --check` regenerates the table
 from the native reset route and retained browser-bridge Python ASTs, carries retired rows
 forward, and must leave `wire-words.json` byte-identical; `wire-source-hashes.json` fingerprints
 only live sources.

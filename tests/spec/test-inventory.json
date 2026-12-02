@@ -2866,6 +2866,13 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "crates/aac-xtask/src/wire_words.rs",
+      "kind": "helper",
+      "evidence": [
+        "helper"
+      ]
+    },
+    {
       "file": "crates/aac-xtask/tests/build_parity.rs",
       "kind": "helper",
       "evidence": [
@@ -3145,12 +3152,6 @@
       "behaviourTest": "uncovered"
     },
     {
-      "file": "tests/unit/foundation/to-posix.test.ts",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
-    },
-    {
       "file": "tests/unit/scripts/build-agent.test.ts",
       "kind": "internal",
       "evidence": [],
@@ -3211,14 +3212,6 @@
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
-    },
-    {
-      "file": "tests/unit/scripts/memory-budget.test.ts",
-      "kind": "HTTP",
-      "evidence": [
-        "HTTP",
-        "helper"
-      ]
     },
     {
       "file": "tests/unit/scripts/native-crates.test.ts",

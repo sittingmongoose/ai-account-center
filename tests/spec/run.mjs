@@ -28,7 +28,7 @@ for (const [program, args] of [
   ['node', ['tests/spec/inventory.mjs']],
   ['bun', ['test', 'tests/spec/tables.test.ts']],
   // L2: one file policy (no raw file mechanics outside aac-files).
-  ['node', ['scripts/foundation/one-file-policy.mjs']],
+  ['cargo', ['run', '--locked', '--quiet', '-p', 'aac-xtask', '--', 'check', 'one-file-policy']],
   ['node', ['tests/spec/read-number-vectors.mjs']],
   ...(process.env.AAC_RUST_PUBLIC_BINARY
     ? [

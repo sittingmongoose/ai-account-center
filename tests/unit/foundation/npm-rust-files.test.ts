@@ -1,7 +1,9 @@
 import { readFileSync, readdirSync, statSync } from 'fs';
 import path from 'path';
 import { describe, expect, it } from 'bun:test';
-import { toPosix } from '../../../scripts/foundation/to-posix.mjs';
+
+/** Ship lists record POSIX paths on every platform (tool-issues 58/59). */
+const toPosix = (p: string) => p.split(path.sep).join('/');
 
 const SHIPPED_CRATES = ['crates/aac-core/', 'crates/aac-files/', 'crates/aac-num/'];
 

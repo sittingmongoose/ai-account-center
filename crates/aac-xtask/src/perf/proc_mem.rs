@@ -1,4 +1,4 @@
-//! Linux `/proc` memory and process-tree samplers (`scripts/perf/memory-budget.mjs`).
+//! Linux `/proc` memory and process-tree samplers (the retired `scripts/perf/memory-budget.mjs`).
 
 use super::base_fixtures::to_fixed_num;
 use serde::{Deserialize, Serialize};
