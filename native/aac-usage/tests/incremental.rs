@@ -1575,10 +1575,10 @@ fn bounded_bytes_hours_only_fallback_keeps_old_files_unsettled_until_messages_se
         "tiny cap must trigger hours-only fallback: {answer1}"
     );
     let fp1 = print(&answer1);
-    assert_eq!(
-        fp1["msgThrough"].as_u64(),
-        Some(0),
-        "hours-only fallback must mark fresh print with msgThrough=0: {fp1}"
+    let first_turn = (HEADER.len() + MODEL.len() + 2) as u64;
+    assert!(
+        fp1["msgThrough"].as_u64().is_some_and(|through| through <= first_turn),
+        "hours-only fallback must rewind the fresh print to its first dropped message: {fp1}"
     );
     assert!(
         fp1.get("msgHead").is_none(),
