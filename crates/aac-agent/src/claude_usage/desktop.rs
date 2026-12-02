@@ -528,23 +528,35 @@ pub(crate) fn code_keychain_service(root: &Path, home: &Path) -> String {
     let text: String = root.to_string_lossy().nfc().collect();
     format!("Claude Code-credentials-{}", &sha256(&text)[..8])
 }
-fn code_login_oauth(root: &Path, home: &Path) -> Result<Option<Value>, Unavailable> {
-    if cfg!(target_os = "macos") {
-        match super::keychain::read(
+/// How the reset lookup reads one Keychain item (`super::keychain::read` in production).
+type KeychainRead = fn(&str, &str, bool) -> Result<Vec<u8>, i32>;
+
+/// A Mac reset login comes from the Keychain only: a missing item is no saved login
+/// (never the root's `.credentials.json`), any access failure (locked, denied, other
+/// error) is `unavailable`, and the `/usr/bin/security` second reader is never used
+/// (`allow_cli` false). Other platforms keep the saved credentials file.
+fn code_login_oauth_with(
+    root: &Path,
+    home: &Path,
+    read: KeychainRead,
+    keychain_only: bool,
+) -> Result<Option<Value>, Unavailable> {
+    if keychain_only {
+        return match read(
             &code_keychain_service(root, home),
             &super::keychain::account(),
-            true,
+            false,
         ) {
-            Ok(raw) if !raw.is_empty() => {
-                let text = std::str::from_utf8(raw.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&raw));
-                return Ok(text
-                    .ok()
-                    .and_then(|t| serde_json::from_str::<Value>(t).ok())
-                    .and_then(|v| v.get("claudeAiOauth").cloned()));
-            }
-            Err(code) if code != super::keychain::NOT_FOUND => return Ok(None),
-            _ => {}
-        }
+            Ok(raw) if !raw.is_empty() => Ok(std::str::from_utf8(
+                raw.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&raw),
+            )
+            .ok()
+            .and_then(|t| serde_json::from_str::<Value>(t).ok())
+            .and_then(|v| v.get("claudeAiOauth").cloned())),
+            Ok(_) => Ok(None),
+            Err(code) if code == super::keychain::NOT_FOUND => Ok(None),
+            Err(_) => Err(Unavailable::new("unavailable")),
+        };
     }
     let credentials = root.join(".credentials.json");
     if !regular_file(&credentials) {
@@ -561,13 +573,35 @@ pub(crate) struct CodeLogin {
     pub binding: String,
 }
 /// `code_reset_logins`: unexpired Code logins whose saved email is the expected one.
-pub(crate) fn code_reset_logins(expected: &Value, home: &Path, now_ms: f64) -> Vec<CodeLogin> {
-    let Some(expected) = expected_email(expected) else {
-        return vec![];
-    };
+/// A Keychain access failure for that expected account is an error, never an empty
+/// login list, so callers answer unavailable instead of signed out.
+pub(crate) fn code_reset_logins(
+    expected: &Value,
+    home: &Path,
+    now_ms: f64,
+) -> Result<Vec<CodeLogin>, Unavailable> {
     if !cfg!(any(windows, target_os = "macos")) {
-        return vec![];
+        return Ok(vec![]);
     }
+    code_reset_logins_with(
+        expected,
+        home,
+        now_ms,
+        super::keychain::read,
+        cfg!(target_os = "macos"),
+    )
+}
+
+fn code_reset_logins_with(
+    expected: &Value,
+    home: &Path,
+    now_ms: f64,
+    read: KeychainRead,
+    keychain_only: bool,
+) -> Result<Vec<CodeLogin>, Unavailable> {
+    let Some(expected) = expected_email(expected) else {
+        return Ok(vec![]);
+    };
     let want = super::normalize::py_strip(&expected).to_lowercase();
     let mut found = vec![];
     for root in code_login_roots(home) {
@@ -582,23 +616,30 @@ pub(crate) fn code_reset_logins(expected: &Value, home: &Path, now_ms: f64) -> V
         let Ok(saved) = read_json(&metadata) else {
             continue;
         };
-        let Ok(Some(oauth)) = code_login_oauth(&root, home) else {
-            continue;
-        };
-        let (Some(saved), Some(o)) = (
-            saved.get("oauthAccount").and_then(Value::as_object),
-            oauth.as_object(),
-        ) else {
-            continue;
-        };
         let text =
             |m: &Map<String, Value>, k: &str| m.get(k).and_then(Value::as_str).map(str::to_owned);
-        let (Some(account), Some(organization), Some(address), Some(token)) = (
+        let Some(saved) = saved.get("oauthAccount").and_then(Value::as_object) else {
+            continue;
+        };
+        let (Some(account), Some(organization), Some(address)) = (
             text(saved, "accountUuid"),
             text(saved, "organizationUuid"),
             text(saved, "emailAddress"),
-            text(o, "accessToken"),
         ) else {
+            continue;
+        };
+        if super::normalize::py_strip(&address).to_lowercase() != want {
+            continue;
+        }
+        // Only the requested account's credential state decides from here: an access
+        // failure is preserved, never discarded as an empty login.
+        let Some(oauth) = code_login_oauth_with(&root, home, read, keychain_only)? else {
+            continue;
+        };
+        let Some(o) = oauth.as_object() else {
+            continue;
+        };
+        let Some(token) = text(o, "accessToken") else {
             continue;
         };
         let expires = o
@@ -609,8 +650,7 @@ pub(crate) fn code_reset_logins(expected: &Value, home: &Path, now_ms: f64) -> V
             .get("scopes")
             .and_then(Value::as_array)
             .is_some_and(|s| s.contains(&json!("user:profile")));
-        if super::normalize::py_strip(&address).to_lowercase() != want
-            || !is_uuid(&account)
+        if !is_uuid(&account)
             || !is_uuid(&organization)
             || !token_ok(&token)
             || expires.is_none_or(|e| e <= now_ms + 30000.0)
@@ -629,13 +669,83 @@ pub(crate) fn code_reset_logins(expected: &Value, home: &Path, now_ms: f64) -> V
             binding,
         });
     }
-    found
+    Ok(found)
 }
 
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+
+    /// A saved Code root whose credentials file alone would yield a usable login.
+    fn mac_reset_home(email: &str) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(".claude")).unwrap();
+        std::fs::write(
+            dir.path().join(".claude.json"),
+            json!({"oauthAccount":{"accountUuid":"11111111-1111-1111-1111-111111111111","organizationUuid":"33333333-3333-3333-3333-333333333333","emailAddress":email}}).to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join(".claude/.credentials.json"),
+            json!({"claudeAiOauth":{"accessToken":"file-token","expiresAt":9_000_000_000_000_i64,"scopes":["user:profile"]}}).to_string(),
+        )
+        .unwrap();
+        dir
+    }
+    fn keychain_missing(_: &str, _: &str, allow_cli: bool) -> Result<Vec<u8>, i32> {
+        assert!(!allow_cli, "reset lookup never uses the security CLI");
+        Err(super::super::keychain::NOT_FOUND)
+    }
+    fn keychain_locked(_: &str, _: &str, allow_cli: bool) -> Result<Vec<u8>, i32> {
+        assert!(!allow_cli, "reset lookup never uses the security CLI");
+        Err(-25308)
+    }
+    fn keychain_denied(_: &str, _: &str, allow_cli: bool) -> Result<Vec<u8>, i32> {
+        assert!(!allow_cli, "reset lookup never uses the security CLI");
+        Err(-25293)
+    }
+    fn keychain_found(_: &str, _: &str, allow_cli: bool) -> Result<Vec<u8>, i32> {
+        assert!(!allow_cli, "reset lookup never uses the security CLI");
+        Ok(json!({"claudeAiOauth":{"accessToken":"keychain-token","expiresAt":9_000_000_000_000_i64,"scopes":["user:profile"]}})
+            .to_string()
+            .into_bytes())
+    }
+
+    #[test]
+    fn mac_reset_logins_come_from_the_keychain_only() {
+        let expected = json!("fixture@example.test");
+        let home = mac_reset_home("fixture@example.test");
+        // Missing item: the matching credentials file yields no login, so no claim
+        // POST can ever carry its token.
+        assert!(
+            code_reset_logins_with(&expected, home.path(), 0.0, keychain_missing, true)
+                .unwrap()
+                .is_empty()
+        );
+        // Locked or denied: unavailable for the requested account, never signed out.
+        for read in [
+            keychain_locked as KeychainRead,
+            keychain_denied as KeychainRead,
+        ] {
+            let Err(err) = code_reset_logins_with(&expected, home.path(), 0.0, read, true) else {
+                panic!("a Keychain access failure must not yield a login");
+            };
+            assert_eq!(err.status, "unavailable");
+        }
+        // Found: only the Keychain token surfaces.
+        let found =
+            code_reset_logins_with(&expected, home.path(), 0.0, keychain_found, true).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].token, "keychain-token");
+        // Another account's locked item does not decide this lookup.
+        let other = mac_reset_home("other@example.test");
+        assert!(
+            code_reset_logins_with(&expected, other.path(), 0.0, keychain_locked, true)
+                .unwrap()
+                .is_empty()
+        );
+    }
 
     #[test]
     fn py_dumps_matches_json_dumps_sorted_ascii() {

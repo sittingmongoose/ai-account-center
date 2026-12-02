@@ -76,7 +76,7 @@ impl Checks {
             &request["expectedEmail"],
             &super::home(),
             super::now_ms() as f64,
-        );
+        )?;
         (reset_logins(request, codes)?.binding == binding)
             .then_some(())
             .ok_or(unavailable())
@@ -274,7 +274,7 @@ fn capture(request: &Value) -> Result<Value, Unavailable> {
         &request["expectedEmail"],
         &super::home(),
         super::now_ms() as f64,
-    );
+    )?;
     let pinned = match &request["expectedSavedOrganization"] {
         Value::Null | Value::Bool(false) => false,
         Value::String(s) => !s.is_empty(),
@@ -611,7 +611,7 @@ async fn host(request: &Value, started: &mut bool) -> Result<Value, Unavailable>
         &request["expectedEmail"],
         &super::home(),
         super::now_ms() as f64,
-    );
+    )?;
     let result = if codes.is_empty() {
         let organization = target_organization(request).map_err(|_| unavailable());
         let organization = match organization {
