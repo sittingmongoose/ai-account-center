@@ -2858,6 +2858,13 @@
       ]
     },
     {
+      "file": "crates/aac-views/tests/home_codex_five_unproven.rs",
+      "kind": "table",
+      "evidence": [
+        "table"
+      ]
+    },
+    {
       "file": "crates/aac-views/tests/home_expired_antigravity.rs",
       "kind": "table",
       "evidence": [
@@ -3959,6 +3966,13 @@
     },
     {
       "file": "web-dashboard/tests/browser/checks/pages-together.check.mjs",
+      "kind": "HTTP",
+      "evidence": [
+        "HTTP"
+      ]
+    },
+    {
+      "file": "web-dashboard/tests/browser/checks/phone-poses.check.mjs",
       "kind": "HTTP",
       "evidence": [
         "HTTP"

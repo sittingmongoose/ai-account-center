@@ -4,7 +4,8 @@
 //   M4: the same table in the wide layout fits its card with no clipped word; past the card it scrolls with the
 //       Model and effort column held at the left.
 //   M5: an open Status thread sheet reaches the screen's bottom; nothing unscrimmed paints over the page or the rail.
-//   Lead items: an empty meter cell says "Not reported" (and the legend says what that means); the rail layouts show
+//   Lead items: an empty meter cell says "Not reported" after a good read, "Unavailable" after a failed one (and the
+//   legend says what Not reported means); the rail layouts show
 //   the header's freshness words.
 // Synthetic data only, answered in the page.
 import fs from 'node:fs';
@@ -316,7 +317,7 @@ export const tests = {
 		}
 	},
 
-	async 'phone poses: an empty meter cell says Not reported'(t) {
+	async 'phone poses: an empty meter cell says Not reported, or Unavailable after a failed read'(t) {
 		for (const p of [POSE.iphonePortrait, POSE.duoOpenLandscape]) {
 			await t.step(p.name, async () => {
 				await poseContext(t, p);
@@ -328,10 +329,18 @@ export const tests = {
 					[...r.querySelectorAll('.hcell.empty')].map((c) => ({ row: r.getAttribute('data-row'), text: c.textContent.replace(/\s+/g, ' ').trim(), track: !!c.querySelector('.um-track') }))));
 				const codex = cells.filter((c) => c.row === 'codex:third');
 				await t.check(`${p.name}: the Codex account with no 5-hour window has an empty cell`, codex.length === 1, JSON.stringify(cells));
-				await t.check(`${p.name}: every empty cell says Not reported, with no track`, cells.length > 0 && cells.every((c) => /Not reported$/.test(c.text) && !c.track), JSON.stringify(cells));
+				// A healthy row (status ok) whose provider sent no 5-hour window: Not reported.
+				await t.check(`${p.name}: the healthy Codex row's absent 5-hour cell says Not reported`, codex.length === 1 && /Not reported$/.test(codex[0].text), JSON.stringify(codex));
+				// A row whose refresh failed (status error, only a 5-hour reading kept): its missing Weekly is Unavailable.
+				const failed = cells.filter((c) => c.row === 'claude:max-e');
+				await t.check(`${p.name}: the failed-refresh Claude row's missing Weekly cell says Unavailable`, failed.some((c) => /Weekly\s*Unavailable$/.test(c.text)), JSON.stringify(failed));
+				await t.check(`${p.name}: no cell of the failed-refresh row says Not reported`, failed.every((c) => !/Not reported/.test(c.text)), JSON.stringify(failed));
+				const healthy = cells.filter((c) => c.row !== 'claude:max-e');
+				await t.check(`${p.name}: every other empty cell (all on good reads) says Not reported`, healthy.length > 0 && healthy.every((c) => /Not reported$/.test(c.text)), JSON.stringify(healthy));
+				await t.check(`${p.name}: no empty cell draws a track`, cells.every((c) => !c.track), JSON.stringify(cells));
 				await t.page.click('.hlegend button');
 				await t.text('.hpop', /Not reported\s*the provider sends no reading for this window on this account/);
-				await t.shot(`not-reported-${p.name}`, `${p.name}: Home with Not reported cells and the legend open`);
+				await t.shot(`not-reported-${p.name}`, `${p.name}: Home with Not reported and Unavailable cells and the legend open`);
 			});
 		}
 	},

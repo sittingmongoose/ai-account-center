@@ -1111,7 +1111,7 @@ pub(crate) fn list_columns(lines: &[Line]) -> Vec<Option<&'static str>> {
                     next = 0;
                 }
                 last_sub = *sub;
-                let col = if next % 2 == 0 { "1" } else { "2" };
+                let col = if next.is_multiple_of(2) { "1" } else { "2" };
                 next += 1;
                 Some(col)
             }
