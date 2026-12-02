@@ -7,8 +7,10 @@ use aac_status::reset::{Identity, Store};
 use std::{
     path::{Path, PathBuf},
     sync::mpsc,
-    time::{Duration, Instant},
+    time::Duration,
 };
+#[cfg(unix)]
+use std::time::Instant;
 
 fn identity(account: &str) -> Identity {
     Identity {
@@ -155,7 +157,9 @@ fn capture_lock_child_holder() {
 
 /// Kill the holder on every path, including a panic before the explicit kill: an
 /// orphaned holder keeps the account lease alive for the rest of the run.
+#[cfg(unix)]
 struct KillOnDrop(std::process::Child);
+#[cfg(unix)]
 impl Drop for KillOnDrop {
     fn drop(&mut self) {
         let _ = self.0.kill();
