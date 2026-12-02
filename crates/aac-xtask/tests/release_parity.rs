@@ -493,17 +493,7 @@ fn ui_source_fixture(checkout: &Path) {
         public.join("bridge.js"),
     )
     .expect("fixture");
-    fs::copy(
-        root().join("web-dashboard/public/sw-route.js"),
-        public.join("sw-route.js"),
-    )
-    .expect("fixture");
     fs::write(public.join("sw.js"), "var BUILD_ID = '__AAC_BUILD_ID__';").expect("fixture");
-    fs::write(
-        public.join("sw-route.js"),
-        aac_xtask::sw_route::render().expect("fixture"),
-    )
-    .expect("fixture");
     fs::write(public.join("computers.json"), "[]").expect("fixture");
     fs::create_dir_all(checkout.join("crates/aac-num/src")).expect("fixture");
     fs::write(
