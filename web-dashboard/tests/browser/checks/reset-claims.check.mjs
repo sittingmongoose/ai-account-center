@@ -107,7 +107,7 @@ function resetServer({ claim = 'claimed', emptyWeekly = false, confirmMs = 120_0
 			accounts: dashboard.accounts.map((a) => ({ id: a.id, provider: a.provider, actions: { remove: true, signInAgain: true, replaceKey: true, recheck: true }, removeRefusal: null })),
 		})],
 		['GET', /^\/api\/accounts\/preferences$/, () => json(200, {})],
-		['GET', /^\/api\/(?:(?:antigravity|codex)\/profiles|claude\/desktop-profiles)$/, () => json(200, { profiles: [] })],
+		['GET', /^\/api\/(?:(?:antigravity|codex)\/profiles|claude\/desktop-profiles)$/, () => json(200, { schemaVersion: 1, hostId: 'ubuntu', profiles: [] })],
 		['GET', /^\/api\/accounts\/codex%3Abanked\/reset-claims$/, () =>
 			json(200, { status: 'unavailable', reason: 'fixture-reading-only', grants: [] })],
 		['GET', /^\/api\/accounts\/zai%3Az1\/reset-claims$/, () => json(200, zaiLocal ? {

@@ -56,6 +56,6 @@ export default (ctx) => {
       if (s) fs.rmSync(s.home, { recursive: true, force: true });
     },
     consoleErrors: { fail: false }, // hostile content is expected to generate CSP refusals
-    failedRequests: { fail: false },
+    failedRequests: { fail: true },
   };
 };
