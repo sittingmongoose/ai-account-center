@@ -550,7 +550,8 @@ pub fn build_activity_reports_owned(args: OwnedReportArgs<'_>) -> Vec<Value> {
         );
         report.insert("cause".into(), json!(cause));
         if future_dated > 0 {
-            counts.insert("futureDated".into(), json!(future_dated));
+            let existing = counts.get("futureDated").map(count).unwrap_or(0);
+            counts.insert("futureDated".into(), json!(existing.saturating_add(future_dated)));
         }
         if !counts.is_empty() {
             report.insert("counts".into(), Value::Object(counts));
@@ -863,4 +864,43 @@ pub struct Remember {
 pub fn contract_reports(reports: &[Value]) -> Result<Vec<crate::contract::Report>, serde_json::Error> {
     use serde::Deserialize;
     reports.iter().map(crate::contract::Report::deserialize).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn future_dated_counts_from_messages_and_cells_combine() {
+        let now = 1_795_000_000_000i64;
+        let states = vec![json!({
+            "tool": "codex",
+            "host": "ubuntu",
+            "state": "ok",
+            "lastScanAt": iso(now),
+            "counts": {"futureDated": 2},
+        })];
+        let remote = vec![json!({
+            "tool": "codex",
+            "host": "ubuntu",
+            "data": {
+                "cells": [],
+                "session": [],
+                "futureDated": 3,
+            }
+        })];
+        let scanner_owned = HashSet::from(["codex".to_owned()]);
+        let local_complete = HashSet::new();
+        let reports = build_activity_reports_owned(OwnedReportArgs {
+            local: HashMap::new(),
+            remote,
+            states: &states,
+            window_from_ms: now - 31 * DAY,
+            now,
+            local_complete: &local_complete,
+            scanner_owned: &scanner_owned,
+        });
+        assert_eq!(reports.len(), 1);
+        assert_eq!(reports[0]["counts"]["futureDated"], json!(5));
+    }
 }

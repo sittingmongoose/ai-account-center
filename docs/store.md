@@ -1002,7 +1002,7 @@ signature, so a range's sessions are counted without reading a row), `act_cover`
 `act_day_closed`, `act_scan`, `act_backfill`, `act_msg` (one zstd-compressed packed block per UTC
 hour, computer and tool: its per-message records in time order, design 3.3a), and the volatile
 `act_live` (minute-precision last read, written without a log event). Events `activity.cells`
-(readings, or ledger for a closed day), `activity.messages` (same split; a re-import may first
+(readings, or ledger for a closed day), `activity.messages` (ledger from first write; a re-import may first
 clear whole hours), `activity.read` (ledger, scan history), `activity.day_closed` (ledger, the
 whole truth of a UTC day — cells and messages — 74 hours after it ends) and `activity.backfill`
 (ledger). `registry.json` has every key and value. Queries add `activityMessages` (one source's

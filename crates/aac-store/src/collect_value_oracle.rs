@@ -137,14 +137,11 @@ pub fn cells_from_compact(
         }
         let hour = iso(at.div_euclid(HOUR) * HOUR);
         let provider = entry["provider"].as_str().or_else(|| entry["target"].as_str());
-        let model_raw = {
-            let raw = label(entry["model"].as_str().unwrap_or(""), MAX_MODEL);
-            if raw.is_empty() { "unknown".to_string() } else { raw }
-        };
+        let model_raw = model_label(entry["model"].as_str().unwrap_or(""));
         let route = if is_kimi_code_usage(Some(&model_raw), provider) {
             "kimi-code".to_string()
         } else {
-            label(&normalize_provider(provider).unwrap_or_default(), MAX_ROUTE).to_lowercase()
+            route_label(provider)
         };
         let raw = entry["sessionId"].as_str().unwrap_or("");
         let session_key = if raw.is_empty() {

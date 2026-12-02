@@ -241,10 +241,10 @@ pub fn strip_effort_suffix(model: &str) -> String {
             for effort in EFFORT_SUFFIXES {
                 let end = i + 1 + effort.len();
                 if end <= bytes.len()
-                    && &model[i + 1..end] == effort
+                    && &bytes[i + 1..end] == effort.as_bytes()
                     && (end == bytes.len()
                         || bytes[end] == b':'
-                        || (model[end..].starts_with("-thinking")
+                        || (bytes[end..].starts_with(b"-thinking")
                             && (end + "-thinking".len() == bytes.len()
                                 || bytes[end + "-thinking".len()] == b':')))
                 {

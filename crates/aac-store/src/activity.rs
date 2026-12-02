@@ -1808,12 +1808,24 @@ fn ingest_prepared_messages(engine: &Engine, prepared: &[Prepared<'_>]) -> Resul
 }
 
 /// Publish a live scanner's pending messages only for source-hours with durable hour cells.
-/// Returns the input positions that can be erased from the outbox, including deduplicated ones.
+/// Returns the input positions that can be erased from the outbox: published/deduplicated
+/// messages, and messages whose source-hour can never receive a live cell (behind the
+/// source's settle line, older than the 31-day live window, or absent after a complete
+/// live report covering that hour).
 pub fn ingest_scanner_messages(engine: &Engine, report: &Report) -> Result<Vec<usize>> {
     let mut p = prepare(report)?;
     engine.commit(LogId::Ledger, |batch| {
         let c = intern(batch.txn, K_COMPUTER, &report.computer)?;
         let t = intern(batch.txn, K_TOOL, &report.tool)?;
+        let src = read_source(batch.txn, c, t)?;
+        let settle_h = src.settle_h;
+        let read_h = (p.checked.read_at_ms / HOUR_MS) as u32;
+        let live_window_start_h = (p.checked.read_at_ms.saturating_sub(31 * DAY_MS) / HOUR_MS) as u32;
+        let covered = if report.complete {
+            p.checked.cover_from_ms.map(|from| ((from / HOUR_MS) as u32, read_h))
+        } else {
+            None
+        };
         let mut days = BTreeMap::new();
         for &h in p.msgs.keys() {
             if let std::collections::btree_map::Entry::Vacant(day) = days.entry(h / 24) {
@@ -1831,8 +1843,14 @@ pub fn ingest_scanner_messages(engine: &Engine, report: &Report) -> Result<Vec<u
             .iter()
             .enumerate()
             .filter_map(|(index, at)| {
-                at.filter(|at| p.msgs.contains_key(&((*at / HOUR_MS) as u32)))
-                    .map(|_| index)
+                let at = (*at)?;
+                let h = (at / HOUR_MS) as u32;
+                let published = p.msgs.contains_key(&h);
+                let unpublishable = !published
+                    && (settle_h.is_some_and(|settle| h < settle)
+                        || h < live_window_start_h
+                        || covered.is_some_and(|(from, to)| h >= from && h <= to));
+                (published || unpublishable).then_some(index)
             })
             .collect())
     })

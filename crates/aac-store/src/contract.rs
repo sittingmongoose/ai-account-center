@@ -67,8 +67,8 @@ pub const QUALITY_FLAGS: [&str; 1] = ["outputIncludesReasoningTwice"];
 /// cache, docs/store.md 12.8). An upper bound, never split; input and cached input are exact.
 pub const Q_OUTPUT_INCLUDES_REASONING_TWICE: u32 = 1;
 pub const MAX_FILE_COUNT: u64 = 100_000_000;
-const MAX_TOKENS: u64 = 1_000_000_000_000_000;
-const MAX_USD: f64 = 1.0e9;
+pub const MAX_TOKENS: u64 = 1_000_000_000_000_000;
+pub const MAX_USD: f64 = 1.0e9;
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]

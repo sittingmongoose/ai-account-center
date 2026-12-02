@@ -129,10 +129,39 @@ pub trait Pricing {
     fn resolve(&self, model: &str, provider: Option<&str>) -> PricingResolution;
 }
 
-/// A label the store accepts: no control characters, trimmed, bounded; never empty for a model.
-fn label(value: &str, max: usize) -> String {
-    let cleaned: String = value.chars().filter(|c| !(*c <= '\u{1f}' || *c == '\u{7f}')).collect();
-    cleaned.trim().chars().take(max).collect()
+/// A label the store accepts: no control characters, trimmed, bounded in UTF-8 bytes.
+fn label(value: &str, max_bytes: usize) -> String {
+    let cleaned: String = value.chars().filter(|c| !c.is_control()).collect();
+    let trimmed = cleaned.trim();
+    let mut out = String::new();
+    for ch in trimmed.chars() {
+        if out.len() + ch.len_utf8() > max_bytes {
+            break;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// A persisted model label that always satisfies `contract::label_ok(_, MAX_MODEL)`.
+fn model_label(value: &str) -> String {
+    let raw = label(value, MAX_MODEL);
+    if crate::contract::label_ok(&raw, MAX_MODEL) {
+        raw
+    } else {
+        "unknown".to_string()
+    }
+}
+
+/// A persisted route label that always satisfies `contract::route_ok`.
+fn route_label(provider: Option<&str>) -> String {
+    let normalized = normalize_provider(provider).unwrap_or_default().to_lowercase();
+    let raw = label(&normalized, MAX_ROUTE);
+    if raw.is_empty() || (crate::contract::label_ok(&raw, MAX_ROUTE) && raw == raw.to_lowercase()) {
+        raw
+    } else {
+        String::new()
+    }
 }
 
 fn iso(ms: i64) -> String {
@@ -221,14 +250,11 @@ fn cells_from_rows(
             .or_insert_with(|| {
                 let provider = scan_provider(&row.kind, Some(&row.model), row.provider.as_deref());
                 let provider = routing(row, &provider);
-                let model_raw = {
-                    let raw = label(&row.model, MAX_MODEL);
-                    if raw.is_empty() { "unknown".to_string() } else { raw }
-                };
+                let model_raw = model_label(&row.model);
                 let route = if is_kimi_code_usage(Some(&model_raw), Some(provider)) {
                     "kimi-code".to_string()
                 } else {
-                    label(&normalize_provider(Some(provider)).unwrap_or_default(), MAX_ROUTE).to_lowercase()
+                    route_label(Some(provider))
                 };
                 // Different spellings can share one label pair; they share its cell.
                 *route_index
@@ -535,29 +561,39 @@ pub fn report_messages(msgs: &[&ScanMessage], now: i64, pricing: &dyn Pricing) -
             continue;
         }
         let tokens = entry_message_tokens(msg);
-        if tokens.iter().sum::<u64>() == 0 && msg.cost <= 0.0 {
+        if tokens.iter().any(|t| *t > crate::contract::MAX_TOKENS) {
+            continue;
+        }
+        let logged = if msg.cost.is_finite() && msg.cost > 0.0 {
+            msg.cost
+        } else {
+            0.0
+        };
+        if tokens.iter().sum::<u64>() == 0 && logged <= 0.0 {
             continue;
         }
         let provider = scan_provider(&msg.kind, Some(&msg.model), msg.provider.as_deref());
         let provider_word = provider.as_deref().unwrap_or(&msg.kind);
-        let model_raw = {
-            let raw = label(&msg.model, MAX_MODEL);
-            if raw.is_empty() { "unknown".to_string() } else { raw }
-        };
+        let model_raw = model_label(&msg.model);
         let route = if is_kimi_code_usage(Some(&model_raw), Some(provider_word)) {
             "kimi-code".to_string()
         } else {
-            label(&normalize_provider(Some(provider_word)).unwrap_or_default(), MAX_ROUTE).to_lowercase()
+            route_label(Some(provider_word))
         };
         let resolution = resolved
             .entry((route.clone(), model_raw.clone()))
             .or_insert_with(|| pricing.resolve(&model_raw, if route.is_empty() { None } else { Some(route.as_str()) }));
-        let logged = if msg.cost > 0.0 { msg.cost } else { 0.0 };
         let listed = if logged > 0.0 {
             0.0
         } else {
             listed(tokens.map(|v| v as f64), resolution.rates)
         };
+        let cost_usd = logged + listed;
+        let fallback_usd = if resolution.source == "fallback" { listed } else { 0.0 };
+        let usd_ok = |v: f64| v.is_finite() && (0.0..=crate::contract::MAX_USD).contains(&v);
+        if !usd_ok(cost_usd) || !usd_ok(logged) || !usd_ok(fallback_usd) || fallback_usd > cost_usd + 1e-9 {
+            continue;
+        }
         let mut message = Map::new();
         message.insert("at".into(), json!(iso(at)));
         message.insert("key".into(), json!(&*msg.key));
@@ -574,11 +610,8 @@ pub fn report_messages(msgs: &[&ScanMessage], now: i64, pricing: &dyn Pricing) -
             "loggedCostUsd".into(),
             if logged > 0.0 { json!(logged) } else { Value::Null },
         );
-        message.insert("costUsd".into(), json!(logged + listed));
-        message.insert(
-            "fallbackCostUsd".into(),
-            json!(if resolution.source == "fallback" { listed } else { 0.0 }),
-        );
+        message.insert("costUsd".into(), json!(cost_usd));
+        message.insert("fallbackCostUsd".into(), json!(fallback_usd));
         out.push(Value::Object(message));
     }
     (out, future)
