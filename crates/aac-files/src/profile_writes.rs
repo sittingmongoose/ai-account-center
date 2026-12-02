@@ -175,7 +175,7 @@ pub(crate) fn create_file_at_with(
     let name = name.as_ref();
     #[cfg(unix)]
     {
-        use rustix::fs::{AtFlags, Mode, OFlags};
+        use rustix::fs::{AtFlags, OFlags};
         struct UnlinkOnDrop<'a> {
             parent: &'a File,
             name: &'a OsStr,
@@ -192,7 +192,7 @@ pub(crate) fn create_file_at_with(
             parent,
             name,
             OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::from_raw_mode(mode),
+            super::file_mode(mode),
         )
         .map_err(io::Error::from)?;
         let mut guard = UnlinkOnDrop {
@@ -201,7 +201,7 @@ pub(crate) fn create_file_at_with(
             armed: true,
         };
         let mut file = File::from(fd);
-        rustix::fs::fchmod(&file, Mode::from_raw_mode(mode)).map_err(io::Error::from)?;
+        rustix::fs::fchmod(&file, super::file_mode(mode)).map_err(io::Error::from)?;
         write(&mut file)?;
         file.sync_all()?;
         guard.armed = false;
@@ -1637,7 +1637,9 @@ fn publish_at(
     let leaf = leaf.as_ref();
     #[cfg(unix)]
     {
-        let mut file = stage_at(parent_dir, parent_path, bytes)?;
+        let file = stage_at(parent_dir, parent_path, bytes)?;
+        #[cfg(target_os = "linux")]
+        let mut file = file;
         #[cfg(target_os = "linux")]
         {
             rustix::fs::renameat_with(

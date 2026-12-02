@@ -1019,7 +1019,7 @@ impl OwnedStore {
                         | OFlags::EXCL
                         | OFlags::NOFOLLOW
                         | OFlags::CLOEXEC,
-                    Mode::from_raw_mode(self.mode),
+                    file_mode(self.mode),
                 ) {
                     Ok(fd) => {
                         opened = Some((candidate, File::from(fd)));
@@ -1492,8 +1492,18 @@ fn set_private(file: &File) -> Result<(), Failure> {
 }
 
 #[cfg(unix)]
+fn file_mode(mode: u32) -> rustix::fs::Mode {
+    let permissions = u64::from(mode & 0o7777);
+    rustix::fs::Mode::from_raw_mode(
+        permissions
+            .try_into()
+            .expect("Unix permission bits fit the native file mode"),
+    )
+}
+
+#[cfg(unix)]
 fn set_mode(file: &File, mode: u32) -> Result<(), Failure> {
-    rustix::fs::fchmod(file, rustix::fs::Mode::from_raw_mode(mode)).map_err(io::Error::from)?;
+    rustix::fs::fchmod(file, file_mode(mode)).map_err(io::Error::from)?;
     Ok(())
 }
 
