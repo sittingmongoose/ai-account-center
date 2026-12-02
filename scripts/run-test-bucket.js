@@ -22,8 +22,6 @@ const slowTests = [
   'tests/unit/docker/docker-hygiene.test.ts',
   // Reads package.json at the repo root.
   'tests/unit/foundation/npm-rust-files.test.ts',
-  // Runs the memory measurement process and its fixture phases.
-  'tests/unit/scripts/memory-budget.test.ts',
   // Spawns a node copy of tests/spec/inventory.mjs outside a checkout.
   'tests/unit/spec/inventory-needs-git.test.ts',
   // Spawns a bun child to prove the fixture home reaches it.
