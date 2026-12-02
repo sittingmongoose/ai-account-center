@@ -960,19 +960,26 @@ apply to legacy reference fixtures.
 
 Accounts collection, Re-check, App Updates and Home use native owners on both
 platforms. Accounts, the hub and WebSocket use the selected collection generation.
-The package retains separate Node helpers for Antigravity terminal sign-in and
-remote Codex stop/start.
+Antigravity terminal sign-in (`crates/aac-http/src/cli/antigravity.rs`) and remote
+Codex stop/start (`crates/aac-agent/src/codex_update/`) are native in Rust too (the
+earlier separate Node helpers were retired on 2026-11-27 in `b30b40a19`).
 
-Lane H fixture tests use synthetic installers. The composed M0 capture uses its
-existing synthetic app-update owner and disables agent transport for that run.
-`bun tests/spec/compose-app-update-parity.ts` exercises the actual H/J route
-binding and native progress through the public WebSocket with agent transport off.
+Lane H fixture tests use synthetic installers and closed recorders in Rust:
+`cargo test --locked -p aac-http --test app_updates` exercises the public
+app-updates owner over the L5 transport with a synthetic SSH recorder, and
+`cargo test --locked -p aac-http --test native_public_collection` exercises the
+native public listener's Accounts, Re-check, `/api/app-updates/*` routes and
+`/ws` `app-update-job` progress events with agent transport off.
 Use `bun tests/spec/m6-public-contract.ts <native-cli> --cut-rust-only --require-complete`
-for the release gate and `--cut` to exercise packaged startup.
-Use `tests/spec/capture.ts --composed` to compare the historical composition fixture with its TS goldens.
-The --plain-home flag matches the original Home setting. With Home enabled,
-the two signed-in Home rows return the newly offered view. The standalone Rust
-public mode remains available for auth and static fixture tests.
+for the release gate (with `--cut` for packaged startup, `--route-group=app-updates`
+for the synthetic app-update lane, or `--composed-golden` for the recorded
+composition overrides). The standalone Rust public mode remains available for auth
+and static fixture tests.
+
+*History (retired 2026-11-27):* `bun tests/spec/compose-app-update-parity.ts` and
+`tests/spec/capture.ts --composed` (including its `--plain-home` flag for comparing
+the historical composition fixture against TypeScript goldens) were deleted with
+`src/` in `b30b40a19`.
 
 
 ## H2 quota collection
