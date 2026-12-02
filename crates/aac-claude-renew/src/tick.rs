@@ -536,6 +536,10 @@ mod tests {
         twin: bool,
         /// Authorize was pressed: the window now shows the manual redirect page.
         browser_pressed: bool,
+        /// The twin profile ends inside the renewal window while the other does not.
+        twin_due: bool,
+        /// The browser profile holds no claude.ai session cookie.
+        no_session: bool,
         code_seen: Option<String>,
         logins: u32,
         presses: u32,
@@ -578,9 +582,10 @@ mod tests {
                     NOW + 3 * HOUR_MS
                 };
                 let twin = if w.twin {
+                    let twin_ends = if w.twin_due { NOW + 3 * HOUR_MS } else { ends };
                     format!(
                         "AACROW\taaa\tC:\\Users\\s\\.claude-t3\\aaa\t0\t{}\n",
-                        status(ends)
+                        status(twin_ends)
                     )
                 } else {
                     String::new()
@@ -649,6 +654,9 @@ mod tests {
                 return ok(format!("{{\"value\":\"{CODE}\"}}"));
             }
             if text.contains("sqlite3") {
+                if self.0.lock().expect("lock").no_session {
+                    return ok(String::new());
+                }
                 return ok(format!(
                     "{}\n",
                     (NOW + 20 * 24 * HOUR_MS + 11_644_473_600_000) * 1000
@@ -1004,6 +1012,106 @@ mod tests {
                 "the logins switch names nas9, which is not a computer in these settings"
             ),
             "{logged}"
+        );
+    }
+
+    /// One tick over a state already carrying this warning, as an earlier failing run left it.
+    fn state_after_tick(world: World, need: &str, only: Option<(&str, &str)>) -> (State, u32) {
+        let world = Arc::new(Mutex::new(world));
+        let fake = Fake(world.clone());
+        let log = |_: &str| {};
+        let now = || NOW;
+        let deps = Deps {
+            remote: &fake,
+            now: &now,
+            log: &log,
+            waits: fast(),
+            local: None,
+        };
+        let mut st = State::default();
+        st.need_person("p@x.party", need, "by hand", NOW - HOUR_MS);
+        tick(&cfg(), &mut st, &deps, only, false, false);
+        let logins = world.lock().expect("lock").logins;
+        (st, logins)
+    }
+
+    #[test]
+    fn a_stale_renewal_warning_clears_when_every_sign_in_reads_healthy() {
+        // The person signed in by hand: both profiles of the account now read ok with their
+        // end far outside the renewal window, so nothing is due and the robot renews nothing.
+        // The warning must still go. `only` keeps keep_sessions out of this run, so only the
+        // readings can clear it.
+        let (st, logins) = state_after_tick(
+            World {
+                renewed: true,
+                twin: true,
+                ..World::default()
+            },
+            "renewal_failing",
+            Some(("windows", "party")),
+        );
+        assert_eq!(logins, 0);
+        assert_eq!(st.accounts["p@x.party"].needs, None);
+        assert_eq!(st.accounts["p@x.party"].needs_how, None);
+    }
+
+    #[test]
+    fn a_renewal_warning_stays_while_one_sign_in_is_inside_the_window() {
+        // One profile reads healthy, the other still ends inside the renewal window: not
+        // every sign-in of the account is healthy, so the warning stays.
+        let (st, logins) = state_after_tick(
+            World {
+                renewed: true,
+                twin: true,
+                twin_due: true,
+                ..World::default()
+            },
+            "renewal_failing",
+            Some(("windows", "party")),
+        );
+        assert_eq!(logins, 0);
+        assert_eq!(
+            st.accounts["p@x.party"].needs.as_deref(),
+            Some("renewal_failing")
+        );
+    }
+
+    #[test]
+    fn a_stale_browser_sign_in_warning_clears_when_the_session_reads_valid() {
+        // The person signed the Chrome profile in by hand: keep_sessions reads a session
+        // ending in the future, so the browser warning goes even though the robot's own
+        // mail sign-in never ran.
+        let (st, logins) = state_after_tick(
+            World {
+                renewed: true,
+                ..World::default()
+            },
+            "browser_signin_failed",
+            None,
+        );
+        assert_eq!(logins, 0);
+        assert_eq!(
+            st.accounts["p@x.party"].session_ends_at,
+            Some(NOW + 20 * 24 * HOUR_MS)
+        );
+        assert_eq!(st.accounts["p@x.party"].needs, None);
+    }
+
+    #[test]
+    fn a_browser_sign_in_warning_stays_without_a_valid_session() {
+        let (st, _) = state_after_tick(
+            World {
+                renewed: true,
+                no_session: true,
+                ..World::default()
+            },
+            "browser_signin_failed",
+            None,
+        );
+        assert_eq!(st.accounts["p@x.party"].session_ends_at, None);
+        assert_eq!(
+            st.accounts["p@x.party"].needs.as_deref(),
+            Some("browser_signin_failed")
         );
     }
 }
