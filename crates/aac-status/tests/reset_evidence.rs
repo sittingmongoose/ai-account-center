@@ -831,7 +831,7 @@ fn missing_wrong_route_and_unissued_tickets_do_not_mutate_account_evidence() {
 }
 
 #[test]
-fn concurrent_read_issuance_runs_one_capture_and_keeps_orders_unique() {
+fn concurrent_read_issuance_races_allocation_and_keeps_orders_unique() {
     let (dir, mut store) = open();
     let db = dir.path().join("claims.sqlite");
     let inv = store
@@ -855,15 +855,39 @@ fn concurrent_read_issuance_runs_one_capture_and_keeps_orders_unique() {
         assert_eq!(other.captured_ticket("route").unwrap_err(), "already-running");
     }
     release_tx.send(()).unwrap();
-    let (_, held) = holder.join().unwrap().unwrap();
-    // Successive captures still issue unique rising orders and change no account revision.
-    let mut orders = vec![held.sequence.parse::<u64>().unwrap()];
-    for _ in 0..3 {
-        orders.push(store.captured_ticket("route").unwrap().sequence.parse::<u64>().unwrap());
-    }
+    holder.join().unwrap().unwrap();
+    // Allocation is one global clock: four connections capturing four distinct routes
+    // behind one barrier race source_read_clock and must each take a unique order.
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(4));
+    let workers: Vec<_> = (0..4)
+        .map(|i| {
+            let barrier = barrier.clone();
+            let db = db.clone();
+            std::thread::spawn(move || {
+                let mut store = Store::open(&db).unwrap();
+                barrier.wait();
+                store
+                    .captured_ticket(&format!("route-{i}"))
+                    .unwrap()
+                    .sequence
+                    .parse::<u64>()
+                    .unwrap()
+            })
+        })
+        .collect();
+    let mut orders: Vec<u64> = workers.into_iter().map(|w| w.join().unwrap()).collect();
     orders.sort_unstable();
     orders.dedup();
-    assert_eq!(orders.len(), 4);
+    assert_eq!(
+        orders.len(),
+        4,
+        "each concurrent capture takes its own order: {orders:?}"
+    );
+    assert_eq!(
+        orders[3] - orders[0],
+        3,
+        "orders stay contiguous across the race: {orders:?}"
+    );
     assert_eq!(store.pending("route", NOW).unwrap()["evidence"], inv["evidence"]);
 }
 

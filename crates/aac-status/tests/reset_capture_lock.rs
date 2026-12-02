@@ -4,13 +4,13 @@
 //! parallel; a crashed holder's kernel lease is released by the operating system.
 #![allow(clippy::unwrap_used)]
 use aac_status::reset::{Identity, Store};
+#[cfg(unix)]
+use std::time::Instant;
 use std::{
     path::{Path, PathBuf},
     sync::mpsc,
     time::Duration,
 };
-#[cfg(unix)]
-use std::time::Instant;
 
 fn identity(account: &str) -> Identity {
     Identity {
@@ -141,6 +141,7 @@ fn capture_lock_file_is_private_and_never_names_the_account() {
 /// Child-process holder for the crash test: with the env var set, park inside the capture
 /// step forever; the parent kills this process and must then be able to capture.
 #[test]
+#[ignore = "child entry point: the crash test spawns this binary"]
 fn capture_lock_child_holder() {
     let Ok(dir) = std::env::var("AAC_CAPTURE_LOCK_CHILD_DIR") else {
         return;
@@ -174,7 +175,7 @@ fn crashed_holder_releases_the_capture_lock() {
     let exe = std::env::current_exe().unwrap();
     let mut child = KillOnDrop(
         std::process::Command::new(exe)
-            .args(["--exact", "capture_lock_child_holder", "--nocapture"])
+            .args(["--exact", "capture_lock_child_holder", "--nocapture", "--ignored"])
             .env("AAC_CAPTURE_LOCK_CHILD_DIR", dir.path())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
