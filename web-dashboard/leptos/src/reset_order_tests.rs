@@ -1100,7 +1100,12 @@ fn failed_quota_reads_do_not_project_a_prior_accounts_confirmation_and_recovery_
                 assert!(rc.unresolved.get_untracked().blocks());
                 let said = rc.said.get_untracked().unwrap();
                 assert!(!said.text.contains("Reset applied"));
-                assert!(said.text.contains("unavailable"));
+                if changed {
+                    assert!(said.text.contains("unavailable"));
+                } else {
+                    assert_eq!(said.text, reset_state::EARLIER_RESULTS);
+                    assert!(!said.text.to_lowercase().contains("usage"));
+                }
                 assert!(rc.state_of("codex:reused").needs_refresh());
                 if changed {
                     assert!(said.text.contains("Account changed"));

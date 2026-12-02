@@ -2661,6 +2661,7 @@ mod tests {
                 left: 1,
                 count: 1,
                 expires_at_ms: Some(NOW + 29.0 * DAY),
+                ..Default::default()
             },
             ReadingRow {
                 key: "b".into(),
@@ -2669,6 +2670,7 @@ mod tests {
                 left: 1,
                 count: 1,
                 expires_at_ms: None,
+                ..Default::default()
             },
             ReadingRow {
                 key: "c".into(),
@@ -2677,6 +2679,7 @@ mod tests {
                 left: 0,
                 count: 1,
                 expires_at_ms: Some(NOW + 100.0 * DAY),
+                ..Default::default()
             },
             ReadingRow {
                 key: "d".into(),
@@ -2685,6 +2688,7 @@ mod tests {
                 left: 1,
                 count: 1,
                 expires_at_ms: Some(NOW - 1.0),
+                ..Default::default()
             },
         ];
         let rows = rows_from_reading(&reading, NOW);
@@ -2763,6 +2767,7 @@ mod tests {
                 left: 3,
                 count: 3,
                 expires_at_ms: Some(NOW + 2.0 * DAY),
+                ..Default::default()
             }],
             NOW,
         );
