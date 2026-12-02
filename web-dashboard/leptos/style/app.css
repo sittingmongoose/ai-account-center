@@ -369,6 +369,19 @@ textarea.note::placeholder { color: var(--ink-4); }
 .rail a.on { background: var(--nav-active); color: var(--nav-active-fg); }
 .rail .rail-tools { margin-top: auto; display: flex; flex-direction: column; gap: 8px; align-items: center; }
 .rail .icon-btn { width: 44px; height: 44px; border-radius: 12px; }
+/* The rail's freshness, the header line's words for layouts without a header: one line just above Refresh (clear of
+   the clock cluster at the rail's top and of the screen's corners), in the slack the rail already had above its tools
+   (18 pt folded upright), so no rail scrolls. A live reading shows its dot and time ("1m ago"); any other state its
+   dot and word ("old reading", "Offline"). The whole sentence is its name. */
+.rail-fresh { width: 60px; display: flex; align-items: center; justify-content: center; gap: 3px; text-align: center;
+  font-size: 9.5px; line-height: 1.15; color: var(--ink-2); font-weight: 560; font-variation-settings: 'wght' 560; }
+.rail-fresh .rf-w { display: inline-flex; align-items: center; justify-content: center; gap: 3px; }
+.rail-fresh .rf-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; color: var(--good-text); flex: none; }
+.rail-fresh[data-state='old'] .rf-dot, .rail-fresh[data-state='busy'] .rf-dot { color: var(--warn-text); }
+.rail-fresh[data-state='off'] .rf-dot { color: var(--crit-text); }
+.rail-fresh[data-state='off'] .rf-w { color: var(--crit-text); }
+.rail-fresh[data-state='live'] .rf-w { font-size: 0; gap: 0; }
+.rail-fresh:not([data-state='live']) .rf-t { display: none; }
 /* Folded upright the Duo's rail is the only one that is taller than wide, and its tabs start 252 pt down, below the
    status area with a Live Activity in it (device.rs rail_reserve). Its eight controls keep their 44 pt but close up
    (2 pt between tabs, 6 between tools), so all of them fit above the home indicator, the tools about 20 pt below the

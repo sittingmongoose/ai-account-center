@@ -192,6 +192,49 @@ fn status_words(ctx: FrameCtx) -> impl IntoView {
     }
 }
 
+/// The rail's freshness (the rail layouts have no header line): a dot and the header's own words, the state word
+/// ("live", "old reading", or the lead such as "Offline") over the time ("1m ago"). Empty before the first reading,
+/// like the header. Its name is the header's sentence.
+fn rail_freshness(ctx: FrameCtx) -> impl IntoView {
+    move || {
+        let info = ctx.info()?;
+        let updated = info.updated.get();
+        let lead = info
+            .lead
+            .map(|l| l.get())
+            .unwrap_or_else(|| "Updated".into());
+        if updated.is_empty() && lead == "Updated" {
+            return None;
+        }
+        let live = info.live.get();
+        let (state, word) = rail_fresh_words(&lead, live);
+        let sentence = if updated.is_empty() {
+            lead.clone()
+        } else {
+            format!(
+                "{lead} {updated}{}",
+                if live { " · live" } else { " · old reading" }
+            )
+        };
+        Some(view! {
+            <div class="rail-fresh" data-state=state role="status" aria-label=sentence.clone() title=sentence>
+                <span class="rf-w"><i class="rf-dot" aria-hidden="true"></i>{word}</span>
+                {(!updated.is_empty()).then(|| view! { <span class="rf-t tnum">{updated.clone()}</span> })}
+            </div>
+        })
+    }
+}
+
+/// The rail's state and word for a lead ("Updated" or another first word) and whether the reading is live.
+pub(crate) fn rail_fresh_words(lead: &str, live: bool) -> (&'static str, String) {
+    match (lead, live) {
+        ("Updated", true) => ("live", "live".into()),
+        ("Updated", false) => ("old", "old reading".into()),
+        ("Refreshing", _) => ("busy", "Refreshing".into()),
+        (other, _) => ("off", other.to_string()),
+    }
+}
+
 /// The five tabs as links: a plain click changes the tab in place; a modified click opens the page's own address.
 fn tab_links(ctx: FrameCtx) -> impl IntoView {
     Page::ALL
@@ -356,7 +399,7 @@ pub fn FrameShell(ctx: FrameCtx, children: Children) -> impl IntoView {
             <nav class="tabbar">{tab_links(ctx)}</nav>
             <nav class="rail">
                 {tab_links(ctx)}
-                <div class="rail-tools">{tools(ctx)}</div>
+                <div class="rail-tools">{rail_freshness(ctx)}{tools(ctx)}</div>
             </nav>
             <AccountMenu ctx=ctx/>
         </div>
@@ -386,6 +429,26 @@ pub fn PageShell(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_rail_says_what_the_header_says() {
+        assert_eq!(
+            rail_fresh_words("Updated", true),
+            ("live", "live".to_string())
+        );
+        assert_eq!(
+            rail_fresh_words("Updated", false),
+            ("old", "old reading".to_string())
+        );
+        assert_eq!(
+            rail_fresh_words("Offline", true),
+            ("off", "Offline".to_string())
+        );
+        assert_eq!(
+            rail_fresh_words("Refreshing", true),
+            ("busy", "Refreshing".to_string())
+        );
+    }
 
     #[test]
     fn the_theme_reads_the_older_builds_key_only_without_a_current_one() {
