@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 
 const FIXTURE = JSON.parse(fs.readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../leptos/fixtures/logins-view.json'), 'utf8'));
 const ROWS = '.route:not([hidden]) .lg-plate .lg-row:not(.lg-headrow)';
-const ALLOWED = ['id', 'provider', 'providerLabel', 'account', 'computer', 'tool', 'kind', 'kindLabel', 'endsAt', 'endsText', 'renewer', 'health', 'healthText', 'lastRenewal'];
+const ALLOWED = ['id', 'provider', 'providerLabel', 'account', 'computer', 'tool', 'location', 'kind', 'kindLabel', 'endsAt', 'endsText', 'renewer', 'health', 'healthText', 'lastRenewal'];
 
 const noSideways = async (t, name) => t.check(name, await t.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
 
@@ -40,6 +40,8 @@ export const tests = {
 		await t.check('one line per fixture row', await t.page.locator(ROWS).count() === FIXTURE.rows.length);
 		await t.check('the head counts', /15 logins · 3 need you · 1 ends soon/.test(await t.page.locator('.lg-plate .plate-meta').innerText()));
 		await t.check('a CAPTCHA wait reads in the critical tone', await t.page.locator(`${ROWS} .lg-h.crit`).count() === 3);
+		const places = await t.page.locator(`${ROWS} .lg-where`).allInnerTexts();
+		await t.check('every row says where its login lives', places.length === FIXTURE.rows.length && places.every((p, i) => p === FIXTURE.rows[i].location), places);
 		await t.page.locator('.lg-plate').scrollIntoViewIfNeeded();
 		await t.crop('logins-desktop', '.lg-plate', 'Logins plate at 1920: header row, then 15 one-line rows, the three that need you first in red, then the one ending soon in amber; every health word on one line; long account ends with an ellipsis');
 		await noSideways(t, 'no sideways scroll at 1920');
@@ -50,7 +52,7 @@ export const tests = {
 		await t.check('a phone row is three short lines', tall > 30 && tall < 70, tall);
 		await noSideways(t, 'no sideways scroll at 390');
 		await t.page.locator('.lg-plate').scrollIntoViewIfNeeded();
-		await t.crop('logins-phone', '.lg-plate', 'Logins plate at 390: each login three short lines (account | health; computer, tool, end; kind, renewer), small text, no orphaned word');
+		await t.crop('logins-phone', '.lg-plate', 'Logins plate at 390: each login three short lines (account | health; computer, tool, end; kind, where it lives, renewer), small text, no orphaned word');
 		await t.audit('accounts with logins at 390');
 	},
 };

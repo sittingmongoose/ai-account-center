@@ -64,6 +64,8 @@ pub struct LoginRow {
     /// The tool that holds the login (with its profile when there are several).
     #[serde(deserialize_with = "nullable")]
     pub tool: String,
+    #[serde(deserialize_with = "nullable")]
+    pub location: String,
     /// `static` (a key that does not rotate), `tool` (the tool's own sign-in) or `renewed` (AAC renews it: "Auto-renewed").
     #[serde(deserialize_with = "nullable")]
     pub kind: String,
@@ -101,6 +103,7 @@ mod tests {
         .expect("test value");
         assert_eq!(view.rows[0].account, "");
         assert_eq!(view.rows[0].ends_at, None);
+        assert_eq!(view.rows[0].location, "");
         assert!(view.notes.is_empty());
     }
 }

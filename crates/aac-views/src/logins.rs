@@ -89,6 +89,66 @@ fn computer_label(host: &str) -> String {
         .map_or_else(|| host.to_owned(), str::to_owned)
 }
 
+fn computer_os(host: &str) -> Option<&'static str> {
+    let registry = aac_status::computers::registry();
+    let row = registry
+        .get(host)
+        .or_else(|| aac_status::computers::computer(host))
+        .or_else(|| {
+            aac_status::computers::named_computer(host).and_then(aac_status::computers::computer)
+        })?;
+    match row["os"].as_str()? {
+        "mac" | "macos" => Some("mac"),
+        "linux" => Some("linux"),
+        "windows" => Some("windows"),
+        _ => None,
+    }
+}
+
+fn claude_location(host: Option<&str>) -> &'static str {
+    match host.and_then(computer_os) {
+        Some("mac") => "Mac Keychain",
+        Some(_) => "Sign-in file",
+        None => "Not known",
+    }
+}
+
+fn account_location(provider: &str, source: &str, host: Option<&str>) -> &'static str {
+    let has = |word: &str| source.contains(word);
+    if has("T3 login") {
+        "T3 instance home"
+    } else if has("saved login") {
+        "AAC saved copy"
+    } else if has("Pasted") {
+        "Pasted browser session"
+    } else if has("console") {
+        "Browser session"
+    } else if has("Claude desktop") {
+        "Claude desktop app"
+    } else if has("Dashboard key") {
+        "AAC key store"
+    } else if has("User environment") {
+        "Environment variable"
+    } else if has("Qwen Code") {
+        "Qwen Code settings"
+    } else if has("OpenCode") {
+        "OpenCode settings"
+    } else if has("OMP") {
+        "OMP settings"
+    } else if has("Codex local quota") {
+        "Codex home"
+    } else {
+        match provider {
+            "claude" => claude_location(host),
+            "codex" => "Codex home",
+            "antigravity" => "Antigravity app",
+            "muse" => "Muse sign-in",
+            "cursor" => "Cursor app",
+            _ => "Not published",
+        }
+    }
+}
+
 fn days_word(days: i64) -> String {
     if days == 1 {
         "1 day".into()
@@ -189,30 +249,7 @@ fn renewal_row(
     // Central Logins step 3: this profile runs on a delivered static token, so its retired sign-in
     // file is no sign-out. Nothing renews it and nothing is asked of the owner.
     if let Some(token) = tokens.get(&(host.clone(), profile.clone())) {
-        let ended = token.ends_ms.is_some_and(|at| at <= now);
-        let ends_text = token
-            .ends_ms
-            .map_or_else(|| "No set end".into(), |at| relative(at, now));
-        return Some(LoginRow {
-            id: format!("claude:{host}:{profile}"),
-            provider: "claude".into(),
-            provider_label: "Claude".into(),
-            account: token.account.clone(),
-            computer: computer_label(&host),
-            tool: format!("Claude Code · {profile}"),
-            kind: "static".into(),
-            kind_label: "Static token".into(),
-            ends_text,
-            ends_at: token.ends_at.clone(),
-            renewer: "None needed".into(),
-            health: if ended { "ended" } else { "ok" }.into(),
-            health_text: if ended {
-                "Static token ended".into()
-            } else {
-                "Static token".into()
-            },
-            last_renewal: String::new(),
-        });
+        return Some(static_row(&host, &profile, token, now));
     }
     let need = email
         .as_ref()
@@ -251,6 +288,7 @@ fn renewal_row(
         account,
         computer: computer_label(&host),
         tool: format!("Claude Code · {profile}"),
+        location: claude_location(Some(&host)).into(),
         kind: if auto { "renewed" } else { "tool" }.into(),
         kind_label: if auto { "Auto-renewed" } else { "Tool sign-in" }.into(),
         ends_text: ends
@@ -265,6 +303,98 @@ fn renewal_row(
         health: health.into(),
         health_text,
         last_renewal: last.map(|(_, at)| ago(at, now)).unwrap_or_default(),
+    })
+}
+
+fn static_row(host: &str, profile: &str, token: &StaticToken, now: i64) -> LoginRow {
+    let ended = token.ends_ms.is_some_and(|at| at <= now);
+    let ends_text = token
+        .ends_ms
+        .map_or_else(|| "No set end".into(), |at| relative(at, now));
+    LoginRow {
+        id: format!("claude:{host}:{profile}"),
+        provider: "claude".into(),
+        provider_label: "Claude".into(),
+        account: token.account.clone(),
+        computer: computer_label(host),
+        tool: format!("Claude Code · {profile}"),
+        location: "Claude settings".into(),
+        kind: "static".into(),
+        kind_label: "Static token".into(),
+        ends_text,
+        ends_at: token.ends_at.clone(),
+        renewer: "None needed".into(),
+        health: if ended { "ended" } else { "ok" }.into(),
+        health_text: if ended {
+            "Static token ended".into()
+        } else {
+            "Static token".into()
+        },
+        last_renewal: String::new(),
+    }
+}
+
+fn scan_host(row: &Value) -> Option<String> {
+    name(row.get("machine")).or_else(|| name(row.get("platform")))
+}
+
+fn scan_incomplete(row: &Value) -> bool {
+    row.get("provider").and_then(Value::as_str) == Some("claude")
+        && row.get("name").and_then(Value::as_str) == Some("saved-profiles")
+        && row.get("configDir").and_then(Value::as_str) == Some("discovery")
+}
+
+fn scan_row(
+    row: &Value,
+    now: i64,
+    tokens: &BTreeMap<(String, String), StaticToken>,
+) -> Option<LoginRow> {
+    if row.get("provider")?.as_str()? != "claude" || scan_incomplete(row) {
+        return None;
+    }
+    let host = scan_host(row)?;
+    let profile = name(row.get("name"))?;
+    if let Some(token) = tokens.get(&(host.clone(), profile.clone())) {
+        return Some(static_row(&host, &profile, token, now));
+    }
+    let keychain = row
+        .get("error")
+        .and_then(Value::as_str)
+        .is_some_and(|error| error.contains("keychain"));
+    let ends = instant(row.get("loggedOutAt")).or_else(|| instant(row.get("refreshExpiresAt")));
+    let (health, health_text) = match row.get("state")?.as_str()? {
+        "logged_out" => ("needs_you", "Signed out"),
+        "ok" | "warn" | "critical" => match &ends {
+            Some((_, at)) if *at <= now => ("ended", "Ended"),
+            Some((_, at)) if *at - now <= EXPIRING_DAYS * DAY_MS => ("expiring", "Ends soon"),
+            _ => ("ok", "Working"),
+        },
+        "unavailable" if keychain => ("unknown", "Keychain not readable"),
+        _ => return None,
+    };
+    Some(LoginRow {
+        id: format!("claude:{host}:{profile}"),
+        provider: "claude".into(),
+        provider_label: "Claude".into(),
+        account: email_value(row.get("email")).unwrap_or_else(|| profile.clone()),
+        computer: computer_label(&host),
+        tool: format!("Claude Code · {profile}"),
+        location: if keychain {
+            "Mac Keychain"
+        } else {
+            claude_location(Some(&host))
+        }
+        .into(),
+        kind: "tool".into(),
+        kind_label: "Tool sign-in".into(),
+        ends_text: ends
+            .as_ref()
+            .map_or_else(|| "Not known".into(), |(_, at)| relative(*at, now)),
+        ends_at: ends.map(|(iso, _)| iso),
+        renewer: "You".into(),
+        health: health.into(),
+        health_text: health_text.into(),
+        last_renewal: String::new(),
     })
 }
 
@@ -289,6 +419,8 @@ fn account_row(account: &Value) -> Option<LoginRow> {
     };
     let status = account.get("status").and_then(Value::as_str).unwrap_or("");
     let (health, health_text) = status_health(status);
+    let source = account.get("source").and_then(Value::as_str).unwrap_or("");
+    let location = account_location(&provider, source, host.as_deref());
     let id_part = text(account.get("id"), 128).unwrap_or_else(|| account_text.clone());
     Some(LoginRow {
         id: format!("{provider}:{}:{id_part}", host.as_deref().unwrap_or("-")),
@@ -297,6 +429,7 @@ fn account_row(account: &Value) -> Option<LoginRow> {
         account: account_text,
         computer,
         tool,
+        location: location.into(),
         kind: kind.into(),
         kind_label: kind_label.into(),
         ends_at: None,
@@ -325,38 +458,66 @@ pub fn compose(
     let mut notes = Vec::new();
     let mut claude_emails: Vec<String> = Vec::new();
     let tokens = static_tokens(sign_in);
-    match renewal {
-        Some(report) => {
-            let runner = name(report.get("runner")).unwrap_or_else(|| "unknown".into());
-            let needs: Vec<(String, String)> = report["needsYou"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|n| {
-                    Some((
-                        email_value(n.get("email"))?,
-                        name(n.get("reason")).unwrap_or_default(),
-                    ))
-                })
-                .collect();
-            for row in report["signIns"].as_array().into_iter().flatten() {
-                if let Some(login) = renewal_row(row, &needs, &runner, now, &tokens) {
-                    claude_emails.push(login.account.clone());
-                    rows.push(login);
-                }
-            }
-            if report["stale"] == Value::Bool(true) {
-                let when = instant(report.get("generatedAt"))
-                    .map(|(_, at)| format!(" (written {})", ago(at, now)))
-                    .unwrap_or_default();
-                notes.push(format!(
-                    "The Claude renewal report is old{when}: Claude rows may be out of date."
-                ));
+    if let Some(report) = renewal {
+        let runner = name(report.get("runner")).unwrap_or_else(|| "unknown".into());
+        let needs: Vec<(String, String)> = report["needsYou"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|n| {
+                Some((
+                    email_value(n.get("email"))?,
+                    name(n.get("reason")).unwrap_or_default(),
+                ))
+            })
+            .collect();
+        for row in report["signIns"].as_array().into_iter().flatten() {
+            if let Some(login) = renewal_row(row, &needs, &runner, now, &tokens) {
+                claude_emails.push(login.account.clone());
+                rows.push(login);
             }
         }
-        None => notes.push(
-            "No Claude renewal report is published: Claude rows come from usage readings, without end dates.".into(),
-        ),
+        if report["stale"] == Value::Bool(true) {
+            let when = instant(report.get("generatedAt"))
+                .map(|(_, at)| format!(" (written {})", ago(at, now)))
+                .unwrap_or_default();
+            notes.push(format!(
+                "The Claude renewal report is old{when}: Claude rows may be out of date."
+            ));
+        }
+    }
+    let mut scanned = 0usize;
+    let mut incomplete: Vec<String> = Vec::new();
+    for row in sign_in {
+        if scan_incomplete(row) {
+            if let Some(computer) = scan_host(row).map(|host| computer_label(&host))
+                && !incomplete.contains(&computer)
+            {
+                incomplete.push(computer);
+            }
+            continue;
+        }
+        let Some(login) = scan_row(row, now, &tokens) else {
+            continue;
+        };
+        if rows.iter().any(|r: &LoginRow| r.id == login.id) {
+            continue;
+        }
+        claude_emails.push(login.account.clone());
+        rows.push(login);
+        scanned += 1;
+    }
+    if renewal.is_none() {
+        notes.push(if scanned > 0 {
+            "No Claude renewal report is published: Claude rows come from each computer's sign-in scan and usage readings, without last renewals.".into()
+        } else {
+            "No Claude renewal report is published: Claude rows come from usage readings, without end dates.".into()
+        });
+    }
+    for computer in incomplete {
+        notes.push(format!(
+            "The sign-in scan on {computer} was incomplete: some of its Claude profiles may be missing."
+        ));
     }
     for account in accounts {
         if account.get("hidden") == Some(&Value::Bool(true)) {
@@ -558,6 +719,7 @@ mod tests {
             "account",
             "computer",
             "tool",
+            "location",
             "kind",
             "kindLabel",
             "endsAt",
@@ -645,5 +807,182 @@ mod tests {
         assert_eq!(view.rows[0].health_text, "Static token ended");
         assert_eq!(view.rows[0].ends_text, "ended 1 day ago");
         assert_eq!(view.counts.needs_you, 1);
+    }
+
+    #[test]
+    fn every_row_says_where_its_login_lives_in_words_only() {
+        let report = json!({"runner": "ubuntu", "generatedAt": iso(NOW), "stale": false, "needsYou": [],
+        "signIns": [
+            {"host": "mac", "profile": "me", "email": "a@example.com", "state": "ok",
+             "signInEndsAt": iso(NOW + 20 * DAY_MS), "autoRenew": true},
+            {"host": "1070ti", "profile": "gmail", "email": "b@example.com", "state": "ok",
+             "signInEndsAt": iso(NOW + 20 * DAY_MS), "autoRenew": true},
+            {"host": "windows", "profile": "party", "state": "not_signed_in", "autoRenew": false}
+        ]});
+        let sign_in = [json!({
+            "name": "party", "provider": "claude", "platform": "windows", "machine": "windows",
+            "loggedOutAt": iso(NOW + 300 * DAY_MS), "state": "ok", "fixCommand": "",
+            "staticToken": "sha256:b5d781900a1859d1", "account": "party", "renewedBy": "none"
+        })];
+        let accounts = [
+            json!({"id": "codex:t3", "provider": "codex", "email": "c@example.com", "platform": "ubuntu",
+                   "source": "Codex T3 login on Ubuntu", "status": "ok"}),
+            json!({"id": "codex:saved", "provider": "codex", "email": "d@example.com", "platform": "ubuntu",
+                   "source": "Codex saved login on Ubuntu", "status": "ok"}),
+            json!({"id": "antigravity:1", "provider": "antigravity", "email": "e@example.com",
+                   "platform": "ubuntu", "source": "native-consumer", "status": "ok"}),
+            json!({"id": "qwen:1", "provider": "qwen", "label": "Qwen", "platform": "windows",
+                   "source": "Pasted Qwen console session", "status": "ok"}),
+            json!({"id": "qwen:2", "provider": "qwen", "label": "Qwen 2", "platform": "mac",
+                   "source": "Safari console on Mac", "status": "ok"}),
+            json!({"id": "zai:1", "provider": "zai", "label": "Z key", "platform": "ubuntu",
+                   "source": "Dashboard key on Ubuntu", "status": "ok"}),
+            json!({"id": "kimi:1", "provider": "kimi-code", "label": "K key", "platform": "ubuntu",
+                   "source": "User environment on Ubuntu", "status": "ok"}),
+            json!({"id": "opencode:1", "provider": "opencode-go", "label": "O key", "platform": "ubuntu",
+                   "source": "OpenCode on Ubuntu", "status": "ok"}),
+            json!({"id": "claude:desk", "provider": "claude", "email": "f@example.com", "platform": "mac",
+                   "source": "Claude desktop on Mac", "status": "ok"}),
+            json!({"id": "cursor:1", "provider": "cursor", "label": "Cursor", "platform": "windows",
+                   "source": "Cursor API key", "status": "ok"}),
+            json!({"id": "zai:2", "provider": "zai", "label": "Verified", "platform": "ubuntu",
+                   "source": "Verified quota on Ubuntu /home/u/.zai sk-SECRET", "status": "ok"}),
+        ];
+        let view = compose(&accounts, Some(&report), &sign_in, NOW);
+        let place = |account: &str| {
+            view.rows
+                .iter()
+                .find(|row| row.account == account)
+                .map(|row| row.location.clone())
+                .unwrap_or_else(|| panic!("{account} missing"))
+        };
+        assert_eq!(place("a@example.com"), "Mac Keychain");
+        assert_eq!(place("b@example.com"), "Sign-in file");
+        assert_eq!(place("party"), "Claude settings");
+        assert_eq!(place("c@example.com"), "T3 instance home");
+        assert_eq!(place("d@example.com"), "AAC saved copy");
+        assert_eq!(place("e@example.com"), "Antigravity app");
+        assert_eq!(place("Qwen"), "Pasted browser session");
+        assert_eq!(place("Qwen 2"), "Browser session");
+        assert_eq!(place("Z key"), "AAC key store");
+        assert_eq!(place("K key"), "Environment variable");
+        assert_eq!(place("O key"), "OpenCode settings");
+        assert_eq!(place("f@example.com"), "Claude desktop app");
+        assert_eq!(place("Cursor"), "Cursor app");
+        assert_eq!(place("Verified"), "Not published");
+        let out = serde_json::to_string(&view).expect("test value");
+        assert!(!out.contains("SECRET") && !out.contains("/home/"), "{out}");
+    }
+
+    #[test]
+    fn claude_profiles_only_the_sign_in_scan_found_are_listed_per_computer_with_their_end() {
+        let sign_in = [
+            json!({"name": "me", "provider": "claude", "platform": "mac", "machine": "mac",
+                   "configDir": "~/.claude-me", "accessExpiresAt": null,
+                   "refreshExpiresAt": iso(NOW + 25 * DAY_MS), "loggedOutAt": iso(NOW + 20 * DAY_MS),
+                   "state": "ok", "fixCommand": ""}),
+            json!({"name": "spare", "provider": "claude", "platform": "nas1", "machine": "nas1",
+                   "refreshExpiresAt": iso(NOW + 3 * DAY_MS), "loggedOutAt": null,
+                   "state": "ok", "fixCommand": "", "email": "s@example.com"}),
+            json!({"name": "old", "provider": "claude", "platform": "nas1", "machine": "nas1",
+                   "loggedOutAt": iso(NOW - DAY_MS), "state": "logged_out", "fixCommand": ""}),
+            json!({"name": "work", "provider": "claude", "platform": "mac", "machine": "mac",
+                   "state": "unavailable", "fixCommand": "",
+                   "error": "keychain locked or access not allowed"}),
+            json!({"name": "empty", "provider": "claude", "platform": "odroid", "machine": "odroid",
+                   "state": "unavailable", "fixCommand": "", "error": "credentials file missing or unreadable"}),
+            json!({"name": "ubuntu", "provider": "claude", "platform": "ubuntu", "machine": "ubuntu",
+                   "state": "unavailable", "fixCommand": "", "error": "no collection route from this host"}),
+            json!({"name": "codex", "provider": "codex", "platform": "mac", "machine": "mac",
+                   "configDir": "~/.codex/auth.json", "state": "unsupported", "fixCommand": ""}),
+        ];
+        let accounts = [
+            json!({"id": "claude:s", "provider": "claude", "email": "s@example.com",
+                               "host": "nas1", "status": "ok"}),
+        ];
+        let view = compose(&accounts, None, &sign_in, NOW);
+        let ids: Vec<&str> = view.rows.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "claude:nas1:old",
+                "claude:nas1:spare",
+                "claude:mac:work",
+                "claude:mac:me"
+            ]
+        );
+        let me = &view.rows[3];
+        assert_eq!(me.account, "me");
+        assert_eq!(me.computer, "Mac");
+        assert_eq!(me.location, "Mac Keychain");
+        assert_eq!(me.ends_text, "in 20 days");
+        assert_eq!(me.ends_at.as_deref(), Some(iso(NOW + 20 * DAY_MS).as_str()));
+        assert_eq!(me.kind, "tool");
+        assert_eq!(me.renewer, "You");
+        assert_eq!(me.health, "ok");
+        let spare = &view.rows[1];
+        assert_eq!(spare.account, "s@example.com");
+        assert_eq!(spare.location, "Sign-in file");
+        assert_eq!(spare.health, "expiring");
+        assert_eq!(spare.ends_text, "in 3 days");
+        assert_eq!(view.rows[0].health, "needs_you");
+        assert_eq!(view.rows[0].health_text, "Signed out");
+        assert_eq!(view.rows[2].health, "unknown");
+        assert_eq!(view.rows[2].health_text, "Keychain not readable");
+        assert_eq!(view.counts.needs_you, 1);
+        assert_eq!(view.counts.expiring, 1);
+        assert_eq!(view.notes.len(), 1);
+        assert!(view.notes[0].contains("sign-in scan"), "{:?}", view.notes);
+        let out = serde_json::to_string(&view).expect("test value");
+        assert!(
+            !out.contains(".claude-me") && !out.contains("auth.json"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn the_renewal_report_wins_over_the_scan_for_a_profile_both_know() {
+        let report = json!({"runner": "ubuntu", "generatedAt": iso(NOW), "stale": false, "needsYou": [],
+            "signIns": [{"host": "mac", "profile": "me", "email": "a@example.com", "state": "ok",
+                         "signInEndsAt": iso(NOW + 29 * DAY_MS), "autoRenew": true,
+                         "lastRenewAt": iso(NOW - DAY_MS)}]});
+        let sign_in = [
+            json!({"name": "me", "provider": "claude", "platform": "mac", "machine": "mac",
+                   "loggedOutAt": iso(NOW + 2 * DAY_MS), "state": "ok", "fixCommand": ""}),
+            json!({"name": "spare", "provider": "claude", "platform": "odroid", "machine": "odroid",
+                   "loggedOutAt": iso(NOW + 12 * DAY_MS), "state": "ok", "fixCommand": ""}),
+        ];
+        let view = compose(&[], Some(&report), &sign_in, NOW);
+        assert_eq!(view.rows.len(), 2);
+        let me = view
+            .rows
+            .iter()
+            .find(|r| r.id == "claude:mac:me")
+            .expect("the report row");
+        assert_eq!(me.kind, "renewed");
+        assert_eq!(me.ends_text, "in 29 days");
+        assert_eq!(me.last_renewal, "1 day ago");
+        let spare = view
+            .rows
+            .iter()
+            .find(|r| r.id == "claude:odroid:spare")
+            .expect("the scan row");
+        assert_eq!(spare.computer, "Odroid");
+        assert_eq!(spare.ends_text, "in 12 days");
+        assert!(view.notes.is_empty(), "{:?}", view.notes);
+    }
+
+    #[test]
+    fn an_incomplete_scan_is_said_once_per_computer_and_lists_no_row() {
+        let incomplete = json!({"name": "saved-profiles", "provider": "claude", "configDir": "discovery",
+            "platform": "mac", "machine": "mac", "state": "unavailable", "fixCommand": "",
+            "error": "profile discovery was incomplete; this machine's list may be missing homes"});
+        let view = compose(&[], None, &[incomplete.clone(), incomplete], NOW);
+        assert!(view.rows.is_empty());
+        assert_eq!(view.notes.len(), 2);
+        assert_eq!(
+            view.notes[1],
+            "The sign-in scan on Mac was incomplete: some of its Claude profiles may be missing."
+        );
     }
 }

@@ -70,6 +70,7 @@ fn row_view(row: LoginRow) -> impl IntoView {
             <span class="lg-acct" role="cell" title=row.account.clone()>{row.account.clone()}</span>
             <span class="lg-comp" role="cell">{row.computer.clone()}</span>
             <span class="lg-tool" role="cell" title=row.tool.clone()>{row.tool.clone()}</span>
+            <span class="lg-where" role="cell" title=row.location.clone()>{row.location.clone()}</span>
             <span class="lg-kind" role="cell">{row.kind_label.clone()}</span>
             <span class="lg-ends" role="cell" title=ends_tip>{row.ends_text.clone()}</span>
             <span class="lg-renew" role="cell" title=last.unwrap_or_default()>{row.renewer.clone()}</span>
@@ -128,6 +129,7 @@ pub(crate) fn LoginsPlate(ctx: crate::frame::FrameCtx) -> impl IntoView {
                                             <span role="columnheader">"Account"</span>
                                             <span role="columnheader">"Computer"</span>
                                             <span role="columnheader">"Tool"</span>
+                                            <span role="columnheader">"Lives in"</span>
                                             <span role="columnheader">"Kind"</span>
                                             <span role="columnheader">"Ends"</span>
                                             <span role="columnheader">"Renewed by"</span>
@@ -178,5 +180,6 @@ mod tests {
         let view = parse(include_str!("../../fixtures/logins-view.json")).expect("test value");
         assert_eq!(view.rows.len() as u32, view.counts.total);
         assert_eq!(meta(&view), "15 logins · 3 need you · 1 ends soon");
+        assert!(view.rows.iter().all(|row| !row.location.is_empty()));
     }
 }
