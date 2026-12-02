@@ -18,10 +18,10 @@ const modules = readdirSync(dir)
   .sort();
 
 test('every page module loads with no wasm seam published', async () => {
-  // The floor catches an empty or missing public dir; after the dead data modules and
-  // transport.mjs retired, the remaining packaged page modules are the Analytics frame,
-  // the time/account readers and the computer table: four.
-  assert.ok(modules.length >= 4, `expected the packaged page modules, found ${modules.length}`);
+  // The floor catches an empty or missing public dir; after the dead data modules,
+  // transport.mjs and computers.mjs retired, the remaining packaged page modules are
+  // the Analytics frame and the time/account readers: three.
+  assert.ok(modules.length >= 3, `expected the packaged page modules, found ${modules.length}`);
   for (const file of modules) {
     const url = pathToFileURL(new URL(file, dir).pathname).href;
     try {

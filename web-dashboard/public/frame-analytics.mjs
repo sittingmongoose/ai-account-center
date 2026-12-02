@@ -18,7 +18,7 @@
 // answer but `analytics-loading`: the page shows its loading state, never zeros.
 import { displayZoneName, getDisplayTimeZone, setDisplayTimeZone, zonedAddDays, zonedDayStart, zonedMonthStart, zonedParts, homeFormatProbe, analyticsZoneFacts } from './time-format.mjs';
 import { rememberSeen, ANALYTICS_SAVED_KEY } from './auth-view.mjs';
-import { HOST_IDS, HOST_LABELS } from './computers.mjs';
+import computers from './computers.json' with { type: 'json' };
 
 /** The header and the chrome line are worded again this often while the page is shown (bridge.js does the same). */
 export const HEAD_EVERY_MS = 15_000;
@@ -44,7 +44,8 @@ export const FAILED_RETRY_MS = 15_000;
 const H = 3_600_000;
 const D = 24 * H;
 const finite = (value) => typeof value === 'number' && Number.isFinite(value);
-const REMOTE_NAMES = Object.fromEntries(HOST_IDS.filter((h) => h !== 'ubuntu').map((h) => [h, HOST_LABELS[h]]));
+/** The computer registry's labels but this computer's, in the file's order (public/computers.json, the copy the runtime embeds). */
+const REMOTE_NAMES = Object.fromEntries(Object.entries(computers).filter(([h]) => h !== 'ubuntu').map(([h, row]) => [h, row.label]));
 /** The remote computers a scan is still waiting on, by name, in page order. */
 const remoteNames = (list) => (Array.isArray(list) ? Object.keys(REMOTE_NAMES).filter((h) => list.includes(h)).map((h) => REMOTE_NAMES[h]) : []);
 

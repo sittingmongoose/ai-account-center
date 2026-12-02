@@ -3,8 +3,8 @@
 //! `web-dashboard/public/computers.json` is canonical (`crates/aac-status/src/computers.rs` embeds the same bytes and
 //! `scripts/build-ui.js` and `scripts/build-agent.js` fingerprint it), so the page
 //! asks the runtime for its labels through the `globalThis.aacWasm` seam instead of carrying a second copy of the
-//! table. Rows come back sorted by id: the order is stable for the pages and for the test below, while the JS
-//! `computers.mjs` keeps the file's own order for the rows that need it.
+//! table. Rows come back sorted by id: the order is stable for the pages and for the test below, while `host_rows`
+//! keeps the file's own order for the rows that need it.
 
 use wasm_bindgen::prelude::*;
 
@@ -25,8 +25,8 @@ pub fn host_labels() -> Vec<(String, String)> {
     labels
 }
 
-/// Every registry row whose `label` is a string, in the file's own order: the order `computers.mjs` gives
-/// `HOST_IDS`, which is the order the header's Update tip and the Update app rows name the computers in.
+/// Every registry row whose `label` is a string, in the file's own order: the order the header's Update tip and the
+/// Update app rows name the computers in (the retired `computers.mjs` gave its `HOST_IDS` the same order).
 pub fn host_rows() -> Vec<(String, String)> {
     struct InOrder(Vec<(String, String)>);
 

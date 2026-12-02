@@ -4,7 +4,12 @@
 // same ones the Slint page sent through bridge.js and accounts-controller.mjs (now run by public/frame-dashboard.mjs).
 
 import { fakeServer, serve, changes, dashboard, updateJob } from '../accounts-fixture.mjs';
-import { HOST_IDS, HOST_LABELS } from '../../../public/computers.mjs';
+import { readFileSync } from 'node:fs';
+
+/** The computer registry (public/computers.json, the copy the runtime embeds), in the file's own order. */
+const COMPUTERS = JSON.parse(readFileSync(new URL('../../../public/computers.json', import.meta.url), 'utf8'));
+const HOST_IDS = Object.keys(COMPUTERS);
+const HOST_LABELS = Object.fromEntries(HOST_IDS.map((id) => [id, COMPUTERS[id].label]));
 
 async function open(t, server, { width = 1440, height = 900, phone = false, duo = false, safe = '' } = {}) {
 	await t.newContext(phone
