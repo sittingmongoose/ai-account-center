@@ -1168,6 +1168,85 @@ async fn remote_child_exit_codes_are_distinct_from_supervisor_failures() {
     assert_eq!(missing.code, Some(127));
 }
 
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn remote_deadline_with_full_or_paced_stderr_returns_timeout_and_opens_breaker() {
+    let fixture = Fixture::new();
+    fixture
+        .computer
+        .execute(&["warmup".into()], &[], &fixture.options())
+        .await
+        .unwrap();
+    fixture.scenario(json!({"mode": "stderr-relay", "readyDelay": 0.55, "drainPause": 0.70}));
+    let full_pipe_argv = [
+        "python3".into(),
+        "-c".into(),
+        "import sys, time; sys.stderr.buffer.write(b'E' * 98304); sys.stderr.buffer.flush(); time.sleep(5)".into(),
+    ];
+    for _ in 0..3 {
+        let options = CallOptions::new(Duration::from_millis(1600), 256 * 1024);
+        let result = fixture
+            .computer
+            .execute(&full_pipe_argv, &[], &options)
+            .await;
+        assert!(matches!(result, Err(error) if error.cause == Cause::Timeout));
+    }
+    let blocked = fixture
+        .computer
+        .execute(&["after-breaker".into()], &[], &fixture.options())
+        .await;
+    assert!(matches!(blocked, Err(error) if error.cause == Cause::SshUnreachable));
+
+    let paced_argv = [
+        "python3".into(),
+        "-c".into(),
+        "import sys, time\nchunk = b'X' * 4096\nwhile True:\n    sys.stderr.buffer.write(chunk)\n    sys.stderr.buffer.flush()\n    time.sleep(0.002)\n".into(),
+    ];
+    for _ in 0..3 {
+        let fixture = Fixture::new();
+        fixture
+            .computer
+            .execute(&["warmup".into()], &[], &fixture.options())
+            .await
+            .unwrap();
+        fixture.scenario(json!({"mode": "stderr-relay", "readyDelay": 0.55, "chunkSize": 4096, "chunkDelay": 0.01}));
+        let options = CallOptions::new(Duration::from_millis(1600), 1024 * 1024);
+        let result = fixture.computer.execute(&paced_argv, &[], &options).await;
+        assert!(matches!(result, Err(error) if error.cause == Cause::Timeout));
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn early_supervisor_signal_reports_ssh_unreachable_and_restores_stderr_blocking() {
+    let fixture = Fixture::new();
+    fixture
+        .computer
+        .execute(&["warmup".into()], &[], &fixture.options())
+        .await
+        .unwrap();
+    fixture.scenario(json!({"mode": "signal-supervisor", "waitFor": "started"}));
+    let started = fixture.root.path().join("started");
+    let survived = fixture.root.path().join("survived");
+    let argv = [
+        "python3".into(),
+        "-c".into(),
+        "from pathlib import Path; import signal, sys, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); Path(sys.argv[1]).touch(); time.sleep(1.2); Path(sys.argv[2]).touch()".into(),
+        started.as_os_str().into(),
+        survived.as_os_str().into(),
+    ];
+    let options = CallOptions::new(Duration::from_secs(4), 1024);
+    let result = fixture.computer.execute(&argv, &[], &options).await;
+    assert!(matches!(result, Err(error) if error.cause == Cause::SshUnreachable));
+    assert!(started.exists());
+    assert_eq!(
+        std::fs::read_to_string(fixture.root.path().join("stderr-blocking-after")).unwrap(),
+        "1"
+    );
+    tokio::time::sleep(Duration::from_millis(1400)).await;
+    assert!(!survived.exists());
+}
+
 #[tokio::test]
 async fn l5_second_call_reuses_a_verified_handshake() {
     let fixture = Fixture::new();

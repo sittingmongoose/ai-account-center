@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -30,7 +31,7 @@ if mode == "unreachable":
 if mode == "host-key":
     sys.stderr.write("Host key verification failed")
     sys.exit(255)
-if supervised and mode not in ("execute", "lost-ack", "group-denied"):
+if supervised and mode not in ("execute", "lost-ack", "group-denied", "stderr-relay", "signal-supervisor"):
     os.write(1, ready + failure_tag)
     budget = bytearray()
     while len(budget) < 8:
@@ -69,6 +70,65 @@ elif mode == "group-denied":
         start_new_session=True,
     )
     sys.exit(remote.wait())
+elif mode == "stderr-relay":
+    remote = subprocess.Popen(
+        ["/bin/sh", "-c", argv[-1]],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        start_new_session=True,
+    )
+    header = remote.stdout.read(len(ready) + len(failure_tag))
+    time.sleep(scenario.get("readyDelay", 0))
+    if header:
+        os.write(1, header)
+    drain_pause = scenario.get("drainPause", 0)
+    chunk_size = scenario.get("chunkSize", 65536)
+    chunk_delay = scenario.get("chunkDelay", 0)
+    if drain_pause:
+        time.sleep(drain_pause)
+    stderr_fd = remote.stderr.fileno()
+    while True:
+        chunk = os.read(stderr_fd, chunk_size)
+        if not chunk:
+            break
+        view = memoryview(chunk)
+        while view:
+            view = view[os.write(2, view):]
+        if chunk_delay:
+            time.sleep(chunk_delay)
+    rest = remote.stdout.read()
+    if rest:
+        view = memoryview(rest)
+        while view:
+            view = view[os.write(1, view):]
+    sys.exit(remote.wait())
+elif mode == "signal-supervisor":
+    fd_read, fd_write = os.pipe()
+    remote = subprocess.Popen(
+        ["/bin/sh", "-c", argv[-1]],
+        stderr=fd_write,
+        start_new_session=True,
+    )
+    wait_for = scenario.get("waitFor")
+    if wait_for:
+        until = time.monotonic() + 2
+        while not (root / wait_for).exists() and time.monotonic() < until:
+            time.sleep(0.01)
+    os.kill(remote.pid, signal.SIGTERM)
+    code = remote.wait()
+    blocking_after = os.get_blocking(fd_write)
+    os.close(fd_write)
+    err = bytearray()
+    while True:
+        part = os.read(fd_read, 65536)
+        if not part:
+            break
+        err.extend(part)
+    os.close(fd_read)
+    (root / "stderr-blocking-after").write_text("1" if blocking_after else "0")
+    if err:
+        os.write(2, err)
+    sys.exit(code)
 elif mode == "execute":
     os.execv("/bin/sh", ["/bin/sh", "-c", argv[-1]])
 elif mode == "shipping":
