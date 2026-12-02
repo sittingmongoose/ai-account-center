@@ -279,7 +279,7 @@ pub fn why_not(reason: &str, provider: &str) -> String {
             "The provider didn't name this exact reset, so AAC can't pick it safely.".into()
         }
         "credential-host-unavailable" if provider == "claude" => {
-            "Listed resets need a verified OAuth sign-in on Windows before AAC can use them; a Mac-only sign-in is view-only.".into()
+            "The computer with this account's verified Claude sign-in is unavailable right now.".into()
         }
         "credential-host-unavailable" => "AAC can't find this login's saved profile on this computer.".into(),
         "step3-reset-unavailable" => {
@@ -2247,7 +2247,9 @@ mod tests {
         // the blocked ready grant says why, in words, not the code
         assert_eq!(rows[1].phase, Phase::Ready);
         assert!(
-            rows[1].note.contains("Mac-only sign-in is view-only"),
+            rows[1]
+                .note
+                .contains("verified Claude sign-in is unavailable right now"),
             "{}",
             rows[1].note
         );
