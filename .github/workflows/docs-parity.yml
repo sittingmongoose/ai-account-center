@@ -19,7 +19,6 @@ on:
       - 'docs/**'
       - '.github/ISSUE_TEMPLATE/**'
       - 'tests/docs/quickstart-parity.sh'
-      - 'tests/docs/documentation-freshness.js'
       - 'crates/aac-xtask/**'
       - '.github/workflows/docs-parity.yml'
   pull_request:
@@ -40,7 +39,6 @@ on:
       - 'docs/**'
       - '.github/ISSUE_TEMPLATE/**'
       - 'tests/docs/quickstart-parity.sh'
-      - 'tests/docs/documentation-freshness.js'
       - 'crates/aac-xtask/**'
       - '.github/workflows/docs-parity.yml'
 

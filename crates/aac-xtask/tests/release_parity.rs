@@ -844,24 +844,12 @@ fn the_repository_carries_no_blocked_personal_detail() {
         Vec::<Value>::new()
     );
 }
+/// The docs guard's JS oracle (`tests/docs/documentation-freshness.js`) was
+/// retired after parity was proven; `guards::docs` is the source of truth and
+/// the repository itself must satisfy it.
 #[test]
-fn repository_docs_guard_matches_node() {
-    let o = Command::new("node")
-        .current_dir(root())
-        .arg("tests/docs/documentation-freshness.js")
-        .output()
-        .expect("fixture");
-    let stderr = String::from_utf8_lossy(&o.stderr);
-    let expected: Vec<String> = stderr
-        .lines()
-        .filter_map(|line| line.strip_prefix("    ").map(str::to_owned))
-        .collect();
-    assert_eq!(
-        json!(guards::docs(&root()).expect("fixture")),
-        json!(expected),
-        "oracle stderr: {stderr}"
-    );
-    assert_eq!(o.status.success(), expected.is_empty());
+fn repository_docs_guard_accepts_this_tree() {
+    assert_eq!(guards::docs(&root()).expect("fixture"), Vec::<String>::new());
 }
 /// A view of the real tree with only `src/` planted, so the retirement rule can be seen alone.
 #[cfg(unix)]
