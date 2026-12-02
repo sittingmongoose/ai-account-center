@@ -294,8 +294,8 @@ fn zcode_changed_store_sends_only_the_new_row() {
         .unwrap();
     let grown = scan(home.path(), &["zcode"], Some(&first), true);
     let sent = messages(&grown);
-    assert_eq!(sent.len(), 1, "{grown}");
-    assert_eq!(sent[0]["at"], 1_794_430_980_000u64);
+    assert_eq!(sent.len(), 2, "the mark row repeats (deduped by key), nothing older may: {grown}");
+    assert!(sent.iter().any(|m| m["at"] == 1_794_430_980_000u64), "{sent:?}");
 }
 
 #[test]
@@ -401,8 +401,11 @@ fn devin_changed_store_sends_only_the_new_reply() {
         .unwrap();
     let grown = scan(home.path(), &["devin"], Some(&first), true);
     let sent = messages(&grown);
-    assert_eq!(sent.len(), 1, "{grown}");
-    assert_eq!(sent[0]["key"], key16("aac-msg-v1:devin:devin-session-1:m-2"));
+    assert_eq!(sent.len(), 2, "the mark reply repeats (deduped by key), plus the new one: {grown}");
+    assert!(
+        sent.iter().any(|m| m["key"] == key16("aac-msg-v1:devin:devin-session-1:m-2")),
+        "{sent:?}"
+    );
 }
 
 #[cfg(unix)]
@@ -416,6 +419,34 @@ fn antigravity_changed_store_sends_only_the_new_step() {
     drop(connection);
     let grown = scan(home.path(), &["antigravity"], Some(&first), true);
     let sent = messages(&grown);
-    assert_eq!(sent.len(), 1, "{grown}");
-    assert_eq!(sent[0]["key"], key16("aac-msg-v1:antigravity:antigravity:11:rec-2"));
+    assert_eq!(sent.len(), 2, "the mark step repeats (deduped by key), plus the new one: {grown}");
+    assert!(
+        sent.iter()
+            .any(|m| m["key"] == key16("aac-msg-v1:antigravity:antigravity:11:rec-2")),
+        "{sent:?}"
+    );
+}
+
+#[test]
+fn zcode_row_appended_at_the_mark_still_sends() {
+    let home = zcode_home();
+    let first = scan(home.path(), &["zcode"], None, true);
+    assert_eq!(messages(&first).len(), 3, "{first}");
+    // Appended after the completed send, with the last sent row's own started_at: inclusive
+    // resume plus key dedupe, or this row would never send.
+    let db = home.path().join(".zcode/cli/db/db.sqlite");
+    Connection::open(&db)
+        .unwrap()
+        .execute(
+            "INSERT INTO model_usage VALUES ('s-four', 'fixture-model', 'fixture-provider', 1794430920000, 70, 11, 0, 0)",
+            [],
+        )
+        .unwrap();
+    let grown = scan(home.path(), &["zcode"], Some(&first), true);
+    let sent = messages(&grown);
+    assert!(
+        sent.iter().any(|m| m["s"]
+            == util::session_key("zcode", Some("s-four")).unwrap().as_str()),
+        "the row at the mark arrives: {sent:?}"
+    );
 }
