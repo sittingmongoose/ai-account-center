@@ -158,18 +158,28 @@ These are separate contracts:
     listener startup failure. Subcommands with explicit contracts reserve narrow non-zero
     codes (for example, `dashboard cursor-key` returns `2` for usage or empty-stdin
     errors in `crates/aac-http/src/cli/admin.rs`; `aac-claude-renew` uses `0` for
-    ok/off, `1` for failed/check outcomes, `2` for missing or invalid settings, and `3`
-    for a busy lock in `crates/aac-claude-renew/src/bin/aac-claude-renew.rs`).
+    ok/off, `1` for failed/check outcomes, `2` for usage or missing/invalid settings,
+    and `3` for a busy lock in `crates/aac-claude-renew/src/bin/aac-claude-renew.rs`).
   - `aac-http` (`crates/aac-http/src/main.rs`) returns `0` on clean exit and `1` on
     runtime, boot, or service failure. Its private Unix helper modes use mode-specific
     codes: `--file-lease` returns `0` on lock acquisition, `73` on `WouldBlock`, and `74`
-    on invalid descriptor or I/O failure; the compatibility pipe/queue wrappers
+    on invalid descriptor or I/O failure; the effect-pipe workflow wrappers
     (`--claude-workflow`, `--key-workflow`, `--additional-recheck`,
-    `--antigravity-renew-login`, `--lifecycle-maintenance`, `--lifecycle-queue`) return
-    `0` on success and `74` on argument, runtime, lock, or I/O failure; other private
-    helpers define additional status codes in their own modules (for example,
-    `--registered-write` returns `75` when settings replacement fails in
-    `crates/aac-http/src/registered_write.rs`, and `--provider-write` returns `75` on
+    `--antigravity-renew-login`) report the workflow outcome on stdout as `ok`,
+    `rejected`, or `failed` (`crates/aac-http/src/lifecycle_effect_pipe.rs`) and exit `0`
+    once that final marker is written—even when the workflow itself rejected or failed an
+    effect—returning `74` only when an error propagates out of the wrapper (missing or
+    invalid workflow mode argument, Tokio runtime build failure, or stdout write/flush
+    failure on the final marker); `--lifecycle-maintenance`
+    (`crates/aac-http/src/lifecycle_maintenance.rs`) exits `0` when stdin stops or reaches
+    EOF and `74` on Tokio runtime build failure or stdin/stdout I/O errors during step
+    dispatch; `--lifecycle-queue` locks an inherited stdin descriptor via
+    `aac_files::lifecycle_queue::lock_inherited`, returning `0` when the lock is acquired
+    and `74` on invalid arguments, non-UTF-8 scope, descriptor clone failure, or lock
+    failure; other private helpers define additional status codes in their own modules
+    (for example, `--registered-write` returns `74` on input/validation/lease errors, `75`
+    on write/removal failure or refused answer append, and `76` on unclear answer append
+    in `crates/aac-http/src/registered_write.rs`, while `--provider-write` returns `75` on
     refusal or `78` when live login replacement fails in
     `crates/aac-http/src/provider_write.rs`; see each helper module in
     `crates/aac-http/src/` for its full status contract).
@@ -183,10 +193,12 @@ modules (`src/errors/exit-codes.ts`, `src/errors/error-types.ts`,
 
 ## Runtime Emission and Configuration
 
-The Rust dashboard (`crates/aac-http/src/public_auth/mod.rs`) and private service
+The Rust dashboard (`crates/aac-http/src/public_auth/mod.rs`) and private Unix service
 (`crates/aac-http/src/main.rs`) install `aac_log::install` with `source: "rust-service"`
 so `tracing` events write JSONL entries under `<ccs>/logs/current.jsonl` (covered by
-`crates/aac-http/tests/dashboard_log.rs`). Public HTTP request auditing
+`crates/aac-http/tests/dashboard_log.rs`; the first subscriber wins, so standalone
+`aac-http --public` keeps the JSON stderr subscriber installed earlier in `main.rs`).
+Public HTTP request auditing
 (`crates/aac-http/src/public_auth/request_log.rs`) records `request.completed`
 (`source: "web-server:http"`, carrying `context.statusCode` for successes and general
 4xx/5xx failures) on `tokio::task::spawn_blocking` off the HTTP response critical path,
@@ -195,12 +207,18 @@ and writes `web.request.failed` (`source: "web-server"`) only when a reply attac
 
 Pinned host agents, local collectors and SSH commands run through the Rust transport
 (`crates/aac-transport/src/process.rs`, `crates/aac-http/src/agent_transport.rs`).
-SSH and SCP launches clear and rebuild their environment through `ssh_environment`
-(`PATH`, `HOME`, `USER`, `LOGNAME`, `LANG`, `SSH_AUTH_SOCK`, plus Windows loader/OpenSSH
-variables), whereas local `TransportConfig::Local` spawns inherit the parent environment
-with explicit overrides (`AAC_APP_UPDATE_STATE_DIR`, `AAC_CURSOR_BILLING_ENABLED`, and
-optional `PATH`). Across both paths, stderr is bounded in memory for classification only,
-and command arguments, environments, stdin and stderr are never logged by the transport.
+SSH capability probes (`-G -F none -o ...`) and SSH/SCP job launches
+(`TransportConfig::Ssh` and `scp`) clear and rebuild their environment through
+`ssh_environment` (`PATH`, `HOME`, `USER`, `LOGNAME`, `LANG`, `SSH_AUTH_SOCK`, plus
+`SYSTEMROOT`, `USERPROFILE`, `WINDIR`, and `PROGRAMDATA` on Windows, with an optional
+`PATH` override from `SshPolicy::path`). By contrast, the one-time Unix startup sweep
+that asks foreign SSH control masters to exit (`ask_master_exit`, running
+`ssh -S <sock> -O exit` in `crates/aac-transport/src/process.rs`) inherits the parent
+process environment (applying only the optional `PATH` override), and local
+`TransportConfig::Local` spawns inherit the parent environment with explicit overrides
+(`AAC_APP_UPDATE_STATE_DIR`, `AAC_CURSOR_BILLING_ENABLED`, and optional `PATH`). Across
+transport calls, stderr is discarded or bounded in memory for classification only, and
+command arguments, environments, stdin and stderr are never logged by the transport.
 Failed commands remain unavailable; an interrupted command is never automatically
 replayed (`Retry::Never` by default in `crates/aac-core/src/failure.rs`).
 

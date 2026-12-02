@@ -92,9 +92,9 @@ pressure may keep fewer than four). Cache keys combine the query, account invent
 disclosure/capture settings, durable store generation, and a 30-second clock bucket.
 A fresh cache hit requires both a matching version fingerprint and an age under 30 seconds
 (`now >= hit.at && now - hit.at < 30_000`), reusing the encoded bytes directly. When the
-version or age advances within the five-minute stale window, one caller recomposes in the
-background (per-filter singleflight) while other callers receive the previous answer marked
-`stale: true` and `refreshing: true`. An explicit refresh waits for a fresh composition,
+version or age advances within the five-minute stale window, the caller triggers a
+background recomposition (per-filter singleflight) and receives the previous answer marked
+`stale: true` and `refreshing: true` (as do other callers arriving while it runs). An explicit refresh waits for a fresh composition,
 and changed account inventory or capture/visibility settings prevent stale reuse. Every
 answer carries `asOf`, and a selection with no usable saved answer waits for its first
 composition. (The legacy `account-analytics/analytics-views-v1.json` cache file from the
@@ -117,8 +117,11 @@ scans with per-file checkpoints (each log is read from where the last pass
 stopped; a truncated, rotated or rewritten log is read again from its start).
 A source whose raw logs are unchanged since its last clean pass reuses its stored
 scanner checkpoint in the store's `analytics_cache` table (which also archives the
-retired `cache/account-activity-passes-v1/` files) so the scanner avoids rereading
-unchanged raw log records; the writer (`crates/aac-http/src/analytics_writers.rs`,
+retired `cache/account-activity-passes-v1/` files) so the scanner (`native/aac-usage/src/collector.rs`)
+avoids rereading unchanged raw log records when the saved fingerprint is usable (same
+size/mtime/tail and file identity, an established usage clock, any required path
+checkpoint present, no unsent requested messages, and not resuming an earlier partial
+read); the writer (`crates/aac-http/src/analytics_writers.rs`,
 `crates/aac-store/src/collect.rs`) still applies the scan reply and rebuilds worker
 cells, session summaries and list-rate pricing from the checkpointed rows
 (`worker_for_report` / `cells_from_rows`). Remote computers contribute

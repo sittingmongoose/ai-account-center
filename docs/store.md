@@ -158,9 +158,11 @@ its own sequence space, manifest and projector checkpoints.
   (including its per-log `manifest.v1.msgpack` files) into `quarantine/<...>/log` and promotes
   `staging/log` into place; next it moves any existing `aac.redb` (if not already moved) into
   `quarantine/<...>/aac.redb`, promotes `staging/aac.redb` when the backup includes one, syncs
-  the store directory, removes `staging/`, and deletes the restore intent. Because `log/` is
-  promoted before `aac.redb` is moved, an interruption between those steps can leave the restored
-  `log/` beside the previous `aac.redb` until the next open completes the intent.
+  the store directory, attempts a best-effort removal of `staging/` (ignoring any removal error,
+  so a successful return does not guarantee `staging/` is gone), deletes the restore intent, and
+  syncs the store directory again. Because `log/` is promoted before `aac.redb` is moved, an
+  interruption between those steps can leave the restored `log/` beside the previous `aac.redb`
+  until the next open completes the intent.
 
 No quarantine-level manifest is written inside `quarantine/` (any `manifest.v1.msgpack` inside a
 pre-restore folder is the moved `log/` directory's own log manifest).

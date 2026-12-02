@@ -898,14 +898,20 @@ polling. Analytics and Update all previously relied on polling. Their new
 events carry invalidation or progress only.
 
 ```sh
-bun tests/spec/m6-public-contract.ts /absolute/path/to/aac-http --require-complete
+bun tests/spec/m6-public-contract.ts /absolute/path/to/aac-http
 ```
 
 *(Historical, retired 2026-11-27 in `b30b40a19`:* `bun tests/spec/m6-events-parity.ts`
-drove the TS adapter over the inherited pipe and was deleted with `src/`.)* The public
-contract replay above drives all M0 route/role rows directly against Rust. Its strict mode
-fails while any handler is unmounted or any reply differs. Set `AAC_M6_REQUIRE_COMPLETE=1`
-with `AAC_RUST_PUBLIC_BINARY` to enable strict mode from `tests/spec/run.mjs`.
+drove the TS adapter over the inherited pipe and was deleted with `src/`.)* The standalone
+public contract replay above launches `aac-http --public` (`cut = false` in
+`crates/aac-http/src/public_auth/mod.rs`), verifying its M6-owned routes (`/api/auth/*`,
+`/v0/management/*`, `/{*splat}`, `/api/bar/auth`, `/api/health`, `/ws`) while unmounted
+partial API trees return `503 route_unavailable` declines
+(`crates/aac-http/src/public_auth/static_ui.rs`). Passing `--require-complete` (or setting
+`AAC_M6_REQUIRE_COMPLETE=1` with `AAC_RUST_PUBLIC_BINARY` in `tests/spec/run.mjs`) enables
+strict mode (`counts.decline + counts.different === 0`) and rejects those expected
+partial-router declines (building with `--features parity-fixtures` does not mount those
+routes in standalone `--public` mode).
 
 ### M6 hub, dashboard assets and CLI
 
@@ -952,18 +958,26 @@ Codex stop/start (`crates/aac-agent/src/codex_update/`) are native in Rust too (
 earlier separate Node helpers were retired on 2026-11-27 in `b30b40a19`).
 
 Lane H fixture tests use synthetic installers and closed recorders in Rust (both
-targets compile only on Unix, `#![cfg(unix)]`):
+targets compile only on Unix, `#![cfg(unix)]`, and the Linux-hosted dashboard
+transport/app-update tests in both targets are marked
+`#[cfg_attr(not(target_os = "linux"), ignore = ...)]`):
 `cargo test --locked -p aac-http --test app_updates` exercises the public
-app-updates owner over the L5 transport with a synthetic SSH recorder (its
-top-level `fixture_transport_and_service_api` test is ignored outside Linux), and
+app-updates owner over the L5 transport with a synthetic SSH recorder
+(`fixture_transport_and_service_api`, ignored outside Linux), and
 `cargo test --locked -p aac-http --test native_public_collection` exercises the
 native public listener's Accounts, Re-check, `/api/app-updates/*` routes and
-`/ws` `app-update-job` progress events with agent transport off.
+`/ws` `app-update-job` progress events with agent transport off inside its
+Linux-only `public_transport_fixture` tests
+(`the_public_boot_serves_accounts_recheck_and_app_jobs_without_the_worker` and
+siblings, ignored outside Linux; the remaining four tests in that file run on
+any Unix host and cover Home details, collection-off Accounts/Re-check, and
+shared `CCS_HOME` resolution).
 
 For the M6 contract replay in cut mode, a default `aac-http` build omits the
 `parity-fixtures` Cargo feature and refuses `AAC_RUST_CUT_APP_UPDATES_FIXTURE=1`
 before binding (`crates/aac-http/src/public_auth/mod.rs`). Build the native CLI
-launcher with `parity-fixtures` first:
+launcher with `parity-fixtures` first when running full cut replays or
+`--route-group=app-updates`:
 
 ```sh
 cargo build --locked -p aac-http --bin ai-account-center --features parity-fixtures
@@ -972,17 +986,41 @@ cargo build --locked -p aac-http --bin ai-account-center --features parity-fixtu
 Pass the resulting launcher binary (for example,
 `<CARGO_TARGET_DIR>/debug/ai-account-center`) to `tests/spec/m6-public-contract.ts`:
 
-- `bun tests/spec/m6-public-contract.ts <parity-cli> --cut-rust-only --require-complete`
-  runs the full release gate (sets `AAC_RUST_CUT_APP_UPDATES_FIXTURE=1` unless a
-  non-`app-updates` `--route-group=<name>` is selected, so full runs and
-  `--route-group=app-updates` require the `parity-fixtures` build above; add
-  `--composed-golden` for recorded composition overrides).
-- `bun tests/spec/m6-public-contract.ts <parity-cli> --cut` exercises packaged-style
-  startup instead of `--cut-rust-only` (`--cut-rust-only` wins if both flags are
-  passed; full `--cut` runs and `--route-group=app-updates` also set
-  `AAC_RUST_CUT_APP_UPDATES_FIXTURE=1` and need the `parity-fixtures` build).
-- Omitting both cut flags runs the standalone `--public` fixture mode against
-  `aac-http` for auth and static fixture checks (no `parity-fixtures` feature needed).
+- **Full cut drift replay (`--cut`, without `--require-complete`):**
+  `bun tests/spec/m6-public-contract.ts <parity-cli> --cut` runs all M0 routes
+  against the packaged-style cut startup, sets
+  `AAC_RUST_CUT_APP_UPDATES_FIXTURE=1` (needs the `parity-fixtures` build), and
+  compares differences against `tests/spec/m6-known-differences.json` (currently
+  11 registered rows across `/api/accounts/registry`, `/api/scoreboard`,
+  `/api/status`, `/api/store/status`, and `/api/views/home`), failing on any
+  new unregistered difference or any registered difference that has since been
+  repaired.
+- **Scoped route-group replay (`--cut-rust-only --route-group=<name>`):**
+  `bun tests/spec/m6-public-contract.ts <parity-cli> --cut-rust-only --route-group=app-updates`
+  replays the `app-updates` worker-removal group with strict zero-decline and
+  zero-difference enforcement (`counts.decline + counts.different === 0`) and
+  synthetic app jobs (`AAC_RUST_CUT_APP_UPDATES_FIXTURE=1`, requiring the
+  `parity-fixtures` build). For replay (without `--record-native=` or
+  `--check-recording=`), `--route-group=<name>` requires `--cut-rust-only`
+  (cannot be combined with `--cut`) and implies strict checking; route groups
+  other than `app-updates` do not set `AAC_RUST_CUT_APP_UPDATES_FIXTURE=1`, and
+  groups whose routes do not overlap `m6-known-differences.json` (such as
+  `app-updates`) pass strict checking cleanly.
+- **Full `--cut-rust-only` or full `--cut --require-complete`:**
+  When neither `--route-group` nor recording is selected, `m6-public-contract.ts`
+  selects all 11 rows in `tests/spec/m6-known-differences.json` and requires
+  every selected registered row to still differ while strict mode
+  (`--cut-rust-only` or `--require-complete`) simultaneously requires
+  `counts.decline + counts.different === 0`; full strict runs therefore fail
+  until those remaining known differences are resolved and removed from
+  `m6-known-differences.json`. (If both `--cut` and `--cut-rust-only` are
+  passed, `--cut-rust-only` wins.)
+- **Standalone `--public` fixture mode (no cut flags):**
+  `bun tests/spec/m6-public-contract.ts /absolute/path/to/aac-http` runs
+  `aac-http --public` (`cut = false`) for its M6-owned auth, static, health,
+  and WebSocket checks (no `parity-fixtures` feature needed; omit
+  `--require-complete`, because unmounted partial API trees return expected
+  `503 route_unavailable` declines).
 
 *History (retired 2026-11-27):* `bun tests/spec/compose-app-update-parity.ts` and
 `tests/spec/capture.ts --composed` (including its `--plain-home` flag for comparing
