@@ -56,7 +56,11 @@ fn entry_bytes(target: &Path) -> EntryBytes {
         seen.files += 1;
         seen.bytes += stats.len();
     }
-    let mut seen = EntryBytes { bytes: 0, files: 0, capped: false };
+    let mut seen = EntryBytes {
+        bytes: 0,
+        files: 0,
+        capped: false,
+    };
     walk(target, &mut seen);
     seen
 }
@@ -68,8 +72,14 @@ fn age_days(file: &Path) -> f64 {
     let Ok(mtime) = stats.modified() else {
         return 0.0;
     };
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
-    let then = mtime.duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(now);
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0);
+    let then = mtime
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(now);
     (now - then) / 86400.0
 }
 
@@ -97,7 +107,10 @@ pub fn check(dir: &Path, require_gb: f64, top: usize) -> Result<(f64, Vec<Scratc
         .map(|file| {
             let seen = entry_bytes(file);
             ScratchEntry {
-                name: file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+                name: file
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
                 bytes: seen.bytes,
                 capped: seen.capped,
                 age_days: age_days(file),
@@ -122,15 +135,25 @@ fn report(dir: &Path, free: f64, entries: &[ScratchEntry], require_gb: f64, ok: 
         );
     }
     if !ok {
-        eprintln!("[X] {} has {free:.1} GB free, under the {require_gb} GB this run needs.", dir.display());
-        eprintln!("[i] Lanes keep scratch under ~/aac-lanes (disk), never this folder, and delete it when done.");
-        eprintln!("[i] Delete only your own lane folders; never another lane's slot, queue entry or job.");
+        eprintln!(
+            "[X] {} has {free:.1} GB free, under the {require_gb} GB this run needs.",
+            dir.display()
+        );
+        eprintln!(
+            "[i] Lanes keep scratch under ~/aac-lanes (disk), never this folder, and delete it when done."
+        );
+        eprintln!(
+            "[i] Delete only your own lane folders; never another lane's slot, queue entry or job."
+        );
     }
 }
 
 /// The three flags, each with the value that follows it; anything else is a usage error.
 fn parse(args: &[String]) -> Option<(PathBuf, f64, usize)> {
-    let mut dir: PathBuf = std::env::var_os("TMPDIR").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/tmp"));
+    let mut dir: PathBuf = std::env::var_os("TMPDIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/tmp"));
     let mut require_gb = 0.0f64;
     let mut top = 5usize;
     let mut i = 0;
@@ -219,7 +242,15 @@ mod tests {
         assert!(parse(&["--nope".into(), "1".into()]).is_none());
         assert!(parse(&["--path".into()]).is_none());
         assert!(parse(&["--require".into(), "abc".into()]).is_none());
-        let (dir, require, top) = parse(&["--path".into(), "/tmp/x".into(), "--require".into(), "2".into(), "--top".into(), "3".into()]).expect("parse");
+        let (dir, require, top) = parse(&[
+            "--path".into(),
+            "/tmp/x".into(),
+            "--require".into(),
+            "2".into(),
+            "--top".into(),
+            "3".into(),
+        ])
+        .expect("parse");
         assert_eq!(dir, PathBuf::from("/tmp/x"));
         assert_eq!(require, 2.0);
         assert_eq!(top, 3);

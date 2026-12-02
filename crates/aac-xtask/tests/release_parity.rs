@@ -849,7 +849,10 @@ fn the_repository_carries_no_blocked_personal_detail() {
 /// the repository itself must satisfy it.
 #[test]
 fn repository_docs_guard_accepts_this_tree() {
-    assert_eq!(guards::docs(&root()).expect("fixture"), Vec::<String>::new());
+    assert_eq!(
+        guards::docs(&root()).expect("fixture"),
+        Vec::<String>::new()
+    );
 }
 /// A view of the real tree with only `src/` planted, so the retirement rule can be seen alone.
 #[cfg(unix)]

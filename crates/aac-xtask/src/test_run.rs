@@ -77,7 +77,10 @@ fn collect_files(root: &Path, dir: &Path, files: &mut Vec<String>) -> Result<()>
         if entry.file_type()?.is_dir() {
             collect_files(root, &full, files)?;
         } else if is_test_file(&entry.file_name().to_string_lossy()) {
-            let rel = full.strip_prefix(root)?.to_string_lossy().replace('\\', "/");
+            let rel = full
+                .strip_prefix(root)?
+                .to_string_lossy()
+                .replace('\\', "/");
             files.push(rel);
         }
     }
@@ -158,7 +161,9 @@ pub fn select_bucket(root: &Path, name: &str) -> Result<Vec<String>> {
 }
 
 fn to_bun_test_path(relative: &str) -> String {
-    if relative.starts_with("./") || relative.starts_with("../") || Path::new(relative).is_absolute()
+    if relative.starts_with("./")
+        || relative.starts_with("../")
+        || Path::new(relative).is_absolute()
     {
         relative.to_owned()
     } else {
@@ -270,7 +275,11 @@ fn strip_ansi(value: &str) -> String {
 pub fn parse_bun_file_count(output: &str) -> Option<u64> {
     let re = regex::Regex::new(r"(?i)Ran[ \t\r\n]+[0-9]+[ \t\r\n]+tests?[ \t\r\n]+across[ \t\r\n]+([0-9]+)[ \t\r\n]+files?")
         .ok()?;
-    re.captures(&strip_ansi(output))?.get(1)?.as_str().parse().ok()
+    re.captures(&strip_ansi(output))?
+        .get(1)?
+        .as_str()
+        .parse()
+        .ok()
 }
 
 /// Check Bun's reported file count against the bucket's selection.
@@ -357,7 +366,12 @@ fn list_failed_tests(output: &str) -> Vec<String> {
 
 // Describe why a Bun run failed, in one line. A run that a signal stopped has
 // no exit code; say so instead of reporting a bare exit code 1.
-fn describe_run_failure(run: &BunRun, error: Option<&str>, signal: Option<&str>, exit_code: i32) -> String {
+fn describe_run_failure(
+    run: &BunRun,
+    error: Option<&str>,
+    signal: Option<&str>,
+    exit_code: i32,
+) -> String {
     let what = if run.selected.len() == 1 {
         run.selected[0].clone()
     } else {
@@ -377,14 +391,18 @@ fn fast_file_budget_failure(selected: &[String], junit: &str) -> Option<String> 
     // suites and test cases cover only part of that time.
     let suite_re = regex::Regex::new(r#"(?m)^ {2}<testsuite( [^>]+)>"#).ok()?;
     let file_re = regex::Regex::new(r#"(?:^|[ \t])file="([^"]+)""#).ok()?;
-    let time_re = regex::Regex::new(r#"(?i)(?:^|[ \t])time="([0-9]+(?:[.][0-9]+)?(?:e[+-]?[0-9]+)?)""#).ok()?;
+    let time_re =
+        regex::Regex::new(r#"(?i)(?:^|[ \t])time="([0-9]+(?:[.][0-9]+)?(?:e[+-]?[0-9]+)?)""#)
+            .ok()?;
     let mut times: std::collections::HashMap<String, f64> = std::collections::HashMap::new();
     for caps in suite_re.captures_iter(junit) {
         let attrs = &caps[1];
         let file = file_re
             .captures(attrs)
             .map(|c| c[1].replace('\\', "/").trim_start_matches("./").to_owned());
-        let seconds = time_re.captures(attrs).and_then(|c| c[1].parse::<f64>().ok());
+        let seconds = time_re
+            .captures(attrs)
+            .and_then(|c| c[1].parse::<f64>().ok());
         match (file, seconds) {
             (Some(file), Some(seconds)) if !times.contains_key(&file) => {
                 times.insert(file, seconds * 1000.0);
@@ -433,7 +451,12 @@ fn write_all_flush(stream: &mut impl Write, bytes: &[u8]) {
     }
 }
 
-fn run_bun_test(root: &Path, name: &str, run: &BunRun, failures: &mut Vec<RunFailure>) -> Result<i32> {
+fn run_bun_test(
+    root: &Path,
+    name: &str,
+    run: &BunRun,
+    failures: &mut Vec<RunFailure>,
+) -> Result<i32> {
     let verify_file_count = should_verify_run_file_count(root, run)?;
     let timed = name == "fast" && verify_file_count;
     let report_dir = if timed {
@@ -481,7 +504,10 @@ fn run_bun_test(root: &Path, name: &str, run: &BunRun, failures: &mut Vec<RunFai
         Err(err) => {
             let message = describe_run_failure(run, Some(&err.to_string()), None, 1);
             eprintln!("{message}");
-            failures.push(RunFailure { summary: message, failed_tests: vec![] });
+            failures.push(RunFailure {
+                summary: message,
+                failed_tests: vec![],
+            });
             return Ok(1);
         }
     };
@@ -557,7 +583,10 @@ fn run_bucket(root: &Path, name: &str) -> Result<i32> {
         }
     }
     if exit_code == 0 {
-        println!("[OK] Bucket '{name}' ran {} selected test files.", selected.len());
+        println!(
+            "[OK] Bucket '{name}' ran {} selected test files.",
+            selected.len()
+        );
     } else {
         // Repeat every failure at the very end, so it is the last thing in a long CI log.
         let mut lines = vec![format!("[X] Bucket '{name}' failed:")];
@@ -581,7 +610,11 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
     }
     let bucket = bucket.expect("checked");
     if args.iter().any(|a| a == "--list") {
-        let names: &[&str] = if bucket == "all" { &["fast", "slow"] } else { &[bucket] };
+        let names: &[&str] = if bucket == "all" {
+            &["fast", "slow"]
+        } else {
+            &[bucket]
+        };
         for name in names {
             for file in select_bucket(root, name)? {
                 println!("{file}");
@@ -616,12 +649,30 @@ mod tests {
         let root = dir.path().to_path_buf();
         for (rel, body) in [
             ("tests/unit/a.test.ts", "import { test } from 'bun:test';\n"),
-            ("tests/unit/b.test.js", "const { test } = require('bun:test');\n"),
-            ("tests/unit/disty.test.ts", "import { test } from 'bun:test';\n// reads dist/x\n"),
-            ("tests/unit/foundation/npm-rust-files.test.ts", "import { test } from 'bun:test';\n"),
-            ("tests/unit/standalone.js", "console.log('standalone fixture');\n"),
-            ("tests/npm/cli.test.js", "const { test } = require('bun:test');\n"),
-            ("tests/integration/deep/c.test.ts", "import { test } from 'bun:test';\n"),
+            (
+                "tests/unit/b.test.js",
+                "const { test } = require('bun:test');\n",
+            ),
+            (
+                "tests/unit/disty.test.ts",
+                "import { test } from 'bun:test';\n// reads dist/x\n",
+            ),
+            (
+                "tests/unit/foundation/npm-rust-files.test.ts",
+                "import { test } from 'bun:test';\n",
+            ),
+            (
+                "tests/unit/standalone.js",
+                "console.log('standalone fixture');\n",
+            ),
+            (
+                "tests/npm/cli.test.js",
+                "const { test } = require('bun:test');\n",
+            ),
+            (
+                "tests/integration/deep/c.test.ts",
+                "import { test } from 'bun:test';\n",
+            ),
         ] {
             let path = root.join(rel);
             fs::create_dir_all(path.parent().expect("parent")).expect("fixture");
@@ -651,28 +702,49 @@ mod tests {
         let slow = slow_set(&root).expect("slow set");
         assert!(slow.contains("tests/unit/foundation/npm-rust-files.test.ts"));
         let fast = select_bucket(&root, "fast").expect("fast");
-        assert_eq!(fast, vec![
-            "tests/integration/deep/c.test.ts".to_owned(),
-            "tests/unit/a.test.ts".to_owned()
-        ]);
+        assert_eq!(
+            fast,
+            vec![
+                "tests/integration/deep/c.test.ts".to_owned(),
+                "tests/unit/a.test.ts".to_owned()
+            ]
+        );
     }
 
     #[test]
     fn bun_args_match_the_js_runner() {
         assert_eq!(
-            bun_args("fast", &["tests/unit/example.test.ts".into(), "tests/integration/example.test.ts".into()]),
-            ["test", "./tests/unit/example.test.ts", "./tests/integration/example.test.ts"]
+            bun_args(
+                "fast",
+                &[
+                    "tests/unit/example.test.ts".into(),
+                    "tests/integration/example.test.ts".into()
+                ]
+            ),
+            [
+                "test",
+                "./tests/unit/example.test.ts",
+                "./tests/integration/example.test.ts"
+            ]
         );
         assert_eq!(
             bun_args("slow", &["tests/integration/example.test.ts".into()]),
-            ["test", "--max-concurrency=1", "./tests/integration/example.test.ts"]
+            [
+                "test",
+                "--max-concurrency=1",
+                "./tests/integration/example.test.ts"
+            ]
         );
     }
 
     #[test]
     fn parses_and_verifies_bun_file_counts() {
-        assert_eq!(parse_bun_file_count("\u{1b}[32mRan 2559 tests across 272 files\u{1b}[0m"), Some(272));
-        let err = verify_reported_file_count(364, "Ran 2559 tests across 272 files").expect_err("mismatch");
+        assert_eq!(
+            parse_bun_file_count("\u{1b}[32mRan 2559 tests across 272 files\u{1b}[0m"),
+            Some(272)
+        );
+        let err = verify_reported_file_count(364, "Ran 2559 tests across 272 files")
+            .expect_err("mismatch");
         assert!(err.contains("Bun ran 272 files"), "{err}");
         assert!(verify_reported_file_count(272, "Ran 2559 tests across 272 files").is_ok());
         assert!(verify_reported_file_count(1, "no summary").is_err());
@@ -686,11 +758,21 @@ mod tests {
         let chunks = chunk_by_command_line_length(&paths, 400.0);
         assert!(chunks.len() > 1);
         assert_eq!(chunks.concat(), paths);
-        let three = vec!["./tests/unit/a.test.ts".to_owned(), "./tests/unit/b.test.ts".into(), "./tests/unit/c.test.ts".into()];
-        assert_eq!(chunk_by_command_line_length(&three, 400.0), vec![three.clone()]);
+        let three = vec![
+            "./tests/unit/a.test.ts".to_owned(),
+            "./tests/unit/b.test.ts".into(),
+            "./tests/unit/c.test.ts".into(),
+        ];
+        assert_eq!(
+            chunk_by_command_line_length(&three, 400.0),
+            vec![three.clone()]
+        );
         let long = format!("./tests/unit/{}.test.ts", "x".repeat(120));
         assert_eq!(
-            chunk_by_command_line_length(&["./tests/unit/a.test.ts".to_owned(), long.clone()], 40.0),
+            chunk_by_command_line_length(
+                &["./tests/unit/a.test.ts".to_owned(), long.clone()],
+                40.0
+            ),
             vec![vec!["./tests/unit/a.test.ts".to_owned()], vec![long]]
         );
     }
@@ -698,12 +780,20 @@ mod tests {
     #[test]
     fn lists_failed_tests_once_each() {
         let output = "(pass) one\n(fail) two > breaks [2.00ms]\n(fail) three\n(fail) two > breaks [2.00ms]\n";
-        assert_eq!(list_failed_tests(output), ["(fail) two > breaks [2.00ms]", "(fail) three"]);
+        assert_eq!(
+            list_failed_tests(output),
+            ["(fail) two > breaks [2.00ms]", "(fail) three"]
+        );
     }
 
     #[test]
     fn describes_signal_and_spawn_failures() {
-        let run = BunRun { label: "shared".into(), selected: vec!["a.test.ts".into(), "b.test.ts".into()], bun_args: vec![], quiet_on_pass: false };
+        let run = BunRun {
+            label: "shared".into(),
+            selected: vec!["a.test.ts".into(), "b.test.ts".into()],
+            bun_args: vec![],
+            quiet_on_pass: false,
+        };
         assert_eq!(
             describe_run_failure(&run, None, Some("9"), 1),
             "[X] Bun run 'shared (2 files)' was stopped by signal 9 before it finished."
@@ -736,9 +826,15 @@ mod tests {
         let xml = format!(
             "<testsuites>\n  <testsuite file=\"{file}\" time=\"2.2\">\n    <testsuite file=\"{file}\" time=\"0.01\"/>\n  </testsuite>\n</testsuites>\n"
         );
-        let failure = fast_file_budget_failure(std::slice::from_ref(&file), &xml).expect("over budget");
-        assert!(failure.contains("took 2200ms (fast file budget: 1500ms)"), "{failure}");
-        let ok_xml = format!("<testsuites>\n  <testsuite file=\"{file}\" time=\"0.2\">\n  </testsuite>\n</testsuites>\n");
+        let failure =
+            fast_file_budget_failure(std::slice::from_ref(&file), &xml).expect("over budget");
+        assert!(
+            failure.contains("took 2200ms (fast file budget: 1500ms)"),
+            "{failure}"
+        );
+        let ok_xml = format!(
+            "<testsuites>\n  <testsuite file=\"{file}\" time=\"0.2\">\n  </testsuite>\n</testsuites>\n"
+        );
         assert!(fast_file_budget_failure(std::slice::from_ref(&file), &ok_xml).is_none());
     }
 
@@ -749,19 +845,21 @@ mod tests {
         let root = crate::find_repo_root().expect("repo root");
         for bucket in ["fast", "slow"] {
             for rel in select_bucket(&root, bucket).expect("selection") {
-                assert!(root.join(&rel).is_file(), "bucket {bucket} selects missing file: {rel}");
+                assert!(
+                    root.join(&rel).is_file(),
+                    "bucket {bucket} selects missing file: {rel}"
+                );
             }
         }
         // Manual entries that do exist stay slow if declared.
         let slow = slow_set(&root).expect("slow set");
         for rel in SLOW_TESTS.iter().chain(ISOLATED_TESTS) {
             if root.join(rel).is_file() {
-                assert!(slow.contains(*rel), "declared slow test not in slow set: {rel}");
+                assert!(
+                    slow.contains(*rel),
+                    "declared slow test not in slow set: {rel}"
+                );
             }
         }
     }
 }
-
-
-
-

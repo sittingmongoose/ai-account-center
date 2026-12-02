@@ -26,7 +26,12 @@ struct HookResult {
     phases: Vec<String>,
 }
 
-fn run_hook(failed_phase: &str, extra_env: &[(&str, &str)], built_ui: bool, host: &str) -> HookResult {
+fn run_hook(
+    failed_phase: &str,
+    extra_env: &[(&str, &str)],
+    built_ui: bool,
+    host: &str,
+) -> HookResult {
     let dir = tempfile::tempdir().expect("fixture home");
     let scratch = dir.path();
     let write_tool = |name: &str, body: &str| {
@@ -38,8 +43,14 @@ fn run_hook(failed_phase: &str, extra_env: &[(&str, &str)], built_ui: bool, host
         "bun",
         "#!/bin/sh\nprintf \"%s\\n\" \"$2\" >> \"$AAC_HOOK_FIXTURE_LOG\"\nif [ \"$2\" = \"$AAC_HOOK_FIXTURE_FAIL\" ]; then exit 17; fi\n",
     );
-    write_tool("git", "#!/bin/sh\nprintf \"%s\\n\" \"web-dashboard/leptos/src/lib.rs\"\n");
-    write_tool("hostname", &format!("#!/bin/sh\nprintf \"%s\\n\" \"{host}\"\n"));
+    write_tool(
+        "git",
+        "#!/bin/sh\nprintf \"%s\\n\" \"web-dashboard/leptos/src/lib.rs\"\n",
+    );
+    write_tool(
+        "hostname",
+        &format!("#!/bin/sh\nprintf \"%s\\n\" \"{host}\"\n"),
+    );
     if built_ui {
         fs::create_dir_all(scratch.join("dist/ui")).expect("fixture dist");
     }
@@ -100,7 +111,11 @@ fn pre_commit_never_builds_on_a_machine_that_opts_out_of_local_rust() {
     assert_eq!(result.status, Some(0), "{}", result.output);
     assert!(result.phases.is_empty());
     assert!(result.output.contains("NOT CHECKED"), "{}", result.output);
-    assert!(result.output.contains("AAC_NO_LOCAL_RUST_BUILD"), "{}", result.output);
+    assert!(
+        result.output.contains("AAC_NO_LOCAL_RUST_BUILD"),
+        "{}",
+        result.output
+    );
 }
 
 #[test]
