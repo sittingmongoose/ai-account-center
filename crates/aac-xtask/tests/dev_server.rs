@@ -113,14 +113,14 @@ fn analytics(server: &Server, query: &str) -> Reply {
 }
 
 #[test]
-fn serves_the_computers_fixture_byte_for_byte() {
+fn serves_packaged_computers_byte_for_byte() {
     let server = Server::start(None);
     let reply = server.get("/computers.json");
     assert_eq!(reply.status, 200);
-    assert_eq!(reply.header("cache-control"), Some("no-store"));
+    assert_eq!(reply.header("cache-control"), Some("no-cache"));
     assert_eq!(
         reply.body,
-        std::fs::read(root().join("web-dashboard/public/computers.json")).expect("fixture"),
+        std::fs::read(root().join("dist/ui/computers.json")).expect("packaged computers"),
     );
 }
 
