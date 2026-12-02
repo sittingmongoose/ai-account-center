@@ -672,6 +672,148 @@ fn compares_unrounded_values_so_4_kib_over_fails_while_exact_passes() {
     }
 }
 
+/// The committed ceilings have to sit within a named headroom of the runs recorded in the same
+/// file (`baselineMeasured` and `stages.*.measured`). Without this every assertion above passes
+/// for any positive number, so widening the budget without a new measurement (95 -> 900 MiB
+/// steady, the TEST-AUDIT U-9 row) stayed green. Ported from
+/// `tests/unit/scripts/memory-budget.test.ts`, deleted with the JavaScript tool.
+#[test]
+fn committed_memory_limits_stay_within_a_step_of_their_measured_runs() {
+    const SLACK: f64 = 1.25;
+    const HEADROOM: f64 = 1.25;
+
+    fn number(node: &Json, field: &str) -> f64 {
+        node.get(field)
+            .and_then(Json::as_f64)
+            .unwrap_or_else(|| panic!("missing number at {field}"))
+    }
+
+    /// A ceiling is neither below its measurement (it would fail every run it guards) nor more
+    /// than a step above it (it no longer measures anything). `extra` is the absolute slack the
+    /// recorded calibration used for that metric.
+    fn tracks_measurement(limit: f64, measured: f64, extra: f64) -> Result<(), String> {
+        if measured < 0.0 {
+            return Err(format!("measured {measured} MiB is negative"));
+        }
+        if limit < measured {
+            return Err(format!(
+                "ceiling {limit} MiB is below its measurement {measured} MiB"
+            ));
+        }
+        let ceiling = (measured * SLACK).max(measured + extra);
+        if limit > ceiling {
+            return Err(format!(
+                "ceiling {limit} MiB is more than a step above its measurement {measured} MiB \
+                 (allowed up to {ceiling} MiB)"
+            ));
+        }
+        Ok(())
+    }
+
+    let config =
+        load_threshold_config(&repo_root().join("config/memory-budget.json")).expect("cfg");
+    let limits = &config["limits"];
+    let baseline = &config["baselineMeasured"];
+    let stages = config["stages"].as_object().expect("stages");
+    assert!(!stages.is_empty(), "the committed budget has no stages");
+
+    let checked = |limit: f64, measured: f64, extra: f64, what: &str| {
+        if let Err(err) = tracks_measurement(limit, measured, extra) {
+            panic!("{what}: {err}");
+        }
+    };
+
+    // Aggregate: each ceiling stays within the headroom of the highest recorded measurement.
+    let mut records = vec![baseline];
+    records.extend(stages.values().filter_map(|stage| stage.get("measured")));
+    for (limit_key, field) in [
+        ("steadyRssMiB", "steadyMedianRssMiB"),
+        ("peakRssMiB", "peakRssMiB"),
+    ] {
+        let measured = records
+            .iter()
+            .map(|record| number(record, field))
+            .fold(0.0, f64::max);
+        assert!(
+            measured > 0.0,
+            "no positive {field} measurement was recorded"
+        );
+        let limit = number(limits, limit_key);
+        assert!(
+            limit <= measured * HEADROOM,
+            "limits.{limit_key} ({limit} MiB) is more than {HEADROOM}x the highest measured \
+             {field} ({measured} MiB)"
+        );
+    }
+
+    // Every committed limit tracks the run it was measured from (`the highest of 3 measure-only
+    // runs + about 10%`).
+    checked(
+        number(limits, "steadyRssMiB"),
+        number(baseline, "steadyMedianRssMiB"),
+        8.0,
+        "baseline steadyRssMiB",
+    );
+    checked(
+        number(limits, "peakRssMiB"),
+        number(baseline, "peakRssMiB"),
+        32.0,
+        "baseline peakRssMiB",
+    );
+    checked(
+        number(limits, "childrenPeakRssMiB"),
+        number(baseline, "childrenPeakRssMiB"),
+        16.0,
+        "baseline childrenPeakRssMiB",
+    );
+    for (name, stage) in stages {
+        let measured = stage
+            .get("measured")
+            .unwrap_or_else(|| panic!("stages.{name} has no recorded measurement"));
+        for (limit_key, field, extra) in [
+            ("totalSteadyRssMiB", "steadyMedianRssMiB", 8.0),
+            ("totalPeakRssMiB", "peakRssMiB", 32.0),
+        ] {
+            checked(
+                number(limits, limit_key),
+                number(measured, field),
+                extra,
+                &format!("limits.{limit_key} against stages.{name}.{field}"),
+            );
+        }
+        // The stage's own ceilings are the ones its runs are checked against; they track the
+        // stage's measurement the same way (`stage_thresholds`).
+        if let Some(stage_limits) = stage.get("limits") {
+            for (limit_key, field, extra) in [
+                ("steadyRssMiB", "steadyMedianRssMiB", 8.0),
+                ("peakRssMiB", "peakRssMiB", 32.0),
+                ("childrenPeakRssMiB", "childrenPeakRssMiB", 16.0),
+                ("totalSteadyRssMiB", "steadyMedianRssMiB", 8.0),
+                ("totalPeakRssMiB", "peakRssMiB", 32.0),
+            ] {
+                checked(
+                    number(stage_limits, limit_key),
+                    number(measured, field),
+                    extra,
+                    &format!("stages.{name}.limits.{limit_key}"),
+                );
+            }
+        }
+    }
+
+    // Widening the steady limit to 900 MiB cannot pass, and neither can a ceiling below the
+    // measurement (which would fail every run it is meant to guard).
+    let steady = number(baseline, "steadyMedianRssMiB");
+    assert!(
+        tracks_measurement(900.0, steady, 8.0).is_err(),
+        "the U-9 widened steady ceiling (900 MiB) must not pass"
+    );
+    assert!(
+        tracks_measurement(10.0, steady, 8.0).is_err(),
+        "a ceiling below its measurement must not pass"
+    );
+}
+
 #[test]
 fn refuses_steady_fallback_and_insufficient_steady_samples_in_check_mode() {
     let early = vec![
