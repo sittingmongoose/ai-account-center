@@ -179,11 +179,11 @@ fn read_owner(collector: &mut Collector, path: &Path, key: &str) -> Attempt {
         collector.truncated = true;
         return Attempt::Cut;
     };
-    let line_box = LineBox {
+    let mut line_box = LineBox {
         session: Some(session_of(path)).filter(|s| !s.is_empty()),
         ..LineBox::default()
     };
-    match read_file_with(collector, "muse", path, &filekey, parse_line, None, line_box) {
+    match read_file_with(collector, "muse", path, &filekey, parse_line, None, &mut line_box) {
         Outcome::Cut => Attempt::Cut,
         Outcome::Unreadable => {
             // Named as failed (FIX-ROUND-BIG 3); a prefix it may have emitted is not kept.
@@ -192,7 +192,7 @@ fn read_owner(collector: &mut Collector, path: &Path, key: &str) -> Attempt {
             Attempt::Failed
         }
         Outcome::Ok => {
-            collector.sent_through("muse", &filekey, path, None);
+            collector.sent_through("muse", &filekey, path, Some(line_box.through));
             collector.confirm_file("muse", &filekey);
             Attempt::Done
         }

@@ -809,11 +809,11 @@ fn twelve_thousand_settled_claude_files_stay_under_agent_cap_with_messages() {
     let fps = parsed["kinds"]["claude"]["fingerprints"]
         .as_object()
         .expect("fingerprints");
-    let confirmed = fps
-        .values()
-        .filter(|print| print["settledConfirmed"] == true)
-        .count();
-    assert_eq!(confirmed, SETTLED_COUNT, "all 12,000 settled files must stay settledConfirmed");
+    let confirmed = fps.values().filter(|print| print["settledConfirmed"] == true).count();
+    assert_eq!(
+        confirmed, SETTLED_COUNT,
+        "all 12,000 settled files must stay settledConfirmed"
+    );
 }
 
 #[test]
@@ -939,7 +939,13 @@ fn messages_false_growth_clears_msg_head_so_next_messages_scan_delivers_new_turn
     let key1 = pass1["messages"][0]["key"].as_str().expect("k1").to_owned();
 
     // Grow the file during a messages=false (back-pressured / hours-only) pass.
-    let turn2 = rollout(2, 100);
+    let turn2_line = format!(
+        "{}\n",
+        json!({"timestamp":"2026-11-03T03:39:31Z","type":"event_msg","payload":{
+            "type":"token_count","info":{"total_token_usage":{"input_tokens":250,"output_tokens":5}}
+        }})
+    );
+    let turn2 = format!("{turn1}{turn2_line}");
     fs::write(&path, &turn2).expect("write turn2");
     let pass2 = run(false, Some(&pass1));
     let p2_print = print(&pass2);
@@ -953,6 +959,7 @@ fn messages_false_growth_clears_msg_head_so_next_messages_scan_delivers_new_turn
     let pass3 = run(true, Some(&pass2));
     let p3_msgs = pass3["messages"].as_array().expect("p3");
     assert_eq!(p3_msgs.len(), 1, "turn 2 must be delivered once after resume: {pass3}");
+    assert_eq!(p3_msgs[0]["i"], json!(150));
     assert_ne!(p3_msgs[0]["key"].as_str().expect("k2"), key1);
     assert_eq!(print(&pass3)["msgThrough"], json!(turn2.len() as u64));
     assert!(print(&pass3)["msgHead"].is_string());

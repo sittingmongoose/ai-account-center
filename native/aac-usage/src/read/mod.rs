@@ -370,9 +370,11 @@ pub fn read_lines<R: Read>(
                     Err(_) => return Outcome::Unreadable,
                 }
             }
-            line_box.through = offset;
-            line_box.codex_prefix = skipped_hash;
             line_box.line_ended = chunk.ends_with(b"\n");
+            if line_box.line_ended {
+                line_box.through = offset;
+                line_box.codex_prefix = skipped_hash;
+            }
             continue;
         }
         // OMP's records are written whole and cut at arbitrary bytes, so a tear can split a
@@ -383,10 +385,12 @@ pub fn read_lines<R: Read>(
             Ok(line) => Cow::Borrowed(line),
             Err(_) if kind == "omp" => Cow::Owned(String::from_utf8_lossy(&chunk).into_owned()),
             Err(_) => {
-                if let Some(hasher) = line_box.codex_prefix.as_mut() {
-                    hasher.update(&chunk);
+                if line_box.line_ended {
+                    if let Some(hasher) = line_box.codex_prefix.as_mut() {
+                        hasher.update(&chunk);
+                    }
+                    line_box.through = offset;
                 }
-                line_box.through = offset;
                 continue;
             }
         };
@@ -395,10 +399,12 @@ pub fn read_lines<R: Read>(
         if line_box.claude_retry {
             return Outcome::Cut;
         }
-        if let Some(hasher) = line_box.codex_prefix.as_mut() {
-            hasher.update(&chunk);
+        if line_box.line_ended {
+            if let Some(hasher) = line_box.codex_prefix.as_mut() {
+                hasher.update(&chunk);
+            }
+            line_box.through = offset;
         }
-        line_box.through = offset;
         collector.count_line();
         if collector.row_cap {
             return Outcome::Cut;
@@ -419,7 +425,8 @@ pub fn read_file(
     parse: Parse,
     flush: Option<Flush>,
 ) -> Outcome {
-    read_file_with(collector, kind, path, filekey, parse, flush, LineBox::default())
+    let mut line_box = LineBox::default();
+    read_file_with(collector, kind, path, filekey, parse, flush, &mut line_box)
 }
 
 /// `read_file` with a prepared per-file state (OMP and Muse carry the file's session).
@@ -430,20 +437,20 @@ pub fn read_file_with(
     filekey: &str,
     parse: Parse,
     flush: Option<Flush>,
-    mut line_box: LineBox,
+    line_box: &mut LineBox,
 ) -> Outcome {
-    let from = append_from(collector, kind, path, filekey, &mut line_box);
-    let mut outcome = read_into(collector, kind, path, filekey, parse, flush, &mut line_box);
+    let from = append_from(collector, kind, path, filekey, line_box);
+    let mut outcome = read_into(collector, kind, path, filekey, parse, flush, line_box);
     let mut saved_from = from;
     if line_box.claude_retry {
         // The append finished updating the same response. A whole read replaces that row
         // according to Claude's existing response deduplication rule.
-        line_box = LineBox::default();
-        outcome = read_into(collector, kind, path, filekey, parse, flush, &mut line_box);
+        *line_box = LineBox::default();
+        outcome = read_into(collector, kind, path, filekey, parse, flush, line_box);
         saved_from = 0;
     }
     if outcome == Outcome::Ok {
-        save_append(collector, kind, path, filekey, &line_box, saved_from);
+        save_append(collector, kind, path, filekey, line_box, saved_from);
     }
     outcome
 }

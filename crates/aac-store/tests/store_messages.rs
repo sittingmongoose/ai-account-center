@@ -1340,8 +1340,7 @@ fn preview_reimport_refuses_older_activity_projector_version_as_unsupported() {
         let engine = open(&dir);
         engine.close().expect("close rebuilt");
     }
-    let preview = activity::preview_reimport_hours(&dir, &report, abs_hour, abs_hour)
-        .expect("preview after rebuild");
+    let preview = activity::preview_reimport_hours(&dir, &report, abs_hour, abs_hour).expect("preview after rebuild");
     assert_eq!(preview.messages_added, 0);
     assert_eq!(preview.messages_unchanged, 1);
     assert_eq!(preview.message_conflicts, 0);

@@ -1288,6 +1288,7 @@ impl PriorPrint {
             && !self.has_read_through_key()
             && !self.usage_skipped()
             && !self.unread_usage()
+            && !(self.msg_through().is_some() && self.msg_head().is_none())
     }
 
     fn to_json_inner(&self, settled_slot_override: Option<u64>, append_override: Option<Value>) -> Value {

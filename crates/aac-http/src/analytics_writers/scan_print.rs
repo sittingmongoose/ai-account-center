@@ -66,6 +66,10 @@ pub(super) struct Fields<'a> {
     pub claude_name: Option<&'a RawValue>,
     #[serde(default, borrow, deserialize_with = "present")]
     pub claude_mirror: Option<&'a RawValue>,
+    #[serde(default, borrow, deserialize_with = "present")]
+    pub msg_through: Option<&'a RawValue>,
+    #[serde(default, borrow, deserialize_with = "present")]
+    pub msg_head: Option<&'a RawValue>,
 }
 
 fn present<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<&'de RawValue>, D::Error> {
@@ -393,6 +397,7 @@ pub(super) fn settled(fields: &Fields<'_>, cutoff: i64) -> bool {
         && fields.read_through.is_none()
         && !is_true(fields.usage_skipped)
         && !is_true(fields.unread_usage)
+        && !(as_u64(fields.msg_through).is_some() && !is_string(fields.msg_head))
 }
 
 /// The same file as last read: its size, time, head and tail digests and write-ahead log.

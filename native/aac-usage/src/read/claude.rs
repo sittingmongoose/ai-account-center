@@ -2,7 +2,7 @@
 //! response, copies of one transcript in several folders counted once (copy groups). The Python
 //! helper's `_parse_claude_line`, `_emit_claude_response` and `_scan_claude_groups`.
 
-use super::{Flush, LineBox, Outcome, Parse, newest_first, read_file};
+use super::{Flush, LineBox, Outcome, Parse, newest_first, read_file_with};
 use crate::collector::{Collector, MAX_CLAUDE_KEYS, MAX_FILES, Tokens};
 use crate::discover::{self, Env, T3Instance};
 use crate::util::{self, path_text};
@@ -467,6 +467,7 @@ pub fn scan_groups(collector: &mut Collector, paths: &[PathBuf], parse: Parse, f
         let dedupe = kept.len() > 1;
         let mut filekey = util::filekey("claude", &usable[0]);
         let mut parsed: Vec<PathBuf> = Vec::new();
+        let mut through_by_path: HashMap<PathBuf, u64> = HashMap::new();
         let mut chosen: HashMap<String, Pending> = HashMap::new();
         let mut cut = false;
         let mut readers: Vec<PathBuf> = kept.clone();
@@ -484,18 +485,11 @@ pub fn scan_groups(collector: &mut Collector, paths: &[PathBuf], parse: Parse, f
                 filekey = util::filekey("claude", &owner);
             }
             CHOSEN.with(|cell| *cell.borrow_mut() = if dedupe { Some(HashMap::new()) } else { None });
+            let mut line_box = LineBox::default();
             let outcome = if group.len() == 1 {
-                read_file(collector, "claude", &path, &filekey, parse, flush_fn)
+                read_file_with(collector, "claude", &path, &filekey, parse, flush_fn, &mut line_box)
             } else {
-                super::read_into(
-                    collector,
-                    "claude",
-                    &path,
-                    &filekey,
-                    parse,
-                    flush_fn,
-                    &mut LineBox::default(),
-                )
+                super::read_into(collector, "claude", &path, &filekey, parse, flush_fn, &mut line_box)
             };
             let records = CHOSEN.with(|cell| cell.borrow_mut().take());
             if outcome == Outcome::Cut {
@@ -524,6 +518,7 @@ pub fn scan_groups(collector: &mut Collector, paths: &[PathBuf], parse: Parse, f
                     }
                 }
             }
+            through_by_path.insert(path.clone(), line_box.through);
             parsed.push(path.clone());
             if !dedupe {
                 break;
@@ -570,7 +565,13 @@ pub fn scan_groups(collector: &mut Collector, paths: &[PathBuf], parse: Parse, f
         for path in &group {
             if confirmed.contains(path) {
                 let key = util::filekey("claude", path);
-                collector.sent_through("claude", &key, path, None);
+                let through = through_by_path.get(path).copied().or_else(|| {
+                    let larger = covered_by(path)?;
+                    let larger_through = through_by_path.get(&larger).copied()?;
+                    let size = stamped.iter().find(|(_, p)| p == path).map(|(s, _)| *s)?;
+                    Some(larger_through.min(size))
+                });
+                collector.sent_through("claude", &key, path, through);
                 collector.confirm_file("claude", &key);
             }
         }

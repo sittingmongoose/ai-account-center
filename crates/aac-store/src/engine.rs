@@ -368,6 +368,20 @@ pub(crate) fn open_read_only(dir: &Path) -> Result<Option<redb::ReadOnlyDatabase
         if version != Some(db::STORE_SCHEMA_VERSION) {
             fail!("unsupported", "cannot preview re-import with this store schema");
         }
+        let checkpoints = read.open_table(db::CHECKPOINT)?;
+        for log_id in LogId::ALL {
+            let name = format!("activity/{}", log_id.name());
+            if let Some(cp) = db::read_checkpoint(&checkpoints, &name)?
+                && cp.projector_schema_version != crate::activity::ACTIVITY_PROJECTOR_VERSION
+            {
+                fail!(
+                    "unsupported",
+                    "activity projection version {} does not match this build ({}); open the store once before previewing re-import",
+                    cp.projector_schema_version,
+                    crate::activity::ACTIVITY_PROJECTOR_VERSION,
+                );
+            }
+        }
     }
     Ok(Some(db))
 }

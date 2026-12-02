@@ -209,6 +209,8 @@ pub fn settled_print(print: &Value, cutoff: i64) -> bool {
         && print["usageSkipped"] != true
         // Undecodable usage-shaped records are re-checked every scan (FINAL-NEON H1).
         && print["unreadUsage"] != true
+        // A half-paged file (msgThrough without msgHead) must finish sending its messages first.
+        && !(print["msgThrough"].as_u64().is_some() && !print["msgHead"].is_string())
 }
 
 /// Kinds whose files are grouped as copies of one conversation or session before an owner is
@@ -369,7 +371,7 @@ impl Collector {
 
     /// The owner already read this path through EOF and settled every measured hour.
     pub fn skip_settled(&mut self, kind: &str, root: &Path, path: &Path) -> bool {
-        if self.messages_wanted || self.settled_paths.is_empty() {
+        if self.settled_paths.is_empty() {
             return false;
         }
         let lookup = util::filekey(kind, path);
@@ -453,7 +455,7 @@ impl Collector {
         folder: &Path,
         stamp: crate::seal::Stamp,
     ) -> Option<Vec<PathBuf>> {
-        if self.messages_wanted || !self.seals.enabled() {
+        if !self.seals.enabled() {
             return None;
         }
         let slot = self.settled_slot;
@@ -515,9 +517,6 @@ impl Collector {
     /// Every entry of this folder was a settled log and `stamp` came from the same listing: it is
     /// not listed again until that stamp changes or the confirmation slot moves.
     pub fn seal_folder(&mut self, kind: &str, folder: &Path, stamp: crate::seal::Stamp, files: &[Box<str>]) {
-        if self.messages_wanted {
-            return;
-        }
         let slot = self.settled_slot;
         self.seals.note(kind, folder, stamp, slot, files);
     }
@@ -737,7 +736,9 @@ impl Collector {
                 }
             {
                 current.msg_through = Some(through);
-                current.msg_head = Some(head.to_hex_string());
+                if same || self.messages_wanted {
+                    current.msg_head = Some(head.to_hex_string());
+                }
             } else if prior.msg_head().is_none() && same {
                 // A message-capped send: its cursor is a decoded offset, which no raw head can
                 // confirm. The unchanged fingerprint (size, mtime, tail) already proves the file

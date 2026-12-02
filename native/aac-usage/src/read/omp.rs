@@ -631,11 +631,11 @@ pub fn collect(
             }
             continue;
         };
-        let line_box = LineBox {
+        let mut line_box = LineBox {
             session: session_id(&path),
             ..LineBox::default()
         };
-        let outcome = read_file_with(collector, "omp", &path, &filekey, parse_line, None, line_box);
+        let outcome = read_file_with(collector, "omp", &path, &filekey, parse_line, None, &mut line_box);
         if collector.unread_usage.remove(&("omp".to_string(), filekey.clone())) {
             // The measured date stands; this print says the file holds usage the reader could not
             // decode, so the source's coverage is unverified until a scan reads it.
@@ -650,7 +650,7 @@ pub fn collect(
                 continue;
             }
             Outcome::Ok => {
-                collector.sent_through("omp", &filekey, &path, None);
+                collector.sent_through("omp", &filekey, &path, Some(line_box.through));
                 collector.confirm_file("omp", &filekey);
             }
         }

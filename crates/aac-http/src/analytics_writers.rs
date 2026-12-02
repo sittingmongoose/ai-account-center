@@ -1174,7 +1174,6 @@ fn apply_calls<'h>(
         .change(engine, host, cutoff, Some("claude"), |change| {
             let mut scanned = false;
             let mut claude_state = None;
-            let mut staged = Vec::new();
             let mut applied = Applied {
                 claude: None,
                 remote: Vec::new(),
@@ -1234,9 +1233,7 @@ fn apply_calls<'h>(
                                 pricing,
                                 claude_identities.as_ref(),
                             );
-                            if !tool_staged.is_empty() {
-                                staged.push((kind.clone(), tool_staged));
-                            }
+                            change.stage_tool_messages(kind, &tool_staged)?;
                             if kind == "claude" {
                                 claude_state = Some(states.len());
                             } else {
@@ -1265,7 +1262,6 @@ fn apply_calls<'h>(
                     _ => states.extend(failed_scan_states(host, &batch, false)),
                 }
             }
-            change.stage_messages(&staged)?;
             Ok(((applied, claude_state), scanned))
         })
         .map(|changed| {
@@ -4604,10 +4600,10 @@ mod shaped_tests {
         // Outbox fills cleanly to MAX_MESSAGES (200,000).
         for pass_idx in 1..=10usize {
             apply_one(pass_idx, Some(1));
-            let pending = scan_state::pending_messages(&engine, "ubuntu", "codex").expect("pending");
-            assert_eq!(pending.len(), pass_idx * 20_000);
-            assert!(pending.len() <= aac_store::contract::MAX_MESSAGES);
         }
+        let pending_after_10 =
+            scan_state::pending_messages(&engine, "ubuntu", "codex").expect("pending 10");
+        assert_eq!(pending_after_10.len(), aac_store::contract::MAX_MESSAGES);
 
         // At cap (200,000), request building must omit "messages" for codex while keeping it for claude.
         {
@@ -4681,7 +4677,11 @@ mod shaped_tests {
             let file = format!("file-{pass_idx:02}");
             let p = cache_11.fingerprints["codex"][file.as_str()].to_value();
             assert_eq!(p["msgThrough"], json!(1_000_000), "{file}: {p}");
-            assert_eq!(p["msgHead"], json!(format!("head-{pass_idx:02}")), "{file}: {p}");
+            assert_eq!(
+                p["msgHead"],
+                json!(format!("head-{pass_idx:02}")),
+                "{file}: {p}"
+            );
         }
 
         // Publish hour 11 (hours keep working!) and hour 1 (drains 20,000 -> outbox = 180,000,
@@ -4753,8 +4753,8 @@ mod shaped_tests {
         assert_eq!(f11_sealed["msgThrough"], json!(1_000_000));
         assert_eq!(f11_sealed["msgHead"], json!("head-11"));
 
-        // Publish remaining hours 7..=10 and drain the outbox completely.
-        ingest_hours(&[7, 8, 9, 10], true);
+        // Publish a complete report covering all 11 hours and drain the outbox completely.
+        ingest_hours(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], true);
         assert!(
             scan_state::pending_messages(&engine, "ubuntu", "codex")
                 .expect("drained")

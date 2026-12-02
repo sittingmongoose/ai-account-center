@@ -227,19 +227,19 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
             }
             continue;
         };
-        let line_box = LineBox {
+        let mut line_box = LineBox {
             session: Some(session),
             model: Some(model),
             ..LineBox::default()
         };
-        match read_file_with(collector, "vibe", &path, &filekey, parse_line, None, line_box) {
+        match read_file_with(collector, "vibe", &path, &filekey, parse_line, None, &mut line_box) {
             Outcome::Cut => return "ok",
             Outcome::Unreadable => {
                 collector.read_failure("vibe", filekey.clone());
                 collector.drop_file_rows(&HashSet::from([filekey]));
             }
             Outcome::Ok => {
-                collector.sent_through("vibe", &filekey, &path, None);
+                collector.sent_through("vibe", &filekey, &path, Some(line_box.through));
                 collector.confirm_file("vibe", &filekey);
             }
         }

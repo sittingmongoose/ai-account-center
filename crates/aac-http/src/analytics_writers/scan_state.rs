@@ -182,8 +182,26 @@ fn part_key(host: &str, kind: &str, bucket: u32) -> String {
     format!("live/scanner2/{host}/{kind}/{bucket:02x}")
 }
 
+/// Once a tool's message outbox reaches `MAX_MESSAGES`, staging pauses until it drains below this mark.
+const MESSAGES_LOW_WATER: usize = MAX_MESSAGES / 2;
+
 fn messages_key(host: &str, tool: &str) -> String {
     format!("live/scanner-messages/{host}/{tool}")
+}
+
+fn messages_paused_key(host: &str, tool: &str) -> String {
+    format!("live/scanner-messages-paused/{host}/{tool}")
+}
+
+/// True when `(host, tool)`'s message outbox is under back-pressure (at cap, or paused and still
+/// at or above `MESSAGES_LOW_WATER`).
+pub(super) fn messages_backpressured(store: &Engine, host: &str, tool: &str) -> Result<bool> {
+    let paused = analytics_cache::get(store, &messages_paused_key(host, tool))?.is_some();
+    let count = analytics_cache::get(store, &messages_key(host, tool))?
+        .map(|bytes| serde_json::from_slice::<Vec<StagedMessage>>(&bytes))
+        .transpose()?
+        .map_or(0, |messages| messages.len());
+    Ok(count >= MAX_MESSAGES || (paused && count >= MESSAGES_LOW_WATER))
 }
 
 /// One outbox message, keeping its Claude mirror identity until mirror ownership is resolved.
@@ -245,6 +263,9 @@ pub(super) fn prune_claude_mirror_messages(
         } else {
             txn.insert(&key, &serde_json::to_vec(&remaining)?)?;
         }
+        if remaining.len() < MESSAGES_LOW_WATER {
+            txn.remove(&messages_paused_key(host, "claude"))?;
+        }
         txn.commit();
         Ok(())
     })?;
@@ -280,6 +301,9 @@ pub(super) fn acknowledge_messages(
             txn.remove(&key)?;
         } else {
             txn.insert(&key, &serde_json::to_vec(&remaining)?)?;
+        }
+        if remaining.len() < MESSAGES_LOW_WATER {
+            txn.remove(&messages_paused_key(host, tool))?;
         }
         txn.commit();
         Ok(())
@@ -457,6 +481,7 @@ pub(super) struct Requests {
     args: Map<String, Value>,
     settings: Value,
     settled: HashMap<String, u64>,
+    paused: HashSet<String>,
     pub batches: Vec<Vec<String>>,
     whole: bool,
 }
@@ -486,7 +511,9 @@ impl Requests {
         settled: &HashMap<String, u64>,
         kinds: &[String],
         whole: bool,
+        paused: HashSet<String>,
     ) -> Self {
+        let whole = whole && paused.is_empty();
         let batches = if whole {
             vec![kinds.to_vec()]
         } else {
@@ -496,6 +523,7 @@ impl Requests {
             args,
             settings,
             settled: settled.clone(),
+            paused,
             batches,
             whole,
         }
@@ -515,7 +543,7 @@ impl Requests {
             args: &args,
             prints: PrintsArg::All(fingerprints, &settings),
         }) <= REQUEST_BYTES;
-        Self::assemble(args, settings, settled, kinds, whole)
+        Self::assemble(args, settings, settled, kinds, whole, HashSet::new())
     }
 
     /// The arguments of the request for `batch` (one of [`Self::batches`]), or None when the
@@ -534,6 +562,9 @@ impl Requests {
         let kind = batch.first()?;
         let mut one = self.args.clone();
         one.insert("kinds".into(), json!([kind]));
+        if self.paused.contains(kind) {
+            one.shift_remove("messages");
+        }
         let mut store = self.settings.clone();
         let mut packed = HashSet::new();
         let mut files = Vec::new();
@@ -786,31 +817,46 @@ impl Checkpoint {
         now: i64,
     ) -> Result<Requests> {
         let (args, settings) = Requests::frame(args, settled, now);
+        let mut paused = HashSet::new();
+        if args.get("messages") == Some(&Value::Bool(true)) {
+            for kind in kinds {
+                if messages_backpressured(store, host, kind)? {
+                    paused.insert(kind.clone());
+                }
+            }
+        }
         if let Some(whole) = &self.whole {
-            let whole = json_len(&Frame {
-                args: &args,
-                prints: PrintsArg::All(&whole.fingerprints, &settings),
-            }) <= REQUEST_BYTES;
-            return Ok(Requests::assemble(args, settings, settled, kinds, whole));
+            let whole = paused.is_empty()
+                && json_len(&Frame {
+                    args: &args,
+                    prints: PrintsArg::All(&whole.fingerprints, &settings),
+                }) <= REQUEST_BYTES;
+            return Ok(Requests::assemble(
+                args, settings, settled, kinds, whole, paused,
+            ));
         }
         let mut total = json_len(&Frame {
             args: &args,
             prints: PrintsArg::All(&Fingerprints::default(), &settings),
         });
         let mut held = Fingerprints::default();
-        let mut whole = true;
-        for kind in self.kinds.clone() {
-            let prints = self.prints(store, host, &kind)?;
-            // `"<kind>":<prints>,` before the store settings.
-            total += json_len(kind.as_str()) + json_len(&prints) + 2;
-            if total > REQUEST_BYTES {
-                whole = false;
-                break;
+        let mut whole = paused.is_empty();
+        if whole {
+            for kind in self.kinds.clone() {
+                let prints = self.prints(store, host, &kind)?;
+                // `"<kind>":<prints>,` before the store settings.
+                total += json_len(kind.as_str()) + json_len(&prints) + 2;
+                if total > REQUEST_BYTES {
+                    whole = false;
+                    break;
+                }
+                held.insert(kind, prints);
             }
-            held.insert(kind, prints);
         }
         self.held = whole.then_some(held);
-        Ok(Requests::assemble(args, settings, settled, kinds, whole))
+        Ok(Requests::assemble(
+            args, settings, settled, kinds, whole, paused,
+        ))
     }
 
     /// The arguments of the request for `batch`, read from the prints as the pass found them;
@@ -1136,6 +1182,53 @@ struct Plan {
     /// Whether only the answer's prints are kept (otherwise the saved ones it left stay).
     enumerated: bool,
     snapshot: CursorSnapshot,
+    /// When outbox back-pressure refused staging for this tool, keep old message cursors.
+    preserve_msg_cursors: bool,
+}
+
+/// Preserve `old`'s message cursor onto `saved` when outbox back-pressure rejects staging for
+/// `kind`: hours and file metadata still commit, while message cursors never advance past
+/// un-staged records.
+fn keep_old_message_cursor(kind: &str, saved: Print, old: Option<&Print>) -> Print {
+    let Some(old) = old.filter(|print| print.is_object()) else {
+        return saved.without("msgThrough").without("msgHead");
+    };
+    let old_fields = old.fields();
+    let Some(old_through) = old_fields.msg_through.filter(|v| v.get() != "null") else {
+        return saved.without("msgThrough").without("msgHead");
+    };
+    let saved_fields = saved.fields();
+    let same = scan_print::same_file(&old_fields, &saved_fields);
+    if same || kind == "cursor" {
+        let with_through = saved.with("msgThrough", old_through);
+        return match old_fields.msg_head.filter(|v| v.get() != "null") {
+            Some(old_head) => with_through.with("msgHead", old_head),
+            None => with_through.without("msgHead"),
+        };
+    }
+    if matches!(kind, "zcode" | "devin" | "antigravity") {
+        let with_through = saved.with("msgThrough", old_through);
+        return if old_fields.msg_head.is_some_and(|v| v.get() != "null") {
+            let dirty = RawValue::from_string("\"dirty\"".into()).expect("dirty");
+            with_through.with("msgHead", &dirty)
+        } else {
+            with_through.without("msgHead")
+        };
+    }
+    let grew_same_head = old_fields.msg_head.is_some_and(|v| v.get() != "null")
+        && scan_print::as_u64(old_fields.size)
+            .zip(scan_print::as_u64(saved_fields.size))
+            .is_some_and(|(old_size, new_size)| old_size <= new_size)
+        && scan_print::as_u64(Some(old_through))
+            .zip(scan_print::as_u64(saved_fields.size))
+            .is_some_and(|(through, new_size)| through <= new_size)
+        && scan_print::is_string(old_fields.head)
+        && scan_print::same(old_fields.head, saved_fields.head);
+    if grew_same_head {
+        saved.with("msgThrough", old_through).without("msgHead")
+    } else {
+        saved.without("msgThrough").without("msgHead")
+    }
 }
 
 /// The pass's change to one computer's checkpoint, inside one store transaction: each tool is
@@ -1212,48 +1305,110 @@ impl Change<'_, '_, '_> {
             .is_some_and(|plan| plan.accepted.contains(file))
     }
 
-    /// Commit messages with the prints that advanced their cursors. Keep the earlier pending
-    /// records until the Store accepts the corresponding live report.
-    pub fn stage_messages(&mut self, staged: &[(String, Vec<StagedMessage>)]) -> Result<()> {
-        for (tool, incoming) in staged {
-            if incoming.is_empty() {
-                continue;
-            }
-            let key = messages_key(self.host, tool);
-            let pending: Vec<StagedMessage> = self
-                .txn
-                .read(&key, |bytes| {
-                    serde_json::from_slice::<Vec<StagedMessage>>(bytes)
-                })?
-                .transpose()?
-                .unwrap_or_default();
-            // Match the Store's identity (hour and key). A later scan can revise a record
-            // while it waits for the cells; the next ingest needs only its latest value.
-            // If an original copy and a mirror copy on the same host share an identity,
-            // keep it unmirrored so mirror pruning never drops the original.
-            let mut merged: BTreeMap<(Option<u64>, String), StagedMessage> = BTreeMap::new();
-            for mut entry in pending.into_iter().chain(incoming.iter().cloned()) {
-                let hour = aac_store::contract::parse_iso(&entry.message.at)
-                    .map(|at| at / aac_store::contract::HOUR_MS);
-                let id = (hour, entry.message.key.clone());
-                if let Some(prev) = merged.get(&id)
-                    && prev.claude_mirror.is_none()
-                {
-                    entry.claude_mirror = None;
+    /// Commit one tool's messages with the prints that advanced their cursors, enforcing outbox
+    /// back-pressure. Never drops an unacked message: when the outbox is full or paused above
+    /// `MESSAGES_LOW_WATER`, refuses to stage more and marks the active plan to keep old message
+    /// cursors so hours still commit while messages retry after the outbox drains.
+    pub fn stage_tool_messages(&mut self, tool: &str, incoming: &[StagedMessage]) -> Result<bool> {
+        let key = messages_key(self.host, tool);
+        let paused_key = messages_paused_key(self.host, tool);
+        let pending: Vec<StagedMessage> = self
+            .txn
+            .read(&key, |bytes| {
+                serde_json::from_slice::<Vec<StagedMessage>>(bytes)
+            })?
+            .transpose()?
+            .unwrap_or_default();
+        let was_paused = self.txn.read(&paused_key, |_| ())?.is_some();
+        if was_paused {
+            if pending.len() < MESSAGES_LOW_WATER {
+                self.txn.remove(&paused_key)?;
+                self.written.keys += 1;
+            } else {
+                if !incoming.is_empty() {
+                    tracing::warn!(
+                        host = self.host,
+                        tool,
+                        pending = pending.len(),
+                        incoming = incoming.len(),
+                        low_water = MESSAGES_LOW_WATER,
+                        "Analytics message outbox paused above low-water mark; carrying on with hours only"
+                    );
                 }
-                merged.insert(id, entry);
+                if let Some(plan) = &mut self.plan {
+                    plan.preserve_msg_cursors = true;
+                }
+                return Ok(false);
             }
-            let mut messages: Vec<_> = merged.into_values().collect();
-            if messages.len() > MAX_MESSAGES {
-                let drop = messages.len() - MAX_MESSAGES;
-                messages.drain(..drop);
-            }
-            let bytes = serde_json::to_vec(&messages)?;
-            self.txn.insert(&key, &bytes)?;
-            self.written.keys += 1;
-            self.written.bytes += bytes.len();
         }
-        Ok(())
+        if pending.len() >= MAX_MESSAGES {
+            self.txn.insert(&paused_key, b"1")?;
+            self.written.keys += 1;
+            self.written.bytes += 1;
+            if !incoming.is_empty() {
+                tracing::warn!(
+                    host = self.host,
+                    tool,
+                    pending = pending.len(),
+                    incoming = incoming.len(),
+                    cap = MAX_MESSAGES,
+                    "Analytics message outbox full; applying back-pressure and keeping old message cursors"
+                );
+            }
+            if let Some(plan) = &mut self.plan {
+                plan.preserve_msg_cursors = true;
+            }
+            return Ok(false);
+        }
+        if incoming.is_empty() {
+            return Ok(true);
+        }
+        // Match the Store's identity (hour and key). A later scan can revise a record
+        // while it waits for the cells; the next ingest needs only its latest value.
+        // If an original copy and a mirror copy on the same host share an identity,
+        // keep it unmirrored so mirror pruning never drops the original.
+        let pending_len = pending.len();
+        let mut merged: BTreeMap<(Option<u64>, String), StagedMessage> = BTreeMap::new();
+        for mut entry in pending.into_iter().chain(incoming.iter().cloned()) {
+            let hour = aac_store::contract::parse_iso(&entry.message.at)
+                .map(|at| at / aac_store::contract::HOUR_MS);
+            let id = (hour, entry.message.key.clone());
+            if let Some(prev) = merged.get(&id)
+                && prev.claude_mirror.is_none()
+            {
+                entry.claude_mirror = None;
+            }
+            merged.insert(id, entry);
+        }
+        if merged.len() > MAX_MESSAGES {
+            self.txn.insert(&paused_key, b"1")?;
+            self.written.keys += 1;
+            self.written.bytes += 1;
+            tracing::warn!(
+                host = self.host,
+                tool,
+                pending = pending_len,
+                incoming = incoming.len(),
+                merged = merged.len(),
+                cap = MAX_MESSAGES,
+                "Analytics message outbox would exceed cap; applying back-pressure and keeping old message cursors"
+            );
+            if let Some(plan) = &mut self.plan {
+                plan.preserve_msg_cursors = true;
+            }
+            return Ok(false);
+        }
+        let messages: Vec<_> = merged.into_values().collect();
+        let bytes = serde_json::to_vec(&messages)?;
+        self.txn.insert(&key, &bytes)?;
+        self.written.keys += 1;
+        self.written.bytes += bytes.len();
+        if messages.len() >= MAX_MESSAGES {
+            self.txn.insert(&paused_key, b"1")?;
+            self.written.keys += 1;
+            self.written.bytes += 1;
+        }
+        Ok(true)
     }
 
     /// The kept tool's rows, session rows and identities, once it is written back (again by the
@@ -1538,6 +1693,7 @@ impl Change<'_, '_, '_> {
             rejected,
             enumerated,
             snapshot,
+            preserve_msg_cursors: false,
         });
         Ok(complete)
     }
@@ -1606,7 +1762,14 @@ impl Change<'_, '_, '_> {
                             }
                             Outcome::Settled { edit: false } => prior.swap_remove(&key),
                             Outcome::Unsaved | Outcome::Rejected => None,
-                            Outcome::Accepted { .. } => Some(plan.snapshot.save(print)),
+                            Outcome::Accepted { .. } => {
+                                let saved = plan.snapshot.save(print);
+                                Some(if plan.preserve_msg_cursors {
+                                    keep_old_message_cursor(kind, saved, prior.get(&key))
+                                } else {
+                                    saved
+                                })
+                            }
                         };
                         if let Some(saved) = saved {
                             prints.insert(key, saved);
@@ -3266,7 +3429,7 @@ mod tests {
             })
         );
         // One request per tool: each built from that tool's prints alone.
-        let split = Requests::assemble(frame, settings, &settled, &kinds, false);
+        let split = Requests::assemble(frame, settings, &settled, &kinds, false, HashSet::new());
         for kind in &kinds {
             let batch = [kind.clone()];
             assert_eq!(

@@ -289,7 +289,11 @@ fn sealed_folders_stay_sealed_when_messages_are_requested() {
     let seeded = scan(home.path(), Some(ccs.path()), None, slot);
     // Second scan with messages=true seals all 4 settled folders without re-reading them.
     let pass1 = scan_msgs(Some(&seeded));
-    assert_eq!(sealed_folders(ccs.path()), 4, "settled folders must seal with messages=true");
+    assert_eq!(
+        sealed_folders(ccs.path()),
+        4,
+        "settled folders must seal with messages=true"
+    );
     assert!(
         pass1["messages"].as_array().unwrap().is_empty(),
         "settled pre-R66 files must not emit live messages"
