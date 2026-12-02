@@ -45,6 +45,10 @@ function withFixture(
     write(
       'bin/cargo',
       `#!/bin/sh
+if [ "$1" = run ]; then
+  echo 'cargo personal' >> calls
+  exit 0
+fi
 if [ "$1" = build ] && [ "$HOME" = "$PWD/caller-home" ] &&
    [ "\${CARGO_HOME:-}" = "$HOME/cargo" ] && [ "\${RUSTUP_HOME:-}" = "$HOME/rustup" ] &&
    [ "\${CARGO_TARGET_DIR:-}" = "$PWD/custom target" ]; then
@@ -138,6 +142,7 @@ posixTest('the build host resolves the runner before clearing the fixture enviro
     });
     expect(calls()).toEqual([
       'personal guard',
+      'cargo personal',
       'cargo outside the fixture',
       'xtask test fast',
       'xtask test slow',
