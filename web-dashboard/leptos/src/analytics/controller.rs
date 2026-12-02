@@ -135,7 +135,7 @@ struct St {
     /// The dashboard changed while the tab was away.
     dashboard_dirty: bool,
     /// The dashboard inputs the answer on screen was composed with, or None before the first one.
-    answer_dashboard_key: Option<String>,
+    answer_composition_key: Option<String>,
     /// The chart boxes the answer on screen was composed for.
     composed_sizes: Option<Value>,
     last_saved: f64,
@@ -204,7 +204,7 @@ impl Analytics {
                 read_error_range: String::new(),
                 range_read: false,
                 dashboard_dirty: false,
-                answer_dashboard_key: None,
+                answer_composition_key: None,
                 composed_sizes: None,
                 last_saved: f64::NEG_INFINITY,
                 timers: HashMap::new(),
@@ -714,12 +714,12 @@ impl Analytics {
         force: bool,
         quiet: bool,
         range: &str,
-        composed_with: &mut Option<Value>,
+        composed_key: &mut String,
     ) -> Result<Value, Box<Fail>> {
         {
             let mut s = self.0.st.borrow_mut();
             s.fetching = true;
-            *composed_with = s.dashboard.clone();
+            *composed_key = composition_key(s.dashboard.as_ref(), &self.host().display_zone());
             s.range_read = !quiet
                 && s.answer
                     .as_ref()
@@ -764,7 +764,7 @@ impl Analytics {
             }
             s.page.sizes.json()
         };
-        let mut composed_with: Option<Value> = None;
+        let mut composed_key = String::new();
         // a refresh that reads the dashboard first is already after newer numbers: the strip says so from the start
         if force || side {
             self.0.st.borrow_mut().fetching = true;
@@ -789,26 +789,27 @@ impl Analytics {
                 drop_stale(self);
                 return;
             }
-            self.analytics_read(turn, force, quiet, &range, &mut composed_with)
+            self.analytics_read(turn, force, quiet, &range, &mut composed_key)
                 .await
         } else {
-            self.analytics_read(turn, force, quiet, &range, &mut composed_with)
+            self.analytics_read(turn, force, quiet, &range, &mut composed_key)
                 .await
         };
         if self.generation() != turn || self.gone() {
             return;
         }
         self.arm_interval();
+        let zone = self.host().display_zone();
         match result {
             Ok(r) if valid_answer(&r) => {
                 {
                     let mut s = self.0.st.borrow_mut();
                     s.answer = Some(r);
                     s.restored = false;
-                    let key = dashboard_view_key(composed_with.as_ref());
                     // a dashboard read that landed while this view composed leaves the new answer already behind it
-                    s.dashboard_dirty = dashboard_view_key(s.dashboard.as_ref()) != key;
-                    s.answer_dashboard_key = Some(key);
+                    s.dashboard_dirty =
+                        composition_key(s.dashboard.as_ref(), &zone) != composed_key;
+                    s.answer_composition_key = Some(composed_key);
                     s.composed_sizes = Some(sizes_at_read);
                     s.read_error = None;
                 }
@@ -829,7 +830,7 @@ impl Analytics {
             // the held answer stays, now behind a dashboard read beside the failed composition
             let mut s = self.0.st.borrow_mut();
             if s.answer.is_some()
-                && Some(dashboard_view_key(s.dashboard.as_ref())) != s.answer_dashboard_key
+                && Some(composition_key(s.dashboard.as_ref(), &zone)) != s.answer_composition_key
             {
                 s.dashboard_dirty = true;
             }
@@ -950,7 +951,10 @@ impl Analytics {
                 let recompose = {
                     let s = me.0.st.borrow();
                     s.dashboard_dirty
-                        || Some(dashboard_view_key(s.dashboard.as_ref())) != s.answer_dashboard_key
+                        || Some(composition_key(
+                            s.dashboard.as_ref(),
+                            &me.host().display_zone(),
+                        )) != s.answer_composition_key
                 };
                 if recompose {
                     me.refresh(

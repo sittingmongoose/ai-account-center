@@ -655,6 +655,29 @@ pub fn dashboard_view_key(d: Option<&Value>) -> String {
     .to_string()
 }
 
+pub fn composition_key(d: Option<&Value>, zone: &str) -> String {
+    let states = d
+        .and_then(|d| d["accounts"].as_array())
+        .map(|accounts| {
+            accounts
+                .iter()
+                .map(|a| {
+                    let windows: Vec<&str> = a["windows"]
+                        .as_array()
+                        .map(|w| w.iter().map(|w| w["key"].as_str().unwrap_or("")).collect())
+                        .unwrap_or_default();
+                    json!([
+                        a["id"].as_str().unwrap_or(""),
+                        a["status"].as_str().unwrap_or(""),
+                        windows
+                    ])
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    json!([dashboard_view_key(d), states, zone]).to_string()
+}
+
 /// Relative words for the strip (the page's own words are served).
 pub fn duration(ms: f64) -> String {
     let ms = ms.max(0.0);

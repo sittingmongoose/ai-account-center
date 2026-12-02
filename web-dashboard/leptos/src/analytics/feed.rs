@@ -120,7 +120,7 @@ impl Default for Feed {
 
 /// The ids a dashboard view shows (every string `id`: accounts and providers), sorted and once each. Hiding, showing
 /// or removing an account changes them; a clock tick (the view's relative times) does not.
-pub(crate) fn view_ids(json: &str) -> Vec<String> {
+pub(crate) fn view_ids(json: &str) -> Option<Vec<String>> {
     fn walk(v: &serde_json::Value, out: &mut Vec<String>) {
         match v {
             serde_json::Value::Array(all) => all.iter().for_each(|x| walk(x, out)),
@@ -135,13 +135,15 @@ pub(crate) fn view_ids(json: &str) -> Vec<String> {
             _ => {}
         }
     }
-    let mut out = Vec::new();
-    if let Ok(v) = serde_json::from_str::<serde_json::Value>(json) {
-        walk(&v, &mut out);
+    let v = serde_json::from_str::<serde_json::Value>(json).ok()?;
+    if !v.is_object() {
+        return None;
     }
+    let mut out = Vec::new();
+    walk(&v, &mut out);
     out.sort();
     out.dedup();
-    out
+    Some(out)
 }
 
 thread_local! {
@@ -176,7 +178,9 @@ pub(super) fn follow_dashboard(
     json: &str,
     controller: Option<&Analytics>,
 ) {
-    let ids = view_ids(json);
+    let Some(ids) = view_ids(json) else {
+        return;
+    };
     let changed = last.as_ref().is_some_and(|seen| *seen != ids);
     *last = Some(ids);
     if changed && let Some(c) = controller {
@@ -481,10 +485,14 @@ mod tests {
         let ticked = r#"{"sections":[{"id":"codex","cards":[{"id":"codex:two"},{"id":"codex:one","line":"2m ago"}]}]}"#;
         let hidden =
             r#"{"sections":[{"id":"codex","cards":[{"id":"codex:two","line":"2m ago"}]}]}"#;
-        assert_eq!(view_ids(a), vec!["codex", "codex:one", "codex:two"]);
+        assert_eq!(
+            view_ids(a),
+            Some(vec!["codex".into(), "codex:one".into(), "codex:two".into()])
+        );
         assert_eq!(view_ids(a), view_ids(ticked));
         assert_ne!(view_ids(a), view_ids(hidden));
-        assert!(view_ids("").is_empty() && view_ids("not json").is_empty());
+        assert!(view_ids("").is_none() && view_ids("not json").is_none());
+        assert_eq!(view_ids(r#"{"sections":[]}"#), Some(vec![]));
     }
 
     #[test]
