@@ -167,8 +167,10 @@ pub struct ProfileUse {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ProfileUse {
+    #[allow(missing_docs)]
     #[serde(deserialize_with = "nullable")]
     pub name: String,
+    #[allow(missing_docs)]
     #[serde(deserialize_with = "nullable")]
     pub state: String,
 }
