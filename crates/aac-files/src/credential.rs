@@ -472,20 +472,32 @@ impl CredentialFile {
     /// The one-generation copy of what a write replaces: `logins/previous/<name>`, 0600, staged,
     /// fsynced and renamed under this file's own lease (the same open file description).
     fn backup(&self, bytes: &[u8]) -> Result<(), Failure> {
-        let path = self.backup_dir()?.join(&self.name);
+        let previous_dir = self.backup_dir()?;
+        let path = previous_dir.join(&self.name);
         let lock = match &self.store._lock {
-            crate::StoreLock::Kernel { _file } => _file.try_clone()?,
-            crate::StoreLock::Config { .. } => return Err(unsafe_file()),
+            crate::StoreLock::Kernel { _file, .. } => _file.try_clone()?,
+            crate::StoreLock::Config { .. } | crate::StoreLock::Folder { .. } => {
+                return Err(unsafe_file());
+            }
         };
         if read_private(&self.root, &path).is_err() {
             return Err(unsafe_file());
         }
+        #[cfg(unix)]
+        let dir = {
+            crate::ensure_directory(&previous_dir)?;
+            crate::open_folder(&previous_dir)?
+        };
         let backup = OwnedStore {
             path,
             max_size: MAX_BYTES,
             parents: crate::Parents::Private,
             mode: 0o600,
-            _lock: crate::StoreLock::Kernel { _file: lock },
+            _lock: crate::StoreLock::Kernel {
+                _file: lock,
+                #[cfg(unix)]
+                dir,
+            },
         };
         backup.write(bytes)
     }

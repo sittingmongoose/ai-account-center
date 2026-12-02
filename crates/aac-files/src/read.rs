@@ -277,6 +277,48 @@ pub fn read(path: &Path, policy: &ReadPolicy) -> Read {
     read_with(path, policy, &mut |_| {})
 }
 
+#[cfg(unix)]
+pub(crate) fn read_at(dir: &File, leaf: &std::ffi::OsStr, policy: &ReadPolicy) -> Read {
+    let before = match stat_at(dir, leaf) {
+        Ok(stat) => stat,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Read::Absent,
+        Err(error) => return Read::Unreadable(error.kind()),
+    };
+    if before.link() {
+        return match policy.leaf {
+            Leaf::Refuse => Read::Link,
+            Leaf::Absent => Read::Absent,
+        };
+    }
+    if let Err(outcome) = admit(&before, policy) {
+        return outcome;
+    }
+    let file = match open_at(
+        Some(dir),
+        leaf,
+        libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY,
+    ) {
+        Ok(file) => file,
+        Err(error) if replaced(&error) => return Read::Unproved,
+        Err(error) => return Read::Unreadable(error.kind()),
+    };
+    let (file, meta) = match opened_checks(file, &before, policy) {
+        Ok(opened) => opened,
+        Err(outcome) => return outcome,
+    };
+    let mut bytes = Vec::new();
+    if let Err(error) = (&file)
+        .take(policy.cap.saturating_add(1))
+        .read_to_end(&mut bytes)
+    {
+        return Read::Unreadable(error.kind());
+    }
+    if bytes.len() as u64 > policy.cap {
+        return Read::TooLarge;
+    }
+    Read::Bytes(bytes, Box::new(meta))
+}
+
 /// The lifecycle private-JSON policy. A registered store may live in a symlinked
 /// directory, but its target must be a directory and must not be world-writable.
 pub fn private_store(path: &Path, cap: u64) -> Read {

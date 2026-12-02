@@ -205,8 +205,22 @@ pub struct OwnedStore {
 
 #[derive(Debug)]
 enum StoreLock {
-    Kernel { _file: File },
-    Config { _guard: ConfigLock },
+    Kernel {
+        _file: File,
+        #[cfg(unix)]
+        dir: File,
+    },
+    Folder {
+        #[cfg(unix)]
+        dir: File,
+        #[cfg(not(unix))]
+        _file: File,
+    },
+    Config {
+        _guard: ConfigLock,
+        #[cfg(unix)]
+        dir: File,
+    },
 }
 
 /// The exclusive, legacy-compatible marker for a configuration write.
@@ -351,11 +365,27 @@ pub enum AnswerAppendError {
 }
 
 impl OwnedStore {
+    #[cfg(unix)]
+    fn dir(&self) -> &File {
+        match &self._lock {
+            StoreLock::Kernel { dir, .. }
+            | StoreLock::Folder { dir }
+            | StoreLock::Config { dir, .. } => dir,
+        }
+    }
+
     /// Acquire the existing cross-language config writer lock for one read-modify-write.
     pub fn claim_dashboard_config(root: &Path) -> Result<Self, Failure> {
         require_absolute(root)?;
         ensure_directory(root)?;
         let path = root.join("config.yaml");
+        #[cfg(unix)]
+        let dir = {
+            let dir = open_folder(root)?;
+            reject_special_at(&dir, std::ffi::OsStr::new("config.yaml"), true)?;
+            dir
+        };
+        #[cfg(not(unix))]
         reject_special(&path, true)?;
         Ok(Self {
             path,
@@ -364,6 +394,8 @@ impl OwnedStore {
             mode: 0o600,
             _lock: StoreLock::Config {
                 _guard: ConfigLock::take(root)?,
+                #[cfg(unix)]
+                dir,
             },
         })
     }
@@ -394,15 +426,30 @@ impl OwnedStore {
     /// never followed, and a directory is refused by the operating system.
     pub fn remove(&self) -> Result<(), Failure> {
         require_absolute(&self.path)?;
-        let parent = self
-            .path
-            .parent()
-            .ok_or_else(|| Failure::new(Cause::Refused, "missing store parent"))?;
-        folders(parent, self.parents)?;
-        match fs::remove_file(&self.path) {
-            Ok(()) => sync_directory(parent),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(error.into()),
+        #[cfg(unix)]
+        {
+            let name = self
+                .path
+                .file_name()
+                .ok_or_else(|| Failure::new(Cause::Refused, "missing store name"))?;
+            match rustix::fs::unlinkat(self.dir(), name, rustix::fs::AtFlags::empty()) {
+                Ok(()) => self.dir().sync_all().map_err(Failure::from),
+                Err(rustix::io::Errno::NOENT) => Ok(()),
+                Err(error) => Err(io::Error::from(error).into()),
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let parent = self
+                .path
+                .parent()
+                .ok_or_else(|| Failure::new(Cause::Refused, "missing store parent"))?;
+            folders(parent, self.parents)?;
+            match fs::remove_file(&self.path) {
+                Ok(()) => sync_directory(parent),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+                Err(error) => Err(error.into()),
+            }
         }
     }
 
@@ -430,26 +477,63 @@ impl OwnedStore {
         let parent = file
             .parent()
             .ok_or_else(|| Failure::new(Cause::Refused, "missing store parent"))?;
-        folders(parent, parents)?;
-        let lock = match lease {
-            Lease::File => {
-                let name = file
-                    .file_name()
-                    .ok_or_else(|| Failure::new(Cause::Refused, "missing store name"))?;
-                let mut lock_name = name.to_os_string();
-                lock_name.push(".lock");
-                open_lock(&parent.join(lock_name))?
+        #[cfg(unix)]
+        let lock = {
+            let dir = match parents {
+                Parents::Private => {
+                    ensure_directory(parent)?;
+                    open_folder(parent)?
+                }
+                Parents::Reference => reference_folder(parent)?,
+            };
+            match lease {
+                Lease::File => {
+                    let name = file
+                        .file_name()
+                        .ok_or_else(|| Failure::new(Cause::Refused, "missing store name"))?;
+                    let mut lock_name = name.to_os_string();
+                    lock_name.push(".lock");
+                    let lock = open_lock_at(&dir, &lock_name)?;
+                    FileExt::try_lock_exclusive(&lock)
+                        .map_err(|_| Failure::new(Cause::Busy, "store writer already active"))?;
+                    StoreLock::Kernel { _file: lock, dir }
+                }
+                Lease::Folder => {
+                    FileExt::try_lock_exclusive(&dir)
+                        .map_err(|_| Failure::new(Cause::Busy, "store writer already active"))?;
+                    StoreLock::Folder { dir }
+                }
             }
-            Lease::Folder => open_folder(parent)?,
         };
-        FileExt::try_lock_exclusive(&lock)
-            .map_err(|_| Failure::new(Cause::Busy, "store writer already active"))?;
+        #[cfg(not(unix))]
+        let lock = {
+            folders(parent, parents)?;
+            match lease {
+                Lease::File => {
+                    let name = file
+                        .file_name()
+                        .ok_or_else(|| Failure::new(Cause::Refused, "missing store name"))?;
+                    let mut lock_name = name.to_os_string();
+                    lock_name.push(".lock");
+                    let lock = open_lock(&parent.join(lock_name))?;
+                    FileExt::try_lock_exclusive(&lock)
+                        .map_err(|_| Failure::new(Cause::Busy, "store writer already active"))?;
+                    StoreLock::Kernel { _file: lock }
+                }
+                Lease::Folder => {
+                    let lock = open_folder(parent)?;
+                    FileExt::try_lock_exclusive(&lock)
+                        .map_err(|_| Failure::new(Cause::Busy, "store writer already active"))?;
+                    StoreLock::Folder { _file: lock }
+                }
+            }
+        };
         Ok(OwnedStore {
             path: file,
             max_size,
             parents,
             mode: 0o600,
-            _lock: StoreLock::Kernel { _file: lock },
+            _lock: lock,
         })
     }
 
@@ -495,12 +579,24 @@ impl OwnedStore {
             .map_err(|_| Failure::new(Cause::Busy, "store writer already active"))?;
         let max_size = usize::try_from(row.max_bytes)
             .map_err(|_| Failure::new(Cause::Refused, "invalid byte cap"))?;
+        let store_lock = match row.lease {
+            Lease::File => {
+                let parent = file
+                    .parent()
+                    .ok_or_else(|| Failure::new(Cause::Refused, "missing store parent"))?;
+                StoreLock::Kernel {
+                    _file: lock,
+                    dir: open_folder(parent)?,
+                }
+            }
+            Lease::Folder => StoreLock::Folder { dir: lock },
+        };
         Ok(Self {
             path: file,
             max_size,
             parents: row.parents,
             mode: if row.mode == "0644" { 0o644 } else { 0o600 },
-            _lock: StoreLock::Kernel { _file: lock },
+            _lock: store_lock,
         })
     }
 
@@ -524,6 +620,15 @@ impl OwnedStore {
         if self.parents == Parents::Private {
             require_absolute(&self.path)?;
         }
+        #[cfg(unix)]
+        {
+            let name = self
+                .path
+                .file_name()
+                .ok_or_else(|| Failure::new(Cause::Refused, "missing store name"))?;
+            read_bounded_at(self.dir(), name, self.max_size)
+        }
+        #[cfg(not(unix))]
         read_bounded(&self.path, self.max_size)
     }
 
@@ -534,49 +639,96 @@ impl OwnedStore {
 
     /// Replace an owner-only cache, refusing hard links and loose existing modes.
     pub fn write_private_cache(&self, bytes: &[u8]) -> Result<(), Failure> {
-        let parent = self
-            .path
-            .parent()
-            .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
-        let owner = fs::symlink_metadata(parent)?;
-        if !private_cache_metadata(&owner, true, true) {
-            return Err(Failure::new(
-                Cause::Refused,
-                "cache directory is not private",
-            ));
+        #[cfg(unix)]
+        {
+            let owner = self.dir().metadata()?;
+            if !private_cache_metadata(&owner, true, true) {
+                return Err(Failure::new(
+                    Cause::Refused,
+                    "cache directory is not private",
+                ));
+            }
+            let name = self
+                .path
+                .file_name()
+                .ok_or_else(|| Failure::new(Cause::Refused, "missing store name"))?;
+            match rustix::fs::statat(self.dir(), name, rustix::fs::AtFlags::SYMLINK_NOFOLLOW) {
+                Ok(stat) if private_cache_stat(&stat, self.max_size) => {}
+                Err(rustix::io::Errno::NOENT) => {}
+                _ => return Err(Failure::new(Cause::Refused, "cache file is not private")),
+            }
         }
-        match fs::symlink_metadata(&self.path) {
-            Ok(meta)
-                if private_cache_metadata(&meta, false, single_link(&self.path))
-                    && meta.len() <= self.max_size as u64 => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            _ => return Err(Failure::new(Cause::Refused, "cache file is not private")),
+        #[cfg(not(unix))]
+        {
+            let parent = self
+                .path
+                .parent()
+                .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
+            let owner = fs::symlink_metadata(parent)?;
+            if !private_cache_metadata(&owner, true, true) {
+                return Err(Failure::new(
+                    Cause::Refused,
+                    "cache directory is not private",
+                ));
+            }
+            match fs::symlink_metadata(&self.path) {
+                Ok(meta)
+                    if private_cache_metadata(&meta, false, single_link(&self.path))
+                        && meta.len() <= self.max_size as u64 => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                _ => return Err(Failure::new(Cause::Refused, "cache file is not private")),
+            }
         }
         self.write(bytes)
     }
 
     /// Clear a single owner-only cache while holding its writer lease.
     pub fn clear_private_cache(&self) -> Result<(), Failure> {
-        let parent = self
-            .path
-            .parent()
-            .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
-        if !private_cache_metadata(&fs::symlink_metadata(parent)?, true, true) {
-            return Err(Failure::new(
-                Cause::Refused,
-                "cache directory is not private",
-            ));
-        }
-        match fs::symlink_metadata(&self.path) {
-            Ok(meta)
-                if private_cache_metadata(&meta, false, single_link(&self.path))
-                    && meta.len() <= self.max_size as u64 =>
-            {
-                fs::remove_file(&self.path)?;
-                sync_directory(parent)
+        #[cfg(unix)]
+        {
+            if !private_cache_metadata(&self.dir().metadata()?, true, true) {
+                return Err(Failure::new(
+                    Cause::Refused,
+                    "cache directory is not private",
+                ));
             }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-            _ => Err(Failure::new(Cause::Refused, "cache file is not private")),
+            let name = self
+                .path
+                .file_name()
+                .ok_or_else(|| Failure::new(Cause::Refused, "missing store name"))?;
+            match rustix::fs::statat(self.dir(), name, rustix::fs::AtFlags::SYMLINK_NOFOLLOW) {
+                Ok(stat) if private_cache_stat(&stat, self.max_size) => {
+                    rustix::fs::unlinkat(self.dir(), name, rustix::fs::AtFlags::empty())
+                        .map_err(io::Error::from)?;
+                    self.dir().sync_all().map_err(Failure::from)
+                }
+                Err(rustix::io::Errno::NOENT) => Ok(()),
+                _ => Err(Failure::new(Cause::Refused, "cache file is not private")),
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let parent = self
+                .path
+                .parent()
+                .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
+            if !private_cache_metadata(&fs::symlink_metadata(parent)?, true, true) {
+                return Err(Failure::new(
+                    Cause::Refused,
+                    "cache directory is not private",
+                ));
+            }
+            match fs::symlink_metadata(&self.path) {
+                Ok(meta)
+                    if private_cache_metadata(&meta, false, single_link(&self.path))
+                        && meta.len() <= self.max_size as u64 =>
+                {
+                    fs::remove_file(&self.path)?;
+                    sync_directory(parent)
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+                _ => Err(Failure::new(Cause::Refused, "cache file is not private")),
+            }
         }
     }
 
@@ -591,10 +743,14 @@ impl OwnedStore {
         let Some(parent) = self.path.parent() else {
             return;
         };
-        let StoreLock::Kernel { _file: lock } = &self._lock else {
-            return;
+        let folder = match &self._lock {
+            #[cfg(unix)]
+            StoreLock::Folder { dir } => lease_folder(dir, parent),
+            #[cfg(not(unix))]
+            StoreLock::Folder { _file: lock } => lease_folder(lock, parent),
+            _ => return,
         };
-        let Some(folder) = lease_folder(lock, parent) else {
+        let Some(folder) = folder else {
             return;
         };
         let same = |a: &fs::Metadata, b: &fs::Metadata| same_file(a, b);
@@ -721,6 +877,31 @@ impl OwnedStore {
         if self.parents == Parents::Private {
             require_absolute(&self.path)?;
         }
+        #[cfg(unix)]
+        {
+            use rustix::fs::{AtFlags, FileType};
+            let name = self
+                .path
+                .file_name()
+                .ok_or_else(|| Failure::new(Cause::Refused, "missing store name"))?;
+            match rustix::fs::statat(self.dir(), name, AtFlags::SYMLINK_NOFOLLOW) {
+                Ok(stat)
+                    if matches!(
+                        FileType::from_raw_mode(stat.st_mode),
+                        FileType::RegularFile | FileType::Symlink
+                    ) =>
+                {
+                    Ok(())
+                }
+                Err(rustix::io::Errno::NOENT) => Ok(()),
+                Err(error) => Err(io::Error::from(error).into()),
+                Ok(_) => Err(Failure::new(
+                    Cause::Refused,
+                    "settings leaf cannot be replaced",
+                )),
+            }
+        }
+        #[cfg(not(unix))]
         match fs::symlink_metadata(&self.path) {
             Ok(metadata) if metadata.is_file() || metadata.file_type().is_symlink() => Ok(()),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -735,6 +916,22 @@ impl OwnedStore {
     /// Remove this settings leaf without following it. An absent leaf is equivalent.
     pub fn remove_settings(&self) -> Result<(), Failure> {
         self.can_replace_settings()?;
+        #[cfg(unix)]
+        {
+            let name = self
+                .path
+                .file_name()
+                .ok_or_else(|| Failure::new(Cause::Refused, "missing store name"))?;
+            match rustix::fs::unlinkat(self.dir(), name, rustix::fs::AtFlags::empty()) {
+                Ok(()) => {
+                    let _ = self.dir().sync_all();
+                    Ok(())
+                }
+                Err(rustix::io::Errno::NOENT) => Ok(()),
+                Err(error) => Err(io::Error::from(error).into()),
+            }
+        }
+        #[cfg(not(unix))]
         match fs::remove_file(&self.path) {
             Ok(()) => {
                 if let Some(parent) = self.path.parent() {
@@ -773,55 +970,196 @@ impl OwnedStore {
         step: &mut dyn FnMut(Step) -> io::Result<()>,
         replace_settings_leaf: bool,
     ) -> Result<(), Failure> {
-        if self.parents == Parents::Private {
-            require_absolute(&self.path)?;
-            if !replace_settings_leaf {
-                reject_special(&self.path, true)?;
-            }
-        }
-        let parent = self
-            .path
-            .parent()
-            .ok_or_else(|| Failure::new(Cause::Refused, "missing parent"))?;
-        folders(parent, self.parents)?;
         let name = self
             .path
             .file_name()
             .ok_or_else(|| Failure::new(Cause::Refused, "missing name"))?;
-        let mut staged = tempfile::Builder::new()
-            .prefix(&format!(".{}.", name.to_string_lossy()))
-            .suffix(".tmp")
-            .tempfile_in(parent)?;
-        set_mode(staged.as_file(), self.mode)?;
-        step(Step::Staged)?;
+        #[cfg(unix)]
         {
-            let mut capped = CappedWriter {
-                inner: staged.as_file_mut(),
-                left: self.max_size,
-                exceeded: false,
-            };
-            let result = write(&mut capped);
-            if capped.exceeded {
-                return Err(Failure::new(
-                    Cause::OutputTooLarge,
-                    "store byte cap exceeded",
-                ));
+            use rustix::fs::{AtFlags, Mode, OFlags};
+            use std::os::unix::fs::MetadataExt;
+            let dir = self.dir();
+            if self.parents == Parents::Private {
+                require_absolute(&self.path)?;
+                if !replace_settings_leaf {
+                    reject_special_at(dir, name, true)?;
+                }
+            } else {
+                let meta = dir.metadata()?;
+                if !meta.is_dir() || meta.uid() != path::uid() {
+                    return Err(Failure::new(Cause::Refused, "store folder refused"));
+                }
+                if meta.mode() & 0o077 != 0 {
+                    rustix::fs::fchmod(dir, Mode::from_raw_mode(0o700)).map_err(io::Error::from)?;
+                }
             }
-            result?;
-            capped.flush()?;
+            struct UnlinkAtGuard<'a> {
+                dir: &'a File,
+                name: String,
+                armed: bool,
+            }
+            impl Drop for UnlinkAtGuard<'_> {
+                fn drop(&mut self) {
+                    if self.armed {
+                        let _ = rustix::fs::unlinkat(self.dir, &self.name, AtFlags::empty());
+                    }
+                }
+            }
+            let mut opened = None;
+            for _ in 0..16 {
+                let candidate = format!(
+                    ".{}.{}.tmp",
+                    name.to_string_lossy(),
+                    profile_writes::random_hex_16()?
+                );
+                match rustix::fs::openat(
+                    dir,
+                    &candidate,
+                    OFlags::WRONLY
+                        | OFlags::CREATE
+                        | OFlags::EXCL
+                        | OFlags::NOFOLLOW
+                        | OFlags::CLOEXEC,
+                    Mode::from_raw_mode(self.mode),
+                ) {
+                    Ok(fd) => {
+                        opened = Some((candidate, File::from(fd)));
+                        break;
+                    }
+                    Err(rustix::io::Errno::EXIST) => continue,
+                    Err(error) => return Err(io::Error::from(error).into()),
+                }
+            }
+            let (staged_name, mut staged) =
+                opened.ok_or_else(|| Failure::new(Cause::NotWritable, "staging failed"))?;
+            let mut guard = UnlinkAtGuard {
+                dir,
+                name: staged_name,
+                armed: true,
+            };
+            set_mode(&staged, self.mode)?;
+            step(Step::Staged)?;
+            {
+                let mut capped = CappedWriter {
+                    inner: &mut staged,
+                    left: self.max_size,
+                    exceeded: false,
+                };
+                let result = write(&mut capped);
+                if capped.exceeded {
+                    return Err(Failure::new(
+                        Cause::OutputTooLarge,
+                        "store byte cap exceeded",
+                    ));
+                }
+                result?;
+                capped.flush()?;
+            }
+            step(Step::Written)?;
+            staged.sync_all()?;
+            step(Step::Synced)?;
+            drop(staged);
+            rustix::fs::renameat(dir, &guard.name, dir, name)
+                .map_err(|_| Failure::new(Cause::NotWritable, "atomic replacement failed"))?;
+            guard.armed = false;
+            step(Step::Renamed)?;
+            let synced = dir.sync_all().map_err(Failure::from);
+            if !replace_settings_leaf {
+                synced?;
+            }
+            Ok(())
         }
-        step(Step::Written)?;
-        staged.as_file().sync_all()?;
-        step(Step::Synced)?;
-        staged
-            .persist(&self.path)
-            .map_err(|_| Failure::new(Cause::NotWritable, "atomic replacement failed"))?;
-        step(Step::Renamed)?;
-        let synced = sync_directory(parent);
-        if !replace_settings_leaf {
-            synced?;
+        #[cfg(not(unix))]
+        {
+            if self.parents == Parents::Private {
+                require_absolute(&self.path)?;
+                if !replace_settings_leaf {
+                    reject_special(&self.path, true)?;
+                }
+            }
+            let parent = self
+                .path
+                .parent()
+                .ok_or_else(|| Failure::new(Cause::Refused, "missing parent"))?;
+            folders(parent, self.parents)?;
+            struct TempPathGuard {
+                path: PathBuf,
+                armed: bool,
+            }
+            impl Drop for TempPathGuard {
+                fn drop(&mut self) {
+                    if self.armed {
+                        let _ = fs::remove_file(&self.path);
+                    }
+                }
+            }
+            let parent_dir = windows_acl::open_dir(parent)?;
+            let mut opened = None;
+            for _ in 0..16 {
+                let candidate = format!(
+                    ".{}.{}.tmp",
+                    name.to_string_lossy(),
+                    profile_writes::random_hex_16()?
+                );
+                let created = if self.mode == 0o600 {
+                    windows_acl::create_owner_only_file_at(
+                        &parent_dir,
+                        std::ffi::OsStr::new(&candidate),
+                    )
+                } else {
+                    fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .open(parent.join(&candidate))
+                };
+                match created {
+                    Ok(file) => {
+                        opened = Some((parent.join(candidate), file));
+                        break;
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            drop(parent_dir);
+            let (staged_path, file) =
+                opened.ok_or_else(|| Failure::new(Cause::NotWritable, "staging failed"))?;
+            let mut guard = TempPathGuard {
+                path: staged_path,
+                armed: true,
+            };
+            let mut staged = file;
+            step(Step::Staged)?;
+            {
+                let mut capped = CappedWriter {
+                    inner: &mut staged,
+                    left: self.max_size,
+                    exceeded: false,
+                };
+                let result = write(&mut capped);
+                if capped.exceeded {
+                    return Err(Failure::new(
+                        Cause::OutputTooLarge,
+                        "store byte cap exceeded",
+                    ));
+                }
+                result?;
+                capped.flush()?;
+            }
+            step(Step::Written)?;
+            staged.sync_all()?;
+            step(Step::Synced)?;
+            drop(staged);
+            fs::rename(&guard.path, &self.path)
+                .map_err(|_| Failure::new(Cause::NotWritable, "atomic replacement failed"))?;
+            guard.armed = false;
+            step(Step::Renamed)?;
+            let synced = sync_directory(parent);
+            if !replace_settings_leaf {
+                synced?;
+            }
+            Ok(())
         }
-        Ok(())
     }
 
     /// Atomically move the store into a unique private trash directory beside it.
@@ -879,10 +1217,8 @@ impl Write for CappedWriter<'_> {
     }
 }
 
-/// Read a regular non-symlink file with a byte cap, through [`read::read`]; the failure keeps
-/// the classification callers already report.
-pub fn read_bounded(path: &Path, max: usize) -> Result<Vec<u8>, Failure> {
-    match read::read(path, &ReadPolicy::capped(max as u64)) {
+fn map_bounded_read(outcome: Read) -> Result<Vec<u8>, Failure> {
+    match outcome {
         Read::Bytes(bytes, _) => Ok(bytes),
         Read::Absent => Err(io::Error::from(io::ErrorKind::NotFound).into()),
         Read::Unreadable(kind) | Read::ChainUnreadable(kind) => Err(io::Error::from(kind).into()),
@@ -896,6 +1232,27 @@ pub fn read_bounded(path: &Path, max: usize) -> Result<Vec<u8>, Failure> {
             "file changed while it was opened",
         )),
     }
+}
+
+/// Read a regular non-symlink file with a byte cap, through [`read::read`]; the failure keeps
+/// the classification callers already report.
+pub fn read_bounded(path: &Path, max: usize) -> Result<Vec<u8>, Failure> {
+    map_bounded_read(read::read(path, &ReadPolicy::capped(max as u64)))
+}
+
+#[cfg(unix)]
+fn read_bounded_at(dir: &File, name: &std::ffi::OsStr, max: usize) -> Result<Vec<u8>, Failure> {
+    map_bounded_read(read::read_at(dir, name, &ReadPolicy::capped(max as u64)))
+}
+
+#[cfg(unix)]
+#[allow(clippy::unnecessary_cast)]
+fn private_cache_stat(stat: &rustix::fs::Stat, max_size: usize) -> bool {
+    rustix::fs::FileType::from_raw_mode(stat.st_mode) == rustix::fs::FileType::RegularFile
+        && stat.st_uid == path::uid()
+        && (stat.st_mode as u32) & 0o077 == 0
+        && stat.st_nlink == 1
+        && u64::try_from(stat.st_size).is_ok_and(|len| len <= max_size as u64)
 }
 
 #[cfg(unix)]
@@ -1024,6 +1381,39 @@ fn reject_special(path: &Path, missing_ok: bool) -> Result<(), Failure> {
     }
 }
 
+#[cfg(unix)]
+fn reject_special_at(dir: &File, name: &std::ffi::OsStr, missing_ok: bool) -> Result<(), Failure> {
+    use rustix::fs::{AtFlags, FileType};
+    match rustix::fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(stat) if FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile => Ok(()),
+        Err(rustix::io::Errno::NOENT) if missing_ok => Ok(()),
+        Err(error) => Err(io::Error::from(error).into()),
+        Ok(_) => Err(Failure::new(
+            Cause::Refused,
+            "symlink or special file refused",
+        )),
+    }
+}
+
+#[cfg(unix)]
+fn open_lock_at(dir: &File, name: &std::ffi::OsStr) -> Result<File, Failure> {
+    use rustix::fs::{Mode, OFlags};
+    reject_special_at(dir, name, true)?;
+    let fd = rustix::fs::openat(
+        dir,
+        name,
+        OFlags::RDWR | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::from_raw_mode(0o600),
+    )
+    .map_err(io::Error::from)?;
+    let file = File::from(fd);
+    if !file.metadata()?.is_file() {
+        return Err(Failure::new(Cause::Refused, "not a regular file"));
+    }
+    set_private(&file)?;
+    Ok(file)
+}
+
 /// Open (or create, 0600) a writer's `<name>.lock` file without following a link.
 fn open_lock(path: &Path) -> Result<File, Failure> {
     reject_special(path, true)?;
@@ -1105,19 +1495,13 @@ fn set_private(file: &File) -> Result<(), Failure> {
     Ok(())
 }
 
-/// The staged file at the row's declared mode (0600 private, 0644 share). Windows keeps its
-/// native ACL inheritance, as the private writer does.
+#[cfg(unix)]
 fn set_mode(file: &File, mode: u32) -> Result<(), Failure> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        file.set_permissions(fs::Permissions::from_mode(mode))?;
-    }
-    #[cfg(not(unix))]
-    let _ = (file, mode);
+    rustix::fs::fchmod(file, rustix::fs::Mode::from_raw_mode(mode)).map_err(io::Error::from)?;
     Ok(())
 }
 
+#[cfg(not(unix))]
 fn folders(parent: &Path, parents: Parents) -> Result<(), Failure> {
     match parents {
         Parents::Private => ensure_directory(parent),
@@ -1162,36 +1546,45 @@ fn private_builder() -> fs::DirBuilder {
     builder
 }
 
-/// Python's `Path.mkdir(mode=0o700, parents=True, exist_ok=True)` and the helper's check: the
-/// parents at the umask default, the folder itself 0700, a real folder of this user, tightened.
-fn reference_folder(folder: &Path) -> Result<(), Failure> {
+#[cfg(unix)]
+fn open_reference_folder_with(folder: &Path, between: &mut dyn FnMut()) -> Result<File, Failure> {
+    use rustix::fs::{Mode, OFlags};
+    use std::os::unix::fs::MetadataExt;
     let refused = || Failure::new(Cause::Refused, "store folder refused");
-    #[cfg(unix)]
-    {
-        fs::create_dir_all(folder.parent().ok_or_else(refused)?)?;
-        match private_builder().create(folder) {
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-            result => result?,
-        }
+    fs::create_dir_all(folder.parent().ok_or_else(refused)?)?;
+    match private_builder().create(folder) {
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+        result => result?,
     }
-    #[cfg(windows)]
-    ensure_directory(folder)?;
-    let meta = fs::symlink_metadata(folder)?;
-    if !meta.is_dir() || meta.file_type().is_symlink() {
+    let fd = rustix::fs::open(
+        folder,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(|_| refused())?;
+    let dir = File::from(fd);
+    let meta = dir.metadata()?;
+    if !meta.is_dir() || meta.uid() != path::uid() {
         return Err(refused());
     }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        if meta.uid() != path::uid() {
-            return Err(refused());
-        }
-        if meta.mode() & 0o077 != 0 {
-            fs::set_permissions(folder, fs::Permissions::from_mode(0o700))?;
-        }
+    between();
+    if meta.mode() & 0o077 != 0 {
+        rustix::fs::fchmod(&dir, Mode::from_raw_mode(0o700)).map_err(io::Error::from)?;
     }
-    #[cfg(windows)]
-    if windows_reparse_point(&meta) {
+    Ok(dir)
+}
+
+#[cfg(unix)]
+fn reference_folder(folder: &Path) -> Result<File, Failure> {
+    open_reference_folder_with(folder, &mut || {})
+}
+
+#[cfg(windows)]
+fn reference_folder(folder: &Path) -> Result<(), Failure> {
+    let refused = || Failure::new(Cause::Refused, "store folder refused");
+    ensure_directory(folder)?;
+    let meta = fs::symlink_metadata(folder)?;
+    if !meta.is_dir() || meta.file_type().is_symlink() || windows_reparse_point(&meta) {
         return Err(refused());
     }
     Ok(())
@@ -1366,5 +1759,92 @@ mod tests {
         assert!(store.write_private_cache(b"{\"two\":1}").is_err());
         fs::remove_file(&link).unwrap();
         assert!(store.write_private_cache(b"{\"again\":1}").is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reference_folder_tightens_through_the_open_handle_not_a_swapped_link() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+        let dir = tempfile::tempdir().unwrap();
+        let keys = dir.path().join("account-usage/keys");
+        fs::create_dir_all(&keys).unwrap();
+        fs::set_permissions(&keys, fs::Permissions::from_mode(0o755)).unwrap();
+        let elsewhere = dir.path().join("elsewhere");
+        fs::create_dir(&elsewhere).unwrap();
+        fs::set_permissions(&elsewhere, fs::Permissions::from_mode(0o755)).unwrap();
+        let moved = dir.path().join("keys-moved");
+        let dir_fd = open_reference_folder_with(&keys, &mut || {
+            let _ = fs::rename(&keys, &moved);
+            let _ = symlink(&elsewhere, &keys);
+        })
+        .unwrap();
+        assert_eq!(
+            fs::symlink_metadata(&elsewhere).unwrap().mode() & 0o777,
+            0o755
+        );
+        assert_eq!(dir_fd.metadata().unwrap().mode() & 0o777, 0o700);
+        assert_eq!(fs::symlink_metadata(&moved).unwrap().mode() & 0o777, 0o700);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn leased_folder_writes_through_the_leased_descriptor_after_path_swap() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let file = Path::new("account-usage/keys/zai-12345678.json");
+        let store = OwnedStore::open(&root, file, 4096, Parents::Reference, Lease::Folder).unwrap();
+        store.write(b"first").unwrap();
+        let keys = root.join("account-usage/keys");
+        let moved = root.join("account-usage/keys-leased");
+        fs::rename(&keys, &moved).unwrap();
+        fs::create_dir(&keys).unwrap();
+        store.write(b"second").unwrap();
+        assert_eq!(
+            fs::read(moved.join("zai-12345678.json")).unwrap(),
+            b"second"
+        );
+        assert_eq!(store.read().unwrap(), b"second");
+        assert!(names(&keys).is_empty());
+        store.remove().unwrap();
+        assert!(!moved.join("zai-12345678.json").exists());
+    }
+
+    #[test]
+    fn account_keys_folder_lease_and_private_writes_qualify_cross_platform() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let store =
+            registry::claim_as_agent("account-keys", &root, Some("zai-12345678.json")).unwrap();
+        store.write(b"{\"key\":\"fixture\"}").unwrap();
+        let busy = registry::claim_as_agent("account-keys", &root, Some("zai-87654321.json"));
+        assert_eq!(busy.unwrap_err().cause, Cause::Busy);
+        let written = root.join("account-usage/keys/zai-12345678.json");
+        let policy = ReadPolicy::capped(4096)
+            .mode(read::Mode::OwnerOnly)
+            .ancestors(read::Ancestors::NoLinkBelow(&root));
+        assert!(matches!(
+            read::read(&written, &policy),
+            Read::Bytes(ref bytes, _) if bytes == b"{\"key\":\"fixture\"}"
+        ));
+        drop(store);
+        let again =
+            registry::claim_as_agent("account-keys", &root, Some("zai-12345678.json")).unwrap();
+        assert_eq!(again.read().unwrap(), b"{\"key\":\"fixture\"}");
+
+        let obs = OwnedStore::open(
+            &root,
+            Path::new("cache/obs-a.json"),
+            4096,
+            Parents::Private,
+            Lease::Folder,
+        )
+        .unwrap();
+        obs.write_private_cache(b"{\"ok\":true}").unwrap();
+        assert!(matches!(
+            read::read(obs.path(), &policy),
+            Read::Bytes(ref bytes, _) if bytes == b"{\"ok\":true}"
+        ));
+        obs.clear_private_cache().unwrap();
+        assert!(!obs.path().exists());
     }
 }

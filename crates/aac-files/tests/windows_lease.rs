@@ -47,4 +47,66 @@ fn a_canonical_windows_root_takes_a_private_store_claim() {
     store
         .write(b"{\"fixture\":true}")
         .expect("the claimed store writes");
+    let policy = aac_files::read::ReadPolicy::capped(4096)
+        .mode(aac_files::read::Mode::OwnerOnly)
+        .ancestors(aac_files::read::Ancestors::NoLinkBelow(&root));
+    assert!(matches!(
+        aac_files::read::read(store.path(), &policy),
+        aac_files::read::Read::Bytes(ref bytes, _) if bytes == b"{\"fixture\":true}"
+    ));
+}
+
+#[test]
+fn windows_reference_folder_lease_enforces_exclusion_owner_only_writes_and_junction_refusal() {
+    let dir = tempfile::tempdir().expect("create the fixture root");
+    let root = std::fs::canonicalize(dir.path()).expect("canonicalize the fixture root");
+    let first =
+        aac_files::registry::claim_as_agent("account-keys", &root, Some("zai-12345678.json"))
+            .expect("claim account-keys folder lease");
+    first
+        .write(b"{\"fixture\":1}")
+        .expect("write key under folder lease");
+    let busy =
+        aac_files::registry::claim_as_agent("account-keys", &root, Some("zai-87654321.json"));
+    assert_eq!(
+        busy.expect_err("competing folder lease must be busy").cause,
+        aac_core::Cause::Busy
+    );
+    let policy = aac_files::read::ReadPolicy::capped(4096)
+        .mode(aac_files::read::Mode::OwnerOnly)
+        .ancestors(aac_files::read::Ancestors::NoLinkBelow(&root));
+    assert!(matches!(
+        aac_files::read::read(first.path(), &policy),
+        aac_files::read::Read::Bytes(ref bytes, _) if bytes == b"{\"fixture\":1}"
+    ));
+    assert!(root.join("account-usage/keys/.writer.lock").is_file());
+    drop(first);
+
+    let outside = tempfile::tempdir().expect("create outside target");
+    let link_root = tempfile::tempdir().expect("create link fixture root");
+    let link_root_path = std::fs::canonicalize(link_root.path()).expect("canonicalize link root");
+    let usage = link_root_path.join("account-usage");
+    std::fs::create_dir(&usage).expect("create account-usage");
+    let keys_junction = usage.join("keys");
+    let status = std::process::Command::new("cmd.exe")
+        .args(["/d", "/c", "mklink", "/J"])
+        .arg(&keys_junction)
+        .arg(outside.path())
+        .status()
+        .expect("create keys junction");
+    assert!(status.success(), "mklink /J failed");
+    assert!(
+        aac_files::registry::claim_as_agent(
+            "account-keys",
+            &link_root_path,
+            Some("zai-12345678.json"),
+        )
+        .is_err()
+    );
+    assert_eq!(
+        std::fs::read_dir(outside.path())
+            .expect("read outside target")
+            .count(),
+        0
+    );
 }
