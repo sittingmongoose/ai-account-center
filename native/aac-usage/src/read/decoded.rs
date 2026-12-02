@@ -269,10 +269,10 @@ impl Cache {
         let parts = source_parts(source)?;
         let source_path = encode_source(&util::abspath(path));
         if source_path.is_empty() || source_path.len() > MAX_SOURCE_BYTES {
-            return Err(io::Error::new(
+            return Err(PrepareError::Io(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "invalid archive path length",
-            ));
+            )));
         }
         let offset = (HEADER + source_path.len()) as u64;
         source.seek(SeekFrom::Start(0))?;
