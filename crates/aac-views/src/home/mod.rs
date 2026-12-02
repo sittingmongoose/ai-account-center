@@ -747,11 +747,11 @@ fn codex_section(cx: &Ctx, accounts: &[Acc]) -> R<SectionView> {
         let weekly = ws.iter().find(|w| w.key() == Some("seven_day"));
         let mut cells = Vec::new();
         if has_five {
+            // A five-hour window the reading has, even one without a usable percentage (a failed or refused read of
+            // it), keeps its meter, which says Unavailable; only a window the reading lacks is an empty cell.
             cells.push(match five {
-                Some(w) if windows::used_percent(w).is_some() => {
-                    meter(cx, account, Some(w), "5-hour")?
-                }
-                _ => windows::empty_cell(),
+                Some(w) => meter(cx, account, Some(w), "5-hour")?,
+                None => windows::empty_cell(),
             });
         }
         let mut weekly_cell = meter(cx, account, weekly, "Weekly")?;

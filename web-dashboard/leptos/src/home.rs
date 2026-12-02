@@ -308,7 +308,7 @@ fn Legend() -> impl IntoView {
         esc.remove();
     });
     let hover = crate::ui::meter::media_matches("(hover: hover)");
-    let rows: [(&str, &str, &str); 5] = [
+    let rows: [(&str, &str, &str); 6] = [
         ("calm", "Calm", "under 80% of the window used"),
         ("warn", "Warning", "80 to 95%"),
         ("crit", "Critical", "95 to 100%"),
@@ -318,6 +318,11 @@ fn Legend() -> impl IntoView {
             "past 100%, drawn beyond the end of the track",
         ),
         ("na", "Unavailable", "no reading; never shown as zero"),
+        (
+            "nr",
+            "Not reported",
+            "the provider sends no reading for this window on this account",
+        ),
     ];
     view! {
         <div class="hlegend" on:click=|ev| ev.stop_propagation()>
@@ -344,6 +349,16 @@ fn Legend() -> impl IntoView {
                 </div>
             </Show>
         </div>
+    }
+}
+
+/// The words in a meter cell the row has no reading for. "Not reported" only when the account's own read succeeded
+/// (Live, or an honestly Cached reading) and the provider sent nothing for that window. After a failed, refused or
+/// unknown read the window's value cannot be proven, so the cell says "Unavailable" (phone UI review, 2026-12-02).
+pub fn empty_cell_words(status: &str) -> &'static str {
+    match status {
+        "Live" | "Cached" => "Not reported",
+        _ => "Unavailable",
     }
 }
 
@@ -384,6 +399,13 @@ fn Row(id: String, sec: Memo<SectionView>, delay: u32) -> impl IntoView {
         }
     };
     let n_cells = Memo::new(move |_| row.with(|r| r.cells.len()));
+    // A row whose own line already says why it has no meters (an Antigravity plan with no quota) leaves its empty
+    // cells blank; elsewhere an empty cell says "Not reported" or, after a failed read, "Unavailable"
+    // (`empty_cell_words`), so it never reads as zero (lead decision, DEVICE-PROD).
+    let explained = Memo::new(move |_| {
+        row.with(|r| !r.amounts_runs.is_empty() && r.cells.iter().all(|c| c.key.is_empty()))
+    });
+    let empty_words = Memo::new(move |_| row.with(|r| empty_cell_words(&r.status)));
     let email = Memo::new(move |_| row.with(|r| r.email.clone()));
     let meta = Memo::new(move |_| row.with(|r| r.meta.clone()));
     let owner = row.with_untracked(|r| format!("{label} · {}", r.email));
@@ -415,10 +437,19 @@ fn Row(id: String, sec: Memo<SectionView>, delay: u32) -> impl IntoView {
                 };
                 view! {
                     <div class="hcell" class:empty=empty>
-                        {move || (!empty.get()).then(|| view! {
-                            <span class="cap hcell-cap">{caption}</span>
-                            <UsageMeter view=view delay=delay + i as u32 * 16 owner=owner.clone()/>
-                        })}
+                        {move || if !empty.get() {
+                            view! {
+                                <span class="cap hcell-cap">{caption}</span>
+                                <UsageMeter view=view delay=delay + i as u32 * 16 owner=owner.clone()/>
+                            }.into_any()
+                        } else if !explained.get() {
+                            view! {
+                                <span class="cap hcell-cap">{caption}</span>
+                                <span class="hcell-nr">{move || empty_words.get()}</span>
+                            }.into_any()
+                        } else {
+                            ().into_any()
+                        }}
                     </div>
                 }
             })
@@ -680,6 +711,17 @@ fn ProviderCard(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_empty_cell_says_not_reported_only_after_a_good_read() {
+        assert_eq!(empty_cell_words("Live"), "Not reported");
+        assert_eq!(empty_cell_words("Cached"), "Not reported");
+        assert_eq!(empty_cell_words("Refresh failed"), "Unavailable");
+        assert_eq!(empty_cell_words("Unavailable"), "Unavailable");
+        assert_eq!(empty_cell_words("Sign-in needed"), "Unavailable");
+        assert_eq!(empty_cell_words("Sign-in needed on Mac"), "Unavailable");
+        assert_eq!(empty_cell_words(""), "Unavailable");
+    }
 
     #[test]
     fn cards_fill_every_row_and_put_the_longer_rows_first() {

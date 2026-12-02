@@ -369,6 +369,20 @@ textarea.note::placeholder { color: var(--ink-4); }
 .rail a.on { background: var(--nav-active); color: var(--nav-active-fg); }
 .rail .rail-tools { margin-top: auto; display: flex; flex-direction: column; gap: 8px; align-items: center; }
 .rail .icon-btn { width: 44px; height: 44px; border-radius: 12px; }
+/* The rail's freshness, the header line's words for layouts without a header: one line just above Refresh (clear of
+   the clock cluster at the rail's top and of the screen's corners), in the slack the rail already had above its tools
+   (18 pt folded upright), so no rail scrolls. A live reading shows its dot and time ("1m ago"); any other state its
+   dot and word ("old reading", "Offline", "Unavailable"). Always one line: the longest word, "Unavailable", is 51 px
+   in the rail's font, so with its 5 px dot it fits the 60 px slot. The whole sentence is its name. */
+.rail-fresh { width: 60px; display: flex; align-items: center; justify-content: center; gap: 2px; text-align: center;
+  font-size: 9.5px; line-height: 1; white-space: nowrap; color: var(--ink-2); font-weight: 560; font-variation-settings: 'wght' 560; }
+.rail-fresh .rf-w { display: inline-flex; align-items: center; justify-content: center; gap: 2px; }
+.rail-fresh .rf-dot { width: 5px; height: 5px; border-radius: 50%; background: currentColor; color: var(--good-text); flex: none; }
+.rail-fresh[data-state='old'] .rf-dot, .rail-fresh[data-state='busy'] .rf-dot { color: var(--warn-text); }
+.rail-fresh[data-state='off'] .rf-dot { color: var(--crit-text); }
+.rail-fresh[data-state='off'] .rf-w { color: var(--crit-text); }
+.rail-fresh[data-state='live'] .rf-w { font-size: 0; gap: 0; }
+.rail-fresh:not([data-state='live']) .rf-t { display: none; }
 /* Folded upright the Duo's rail is the only one that is taller than wide, and its tabs start 252 pt down, below the
    status area with a Live Activity in it (device.rs rail_reserve). Its eight controls keep their 44 pt but close up
    (2 pt between tabs, 6 between tools), so all of them fit above the home indicator, the tools about 20 pt below the
@@ -378,12 +392,13 @@ textarea.note::placeholder { color: var(--ink-4); }
   :root[data-chrome='rail'] .rail a { min-height: 44px; }
   :root[data-chrome='rail'] .rail .rail-tools { gap: 6px; }
 }
-/* A short screen (an iPhone on its side, 402 pt) fits every tab and button without scrolling the rail. */
+/* A short screen (an iPhone on its side, 402 or 375 pt) fits every tab, button and the freshness line without
+   scrolling the rail: the tabs and buttons keep their size and only the gaps close up. */
 @media (max-height: 430px) {
-  :root[data-chrome='rail'] .rail { gap: 2px; }
+  :root[data-chrome='rail'] .rail { gap: 1px; }
   :root[data-chrome='rail'] .rail a { min-height: 40px; gap: 2px; }
   :root[data-chrome='rail'] .rail a .ic { width: 18px; height: 18px; }
-  :root[data-chrome='rail'] .rail .rail-tools { gap: 4px; }
+  :root[data-chrome='rail'] .rail .rail-tools { gap: 2px; }
   :root[data-chrome='rail'] .rail .icon-btn { width: 38px; height: 38px; }
 }
 
@@ -770,6 +785,37 @@ textarea.note::placeholder { color: var(--ink-4); }
   .sb-matrix th:last-child, .sb-matrix .runs-col, .sb-matrix .mname .r { display: none; }
 }
 .runs-col { text-align: right; font-variant-numeric: tabular-nums; color: var(--ink-2); white-space: nowrap; }
+/* Below desktop (the Duo open on its side, a small laptop window) the table fits its card: fixed columns, the Model
+   and effort column 168 px, Pass 60 px and the jobs sharing the rest, words wrapping inside their cells (DEVICE-PROD
+   M4). Only when each job would get less than 108 px does the table grow past the card; it then scrolls sideways with
+   the Model and effort column held at the left, so a row never loses its name. 108 px is the longest verdict,
+   "Recommended" (95 px at 13 px, weight 640), plus the cell's 12 px of padding, so a verdict word never splits. */
+@container content (min-width: 760px) and (max-width: 1279.98px) {
+  .sb-matrix table { table-layout: fixed; min-width: calc(168px + 60px + var(--sb-jobs, 5) * 108px); }
+  .sb-matrix th:first-child { width: 168px; }
+  .sb-matrix th.num-col { width: 60px; }
+  /* The Last run and Runs columns stay in the table at no width (hidden with display: none, the family lines' colspan
+     still made their columns, which took a share of the card in a fixed layout); the jobs take every pixel left. */
+  .sb-matrix table th:last-child, .sb-matrix table .runs-col, .sb-matrix table .last-col { display: table-cell; width: 0; padding: 0;
+    font-size: 0; color: transparent; overflow: hidden; white-space: nowrap; }
+  .sb-matrix table th:last-child > *, .sb-matrix table .runs-col > *, .sb-matrix table .last-col > * { display: none; }
+  .sb-matrix th, .sb-matrix td { padding: 8px 6px; overflow-wrap: break-word; }
+  .sb-matrix th:first-child, .sb-matrix td:first-child { padding-left: 12px; }
+  .sb-matrix th .cap { font-size: 10px; letter-spacing: .03em; }
+  .sb-matrix .mname { gap: 6px; }
+  .sb-matrix .mname .t { white-space: normal; }
+  /* A note's part stays on one line while it fits its column; only a part wider than the column wraps inside it. */
+  .sb-matrix .vsub .nw { display: inline-block; max-width: 100%; white-space: normal; vertical-align: top; }
+  .sb-matrix tr.sub td:first-child { padding-left: 32px; }
+  .sb-matrix tr.sb-fam td, .sb-matrix tr.sb-mod td { padding-left: 12px; }
+  .sb-matrix th:first-child, .sb-matrix tr[data-row] td:first-child { position: sticky; left: 0; z-index: 1; }
+  .sb-matrix tr[data-row] td:first-child { background: var(--paper); }
+  .sb-matrix tr[data-row]:hover td:first-child { background: var(--row-hover); }
+  .sb-matrix tr.sel td:first-child, .sb-matrix tr.sel:hover td:first-child { background: var(--sel-fill); }
+  /* The family and model lines span the row; their words stay at the left while the jobs scroll. */
+  .sb-matrix .sb-fam-in, .sb-matrix tr.sb-mod .mname { position: sticky; left: 12px; display: inline-flex; align-items: baseline; width: max-content; }
+  .sb-matrix tr.sb-mod .mname { display: flex; align-items: center; }
+}
 
 /* Scoreboard v2: sort, dates, filters and grouping; Family > Model > Effort lines. */
 .sb-tools, .sb-filters, .sb-range { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
@@ -1488,8 +1534,11 @@ button.ut-row:disabled { cursor: default; opacity: 1; }
 @container content (min-width: 600px) and (max-width: 759.98px) {
   /* Duo portrait: the model list two cards across. */
   .sb-models { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
-  .sbm { border-right: 1px solid var(--rule-2); }
-  .sbm:nth-child(2n) { border-right: 0; }
+  /* Family and model lines span the row; each card takes the column scoreboard.rs list_columns gave it, so a model's
+     heading sits above its own efforts in reading order (DEVICE-PROD M3). */
+  .sb-models > .sbm-fam, .sb-models > .sbm-mod { grid-column: 1 / -1; }
+  .sbm[data-col='1'] { grid-column: 1; border-right: 1px solid var(--rule-2); }
+  .sbm[data-col='2'] { grid-column: 2; }
   .sbm:last-child { border-bottom: 1px solid var(--rule-2); }
   .sbm-jobs { grid-template-columns: minmax(0, 1fr); }
 }
@@ -2627,6 +2676,7 @@ details.block > summary { cursor: pointer; font-weight: 560; font-variation-sett
 .hsw.fill[data-sw='crit'] { background-color: var(--crit); }
 .hsw.fill[data-sw='over'] { background: var(--over); }
 .hsw.fill[data-sw='na'] { background: transparent; border: 1px dashed var(--rule-strong); }
+.hsw.fill[data-sw='nr'] { background: transparent; }
 .hsw.fill[data-sw='notch'] { width: 2px; height: 14px; margin: 0 8px; background: var(--ink); border-radius: 1px; }
 .hpop-foot { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--rule-2); font-size: var(--fs-small); color: var(--ink-3); }
 
@@ -2657,6 +2707,8 @@ details.block > summary { cursor: pointer; font-weight: 560; font-variation-sett
 .hcells { grid-area: cells; display: grid; grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); gap: 12px; min-width: 0; }
 .hcell { min-width: 0; }
 .hcell-cap { display: none; margin-bottom: 3px; overflow-wrap: break-word; }
+/* No window of this kind on this account: small muted words and no track, so it never looks like zero. */
+.hcell-nr { display: block; font-size: var(--fs-tiny, 11px); line-height: 1.3; color: var(--ink-3); }
 /* A stacked section with four or more windows names each cell instead of a head band that would wrap. */
 @container hsec (max-width: 799.98px) {
   .htable.cols-4 > .hhead { display: none; }
