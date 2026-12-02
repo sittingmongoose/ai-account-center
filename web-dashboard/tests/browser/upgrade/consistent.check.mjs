@@ -98,6 +98,39 @@ async function active(t, id) {
 export const tests = {};
 const historical = new Map();
 
+tests['native Home returns a JSON null view when its context is missing'] = async (t) => {
+  await t.newContext({ viewport: { width: 1280, height: 900 }, serviceWorkers: 'block' });
+  await t.goto('/__upgrade/ready');
+  await t.app.signIn();
+  await t.app.control({ uiVersion: 'current', oldWorker: false, delayClassicMs: 0, failPath: null });
+  const base = t.run.baseURL;
+  const cookie = (await t.page.context().cookies(base)).map(({ name, value }) => `${name}=${value}`).join('; ');
+  const read = async (target, { auth = true, context } = {}) => {
+    const headers = auth ? { cookie } : {};
+    if (context !== undefined) headers['x-aac-home-context'] = context;
+    const response = await fetch(new URL(target, base), { headers, cache: 'no-store', redirect: 'manual' });
+    const body = await response.json().catch(() => null);
+    const object = body !== null && typeof body === 'object' && !Array.isArray(body);
+    return {
+      status: response.status,
+      explicitNullView: object && Object.hasOwn(body, 'view') && body.view === null,
+      declined: Boolean(object && body.decline),
+    };
+  };
+  const home = '/api/views/home?platform=mac&refresh=false';
+  const unauthenticatedHome = await read(home, { auth: false });
+  const unauthenticatedDashboard = await read('/api/accounts/dashboard', { auth: false });
+  const badPlatform = await read('/api/views/home?platform=bogus&refresh=false');
+  const missingContext = await read(home);
+  const badContext = await read(home, { context: 'not-json' });
+  await t.equal('the real Home route requires sign-in', unauthenticatedHome.status, 401);
+  await t.equal('the real dashboard route requires sign-in', unauthenticatedDashboard.status, 401);
+  await t.equal('the real Home route rejects a bad platform', badPlatform.status, 400);
+  await t.check('missing context returns a JSON null view', missingContext.status === 200 && missingContext.explicitNullView, JSON.stringify(missingContext));
+  await t.check('malformed context returns a declined null view', badContext.status === 200 && badContext.explicitNullView && badContext.declined, JSON.stringify(badContext));
+};
+
+
 function historicalTest(name, setting, run) {
   historical.set(name, { setting, run });
   tests[name] = run;

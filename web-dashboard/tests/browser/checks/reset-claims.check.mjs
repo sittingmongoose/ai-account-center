@@ -60,15 +60,15 @@ const inventory = (spent = false, pending = null) => ({
 });
 
 /** The reset routes, answered in the page. `claim` picks the claim's answer; every request is recorded. */
-function resetServer({ claim = 'claimed', emptyWeekly = false, confirmMs = 120_000, two = false, checkGate = null, zaiLocal = false, largeCodex = false } = {}) {
+function resetServer({ claim = 'claimed', emptyWeekly = false, confirmMs = 120_000, two = false, checkGate = null, zaiLocal = false, largeCodex = false, readRefusal = null, readEvidence = false, claudeAccount = null, codexRefusal = 'fixture-reading-only', zaiRefusal = null, unsampledCodex = false } = {}) {
 	const server = fakeServer();
 	const r = { spent: false, pending: null, claim };
-	const accounts = [...DASHBOARD.accounts];
+	const accounts = DASHBOARD.accounts.map((a) => a === CLAUDE && claudeAccount ? claudeAccount(structuredClone(a)) : a);
 	if (two) accounts.push(CLAUDE_TWO);
-	if (largeCodex) accounts.push(BANKED_CODEX);
+	if (largeCodex) accounts.push(unsampledCodex ? { ...BANKED_CODEX, sampledAt: null } : BANKED_CODEX);
 	const dashboard = {
 		...DASHBOARD,
-		accounts: emptyWeekly ? accounts.map((account) => account === CLAUDE ? {
+		accounts: emptyWeekly ? accounts.map((account) => account.id === CLAUDE.id ? {
 			...account,
 			windows: account.windows.map((window) => window.key === 'seven_day'
 				? { ...window, usedPercent: 0, remainingPercent: 100 } : window),
@@ -109,7 +109,7 @@ function resetServer({ claim = 'claimed', emptyWeekly = false, confirmMs = 120_0
 		['GET', /^\/api\/accounts\/preferences$/, () => json(200, {})],
 		['GET', /^\/api\/(?:(?:antigravity|codex)\/profiles|claude\/desktop-profiles)$/, () => json(200, { schemaVersion: 1, hostId: 'ubuntu', profiles: [] })],
 		['GET', /^\/api\/accounts\/codex%3Abanked\/reset-claims$/, () =>
-			json(200, { status: 'unavailable', reason: 'fixture-reading-only', grants: [] })],
+			json(200, { status: 'unavailable', reason: codexRefusal, grants: [] })],
 		['GET', /^\/api\/accounts\/zai%3Az1\/reset-claims$/, () => json(200, zaiLocal ? {
 			status: 'ok', observedAtMs: Date.now(), canonicalAccountKey: KEY('6'), bindingRevision: '1',
 			grants: [
@@ -117,8 +117,13 @@ function resetServer({ claim = 'claimed', emptyWeekly = false, confirmMs = 120_0
 					refillsText: 'Starts a new 7-day week and clears the 5-hour window. The monthly limit stays as it is.' },
 				grant(KEY('f'), 'unknown', 'Other reset', 1, 16, false, 'unknown-grant-kind', '5-hour reset pack'),
 			],
-		} : { status: 'unavailable', reason: 'provider-read-only', grants: [] })],
+		} : { status: 'unavailable', reason: zaiRefusal ?? 'provider-read-only', grants: [] })],
 		['GET', /^\/api\/accounts\/claude%3Aone\/reset-claims$/, () => {
+			if (readRefusal) {
+				return json(200, readEvidence
+					? { status: 'unavailable', reason: readRefusal, grants: [], history: [], canonicalAccountKey, bindingRevision: '1', evidence: evidence() }
+					: { status: 'unavailable', reason: readRefusal, grants: [] });
+			}
 			// The server prunes expired tokens during a read and advances the revision; mirror that so
 			// a reopen read after the token's expiry sees a newer, token-free snapshot it can admit.
 			if (expiresAtMs && expiresAtMs <= Date.now()) { expiresAtMs = null; revision++; }
@@ -213,6 +218,143 @@ const tableRows = (t) => t.page.evaluate(() => [...document.querySelectorAll('.d
 const PARTIAL = 'Reset confirmed from the limits AAC could check. No comparable reading for Fable included usage.';
 
 export const tests = {
+	async 'resets: stale Claude, stale Codex and local Z.ai grants are last reported with the reading time, never ready'(t) {
+		const STALE = 'Resets can\'t be used from here.';
+		for (const c of [
+			{ name: 'stale Claude', id: 'claude:one', opts: { readRefusal: 'stale-inventory' }, why: STALE,
+				lead: '2 rate-limit resets left when last reported.', words: ['Last reported', 'Last reported', 'Used'] },
+			{ name: 'stale Codex', id: BANKED_CODEX.id, opts: { largeCodex: true, codexRefusal: 'stale-inventory' }, why: STALE,
+				lead: '5000000000 rate-limit resets left when last reported.', words: ['Last reported'] },
+			{ name: 'local Z.ai', id: 'zai:z1', opts: { zaiRefusal: 'reset-inventory-unavailable' }, why: 'Z.ai reset pack inventory is unavailable.',
+				lead: '2 reset packs left when last reported.', words: ['Last reported', 'Used'] },
+			{ name: 'unsampled stale Codex', id: BANKED_CODEX.id, opts: { largeCodex: true, codexRefusal: 'stale-inventory', unsampledCodex: true }, why: STALE,
+				lead: '5000000000 rate-limit resets left when last reported.', words: ['Last reported'], unsampled: true },
+		]) {
+			await t.step(c.name, async () => {
+				const { server } = resetServer(c.opts);
+				await open(t, server);
+				await openDetails(t, c.id);
+				const section = '.details [data-probe="resets"]';
+				await t.until(`${c.name}: the inventory refusal is shown`,
+					([sel, why]) => document.querySelector(sel)?.innerText.includes(why),
+					[section, c.why], { timeout: 10000 });
+				const seen = await t.page.evaluate((sel) => ({
+					reading: document.querySelector('.details [data-probe="details-reading"] .fg-cap .end')?.textContent.trim() ?? '',
+					head: document.querySelector(`${sel} .fg-cap .end`)?.textContent.trim() ?? '',
+					lead: document.querySelector(`${sel} .fg-sum b`)?.textContent.trim() ?? '',
+					text: document.querySelector(sel)?.innerText ?? '',
+				}), section);
+				if (c.unsampled) {
+					await t.equal(`${c.name}: the reading has no sampled time`, seen.reading, 'Never sampled');
+					await t.equal(`${c.name}: the head says the time is unknown`, seen.head, 'Last reported, time unknown');
+				} else {
+					await t.check(`${c.name}: the reading carries a sampled time`, /\d:\d\d/.test(seen.reading), seen.reading);
+					await t.equal(`${c.name}: the head shows the last-reported time`, seen.head, `Last reported ${seen.reading}`);
+				}
+				await t.equal(`${c.name}: the summary counts what was last reported`, seen.lead, c.lead);
+				await t.check(`${c.name}: no head, summary or row calls a stale grant ready`,
+					!/ready/i.test(seen.head) && !/ready/i.test(seen.lead) && !/\bReady\b/.test(seen.text), JSON.stringify(seen));
+				const rows = await tableRows(t);
+				const words = await t.page.evaluate(() => [...document.querySelectorAll('.details .resets-table tbody tr td.w')]
+					.map((td) => td.firstChild?.textContent.trim() ?? ''));
+				await t.equal(`${c.name}: each row's state word`, JSON.stringify(words), JSON.stringify(c.words));
+				await t.check(`${c.name}: last-reported rows are list-only`, rows.every((row) => !row.button && !/ready/i.test(row.text)), JSON.stringify(rows));
+				const requests = resetRequests(server);
+				await t.check(`${c.name}: the refusal led to an inventory read only`,
+					requests.length > 0 && requests.every((request) => request.method === 'GET'), JSON.stringify(requests));
+				await t.shot(`last-reported-${c.name.replace(/\s+/g, '-').toLowerCase()}`, `${c.name}: grants shown as last reported, with the reading time. Synthetic data only.`);
+			});
+		}
+	},
+
+	async 'resets: retained Claude grants show their own sample time, not the newer quota reading'(t) {
+		const { server } = resetServer({
+			readRefusal: 'stale-inventory',
+			claudeAccount: (a) => ({
+				...a, status: 'ok', message: null, sampledAt: at(-1), fetchedAt: at(-1),
+				windows: a.windows.map((w) => w.key.startsWith('reset_credit') ? { ...w, status: 'cached', sampledAt: at(-120) } : w),
+			}),
+		});
+		await open(t, server);
+		await openDetails(t, 'claude:one');
+		const section = '.details [data-probe="resets"]';
+		await t.until('the Grants group says resets cannot be used from here',
+			(sel) => document.querySelector(sel)?.innerText.includes("Resets can't be used from here."), section, { timeout: 10000 });
+		const seen = await t.page.evaluate((sel) => ({
+			reading: document.querySelector('.details [data-probe="details-reading"] .fg-cap .end')?.textContent.trim() ?? '',
+			head: document.querySelector(`${sel} .fg-cap .end`)?.textContent.trim() ?? '',
+			rowTimes: document.querySelectorAll(`${sel} [data-probe="reset-row-reported"]`).length,
+		}), section);
+		await t.check('the reading is the newer live sample', /\d:\d\d.*, (just now|\dm ago)$/.test(seen.reading), seen.reading);
+		await t.check('the Grants head is not the quota reading time', seen.head !== `Last reported ${seen.reading}`, JSON.stringify(seen));
+		await t.check('the Grants head carries the grants\' own two-hour-old sample', /^Last reported .*\d:\d\d.*, 2h ago$/.test(seen.head), seen.head);
+		await t.equal('one shared grant sample needs no row times', seen.rowTimes, 0);
+		await t.shot('grants-retained-sample', 'Retained Claude grants dated by their own two-hour-old sample under a live quota reading. Synthetic data only.');
+	},
+
+	async 'resets: an expiry after the report leaves the reported count as it was'(t) {
+		const { server } = resetServer({
+			readRefusal: 'stale-inventory',
+			claudeAccount: (a) => ({
+				...a, status: 'cached', sampledAt: at(-120), fetchedAt: at(-120),
+				windows: a.windows.map((w) => w.key === 'reset_credit_available_grant_1' ? { ...w, expiresAt: at(-60) } : w),
+			}),
+		});
+		await open(t, server, { width: 390, height: 844, phone: true });
+		await openDetails(t, 'claude:one');
+		const section = '.details [data-probe="resets"]';
+		await t.until('the Grants group says resets cannot be used from here',
+			(sel) => document.querySelector(sel)?.innerText.includes("Resets can't be used from here."), section, { timeout: 10000 });
+		await t.text(`${section} .fg-sum b`, '2 rate-limit resets left when last reported.');
+		const words = await t.page.evaluate(() => [...document.querySelectorAll('.details .resets-table tbody tr td.w')]
+			.map((td) => td.firstChild?.textContent.trim() ?? ''));
+		await t.equal('the grant that expired after the report says Expired now', JSON.stringify(words), JSON.stringify(['Last reported', 'Used', 'Expired']));
+		const rows = await tableRows(t);
+		await t.check('every row stays list-only', rows.every((row) => !row.button), JSON.stringify(rows));
+		const fits = await t.page.evaluate((sel) => {
+			const box = document.querySelector(sel).getBoundingClientRect();
+			const table = document.querySelector(`${sel} .resets-table`).getBoundingClientRect();
+			return table.right <= box.right + 0.5 && document.documentElement.scrollWidth <= innerWidth;
+		}, section);
+		await t.check('the Grants table fits at 390 CSS pixels', fits);
+		await t.shot('grants-expired-after-report-phone', 'An expiry after the report: the count stays two, the row says Expired. Synthetic data only.');
+	},
+
+	async 'resets: a live Claude reading with no listed grants says why once and never calls usage unavailable'(t) {
+		for (const c of [{ name: 'desktop', size: {} }, { name: 'phone', size: { width: 390, height: 844, phone: true } }]) {
+			await t.step(c.name, async () => {
+				const { server } = resetServer({
+					readRefusal: 'reset-inventory-unavailable',
+					readEvidence: true,
+					claudeAccount: (a) => ({
+						...a, status: 'ok', message: null, sampledAt: at(-1), fetchedAt: at(-1),
+						windows: a.windows.filter((w) => !w.key.startsWith('reset_credit')),
+					}),
+				});
+				await open(t, server, c.size);
+				await openDetails(t, 'claude:one');
+				const section = '.details [data-probe="resets"]';
+				const why = "AAC couldn't read this account's reset inventory. Resets can't be used from here.";
+				await t.until(`${c.name}: the reason is shown`, ([sel, words]) => document.querySelector(sel)?.innerText.includes(words),
+					[section, why], { timeout: 10000 });
+				await t.page.waitForTimeout(500);
+				const seen = await t.page.evaluate((sel) => ({
+					details: document.querySelector('.details')?.innerText ?? '',
+					lines: [...document.querySelectorAll(`${sel} .fg-sum, ${sel} .fg-line`)].map((el) => el.innerText.replace(/\s+/g, ' ').trim()),
+					state: document.querySelector('.details .dt-sub')?.innerText ?? '',
+				}), section);
+				await t.check(`${c.name}: the reading is live`, /Live/.test(seen.state), seen.state);
+				await t.check(`${c.name}: no "Usage is unavailable" text`, !/usage is unavailable/i.test(seen.details), JSON.stringify(seen.lines));
+				const sentences = seen.lines.join(' ').split(/(?<=\.)\s+/).map((x) => x.trim()).filter(Boolean);
+				const repeated = sentences.filter((x, i) => sentences.indexOf(x) !== i);
+				await t.check(`${c.name}: no sentence is said twice`, repeated.length === 0, JSON.stringify(sentences));
+				await t.check(`${c.name}: the reason is said in one line`, seen.lines.filter((line) => line.includes("Resets can't be used from here.")).length === 1, JSON.stringify(seen.lines));
+				await t.check(`${c.name}: no grant is invented`, seen.lines[0] === 'No rate-limit resets listed.' && (await tableRows(t)).length === 0, JSON.stringify(seen.lines));
+				await t.shot(`grants-live-no-grants-${c.name}`, `${c.name}: a live Claude reading with no listed grants says once why resets cannot be used. Synthetic data only.`);
+			});
+		}
+	},
+
 	async 'resets: Pro full and Fable resets are offered without a Fable reading'(t) {
 		const { server } = resetServer();
 		await open(t, server);
@@ -340,7 +482,7 @@ export const tests = {
 			await openDetails(t, BANKED_CODEX.id);
 			await t.text('.details .dm-val', '25%');
 			const group = t.page.locator('.details [data-probe="resets"]');
-			await t.text('.details [data-probe="resets"] .fg-sum b', '5000000000 rate-limit resets ready.');
+			await t.text('.details [data-probe="resets"] .fg-sum b', '5000000000 rate-limit resets left when last reported.');
 			await group.scrollIntoViewIfNeeded();
 			const rows = await tableRows(t);
 			await t.check('the reading row reports the exact count', rows.length === 1
