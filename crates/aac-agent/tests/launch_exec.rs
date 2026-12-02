@@ -28,6 +28,7 @@ fn call(binary: &str, args: Value) -> (Option<i32>, Value) {
     (output.status.code(), event)
 }
 
+#[cfg(any(not(target_os = "linux"), feature = "parity-fixtures"))]
 fn result_value(event: &Value) -> Value {
     assert_eq!(event["type"], "result", "{event}");
     event["value"].clone()
