@@ -1008,7 +1008,8 @@ pub(super) async fn deliver(
 /// Copy a login from one computer to others (`confirm` = `copy`; `from` names the computer and
 /// the fingerprint the page showed for it; each destination names what it showed there). The
 /// secret passes through this process only, from one agent's answer to the others' requests.
-pub(super) async fn copy(
+#[cfg(test)]
+async fn copy(
     calls: &dyn Calls,
     registry: &mut Registry,
     known: &[Target],
@@ -3571,6 +3572,8 @@ mod tests {
                 fingerprint: Some(fp(TOKEN)),
                 delivered_at: "2026-11-27T05:00:00Z".into(),
                 seen: "seen".into(),
+                profiles: None,
+                applied_fingerprints: BTreeMap::new(),
             }],
         });
         assert_eq!(
