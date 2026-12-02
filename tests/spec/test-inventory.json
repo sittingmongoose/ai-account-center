@@ -4132,12 +4132,6 @@
       ]
     },
     {
-      "file": "web-dashboard/tests/time-format.test.mjs",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
-    },
-    {
       "file": "web-dashboard/tests/typing-busy.test.mjs",
       "kind": "internal",
       "evidence": [],

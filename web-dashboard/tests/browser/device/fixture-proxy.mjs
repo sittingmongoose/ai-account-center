@@ -75,10 +75,23 @@ const SPEC_PAGE = `<!doctype html><meta charset="utf-8"><meta name="viewport" co
 <pre id="out" style="white-space:pre-wrap">running...</pre><script type="module">
 const out = document.getElementById('out');
 try {
-  const tf = await import('/time-format.mjs');
+  // The browser's default-locale probe, as the runtime's crate::intl::home_format_probe writes it (time-format.mjs
+  // retired, J-02a): the same Intl calls, here without the runtime.
+  const utc = (o) => new Intl.DateTimeFormat(undefined, { ...o, timeZone: 'UTC' });
+  const first = Date.UTC(2026, 0, 5, 0, 7), second = Date.UTC(2026, 0, 5, 13, 7);
+  const probe = [
+    new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 }).format(-1234.567),
+    new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 2 }).format(1234567),
+    new Intl.NumberFormat(undefined, { style: 'currency', currency: 'USD', maximumFractionDigits: 2 }).format(-1234.5),
+    utc({ month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).format(first),
+    utc({ hour: 'numeric', minute: '2-digit' }).format(second),
+    utc({ weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).format(second),
+    utc({ month: 'short', day: 'numeric' }).format(first),
+    ['b', 'a', 'B', '_'].sort((a, b) => a.localeCompare(b)).join(''),
+  ];
   const answer = await (await fetch('/__d7/home-check', {
     method: 'POST', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ probe: tf.homeFormatProbe(), engine: navigator.userAgent })
+    body: JSON.stringify({ probe, engine: navigator.userAgent })
   })).json();
   out.textContent = JSON.stringify(answer, null, 1);
   document.title = answer.differ.length ? 'D7 spec: DIFFERENT' : 'D7 spec: EQUAL';
