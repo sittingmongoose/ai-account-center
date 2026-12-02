@@ -274,7 +274,7 @@ fn stage_source(
 /// Dispatch this module’s command line operations.
 pub fn run(root: &Path, args: &[String]) -> Result<()> {
     let Some((cmd, rest)) = args.split_first() else {
-        return Err("Usage: aac-xtask release verify-bundle|lineage|stage|rebuild|postinstall|postuninstall".into());
+        return Err("Usage: aac-xtask release verify-bundle|verify-agent-pins|verify-package-artifacts|lineage|stage|rebuild|postinstall|postuninstall".into());
     };
     match cmd.as_str() {
         "verify-bundle" => verify_package(root),
@@ -284,6 +284,11 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
             [flag, sha, dir] if flag == "--stage-landed-release" => { println!("{}", stage(root, Path::new(dir), Some(sha))?.display()); Ok(()) }
             [dir] => { println!("{}", stage(root, Path::new(dir), None)?.display()); Ok(()) }
             _ => Err("Usage: aac-xtask release stage <directory> | --stage-landed-release <commit> <directory> | --verify-release-artifacts <package>".into()),
+        },
+        "verify-agent-pins" => crate::pins::run(root, rest),
+        "verify-package-artifacts" => match rest {
+            [dir] => verify_packaged_artifacts(Path::new(dir)),
+            _ => Err("Usage: aac-xtask release verify-package-artifacts <package>".into()),
         },
         "postinstall" => {
             if !lineage::source_checkout(root) { lineage::print_verdict(lineage::check(root, &lineage::ccs_dir()?, std::env::var("AAC_ALLOW_DEPLOY_REGRESSION").as_deref() == Ok("1")))?; }
@@ -298,6 +303,26 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
         _ => Err(format!("Unknown release command: {cmd}").into()),
     }
 }
+/// Verify the copied UI and scanner manifests inside an installed or container package.
+pub fn verify_packaged_artifacts(package: &Path) -> Result<()> {
+    let ui = bundle::verify(&package.join("dist/ui"))?;
+    println!(
+        "[OK] Packaged Leptos {} bundle ({}) verified.",
+        ui["manifest"]["version"].as_str().unwrap_or(""),
+        ui["manifest"]["buildId"].as_str().unwrap_or("")
+    );
+    let scanners = build::verify_dist(
+        package,
+        build::Kind::Usage,
+        &package.join("dist/native/aac-usage"),
+    )?;
+    if scanners["present"] != true {
+        return Err("Packaged usage scanner manifest is missing.".into());
+    }
+    println!("[OK] Packaged usage scanners match their manifest.");
+    Ok(())
+}
+
 /// Verify every surviving release artifact, reporting independent failures together.
 pub fn verify_package(root: &Path) -> Result<()> {
     let mut failed = false;

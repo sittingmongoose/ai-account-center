@@ -1,7 +1,7 @@
 # Lane E (M3D4 staged, M3D5 pinned): place the hash-pinned aac-agent in AAC's cache folder on
 # this Windows computer. The lead runs this on each live computer; the
 # Rust service admits only an already installed, pinned agent and never uploads one itself.
-# This script never builds (build on aac-winbuild with: node scripts/build-agent.js) and never
+# This script never builds (build on aac-winbuild with: bun run agent:build) and never
 # edits config or trust files.
 #
 # Usage: powershell -NoProfile -ExecutionPolicy Bypass -File scripts\agent-install.ps1 -Binary <path> -Sha256 <hash>

@@ -37,7 +37,7 @@ public/bridge.js            the classic page's upgrade module: forgets aac-frame
 ```
 
 **Updates of the installed app.** A new build's worker downloads the whole app while installing (`PRECACHE`, the
-page's addresses and every packaged asset, stamped by build-ui.js from `scripts/ui-precache.js` and checked again by
+page's addresses and every packaged asset, stamped by `aac-xtask build ui` and checked again by
 verify-bundle.js); one failed download fails the install and the installed copy stays. It activates on the next
 launch, or when the person presses the frame's "New version · Reload": the notice appears only once a worker for that
 build is waiting (fully installed), and Reload asks it to take over (`activate-now`, the only skipWaiting) and reloads
@@ -53,7 +53,7 @@ from one cache through Blob URLs, preserving the older view contracts without fe
 answer the server's supported single trailing-slash aliases offline, while unknown app paths remain separate.
 A classic start page an older worker kept still
 loads `/bridge.js`, which moves it to the frame (the same address rules as `lib.rs` `page_from_location`, keeping the
-query and the #fragment, as the frame does when it takes over a classic address). `scripts/verify-bundle.js` pins that
+query and the #fragment, as the frame does when it takes over a classic address). `aac-xtask release verify-bundle` pins that
 module's bytes (`CLASSIC_UPGRADE_SHA256`): change the module and the hash together.
 
 The server decides the readings and the view words. The page preserves unavailable values.
@@ -327,10 +327,10 @@ Scoreboard content alone (no chrome).
 
 ## Builds and checks
 
-`node scripts/build-ui.js` (`bun run ui:build`) builds the crate with wasm-pack, strips the wasm's name section,
+`aac-xtask build ui` (`bun run ui:build`) builds the crate with wasm-pack, strips the wasm's name section,
 content-addresses it (`pkg/<buildId>/`), stages `app/index.html`, `app/app.css` and the mono font, stamps the
 service worker with the shell build id and the precache list and writes `ui-build-manifest.json`; `bun run ui:validate` checks the build
-is the build of the current sources; `scripts/verify-bundle.js` checks the package. The pages' own logic is tested
+is the build of the current sources; `aac-xtask release verify-bundle` checks the package. The pages' own logic is tested
 with `cargo test` in `leptos/` (on a build host, never the shared VM: `AAC_NO_LOCAL_RUST_BUILD=1`), the data layer
 with `node --test web-dashboard/tests/*.test.mjs`, and the pages in a browser with the kit in
 `web-dashboard/tests/browser/` (see its README). `leptos/NOTES.md` has the lessons from building them.

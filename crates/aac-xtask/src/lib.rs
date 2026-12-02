@@ -2,11 +2,13 @@
 
 pub mod build;
 pub mod bundle;
+mod clean;
 pub mod file_policy;
 pub mod fixture;
 pub mod guards;
 pub mod lineage;
 pub mod perf;
+mod pins;
 pub mod release;
 pub mod sw_route;
 pub mod ui;
@@ -71,6 +73,7 @@ pub fn dispatch(root: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
             Ok(())
         }
         "build" => build::run(root, rest),
+        "clean" | "clean-dist" => clean::run(root, rest),
         "ui-validate" => ui::run(root, rest),
         "perf" => perf::run(root, rest),
         "release" => release::run(root, rest),

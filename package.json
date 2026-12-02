@@ -100,8 +100,8 @@
     "build": "bun run build:all",
     "build:server": "cargo run --locked -p aac-xtask -- build dashboard && cargo run --locked -p aac-xtask -- build usage-scan --stage && cargo run --locked -p aac-xtask -- build agent --copy-only && cargo run --locked -p aac-xtask -- build cursor-account --copy-only && cargo run --locked -p aac-xtask -- release lineage record-build",
     "build:all": "bun run ui:build && bun run build:server",
-    "prebuild": "node scripts/clean-dist.js",
-    "prebuild:server": "node scripts/clean-dist.js",
+    "prebuild": "cargo run --locked -p aac-xtask -- clean",
+    "prebuild:server": "cargo run --locked -p aac-xtask -- clean",
     "prebuild:all": "rm -rf dist",
     "postbuild:all": "cargo run --locked -p aac-xtask -- release verify-bundle",
     "validate": "bun run test:fast",
@@ -127,7 +127,6 @@
     "ui:preview": "dist/native/ai-account-center dashboard",
     "ui:validate": "cargo run --locked -p aac-xtask -- ui-validate",
     "prepack": "cargo run --locked -p aac-xtask -- check line-endings && bun run build:all",
-
     "prepare": "husky",
     "postinstall": "node scripts/postinstall.js",
     "perf:memory": "cargo run --locked -p aac-xtask -- perf memory-budget"

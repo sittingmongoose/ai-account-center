@@ -42,21 +42,6 @@ fn node_module(code: &str) -> Value {
     serde_json::from_slice(&o.stdout).expect("fixture")
 }
 /// Run CommonJS code that must throw; return the message it prints on stderr.
-fn node_failure(code: &str, args: &[&str]) -> String {
-    let o = Command::new("node")
-        .current_dir(root())
-        .arg("-e")
-        .arg(code)
-        .args(args)
-        .output()
-        .expect("fixture");
-    assert!(
-        !o.status.success(),
-        "the oracle accepted this input: {}",
-        String::from_utf8_lossy(&o.stdout)
-    );
-    String::from_utf8_lossy(&o.stderr).into_owned()
-}
 #[test]
 fn lineage_parser_normalizes_and_refuses() {
     let a = "a".repeat(40);
@@ -509,6 +494,11 @@ fn ui_source_fixture(checkout: &Path) {
         public.join("bridge.js"),
     )
     .expect("fixture");
+    fs::copy(
+        root().join("web-dashboard/public/sw-route.js"),
+        public.join("sw-route.js"),
+    )
+    .expect("fixture");
     fs::write(public.join("sw.js"), "var BUILD_ID = '__AAC_BUILD_ID__';").expect("fixture");
     fs::write(
         public.join("sw-route.js"),
@@ -564,6 +554,34 @@ fn stamped_dashboard(root: &Path, dir: &Path) -> Value {
     m
 }
 #[test]
+fn packaged_artifact_verifier_checks_copied_ui_and_scanner_manifests() {
+    let dir = scratch();
+    let package = dir.join("package");
+    let ui = package.join("dist/ui");
+    fs::create_dir_all(&ui).expect("fixture");
+    let id = sha(&[0, 97, 115, 109, 1, 0, 0, 0]);
+    ui_fixture(&ui, &id[..12], "123456789abc");
+    let target = aac_xtask::build::TARGETS[0];
+    let binary = format!("{target}/aac-usage-scan");
+    let scanner = package.join("dist/native/aac-usage");
+    fs::create_dir_all(scanner.join(target)).expect("fixture");
+    fs::write(scanner.join(&binary), b"scanner").expect("fixture");
+    aac_xtask::build::write_json(
+        &scanner.join("manifest.json"),
+        &json!({"name":"aac-usage","version":"0.1.0","targets":{target:{"file":binary,"sha256":sha(b"scanner"),"size":7}}}),
+    )
+    .expect("fixture");
+    aac_xtask::release::verify_packaged_artifacts(&package).expect("valid package");
+    fs::write(scanner.join(&binary), b"corrupt").expect("fixture");
+    assert!(
+        aac_xtask::release::verify_packaged_artifacts(&package)
+            .expect_err("scanner drift is refused")
+            .to_string()
+            .contains("does not match its manifest")
+    );
+}
+
+#[test]
 fn bundle_complete_fixture_oracle() {
     let dir = scratch();
     let id = sha(&[0, 97, 115, 109, 1, 0, 0, 0]);
@@ -571,22 +589,14 @@ fn bundle_complete_fixture_oracle() {
     let shell = "123456789abc";
     let m = ui_fixture(&dir, id, shell);
     let pkg = dir.join(format!("pkg/{id}"));
-    let expected = node(
-        "console.log(JSON.stringify(require('./scripts/verify-bundle').verifyBundle(process.argv[1])))",
-        &[dir.to_str().expect("fixture")],
-    );
     let actual = bundle::verify(&dir).expect("fixture");
-    assert_eq!(actual["manifest"], expected["manifest"]);
     let baseline: Value =
         serde_json::from_str(include_str!("fixtures/bundle-size-baseline.json")).expect("fixture");
-    // Measured gzipped bytes of the whole fixture bundle: the Rust encoder, then the old Node encoder.
+    // Measured gzipped bytes of the whole fixture bundle from the reviewed Node oracle capture.
     assert_eq!(
-        (actual["totalSize"].clone(), expected["totalSize"].clone()),
-        (
-            baseline["rustGzipBytes"].clone(),
-            baseline["legacyNodeGzipBytes"].clone()
-        ),
-        "whole-bundle gzipped bytes (Rust, Node)"
+        actual["totalSize"].clone(),
+        baseline["rustGzipBytes"].clone(),
+        "whole-bundle gzipped bytes"
     );
     let mut seed = 123456789u32;
     let css = (0..600_000)
@@ -648,11 +658,6 @@ fn bundle_complete_fixture_oracle() {
         .expect("fixture");
         modes(&dir);
         let message = format!("Bundle entry too large: {file}");
-        assert!(node_failure(
-            "try{require('./scripts/verify-bundle').verifyBundle(process.argv[1]);process.exit(0)}catch(e){console.error(e.message);process.exit(1)}",
-            &[dir.to_str().expect("fixture")]
-        )
-        .starts_with(&message));
         assert!(
             bundle::verify(&dir)
                 .expect_err("an oversized shell file must be rejected")
@@ -681,14 +686,6 @@ fn bundle_complete_fixture_oracle() {
         bundle::verify(&dir)
             .expect_err("a drifted packaged file must be refused")
             .to_string(),
-        drift
-    );
-    assert_eq!(
-        node_failure(
-            "try{require('./scripts/verify-bundle').verifyBundle(process.argv[1]);process.exit(0)}catch(e){console.error(e.message);process.exit(1)}",
-            &[dir.to_str().expect("fixture")]
-        )
-        .trim(),
         drift
     );
     fs::write(dir.join("sw-route.js"), b"route").expect("fixture");

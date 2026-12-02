@@ -473,11 +473,11 @@ of the harness, and the real provider CLIs' screen variants beyond the fixture s
 
 M3D4 (ship in stages, VM first) and M3D5 (the VM's current key, AAC-pinned known_hosts)
 are answered. The trusted catalog `config/agent-artifacts.json` carries
-one reviewed pin per built target; `scripts/build-agent.js` (`bun run agent:build`) builds
+one reviewed pin per built target; `aac-xtask build agent` (`bun run agent:build`) builds
 `aac-agent` on each build computer (Nas1, the Mac, aac-winbuild; never the VM) into
 `crates/aac-agent/prebuilt/<target>/` with a source-hash note, `--copy-only` carries the
 matching targets into `dist/agent/` during `build`, and `--catalog-entry` prints the entry
-the lead reviews and commits. `scripts/verify-bundle.js` checks every shipped agent against
+the lead reviews and commits. `aac-xtask release verify-bundle` checks every shipped agent against
 its manifest and every catalog pin present in the build. Linux builds are glibc until the
 musl target is authorized (F11); the adapter and the service admit both on Linux.
 

@@ -443,12 +443,7 @@ if [[ "$VERIFY_AGAINST_CHECKOUT" != "off" ]]; then
   docker cp "$CONTAINER:/app" "$TEMP_DIR/container-app"
   # The Rust stager owns the check (the Node copy was deleted with the Cursor reader's port).
   ( cd "$ROOT" && cargo run --locked -q -p aac-xtask -- release stage --verify-release-artifacts "$TEMP_DIR/container-app" )
-  node -e 'require(process.argv[1]).verifyLocalDist(process.argv[2])' \
-    "$ROOT/scripts/build-usage-scan.js" \
-    "$TEMP_DIR/container-app/dist/native/aac-usage"
-  node -e 'const r = require(process.argv[1]).verifyBundle(process.argv[2]); console.log(`[OK] Container Leptos ${r.manifest.version} bundle (${r.manifest.buildId}): ${(r.totalSize / 1024).toFixed(1)}KB gzipped.`);' \
-    "$ROOT/scripts/verify-bundle.js" \
-    "$TEMP_DIR/container-app/dist/ui"
+  ( cd "$ROOT" && cargo run --locked -q -p aac-xtask -- release verify-package-artifacts "$TEMP_DIR/container-app" )
 fi
 
 echo "[10/10] Checking native healthcheck configuration"

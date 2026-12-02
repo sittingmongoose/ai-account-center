@@ -16,7 +16,8 @@ pub const TARGETS: &[&str] = &[
     "x86_64-apple-darwin",
     "x86_64-pc-windows-msvc",
 ];
-const CRATES: &[&str] = &[
+/// Production crates whose sources form the agent fingerprint closure.
+pub const CRATES: &[&str] = &[
     "crates/aac-agent",
     "crates/aac-core",
     "crates/aac-files",
@@ -27,7 +28,8 @@ const CRATES: &[&str] = &[
     "crates/aac-status",
     "native/aac-usage",
 ];
-const EMBEDDED: &[&str] = &[
+/// Shared files embedded into the agent fingerprint closure.
+pub const EMBEDDED: &[&str] = &[
     "config/private-files.json",
     "config/tables/providers.json",
     "config/tables/tools.json",
