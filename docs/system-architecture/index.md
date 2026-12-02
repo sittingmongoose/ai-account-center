@@ -83,23 +83,19 @@ range with hashed keys and whole-session totals, and the original CCS anomaly
 rules. The provider filter is validated against the server's provider table;
 errors carry a stable `code`.
 
-A read is answered with the newest numbers at once. It starts (or joins) the
-computation of a new answer, which runs after the read's turn of the event loop.
-When that selection's last computation took at most 250 ms, the read waits for
-this one that long; otherwise, or when nothing was computed since the server
-started, it gets the selection's last answer, kept in memory and saved under
-`account-analytics/analytics-views-v1.json` (atomic, owner-only, versioned, the
-eight most recent selections), and the computation finishes behind it. A kept
-answer older than the refresh interval plus 30 s, or one from before a restart,
-is sent with `stale: true` and `refreshing: true` (the page reads again in 2 s).
-While the selection's newest finished computation failed, the kept answer is sent
-with `stale: true`, `refreshing: false` and `refreshError` instead, and the page
-says it could not update and keeps its usual pace. Kept answers are ordered by when
-their computation started, never by clock time, so a clock stepped back cannot
-freeze a selection on an older answer. Every answer carries `asOf`, when its numbers
-were computed; a restarted server answers its first read from the saved file. Only a
-selection with nothing saved waits for its first answer. A computation slower than
-a second is logged by phase (`analytics.read_timing`). The app frame keeps the last
+Analytics answer caching lives in `crates/aac-http/src/analytics_saved.rs`: up to four
+compressed answers are kept in memory and persisted in the store's `analytics_cache` table
+(`answer/analytics/v1/0..3`, zstd-compressed MessagePack), keyed by query, account inventory
+and disclosure/capture settings, durable store generation, and a 30-second clock bucket.
+Within the 30-second bucket, repeated reads reuse the encoded bytes. When the generation or
+bucket advances within the five-minute stale window, one caller recomposes in the background
+(per-filter singleflight) while other callers receive the previous answer marked `stale: true`
+and `refreshing: true`. An explicit refresh waits for a fresh composition, and changed account
+inventory or capture/visibility settings prevent stale reuse. Every answer carries `asOf`,
+and a selection with no usable saved answer waits for its first composition. (The legacy
+`account-analytics/analytics-views-v1.json` cache file from the retired TypeScript server is
+migrated into the store archive by `crates/aac-http/src/analytics_writers/migration.rs`.)
+The app frame keeps the last
 answers in the browser too (cleared at sign-out) and draws them at once on the next
 visit under a one-line updating strip ("Updating · data from 2m ago", "Updating · 3 of
 11 tools", "Couldn't update · data from 25m ago"; the full sentence is its tip) with
@@ -115,8 +111,9 @@ is published. Ubuntu logs are parsed in bounded worker
 scans with per-file checkpoints (each log is read from where the last pass
 stopped; a truncated, rotated or rewritten log is read again from its start).
 A source whose logs, request and price list are all unchanged since its last
-clean pass returns that pass's result without loading a checkpoint or
-aggregating again (`cache/account-activity-passes-v1/`). Remote computers contribute
+clean pass reuses its stored scanner checkpoint in the store's `analytics_cache`
+table (which also archives the retired `cache/account-activity-passes-v1/` files)
+without aggregating again. Remote computers contribute
 per-model, per-hour aggregates through the pinned Rust agent's `scan-usage` verb
 over the existing SSH channel, never raw events. Nas1, a second Ubuntu computer,
 is scanned the same way with nothing installed or written there, through its fixed alias.
@@ -124,8 +121,8 @@ Each remote computer keeps its own scan cache. The agent reads the Claude Code,
 Codex (T3 shadow homes included), OMP, Muse, zcode and Antigravity roots under its
 home folder, plus any extra usage-log roots saved for that computer (POSIX paths).
 Beside its hourly rows each answer carries per-session aggregates whose key is a digest derived on the host that read the log — the
-same key the server's own readers derive at ingest — so sessions from all four
-hosts count in Session stats and Recent sessions while no session id, path or
+same key the server's own readers derive at ingest — so sessions from all configured
+computers count in Session stats and Recent sessions while no session id, path or
 directory ever leaves that host.
 OMP rows use the logged cost when nonzero, else list rates
 under the provider that served the call (a logged 0 is "not logged"); logged
@@ -167,8 +164,8 @@ The lifecycle routes under
 Cursor, list the 30-day trash and restore from it. They need a signed-in browser
 session (a device token gets `device_scope`), the dashboard origin, JSON and a strict
 body; keys and device codes need a secure transport (HTTPS, a trusted local TLS proxy,
-a loopback tunnel or, when the owner turns it on, the trusted local network,
-`isSecureTransport`).
+a loopback tunnel or, when the owner turns it on, the trusted local network
+(`DashboardAccess.secure_transport`, `crates/aac-http/src/public_auth/policy.rs`).
 With dashboard sign-in off (`dashboard_auth: {enabled: false}`), the reads cut over to
 the native owners — Status, the Scoreboard, answers, the store and usage history,
 Accounts, Home, the Settings reads and Analytics — answer any peer that can reach the
@@ -255,7 +252,7 @@ Without a policy the Open answers 200 as before.
 ## Credential and persistence boundaries
 
 Private state remains under `~/.ccs/`, resolved by
-config-manager. Preserve `CCS_HOME`,
+`aac_config` and `aac_files::path`. Preserve `CCS_HOME`,
 `CCS_DIR`, session aliases, profile/provider IDs and native host identities.
 Native account credentials remain separate from displayed DTOs and history.
 
@@ -280,7 +277,9 @@ at startup and negotiates them by `Accept-Encoding`, caches `pkg/<buildId>/**` a
 immutable and revalidates everything else, and answers every page route (`/app/<tab>`
 and the older `/`, `/login`, `/analytics`, `/accounts`, `/accounts/<provider>`, `/status`
 and `/scoreboard`) with the frame page, `app/index.html`.
-API responses are never compressed, an unmatched `/api` request is a JSON 404, and
+Static precompressed variants do not apply to `/api` (eligible `/api/*` JSON
+responses of at least 1,024 bytes are gzip-compressed on demand in
+`crates/aac-http/src/compress.rs`), an unmatched `/api` request is a JSON 404, and
 the build manifest itself is never served.
 
 [Docker](../../docker/README.md) builds the same source and starts only the
