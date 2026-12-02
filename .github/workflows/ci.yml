@@ -35,7 +35,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
@@ -43,12 +43,12 @@ jobs:
           bun-version: '1.4.4'
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: '26'
 
       - name: Restore bun package cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ${{ env.BUN_INSTALL_CACHE_DIR }}
@@ -74,7 +74,7 @@ jobs:
       BUN_INSTALL_CACHE_DIR: ${{ github.workspace }}/.bun/install/cache
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
@@ -82,12 +82,12 @@ jobs:
           bun-version: '1.4.4'
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: '26'
 
       - name: Restore bun package cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ${{ env.BUN_INSTALL_CACHE_DIR }}
@@ -115,7 +115,7 @@ jobs:
       # The history store's Rust crate has its own toolchain and target folder (crates/aac-store),
       # so its check keeps its own cache; the readers are covered by the workspace rust-tests job.
       - name: Restore history store crate cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry/index
@@ -128,7 +128,7 @@ jobs:
         run: bun run store:check
 
       - name: Upload dist artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: dist
           path: dist/
@@ -145,7 +145,7 @@ jobs:
       BUN_INSTALL_CACHE_DIR: ${{ github.workspace }}/.bun/install/cache
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
@@ -153,12 +153,12 @@ jobs:
           bun-version: '1.4.4'
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: '26'
 
       - name: Restore bun package cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ${{ env.BUN_INSTALL_CACHE_DIR }}
@@ -168,7 +168,7 @@ jobs:
         run: bun install --frozen-lockfile
 
       - name: Download dist artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: dist
           path: dist/
@@ -195,7 +195,7 @@ jobs:
       CARGO_PROFILE_TEST_DEBUG: '0'
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
@@ -203,12 +203,12 @@ jobs:
           bun-version: '1.4.4'
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: '26'
 
       - name: Restore bun package cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ${{ env.BUN_INSTALL_CACHE_DIR }}
@@ -224,7 +224,7 @@ jobs:
           toolchain: '1.99.1'
 
       - name: Restore Rust workspace test cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry/index
@@ -288,7 +288,7 @@ jobs:
       CARGO_PROFILE_TEST_DEBUG: '0'
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup pinned Rust toolchain
         uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de
@@ -296,7 +296,7 @@ jobs:
           toolchain: '1.99.1'
 
       - name: Restore Rust test cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry/index

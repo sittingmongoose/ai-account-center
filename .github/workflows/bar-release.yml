@@ -33,7 +33,7 @@ jobs:
       XCODE_MINIMUM_MAJOR: '26'
     steps:
       - name: Checkout source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
@@ -108,7 +108,7 @@ jobs:
           unzip -l dist/AI-Account-Center.app.zip | tail -n 5
 
       - name: Upload app archive
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: AI-Account-Center-macos-${{ steps.ver.outputs.version }}
           path: macos-bar/dist/AI-Account-Center.app.zip

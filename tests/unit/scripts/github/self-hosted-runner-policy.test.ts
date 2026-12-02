@@ -88,7 +88,7 @@ describe('workflow execution safety', () => {
 
     expect(workflow).toContain('persist-credentials: false');
     expect(workflow.match(/^\s*uses: (.+)$/gm)).toEqual([
-      '        uses: actions/checkout@v4',
+      '        uses: actions/checkout@v7',
     ]);
     expect(workflow).not.toMatch(
       /\b(?:bun|npm|yarn|pnpm|cargo|wasm-pack|node|python\d*|bash|sh|curl|wget)\s/
@@ -118,7 +118,7 @@ describe('workflow execution safety', () => {
     expect(workflow).not.toMatch(
       /action-gh-release|build-push-action|\bgh release\b|\b(?:npm|bun) publish\b|\bdocker\s+(?:buildx\s+)?push\b|\bwrangler\b|\bgit push\b/
     );
-    expect(workflow).toContain('uses: actions/upload-artifact@v4');
+    expect(workflow).toContain('uses: actions/upload-artifact@v7');
     expect(workflow).toContain('path: macos-bar/dist/AI-Account-Center.app.zip');
   });
 

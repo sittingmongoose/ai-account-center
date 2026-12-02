@@ -25,7 +25,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
@@ -33,12 +33,12 @@ jobs:
           bun-version: '1.4.4'
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: '26'
 
       - name: Restore bun package cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ${{ env.BUN_INSTALL_CACHE_DIR }}
@@ -62,7 +62,7 @@ jobs:
       BUN_INSTALL_CACHE_DIR: ${{ github.workspace }}/.bun/install/cache
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
@@ -70,12 +70,12 @@ jobs:
           bun-version: '1.4.4'
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: '26'
 
       - name: Restore bun package cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ${{ env.BUN_INSTALL_CACHE_DIR }}
@@ -104,7 +104,7 @@ jobs:
       # (crates/aac-store), so its check keeps its own cache. The readers' crate is tested by
       # the workspace's rust-tests job; the dashboard links both, so no dist artifact is needed.
       - name: Restore history store crate cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry/index
@@ -114,7 +114,7 @@ jobs:
           key: ${{ runner.os }}-store-cargo-v3-${{ hashFiles('Cargo.lock', 'crates/aac-store/rust-toolchain.toml') }}
 
       - name: Upload dist artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: dist
           path: dist/
@@ -133,7 +133,7 @@ jobs:
       FAST_TEST_CEILING_SECONDS: '180'
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
@@ -141,12 +141,12 @@ jobs:
           bun-version: '1.4.4'
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: '26'
 
       - name: Restore bun package cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ${{ env.BUN_INSTALL_CACHE_DIR }}
@@ -156,7 +156,7 @@ jobs:
         run: bun install --frozen-lockfile
 
       - name: Download dist artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: dist
           path: dist/
@@ -217,7 +217,7 @@ jobs:
 
       - name: Keep the fast bucket's elapsed seconds
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: fast-bucket-timing
           path: fast-bucket.json
@@ -239,7 +239,7 @@ jobs:
       CARGO_PROFILE_TEST_DEBUG: '0'
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
@@ -247,12 +247,12 @@ jobs:
           bun-version: '1.4.4'
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: '26'
 
       - name: Restore bun package cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ${{ env.BUN_INSTALL_CACHE_DIR }}
@@ -268,7 +268,7 @@ jobs:
           toolchain: '1.99.1'
 
       - name: Restore Rust workspace test cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry/index
