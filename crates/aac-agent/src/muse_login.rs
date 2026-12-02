@@ -45,7 +45,10 @@ pub(crate) fn run(args: &Value) -> Result<Value, Failure> {
     #[cfg(not(target_os = "macos"))]
     {
         let _ = slot;
-        Ok(json!({"fallback":"python"}))
+        Err(Failure::new(
+            Cause::Refused,
+            "Muse identity is only available on Mac",
+        ))
     }
 }
 

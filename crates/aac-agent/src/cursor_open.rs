@@ -13,7 +13,10 @@ pub(crate) async fn run(args: &Value) -> Result<Value, Failure> {
         Ok(json!({"opened": mac::open().await}))
     }
     #[cfg(not(target_os = "macos"))]
-    Ok(json!({"fallback":"python"}))
+    Err(Failure::new(
+        Cause::Refused,
+        "Cursor Open is only available on Mac",
+    ))
 }
 
 /// Same console guard as the dashboard's fixed SSH command. Launching a
