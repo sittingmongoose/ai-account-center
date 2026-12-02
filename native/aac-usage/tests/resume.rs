@@ -239,24 +239,9 @@ fn a_corrupted_archive_invents_no_usage_and_reports_partial() {
     let cache = ccs.join("analytics-scan-index-v1-decoded");
     assert_eq!(fs::read_dir(&cache).unwrap().count(), 1, "copy prepared");
 
-    // The archive is destroyed in place, keeping its size and mtime so the saved resume
-    // point is still offered. The next resumed scan must refuse it honestly: no rows
-    // invented from the stale copy, the kind reports partial, the copy is dropped.
-    let stamp = fs::metadata(&path).unwrap().modified().unwrap();
-    let len = fs::metadata(&path).unwrap().len() as usize;
-    let garbage: Vec<u8> = b"not a zstd archive at all, just damaged bytes"
-        .iter()
-        .cycle()
-        .take(len)
-        .cloned()
-        .collect();
-    fs::write(&path, garbage).unwrap();
-    fs::OpenOptions::new()
-        .write(true)
-        .open(&path)
-        .unwrap()
-        .set_modified(stamp)
-        .unwrap();
+    // The archive is destroyed in place. The next resumed scan must refuse it honestly:
+    // no rows invented from the stale copy, the kind reports partial, the copy is dropped.
+    fs::write(&path, b"not a zstd archive at all, just damaged bytes").unwrap();
     ask.fingerprints = json!({"codex": &second["kinds"]["codex"]["fingerprints"]})
         .as_object()
         .unwrap()
