@@ -1437,9 +1437,6 @@ impl Collector {
     /// a completed `"store"` head becomes `"dirty"` so the next `messages: true` scan visits
     /// the store with bounded lookback; a headless cap-cut mark stays headless.
     pub fn carry_store_messages_dirty(&mut self, kind: &str, key: &str) {
-        if self.window_widened(kind, key) {
-            return;
-        }
         let kept = self.prior_print(kind, key).and_then(|prior| {
             prior
                 .msg_through()
@@ -1451,12 +1448,6 @@ impl Collector {
                 print.msg_head = head;
             });
         }
-    }
-
-    pub fn window_widened(&self, kind: &str, key: &str) -> bool {
-        self.prior_print(kind, key)
-            .and_then(PriorPrint::sqlite_min_date_ms)
-            .is_some_and(|previous| previous > self.min_date_ms)
     }
 
     /// Keep an earlier send's mark on an unchanged store's new print, so confirming the store

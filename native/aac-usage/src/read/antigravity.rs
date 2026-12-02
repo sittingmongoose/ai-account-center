@@ -867,16 +867,9 @@ struct Group {
     stamp: f64,
     quality: u8,
     tokens: [u64; 4],
+    /// The group's smallest record identity (empty when no candidate named one): the
+    /// per-message record's identity, stable across re-reads of the same databases.
     id: String,
-}
-
-fn step_id(keys: &[String]) -> String {
-    for field in ["antigravity:11:", "antigravity:12:", "antigravity:7:"] {
-        if let Some(id) = keys.iter().filter(|key| key.starts_with(field)).min() {
-            return id.clone();
-        }
-    }
-    keys.iter().min().cloned().unwrap_or_default()
 }
 
 /// Python's `_collect_antigravity`.
@@ -1025,16 +1018,11 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
             (groups[a].stamp, groups[a].quality)
         };
         let tokens: [u64; 4] = std::array::from_fn(|i| groups[a].tokens[i].max(groups[b].tokens[i]));
-        let (first_id, other_id) = if first_is_target {
-            (&groups[a].id, &groups[b].id)
-        } else {
-            (&groups[b].id, &groups[a].id)
-        };
-        let id = if first_id.is_empty() {
-            other_id.clone()
-        } else {
-            first_id.clone()
-        };
+        let id = [groups[a].id.clone(), groups[b].id.clone()]
+            .into_iter()
+            .filter(|id| !id.is_empty())
+            .min()
+            .unwrap_or_default();
         let source_size = groups[b].size;
         let target = &mut groups[a];
         target.tokens = tokens;
@@ -1059,7 +1047,7 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
                 stamp: candidate.stamp,
                 quality: candidate.quality,
                 tokens: candidate.tokens,
-                id: step_id(&candidate.keys),
+                id: candidate.keys.iter().min().cloned().unwrap_or_default(),
             });
             for key in &candidate.keys {
                 if let Some(existing) = identities.get(key).copied() {
