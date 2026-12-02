@@ -141,11 +141,12 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
     let mut unreadable = sqlite::Unreadable::default();
     // Per-message sends resume at the last sent node's created_at (the query's order; the
     // message time itself may come from the reply's own stamp). Rows still count in full.
-    let (sent, complete_before) = collector
+    let (sent, _) = collector
         .store_message_mark("devin", &filekey)
         .map(|(mark, complete)| (mark as i64, complete))
         .unwrap_or((i64::MIN, false));
-    let floor = if complete_before { sent.saturating_add(1) } else { sent };
+    // Inclusive, as zcode's: a reply appended in the mark's own second must still send.
+    let floor = sent;
     let mut mark = sent;
     let mut cut = false;
     for reply in replies {

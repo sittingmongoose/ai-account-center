@@ -1134,11 +1134,13 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
         }
     }
     pending.sort_by(|a, b| a.epoch_ms.cmp(&b.epoch_ms).then_with(|| a.key.cmp(&b.key)));
-    let (sent, complete_before) = collector
+    let (sent, _) = collector
         .store_message_mark("antigravity", &storekey)
         .map(|(mark, complete)| (mark as i64, complete))
         .unwrap_or((i64::MIN, false));
-    let floor = if complete_before { sent.saturating_add(1) } else { sent };
+    // Inclusive, as zcode's: stamps are second-resolution, so a step appended in the mark's
+    // own second must still send.
+    let floor = sent;
     let mut mark = sent;
     let mut complete = true;
     if collector.messages_wanted && collector.capture.is_none() {

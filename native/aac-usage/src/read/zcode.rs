@@ -234,12 +234,13 @@ fn scan_db(collector: &mut Collector, db: &Path, immutable: bool) -> &'static st
     // the cells' rule: the boundary hour the hour rows drop whole sends no messages either.
     if collector.messages_wanted && collector.capture.is_none() {
         let window = (collector.min_date_ms + 3_599_999).div_euclid(3_600_000) * 3_600_000;
-        let (sent, complete_before) = collector
+        let (sent, _) = collector
             .store_message_mark("zcode", &filekey)
             .map(|(mark, complete)| (mark as i64, complete))
             .unwrap_or((i64::MIN, false));
-        let resume = if complete_before { sent.saturating_add(1) } else { sent };
-        let bound = resume.max(window);
+        // Inclusive: a row appended later at the mark's own millisecond must still send;
+        // rows already sent at the mark repeat and dedupe by key.
+        let bound = sent.max(window);
         let mut mark = bound;
         // Streamed like Devin's replies: an ungrouped history is never held whole.
         let sent = (|| -> rusqlite::Result<bool> {
