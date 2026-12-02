@@ -1,7 +1,7 @@
 //! D7 Home spec: every case of tests/spec/views/home/cases.json (the dashboard's own JS tests, recorded, plus the
 //! synthetic zone and decline cases) built by `aac_views::home::build` from the case's envelope (its inputs and the
-//! presentation facts `homeReadInput` computed for them). A built view must match the JS bytes with the corrected
-//! meter freshness fields. Only cases named in declines.json may decline, for the listed reason.
+//! presentation facts `homeReadInput` computed for them). A built view must match the recorded bytes exactly.
+//! Only cases named in declines.json may decline, for the listed reason.
 use aac_api::home::HomeContext;
 use aac_status::read_context::Envelope;
 use aac_views::home::memo::Memos;
@@ -27,49 +27,8 @@ struct Case {
     /// `homeReadInput(...).presentation` (src/web-server/views/home-context.ts).
     presentation: serde_json::Value,
     /// `JSON.stringify` of the JS view, or null when the JS builder throws for this input.
-    #[serde(default, deserialize_with = "legacy_meter_freshness")]
+    #[serde(default)]
     expected: Option<String>,
-}
-
-// Keep the archived JS bytes on disk. The intentional D2 change to a meter without a value
-// only clears its sample text and replaces the inherited Live status. Compare every other
-// field, and the new freshness fields, against the resulting expected view.
-fn legacy_meter_freshness<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Option<String>, D::Error> {
-    use serde::de::Error;
-    use serde_json::Value;
-
-    fn meter(v: &mut Value) {
-        if v["hasValue"] == false {
-            v["sampled"] = Value::String(String::new());
-            if let Some(source) = v["source"].as_str().and_then(|s| s.strip_suffix(" · Live")) {
-                v["source"] = Value::String(format!("{source} · Unavailable"));
-            }
-        }
-    }
-
-    let Some(expected) = Option::<String>::deserialize(deserializer)? else {
-        return Ok(None);
-    };
-    let mut view: Value = serde_json::from_str(&expected).map_err(D::Error::custom)?;
-    for section in view["sections"].as_array_mut().into_iter().flatten() {
-        for row in section["rows"].as_array_mut().into_iter().flatten() {
-            for cell in row["cells"].as_array_mut().into_iter().flatten() {
-                meter(cell);
-            }
-        }
-    }
-    for card in view["cards"].as_array_mut().into_iter().flatten() {
-        for cell in card["meters"].as_array_mut().into_iter().flatten() {
-            meter(cell);
-        }
-    }
-    let mut writer = aac_views::js_json::Writer::plain(expected.len());
-    writer.value(&view);
-    String::from_utf8(writer.into_bytes())
-        .map(Some)
-        .map_err(D::Error::custom)
 }
 
 fn spec_dir() -> std::path::PathBuf {
