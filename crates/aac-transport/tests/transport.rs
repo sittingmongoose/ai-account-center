@@ -376,12 +376,14 @@ async fn remote_deadline_stops_the_child_and_grandchild_without_acknowledgement(
     fixture.scenario(json!({"mode": "lost-ack"}));
     let program = r#"
 from pathlib import Path
-import signal, subprocess, sys, time
+import os, signal, subprocess, sys, time
 
 signal.signal(signal.SIGTERM, signal.SIG_IGN)
 root, name = Path(sys.argv[1]), sys.argv[2]
 if name == 'child':
     subprocess.Popen([sys.executable, '-c', sys.argv[3], str(root), 'grandchild'])
+    subprocess.Popen([sys.executable, '-c', sys.argv[3], str(root), 'grouped'], preexec_fn=os.setpgrp)
+    subprocess.Popen([sys.executable, '-c', sys.argv[3], str(root), 'detached'], start_new_session=True)
 (root / (name + '-started')).touch()
 time.sleep(3)
 (root / (name + '-survived')).touch()
@@ -397,11 +399,11 @@ time.sleep(3)
     let options = CallOptions::new(Duration::from_secs(2), 1024);
     let result = fixture.computer.execute(&argv, &[], &options).await;
     assert!(matches!(result, Err(error) if error.cause == Cause::Timeout));
-    for name in ["child", "grandchild"] {
+    for name in ["child", "grandchild", "grouped", "detached"] {
         assert!(fixture.root.path().join(format!("{name}-started")).exists());
     }
     tokio::time::sleep(Duration::from_secs(3)).await;
-    for name in ["child", "grandchild"] {
+    for name in ["child", "grandchild", "grouped", "detached"] {
         assert!(
             !fixture
                 .root
@@ -414,8 +416,8 @@ time.sleep(3)
 }
 
 #[tokio::test]
-async fn remote_watchdog_preserves_control_bytes_and_cleans_up_after_an_early_exit() {
-    let fixture = Fixture::for_os(OperatingSystem::Mac);
+async fn remote_watchdog_preserves_control_bytes_and_redirected_background_work() {
+    let fixture = Fixture::new();
     fixture.scenario(json!({"mode": "execute"}));
     let program = r#"
 from pathlib import Path
@@ -428,7 +430,8 @@ if len(sys.argv) == 2:
     time.sleep(1)
     (root / 'survived').touch()
     sys.exit(0)
-subprocess.Popen([sys.executable, '-c', sys.argv[3], str(root)])
+subprocess.Popen([sys.executable, '-c', sys.argv[3], str(root)],
+                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 until = time.monotonic() + 3
 while not (root / 'started').exists():
     assert time.monotonic() < until
@@ -470,8 +473,98 @@ sys.exit(87)
         streamed.extend(chunk);
     }
     assert_eq!(streamed, result.stdout);
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !fixture.root.path().join("survived").exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("successful exit must preserve redirected background work");
+}
+
+#[tokio::test]
+async fn remote_startup_delay_does_not_extend_the_caller_deadline() {
+    let fixture = Fixture::new();
+    fixture.scenario(json!({"mode": "lost-ack", "launchDelay": 0.8}));
+    let marker = fixture.root.path().join("write");
+    let argv = [
+        "python3".into(),
+        "-c".into(),
+        "from pathlib import Path; import sys, time; p = Path(sys.argv[1]); p.with_suffix('.started').touch(); time.sleep(1.5); p.touch()".into(),
+        marker.as_os_str().into(),
+    ];
+    let options = CallOptions::new(Duration::from_secs(2), 1024);
+    let result = fixture.computer.execute(&argv, &[], &options).await;
+    assert!(matches!(result, Err(error) if error.cause == Cause::Timeout));
+    assert!(marker.with_extension("started").exists());
     tokio::time::sleep(Duration::from_secs(1)).await;
-    assert!(!fixture.root.path().join("survived").exists());
+    assert!(
+        !marker.exists(),
+        "remote command wrote after the caller deadline"
+    );
+}
+
+#[tokio::test]
+async fn a_remote_descendant_holding_an_output_pipe_stays_bound_to_the_deadline() {
+    let fixture = Fixture::new();
+    fixture.scenario(json!({"mode": "execute"}));
+    let marker = fixture.root.path().join("write");
+    let argv = [
+        "python3".into(),
+        "-c".into(),
+        "import subprocess, sys; subprocess.Popen([sys.executable, '-c', sys.argv[1], sys.argv[2]]); sys.exit(42)".into(),
+        "from pathlib import Path; import sys, time; p = Path(sys.argv[1]); p.with_suffix('.started').touch(); time.sleep(3); p.touch()".into(),
+        marker.as_os_str().into(),
+    ];
+    let options = CallOptions::new(Duration::from_secs(2), 1024);
+    let result = fixture.computer.execute(&argv, &[], &options).await;
+    assert!(matches!(result, Err(error) if error.cause == Cause::Timeout));
+    assert!(marker.with_extension("started").exists());
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(
+        !marker.exists(),
+        "the inherited stream kept remote work running"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn denying_remote_process_group_setup_cannot_kill_an_unrelated_sibling() {
+    let fixture = Fixture::new();
+    let relay = r#"
+from pathlib import Path
+import ctypes, errno, os, subprocess, sys
+
+root = Path(sys.argv[2])
+sibling = subprocess.Popen([sys.executable, '-c',
+    'from pathlib import Path; import sys, time; time.sleep(1.6); Path(sys.argv[1]).touch()',
+    str(root / 'sibling-finished')], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+seccomp = ctypes.CDLL('libseccomp.so.2')
+seccomp.seccomp_init.argtypes = [ctypes.c_uint32]
+seccomp.seccomp_init.restype = ctypes.c_void_p
+seccomp.seccomp_syscall_resolve_name.argtypes = [ctypes.c_char_p]
+seccomp.seccomp_rule_add.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int, ctypes.c_uint]
+seccomp.seccomp_load.argtypes = [ctypes.c_void_p]
+seccomp.seccomp_release.argtypes = [ctypes.c_void_p]
+
+def deny_setpgid():
+    policy = seccomp.seccomp_init(0x7fff0000)
+    syscall_name = seccomp.seccomp_syscall_resolve_name(b'setpgid')
+    if not policy or syscall_name < 0 or seccomp.seccomp_rule_add(policy, 0x00050000 | errno.EPERM, syscall_name, 0) or seccomp.seccomp_load(policy):
+        os._exit(126)
+    seccomp.seccomp_release(policy)
+    (root / 'group-filter-installed').touch()
+
+subprocess.run(['/bin/sh', '-c', sys.argv[1]], preexec_fn=deny_setpgid, check=False)
+sibling.wait()
+"#;
+    fixture.scenario(json!({"mode": "group-denied", "relay": relay}));
+    let argv = ["/bin/sleep".into(), "3".into()];
+    let options = CallOptions::new(Duration::from_secs(1), 1024);
+    let _ = fixture.computer.execute(&argv, &[], &options).await;
+    assert!(fixture.root.path().join("group-filter-installed").exists());
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(fixture.root.path().join("sibling-finished").exists());
 }
 
 #[tokio::test]

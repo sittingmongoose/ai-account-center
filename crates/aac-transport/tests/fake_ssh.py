@@ -41,6 +41,7 @@ elif mode == "flood":
     sys.stdout.flush()
     sys.stderr.write("x" * 65536)
 elif mode == "lost-ack":
+    time.sleep(scenario.get("launchDelay", 0))
     remote = subprocess.Popen(
         ["/bin/sh", "-c", argv[-1]],
         stdout=subprocess.DEVNULL,
@@ -49,6 +50,12 @@ elif mode == "lost-ack":
     )
     remote.wait()
     time.sleep(5)
+elif mode == "group-denied":
+    remote = subprocess.Popen(
+        [sys.executable, "-c", scenario["relay"], argv[-1], str(root)],
+        start_new_session=True,
+    )
+    sys.exit(remote.wait())
 elif mode == "execute":
     os.execv("/bin/sh", ["/bin/sh", "-c", argv[-1]])
 elif mode == "shipping":
