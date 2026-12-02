@@ -734,3 +734,54 @@ test('a fast return recomposes with the dashboard enter just read, read once (Ne
   assert.deepEqual(quotaRowIds(sent), ['fixture-1', 'fixture-3']);
   controller.stop();
 });
+
+// R25 L2: the superseded refresh's early return cleared `fetching` even though the newer
+// refresh owns it. With a kept (restored) answer on screen, the strip's Updating comes from
+// `restored && fetching`, so a tick in that window dropped Updating while the newer read was
+// still out. The stale return may clear the flag only when its own generation still owns it.
+test('a superseded refresh leaves the newer refreshs fetching flag alone (R25 L2)', async () => {
+  const store = storage();
+  const seed = make(defaultRoutes(), { storage: store });
+  seed.controller.show();
+  await flushFakeResponses();
+  seed.controller.hide(); // the answer is kept for the next visit
+  seed.controller.stop();
+
+  let releaseDash;
+  let releaseView;
+  let dashCalls = 0;
+  let viewCallsHeld = 0;
+  const routes = defaultRoutes({
+    '/api/accounts/dashboard': () => {
+      dashCalls++;
+      if (dashCalls === 1) {
+        return new Promise((resolve) => { releaseDash = () => resolve({ status: 200, body: dashboard() }); });
+      }
+      return { status: 200, body: dashboard() };
+    },
+    '/api/views/analytics': () => {
+      viewCallsHeld++;
+      if (viewCallsHeld === 1) {
+        return new Promise((resolve) => { releaseView = () => resolve({ status: 200, body: answerFor({}) }); });
+      }
+      return { status: 200, body: answerFor({}) };
+    },
+  });
+  const { controller, sent, c } = make(routes, { storage: store });
+  controller.show(); // draws the kept answer; its refresh waits on the held dashboard read
+  await flushFakeResponses();
+  controller.act('analytics-refresh'); // supersedes it; its own view read is still out below
+  await flushFakeResponses();
+  await flushFakeResponses();
+  releaseDash(); // the first refresh's dashboard read lands, a generation late
+  await flushFakeResponses();
+  await c.run(HEAD_EVERY_MS); // the 15 s tick rewrites the strip from the flags as they stand
+  const fresh = JSON.parse(last(sent, 'analytics-fresh'));
+  assert.equal(fresh.updating, true, 'Updating stays while the newer read is out');
+  releaseView();
+  await flushFakeResponses();
+  await flushFakeResponses();
+  assert.deepEqual(JSON.parse(last(sent, 'analytics-loading')), { loading: false, error: '' });
+  assert.equal(controller.state().hasPayload, true);
+  controller.stop();
+});
