@@ -995,7 +995,7 @@ impl OwnedStore {
             }
             struct UnlinkAtGuard<'a> {
                 dir: &'a File,
-                name: String,
+                name: std::ffi::OsString,
                 armed: bool,
             }
             impl Drop for UnlinkAtGuard<'_> {
@@ -1007,11 +1007,11 @@ impl OwnedStore {
             }
             let mut opened = None;
             for _ in 0..16 {
-                let candidate = format!(
-                    ".{}.{}.tmp",
-                    name.to_string_lossy(),
-                    profile_writes::random_hex_16()?
-                );
+                let mut candidate = std::ffi::OsString::from(".");
+                candidate.push(name);
+                candidate.push(".");
+                candidate.push(profile_writes::random_hex_16()?);
+                candidate.push(".tmp");
                 match rustix::fs::openat(
                     dir,
                     &candidate,
@@ -1096,16 +1096,13 @@ impl OwnedStore {
             let parent_dir = windows_acl::open_dir(parent)?;
             let mut opened = None;
             for _ in 0..16 {
-                let candidate = format!(
-                    ".{}.{}.tmp",
-                    name.to_string_lossy(),
-                    profile_writes::random_hex_16()?
-                );
+                let mut candidate = std::ffi::OsString::from(".");
+                candidate.push(name);
+                candidate.push(".");
+                candidate.push(profile_writes::random_hex_16()?);
+                candidate.push(".tmp");
                 let created = if self.mode == 0o600 {
-                    windows_acl::create_owner_only_file_at(
-                        &parent_dir,
-                        std::ffi::OsStr::new(&candidate),
-                    )
+                    windows_acl::create_owner_only_file_at(&parent_dir, &candidate)
                 } else {
                     fs::OpenOptions::new()
                         .write(true)

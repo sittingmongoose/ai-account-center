@@ -1,5 +1,6 @@
 //! Provider files whose existing transaction lock also coordinates the TypeScript fallback.
 use super::{read_bounded, require_absolute, sync_directory};
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io::{self, Write};
 #[cfg(unix)]
@@ -67,7 +68,12 @@ pub(crate) fn open_owned_dir(dir: &Path) -> io::Result<File> {
     }
 }
 
-pub(crate) fn open_owned_child_dir(parent: &File, name: &str, private: bool) -> io::Result<File> {
+pub(crate) fn open_owned_child_dir(
+    parent: &File,
+    name: impl AsRef<OsStr>,
+    private: bool,
+) -> io::Result<File> {
+    let name = name.as_ref();
     #[cfg(unix)]
     {
         use rustix::fs::{Mode, OFlags};
@@ -89,19 +95,20 @@ pub(crate) fn open_owned_child_dir(parent: &File, name: &str, private: bool) -> 
     #[cfg(windows)]
     {
         let _ = private;
-        super::windows_acl::open_dir_at(parent, std::ffi::OsStr::new(name))
+        super::windows_acl::open_dir_at(parent, name)
     }
 }
 
-pub(crate) fn create_private_dir_at(parent: &File, name: &str) -> io::Result<File> {
-    create_private_dir_at_with(parent, name, &mut || {})
+pub(crate) fn create_private_dir_at(parent: &File, name: impl AsRef<OsStr>) -> io::Result<File> {
+    create_private_dir_at_with(parent, name.as_ref(), &mut || {})
 }
 
 pub(crate) fn create_private_dir_at_with(
     parent: &File,
-    name: &str,
+    name: impl AsRef<OsStr>,
     between: &mut dyn FnMut(),
 ) -> io::Result<File> {
+    let name = name.as_ref();
     #[cfg(unix)]
     {
         use rustix::fs::{AtFlags, Mode, OFlags};
@@ -138,13 +145,18 @@ pub(crate) fn create_private_dir_at_with(
     }
     #[cfg(windows)]
     {
-        let dir = super::windows_acl::create_owner_only_dir_at(parent, std::ffi::OsStr::new(name))?;
+        let dir = super::windows_acl::create_owner_only_dir_at(parent, name)?;
         between();
         Ok(dir)
     }
 }
 
-pub(crate) fn ensure_owned_child_dir(parent: &File, name: &str, private: bool) -> io::Result<File> {
+pub(crate) fn ensure_owned_child_dir(
+    parent: &File,
+    name: impl AsRef<OsStr>,
+    private: bool,
+) -> io::Result<File> {
+    let name = name.as_ref();
     match create_private_dir_at(parent, name) {
         Ok(dir) => Ok(dir),
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
@@ -154,15 +166,28 @@ pub(crate) fn ensure_owned_child_dir(parent: &File, name: &str, private: bool) -
     }
 }
 
-pub(crate) fn create_file_at(
+pub(crate) fn create_file_at_with(
     parent: &File,
-    name: &str,
-    content: &[u8],
+    name: impl AsRef<OsStr>,
     mode: u32,
+    write: impl FnOnce(&mut File) -> io::Result<()>,
 ) -> io::Result<File> {
+    let name = name.as_ref();
     #[cfg(unix)]
     {
         use rustix::fs::{AtFlags, Mode, OFlags};
+        struct UnlinkOnDrop<'a> {
+            parent: &'a File,
+            name: &'a OsStr,
+            armed: bool,
+        }
+        impl Drop for UnlinkOnDrop<'_> {
+            fn drop(&mut self) {
+                if self.armed {
+                    let _ = rustix::fs::unlinkat(self.parent, self.name, AtFlags::empty());
+                }
+            }
+        }
         let fd = rustix::fs::openat(
             parent,
             name,
@@ -170,26 +195,47 @@ pub(crate) fn create_file_at(
             Mode::from_raw_mode(mode),
         )
         .map_err(io::Error::from)?;
+        let mut guard = UnlinkOnDrop {
+            parent,
+            name,
+            armed: true,
+        };
         let mut file = File::from(fd);
-        let written = rustix::fs::fchmod(&file, Mode::from_raw_mode(mode))
-            .map_err(io::Error::from)
-            .and_then(|()| file.write_all(content))
-            .and_then(|()| file.sync_all());
-        if let Err(error) = written {
-            let _ = rustix::fs::unlinkat(parent, name, AtFlags::empty());
-            return Err(error);
-        }
+        rustix::fs::fchmod(&file, Mode::from_raw_mode(mode)).map_err(io::Error::from)?;
+        write(&mut file)?;
+        file.sync_all()?;
+        guard.armed = false;
         Ok(file)
     }
     #[cfg(windows)]
     {
         let _ = mode;
-        let mut file =
-            super::windows_acl::create_owner_only_file_at(parent, std::ffi::OsStr::new(name))?;
-        file.write_all(content)?;
+        struct DeleteOnDrop(Option<File>);
+        impl Drop for DeleteOnDrop {
+            fn drop(&mut self) {
+                if let Some(file) = self.0.take() {
+                    let _ = super::windows_acl::mark_delete_on_close(&file);
+                    drop(file);
+                }
+            }
+        }
+        let mut guard = DeleteOnDrop(Some(super::windows_acl::create_owner_only_file_at(
+            parent, name,
+        )?));
+        let file = guard.0.as_mut().ok_or_else(refused)?;
+        write(file)?;
         file.sync_all()?;
-        Ok(file)
+        guard.0.take().ok_or_else(refused)
     }
+}
+
+pub(crate) fn create_file_at(
+    parent: &File,
+    name: impl AsRef<OsStr>,
+    content: &[u8],
+    mode: u32,
+) -> io::Result<File> {
+    create_file_at_with(parent, name, mode, |file| file.write_all(content))
 }
 
 /// True when the canonical spelling of `dir` still names `dir` itself, so a link or junction that
@@ -205,12 +251,17 @@ fn is_this_directory(dir: &Path) -> io::Result<bool> {
     }
     #[cfg(windows)]
     {
-        let text = dir.to_string_lossy();
-        let verbatim = text.strip_prefix(r"\\").map_or_else(
-            || format!(r"\\?\{text}"),
-            |share| format!(r"\\?\UNC\{share}"),
-        );
-        if canonical == Path::new(&verbatim) {
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+        let wide: Vec<u16> = dir.as_os_str().encode_wide().collect();
+        let verbatim: Vec<u16> = if wide.starts_with(&[u16::from(b'\\'), u16::from(b'\\')]) {
+            r"\\?\UNC\"
+                .encode_utf16()
+                .chain(wide.into_iter().skip(2))
+                .collect()
+        } else {
+            r"\\?\".encode_utf16().chain(wide).collect()
+        };
+        if canonical == Path::new(&OsString::from_wide(&verbatim)) {
             return Ok(true);
         }
     }
@@ -681,7 +732,8 @@ impl Drop for ClaimDropGuard {
     }
 }
 
-fn lock_entry_exists(parent_dir: &File, target: &Path, name: &str) -> bool {
+fn lock_entry_exists(parent_dir: &File, target: &Path, name: impl AsRef<OsStr>) -> bool {
+    let name = name.as_ref();
     #[cfg(unix)]
     {
         let _ = target;
@@ -694,7 +746,8 @@ fn lock_entry_exists(parent_dir: &File, target: &Path, name: &str) -> bool {
     }
 }
 
-fn open_lock_dir_at(parent_dir: &File, name: &str) -> io::Result<File> {
+fn open_lock_dir_at(parent_dir: &File, name: impl AsRef<OsStr>) -> io::Result<File> {
+    let name = name.as_ref();
     #[cfg(unix)]
     {
         use rustix::fs::{Mode, OFlags};
@@ -713,7 +766,7 @@ fn open_lock_dir_at(parent_dir: &File, name: &str) -> io::Result<File> {
     }
     #[cfg(windows)]
     {
-        super::windows_acl::open_dir_at(parent_dir, std::ffi::OsStr::new(name))
+        super::windows_acl::open_dir_at(parent_dir, name)
     }
 }
 
@@ -762,6 +815,18 @@ fn stage_lock_folder_at_with<'a>(
     holder_record: &[u8],
     between: &mut dyn FnMut(),
 ) -> io::Result<StagedLockFolder<'a>> {
+    stage_lock_folder_with_writer(parent_dir, parent_path, prefix, between, |file| {
+        file.write_all(holder_record)
+    })
+}
+
+fn stage_lock_folder_with_writer<'a>(
+    parent_dir: &'a File,
+    parent_path: &'a Path,
+    prefix: &str,
+    between: &mut dyn FnMut(),
+    write_holder: impl FnOnce(&mut File) -> io::Result<()>,
+) -> io::Result<StagedLockFolder<'a>> {
     #[cfg(unix)]
     let _ = parent_path;
     let mut name = String::new();
@@ -789,33 +854,36 @@ fn stage_lock_folder_at_with<'a>(
             armed: true,
         };
         let stage_dir = staged.dir.as_ref().ok_or_else(refused)?;
-        let holder = create_file_at(stage_dir, "holder.json", holder_record, 0o600)?;
+        let holder = create_file_at_with(stage_dir, "holder.json", 0o600, write_holder)?;
         rustix::fs::fsync(stage_dir).map_err(io::Error::from)?;
         staged.holder = Some(holder);
         Ok(staged)
     }
     #[cfg(windows)]
     {
-        let holder = match create_file_at(&dir, "holder.json", holder_record, 0o600) {
-            Ok(file) => file,
-            Err(error) => {
-                drop(dir);
-                let _ = fs::remove_dir(parent_path.join(&name));
-                return Err(error);
+        struct StageDirGuard {
+            path: PathBuf,
+            armed: bool,
+        }
+        impl Drop for StageDirGuard {
+            fn drop(&mut self) {
+                if self.armed {
+                    let _ = fs::remove_file(self.path.join("holder.json"));
+                    let _ = fs::remove_dir(&self.path);
+                }
             }
+        }
+        let mut dir_guard = StageDirGuard {
+            path: parent_path.join(&name),
+            armed: true,
         };
+        let dir = dir;
+        let holder = create_file_at_with(&dir, "holder.json", 0o600, write_holder)?;
         let keys = file_key(&dir).and_then(|d| Ok((d, file_key(&holder)?)));
         drop(holder);
         drop(dir);
-        let (dir_key, holder_key) = match keys {
-            Ok(keys) => keys,
-            Err(error) => {
-                let stage = parent_path.join(&name);
-                let _ = fs::remove_file(stage.join("holder.json"));
-                let _ = fs::remove_dir(stage);
-                return Err(error);
-            }
-        };
+        let (dir_key, holder_key) = keys?;
+        dir_guard.armed = false;
         Ok(StagedLockFolder {
             parent_dir,
             parent_path,
@@ -829,8 +897,9 @@ fn stage_lock_folder_at_with<'a>(
 
 fn place_lock_folder_at(
     mut staged: StagedLockFolder<'_>,
-    target_name: &str,
+    target_name: impl AsRef<OsStr>,
 ) -> io::Result<(File, File)> {
+    let target_name = target_name.as_ref();
     #[cfg(unix)]
     {
         match rustix::fs::statat(
@@ -881,13 +950,11 @@ fn place_lock_folder_at(
         }
         fs::rename(staged.parent_path.join(&staged.name), &target)?;
         staged.armed = false;
-        let directory =
-            super::windows_acl::open_dir_at(staged.parent_dir, std::ffi::OsStr::new(target_name))?;
+        let directory = super::windows_acl::open_dir_at(staged.parent_dir, target_name)?;
         if file_key(&directory)? != staged.dir_key {
             return Err(refused());
         }
-        let holder =
-            super::windows_acl::open_file_at(&directory, std::ffi::OsStr::new("holder.json"))?;
+        let holder = super::windows_acl::open_file_at(&directory, OsStr::new("holder.json"))?;
         if file_key(&holder)? != staged.holder_key {
             return Err(refused());
         }
@@ -933,10 +1000,11 @@ fn stale_lock_reason(
 fn move_lock_aside(
     parent_dir: &File,
     parent: &Path,
-    lock_name: &str,
+    lock_name: impl AsRef<OsStr>,
     judged: File,
     prefix: &str,
 ) -> Option<PathBuf> {
+    let lock_name = lock_name.as_ref();
     let lock = parent.join(lock_name);
     if !matches_named(&judged, &lock, true).unwrap_or(false) {
         return None;
@@ -979,11 +1047,8 @@ fn discard_stale_lock_dir(aside: &Path) {
     let Ok(entries) = fs::read_dir(aside) else {
         return;
     };
-    let names: Vec<String> = entries
-        .flatten()
-        .filter_map(|e| e.file_name().into_string().ok())
-        .collect();
-    if names.len() == 1 && names[0] == "holder.json" {
+    let names: Vec<OsString> = entries.flatten().map(|e| e.file_name()).collect();
+    if names.len() == 1 && names[0] == OsStr::new("holder.json") {
         let _ = fs::remove_file(aside.join("holder.json"));
     }
     if fs::read_dir(aside).is_ok_and(|mut it| it.next().is_none()) {
@@ -1374,7 +1439,6 @@ fn copy_profile_entries_at(
     for entry in fs::read_dir(source)? {
         let entry = entry?;
         let file_name = entry.file_name();
-        let name = file_name.to_str().ok_or_else(refused)?;
         let from = entry.path();
         let to = target.join(&file_name);
         let expected = fs::symlink_metadata(&from)?;
@@ -1382,7 +1446,7 @@ fn copy_profile_entries_at(
             let link = fs::read_link(&from)?;
             let link = crate::path::node::resolve(source, &link).map_err(|_| refused())?;
             #[cfg(unix)]
-            rustix::fs::symlinkat(link, target_dir, name).map_err(io::Error::from)?;
+            rustix::fs::symlinkat(link, target_dir, &file_name).map_err(io::Error::from)?;
             #[cfg(windows)]
             {
                 use std::os::windows::fs::{FileTypeExt, symlink_dir, symlink_file};
@@ -1393,8 +1457,8 @@ fn copy_profile_entries_at(
                 }
             }
         } else if expected.is_dir() {
-            let child_source = open_owned_child_dir(source_dir, name, false)?;
-            let child_target = create_private_dir_at(target_dir, name)?;
+            let child_source = open_owned_child_dir(source_dir, &file_name, false)?;
+            let child_target = create_private_dir_at(target_dir, &file_name)?;
             copy_profile_entries_at(&child_source, &from, &child_target, &to)?;
         } else if expected.is_file() {
             #[cfg(unix)]
@@ -1402,7 +1466,7 @@ fn copy_profile_entries_at(
                 use rustix::fs::{Mode, OFlags};
                 let in_fd = rustix::fs::openat(
                     source_dir,
-                    name,
+                    &file_name,
                     OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
                     Mode::empty(),
                 )
@@ -1415,30 +1479,16 @@ fn copy_profile_entries_at(
                     return Err(refused());
                 }
                 let mode = actual.mode() & 0o777;
-                let out_fd = rustix::fs::openat(
-                    target_dir,
-                    name,
-                    OFlags::WRONLY
-                        | OFlags::CREATE
-                        | OFlags::EXCL
-                        | OFlags::NOFOLLOW
-                        | OFlags::CLOEXEC,
-                    Mode::from_raw_mode(mode),
-                )
-                .map_err(io::Error::from)?;
-                let mut output = File::from(out_fd);
-                rustix::fs::fchmod(&output, Mode::from_raw_mode(mode)).map_err(io::Error::from)?;
-                io::copy(&mut input, &mut output)?;
-                output.sync_all()?;
+                let _ = create_file_at_with(target_dir, &file_name, mode, |output| {
+                    io::copy(&mut input, output).map(|_| ())
+                })?;
             }
             #[cfg(windows)]
             {
-                let _ = source_dir;
-                let mut input = open_leaf(&from, false)?;
-                let mut output =
-                    super::windows_acl::create_owner_only_file_at(target_dir, &file_name)?;
-                io::copy(&mut input, &mut output)?;
-                output.sync_all()?;
+                let mut input = super::windows_acl::open_read_file_at(source_dir, &file_name)?;
+                let _ = create_file_at_with(target_dir, &file_name, 0o600, |output| {
+                    io::copy(&mut input, output).map(|_| ())
+                })?;
             }
         } else {
             return Err(refused());
@@ -1578,7 +1628,13 @@ fn replace(mut file: StagedFile, target: &Path) -> io::Result<()> {
     }
 }
 
-fn publish_at(parent_dir: File, parent_path: &Path, leaf: &str, bytes: &[u8]) -> io::Result<()> {
+fn publish_at(
+    parent_dir: File,
+    parent_path: &Path,
+    leaf: impl AsRef<OsStr>,
+    bytes: &[u8],
+) -> io::Result<()> {
+    let leaf = leaf.as_ref();
     #[cfg(unix)]
     {
         let mut file = stage_at(parent_dir, parent_path, bytes)?;
@@ -1994,6 +2050,38 @@ mod tests {
             ino
         )?);
         assert!(!marker.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn failed_staged_write_leaves_no_incomplete_file_or_lock_folder()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        AntigravityMaintenanceLease::initialize(&root)?;
+        let parent = root.join("antigravity-profiles");
+        let root_dir = open_owned_dir(&root)?;
+        let parent_dir = open_owned_child_dir(&root_dir, "antigravity-profiles", true)?;
+
+        let partial = create_file_at_with(&parent_dir, "partial.tmp", 0o600, |file| {
+            file.write_all(b"incomplete")?;
+            Err(io::Error::other("simulated write failure"))
+        });
+        assert!(partial.is_err());
+        assert!(!parent.join("partial.tmp").exists());
+
+        let failed_lock = stage_lock_folder_with_writer(
+            &parent_dir,
+            &parent,
+            ".transaction-lock.new-",
+            &mut || {},
+            |file| {
+                file.write_all(b"partial-holder")?;
+                Err(io::Error::other("simulated holder failure"))
+            },
+        );
+        assert!(failed_lock.is_err());
+        assert_eq!(fs::read_dir(&parent)?.count(), 0);
         Ok(())
     }
 }

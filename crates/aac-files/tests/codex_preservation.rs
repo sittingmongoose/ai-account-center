@@ -1,9 +1,14 @@
 //! Exercise staged Codex removal under the activation lease.
-#![cfg(unix)]
 
+use aac_files::profile_writes::CodexLease;
+#[cfg(unix)]
 use aac_files::profile_writes::LegacyLease;
-use std::{fs, os::unix::fs::symlink};
+use std::ffi::OsString;
+use std::fs;
+#[cfg(unix)]
+use std::os::unix::fs::symlink;
 
+#[cfg(unix)]
 #[test]
 fn preserves_only_the_staged_profile_under_its_activation_lease() -> std::io::Result<()> {
     let temp = tempfile::tempdir()?;
@@ -42,6 +47,115 @@ fn preserves_only_the_staged_profile_under_its_activation_lease() -> std::io::Re
     );
     assert!(lease.codex_discard(&root, &home, "profile").is_err());
     lease.codex_discard(&root, &home, staged)?;
+    assert!(!source.exists());
+    assert!(backup.is_dir());
+    Ok(())
+}
+
+fn native_non_utf8_names() -> (OsString, OsString, OsString) {
+    #[cfg(unix)]
+    {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+        (
+            OsStr::from_bytes(b"note-\xff.txt").to_os_string(),
+            OsStr::from_bytes(b"nested-\xfe").to_os_string(),
+            OsStr::from_bytes(b"child-\x80.bin").to_os_string(),
+        )
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStringExt;
+        (
+            OsString::from_wide(&[
+                u16::from(b'n'),
+                u16::from(b'o'),
+                u16::from(b't'),
+                u16::from(b'e'),
+                u16::from(b'-'),
+                0xD800,
+                u16::from(b'.'),
+                u16::from(b't'),
+                u16::from(b'x'),
+                u16::from(b't'),
+            ]),
+            OsString::from_wide(&[
+                u16::from(b'n'),
+                u16::from(b'e'),
+                u16::from(b's'),
+                u16::from(b't'),
+                u16::from(b'e'),
+                u16::from(b'd'),
+                u16::from(b'-'),
+                0xDC00,
+            ]),
+            OsString::from_wide(&[
+                u16::from(b'c'),
+                u16::from(b'h'),
+                u16::from(b'i'),
+                u16::from(b'l'),
+                u16::from(b'd'),
+                u16::from(b'-'),
+                0xD800,
+                u16::from(b'.'),
+                u16::from(b'b'),
+                u16::from(b'i'),
+                u16::from(b'n'),
+            ]),
+        )
+    }
+}
+
+#[test]
+fn preserves_native_non_utf8_profile_entries_under_codex_lease() -> std::io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let home = root.join("codex");
+    let instances = root.join("codex-instances");
+    let staged = "profile.deleting.456.native";
+    let preserved = "profile.preserved.456.native";
+    let source = instances.join(staged);
+    let backup = instances.join(preserved);
+    let (top_file, nested_dir, nested_file) = native_non_utf8_names();
+    assert!(top_file.to_str().is_none());
+    assert!(nested_dir.to_str().is_none());
+    assert!(nested_file.to_str().is_none());
+
+    fs::create_dir_all(source.join(&nested_dir))?;
+    fs::write(source.join(&top_file), b"top-native-bytes")?;
+    fs::write(
+        source.join(&nested_dir).join(&nested_file),
+        b"nested-native-bytes",
+    )?;
+
+    let lease = CodexLease::activation(&home)?;
+    lease
+        .writer()
+        .codex_preserve(&root, &home, staged, preserved)?;
+
+    assert_eq!(fs::read(backup.join(&top_file))?, b"top-native-bytes");
+    assert_eq!(
+        fs::read(backup.join(&nested_dir).join(&nested_file))?,
+        b"nested-native-bytes"
+    );
+
+    #[cfg(windows)]
+    {
+        use aac_files::read::{Ancestors, Mode, Read, ReadPolicy, read};
+        let policy = ReadPolicy::capped(1024)
+            .mode(Mode::OwnerOnly)
+            .ancestors(Ancestors::NoLinkBelow(&root));
+        assert!(matches!(
+            read(&backup.join(&top_file), &policy),
+            Read::Bytes(ref bytes, _) if bytes == b"top-native-bytes"
+        ));
+        assert!(matches!(
+            read(&backup.join(&nested_dir).join(&nested_file), &policy),
+            Read::Bytes(ref bytes, _) if bytes == b"nested-native-bytes"
+        ));
+    }
+
+    lease.writer().codex_discard(&root, &home, staged)?;
     assert!(!source.exists());
     assert!(backup.is_dir());
     Ok(())

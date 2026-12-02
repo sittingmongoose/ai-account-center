@@ -37,11 +37,12 @@ use windows_sys::{
             TokenUser,
         },
         Storage::FileSystem::{
-            CREATE_NEW, CreateFileW, FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_ALL_ACCESS,
+            CREATE_NEW, CreateFileW, DELETE, FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_ALL_ACCESS,
             FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT,
-            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_WRITE,
-            FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
-            FILE_SHARE_WRITE, FILE_TRAVERSE, SYNCHRONIZE,
+            FILE_DISPOSITION_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+            FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES,
+            FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE,
+            FileDispositionInfo, SYNCHRONIZE, SetFileInformationByHandle,
         },
         System::{
             IO::IO_STATUS_BLOCK,
@@ -336,6 +337,21 @@ pub(crate) fn open_file_at(dir: &File, name: &std::ffi::OsStr) -> io::Result<Fil
     Ok(file)
 }
 
+pub(crate) fn open_read_file_at(dir: &File, name: &std::ffi::OsStr) -> io::Result<File> {
+    use std::os::windows::fs::MetadataExt;
+    let file = nt_open_at(
+        dir,
+        name,
+        FILE_GENERIC_READ | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+        FILE_NON_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT,
+    )?;
+    let meta = file.metadata()?;
+    if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 || !meta.is_file() {
+        return Err(io::Error::other("provider file write refused"));
+    }
+    Ok(file)
+}
+
 pub(crate) fn create_owner_only_dir_at(dir: &File, name: &std::ffi::OsStr) -> io::Result<File> {
     nt_create_owner_only_at(
         dir,
@@ -352,12 +368,28 @@ pub(crate) fn create_owner_only_file_at(dir: &File, name: &std::ffi::OsStr) -> i
     nt_create_owner_only_at(
         dir,
         name,
-        FILE_GENERIC_WRITE | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+        FILE_GENERIC_WRITE | FILE_READ_ATTRIBUTES | DELETE | SYNCHRONIZE,
         FILE_ATTRIBUTE_NORMAL,
         0,
         FILE_NON_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT,
         false,
     )
+}
+
+pub(crate) fn mark_delete_on_close(file: &File) -> io::Result<()> {
+    let info = FILE_DISPOSITION_INFO { DeleteFile: true };
+    if unsafe {
+        SetFileInformationByHandle(
+            file.as_raw_handle(),
+            FileDispositionInfo,
+            addr_of!(info).cast(),
+            size_of::<FILE_DISPOSITION_INFO>() as u32,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 /// Create a new Windows file with a protected DACL granting access only to the current user.
