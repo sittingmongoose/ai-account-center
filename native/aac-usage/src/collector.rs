@@ -1380,10 +1380,16 @@ impl Collector {
         }
     }
 
+    /// Bounded lookback on a completed changed-store resume so overlapping turns, streaming
+    /// replies, and late Antigravity step updates stamped slightly before the shared watermark
+    /// still emit as messages (the Store deduplicates repeats by key).
+    pub const STORE_RESUME_LOOKBACK_SECS: i64 = 30 * 60;
+    pub const STORE_RESUME_LOOKBACK_MS: i64 = Self::STORE_RESUME_LOOKBACK_SECS * 1000;
+
     /// A whole-store reader's resume mark from its prior print: the ordering value (the last
-    /// sent row's time, in the reader's own unit) its next send starts from, and whether that
-    /// send completed. The next send resumes at the mark itself: rows already sent there
-    /// repeat and dedupe by key, and a row appended later at the mark still sends. None
+    /// sent row's time, in the reader's own unit) its next send starts from, and whether a
+    /// prior completed send stands (`"store"` or `"dirty"` — both use the bounded lookback
+    /// window; a cap-cut send has no head and resumes exact/inclusive at the mark). None
     /// before the first send.
     pub fn store_message_mark(&self, kind: &str, key: &str) -> Option<(u64, bool)> {
         self.prior_print(kind, key)
@@ -1391,25 +1397,46 @@ impl Collector {
     }
 
     /// Whether a whole-store reader's messages still owe a send: messages are asked for, an
-    /// earlier read fingerprinted the store, and that print recorded no send or only a
-    /// cap-cut one (a mark with no head, as a line file's capped send records). Such a store
-    /// is read again even when it did not change, and the send resumes at the mark.
+    /// earlier read fingerprinted the store, and that print recorded no send, a cap-cut send
+    /// (headless), or a changed `messages: false` read (`"dirty"`). Such a store is read again
+    /// even when it did not change, and the send resumes from the mark.
     pub fn store_messages_unsent(&self, kind: &str, key: &str) -> bool {
         self.messages_wanted
-            && self
-                .prior_print(kind, key)
-                .is_some_and(|prior| prior.msg_through().is_none() || prior.msg_head().is_none())
+            && self.prior_print(kind, key).is_some_and(|prior| {
+                prior.msg_through().is_none() || !prior.msg_head().is_some_and(|head| head.eq_str("store"))
+            })
     }
 
     /// Record a whole-store send's resume mark on its pending print. A complete send also
-    /// records the head word; a cap-cut send keeps the mark alone, so the next scan reads
-    /// the store again and continues from the mark (rows at the mark re-send and dedupe by
-    /// key, exactly as a line file's capped send resumes).
+    /// records `"store"`; a cap-cut send keeps the mark alone, so the next scan reads the
+    /// store again and continues exact/inclusive from the mark. On a changed `messages: false`
+    /// read, keep the prior mark as `"dirty"` (or headless if cap-cut) so the next
+    /// `messages: true` scan sends only the new/lookback rows instead of re-sending the whole
+    /// window.
     pub fn note_store_message_mark(&mut self, kind: &str, key: &str, mark: u64, complete: bool) {
-        if self.messages_wanted {
+        if self.messages_wanted && self.capture.is_none() {
             self.set_pending(kind, key, |print| {
                 print.msg_through = Some(mark);
                 print.msg_head = complete.then(|| "store".to_string());
+            });
+        } else if !self.messages_wanted {
+            self.carry_store_messages_dirty(kind, key);
+        }
+    }
+
+    /// Preserve an earlier whole-store send's mark across a changed `messages: false` read:
+    /// a completed `"store"` head becomes `"dirty"` so the next `messages: true` scan visits
+    /// the store with bounded lookback; a headless cap-cut mark stays headless.
+    pub fn carry_store_messages_dirty(&mut self, kind: &str, key: &str) {
+        let kept = self.prior_print(kind, key).and_then(|prior| {
+            prior
+                .msg_through()
+                .map(|through| (through, prior.msg_head().map(|_| "dirty".to_string())))
+        });
+        if let Some((through, head)) = kept {
+            self.set_pending(kind, key, |print| {
+                print.msg_through = Some(through);
+                print.msg_head = head;
             });
         }
     }

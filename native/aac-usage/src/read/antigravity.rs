@@ -1134,14 +1134,19 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
         }
     }
     pending.sort_by(|a, b| a.epoch_ms.cmp(&b.epoch_ms).then_with(|| a.key.cmp(&b.key)));
-    let (sent, _) = collector
+    let (prior_mark, lookback) = collector
         .store_message_mark("antigravity", &storekey)
         .map(|(mark, complete)| (mark as i64, complete))
         .unwrap_or((i64::MIN, false));
-    // Inclusive, as zcode's: stamps are second-resolution, so a step appended in the mark's
-    // own second must still send.
-    let floor = sent;
-    let mut mark = sent;
+    // Completed changed-store resumes look back 30 minutes so overlapping conversations and
+    // late step updates still emit (Store key dedupe absorbs repeats). Cap-cut resumes stay
+    // exact and inclusive at the mark.
+    let floor = if lookback {
+        prior_mark.saturating_sub(Collector::STORE_RESUME_LOOKBACK_MS)
+    } else {
+        prior_mark
+    };
+    let mut mark = floor;
     let mut complete = true;
     if collector.messages_wanted && collector.capture.is_none() {
         for message in pending {
@@ -1159,13 +1164,13 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
                 None,
                 message.tokens,
                 0.0,
-                None,
+                u64::try_from(message.epoch_ms).ok(),
             );
             if collector.messages.len() == before {
                 complete = false;
                 break;
             }
-            mark = message.epoch_ms;
+            mark = mark.max(message.epoch_ms);
         }
     }
     collector.agy_unreadable = state.unreadable;
@@ -1173,7 +1178,8 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
         return "error";
     }
     if state.unreadable == 0 {
-        collector.note_store_message_mark("antigravity", &storekey, mark.max(0) as u64, complete);
+        let next_mark = if complete { mark.max(prior_mark) } else { mark };
+        collector.note_store_message_mark("antigravity", &storekey, next_mark.max(0) as u64, complete);
         collector.confirm_file("antigravity", &storekey);
     }
     "ok"

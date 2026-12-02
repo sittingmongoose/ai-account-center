@@ -140,15 +140,25 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
     let mut seen: HashSet<String> = HashSet::new();
     let mut incomplete: HashMap<String, Option<i64>> = HashMap::new();
     let mut unreadable = sqlite::Unreadable::default();
-    // Per-message sends resume at the last sent node's created_at (the query's order; the
-    // message time itself may come from the reply's own stamp). Rows still count in full.
-    let (sent, _) = collector
+    // Per-message sends resume from the last sent node's created_at (the query's order; the
+    // message time itself may come from the reply's own stamp). Completed changed-store
+    // resumes look back 30 minutes (matching seconds vs milliseconds) so streaming replies and
+    // overlapping sessions still emit; cap-cut resumes stay exact and inclusive at the mark.
+    let (prior_mark, lookback) = collector
         .store_message_mark("devin", &filekey)
         .map(|(mark, complete)| (mark as i64, complete))
         .unwrap_or((i64::MIN, false));
-    // Inclusive, as zcode's: a reply appended in the mark's own second must still send.
-    let floor = sent;
-    let mut mark = sent;
+    let floor = if lookback {
+        let window = if prior_mark > 1_000_000_000_000 {
+            Collector::STORE_RESUME_LOOKBACK_MS
+        } else {
+            Collector::STORE_RESUME_LOOKBACK_SECS
+        };
+        prior_mark.saturating_sub(window)
+    } else {
+        prior_mark
+    };
+    let mut mark = floor;
     let mut cut = false;
     for reply in replies {
         let Ok(reply) = reply else {
@@ -218,7 +228,7 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
             Sql::Integer(value) => Some(*value),
             _ => None,
         };
-        if collector.messages_wanted && node.is_none_or(|value| value >= floor) {
+        if collector.messages_wanted && collector.capture.is_none() && node.is_none_or(|value| value >= floor) {
             let key = util::sha256_hex(format!("aac-msg-v1:devin:{session}:{id}").as_bytes())[..16].to_string();
             let before = collector.messages.len();
             collector.message(
@@ -237,7 +247,7 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
                 if let Some(value) = node {
                     mark = mark.max(value);
                 }
-            } else if node.is_some() {
+            } else {
                 cut = true;
             }
         }
@@ -246,7 +256,8 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
         unreadable.record(at);
     }
     unreadable.publish(collector, "devin", &filekey);
-    collector.note_store_message_mark("devin", &filekey, mark.max(0) as u64, !cut);
+    let next_mark = if !cut { mark.max(prior_mark) } else { mark };
+    collector.note_store_message_mark("devin", &filekey, next_mark.max(0) as u64, !cut);
     collector.confirm_file("devin", &filekey);
     "ok"
 }

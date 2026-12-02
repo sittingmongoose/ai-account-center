@@ -234,13 +234,19 @@ fn scan_db(collector: &mut Collector, db: &Path, immutable: bool) -> &'static st
     // the cells' rule: the boundary hour the hour rows drop whole sends no messages either.
     if collector.messages_wanted && collector.capture.is_none() {
         let window = (collector.min_date_ms + 3_599_999).div_euclid(3_600_000) * 3_600_000;
-        let (sent, _) = collector
+        let (prior_mark, lookback) = collector
             .store_message_mark("zcode", &filekey)
             .map(|(mark, complete)| (mark as i64, complete))
             .unwrap_or((i64::MIN, false));
-        // Inclusive: a row appended later at the mark's own millisecond must still send;
-        // rows already sent at the mark repeat and dedupe by key.
-        let bound = sent.max(window);
+        // Completed changed-store resumes look back 30 minutes so slower overlapping turns
+        // stamped before the shared watermark still emit (Store key dedupe absorbs repeats).
+        // Cap-cut resumes stay exact and inclusive at the mark.
+        let floor = if lookback {
+            prior_mark.saturating_sub(Collector::STORE_RESUME_LOOKBACK_MS)
+        } else {
+            prior_mark
+        };
+        let bound = floor.max(window);
         let mut mark = bound;
         // Streamed like Devin's replies: an ungrouped history is never held whole.
         let sent = (|| -> rusqlite::Result<bool> {
@@ -274,6 +280,9 @@ fn scan_db(collector: &mut Collector, db: &Path, immutable: bool) -> &'static st
                 let Some(started) = int(&event[3]) else {
                     continue;
                 };
+                if util::hour_label(started, collector.now_ms).is_none() {
+                    continue;
+                }
                 let counts: Vec<Option<f64>> = event[4..8].iter().map(number).collect();
                 if counts.iter().any(Option::is_none) {
                     continue;
@@ -304,13 +313,13 @@ fn scan_db(collector: &mut Collector, db: &Path, immutable: bool) -> &'static st
                     provider.as_deref(),
                     tokens,
                     0.0,
-                    None,
+                    u64::try_from(started).ok(),
                 );
                 if collector.messages.len() == before {
                     // The answer cap took this row: stop here; the mark below resumes at it.
                     return Ok(false);
                 }
-                mark = started;
+                mark = mark.max(started);
             }
             Ok(true)
         })();
@@ -319,7 +328,8 @@ fn scan_db(collector: &mut Collector, db: &Path, immutable: bool) -> &'static st
                 if collector.expired() {
                     collector.truncated = true;
                 }
-                collector.note_store_message_mark("zcode", &filekey, mark.max(0) as u64, complete);
+                let next_mark = if complete { mark.max(prior_mark) } else { mark };
+                collector.note_store_message_mark("zcode", &filekey, next_mark.max(0) as u64, complete);
             }
             Err(_) => {
                 // The grouped reads above already answered; a failed record read never
@@ -330,6 +340,8 @@ fn scan_db(collector: &mut Collector, db: &Path, immutable: bool) -> &'static st
                 return "ok";
             }
         }
+    } else if !collector.messages_wanted {
+        collector.carry_store_messages_dirty("zcode", &filekey);
     }
     collector.confirm_file("zcode", &filekey);
     "ok"

@@ -282,9 +282,17 @@ fn devin_messages_backfill_once_for_an_unchanged_database() {
 #[test]
 fn zcode_changed_store_sends_only_the_new_row() {
     let home = zcode_home();
-    let first = scan(home.path(), &["zcode"], None, true);
-    assert_eq!(messages(&first).len(), 3, "{first}");
     let db = home.path().join(".zcode/cli/db/db.sqlite");
+    // Add an older row 2 hours before the mark (outside the 30-minute lookback window).
+    Connection::open(&db)
+        .unwrap()
+        .execute(
+            "INSERT INTO model_usage VALUES ('s-old', 'fixture-model', 'fixture-provider', 1794423660000, 40, 5, 0, 0)",
+            [],
+        )
+        .unwrap();
+    let first = scan(home.path(), &["zcode"], None, true);
+    assert_eq!(messages(&first).len(), 4, "{first}");
     Connection::open(&db)
         .unwrap()
         .execute(
@@ -296,10 +304,14 @@ fn zcode_changed_store_sends_only_the_new_row() {
     let sent = messages(&grown);
     assert_eq!(
         sent.len(),
-        2,
-        "the mark row repeats (deduped by key), nothing older may: {grown}"
+        4,
+        "lookback window rows repeat (deduped by key) plus the new one, nothing older than lookback may: {grown}"
     );
     assert!(sent.iter().any(|m| m["at"] == 1_794_430_980_000u64), "{sent:?}");
+    assert!(
+        !sent.iter().any(|m| m["at"] == 1_794_423_660_000u64),
+        "row outside lookback window must not re-send: {sent:?}"
+    );
 }
 
 #[test]
