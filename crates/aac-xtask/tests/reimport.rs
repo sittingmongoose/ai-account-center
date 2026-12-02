@@ -2,7 +2,7 @@
 //! real run replaces the chosen hours and their messages, and a range whose logs hold
 //! nothing is refused. Every store and home here is temporary; never the real one.
 
-use serde_json::{Value as Json, json};
+use serde_json::json;
 use std::path::Path;
 
 const H: u64 = 3_600_000;
