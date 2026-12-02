@@ -263,8 +263,11 @@ fn hashes_the_real_packaged_shell_and_staged_frame() {
     let first = ui::shell_fingerprint(&public, &app).expect("fingerprint");
     assert_eq!(first, ui::shell_fingerprint(&public, &app).expect("repeat"));
     let hashed = first["files"].as_u64().expect("count");
+    // The floor keeps the whole shell set in view: 17 packaged public files plus the four
+    // staged app files after J-02a retired five page modules and release 64 the four dead
+    // ones (the generated sw-runtime.js joins only in a packaged build).
     assert!(
-        hashed >= 31,
+        hashed >= 21,
         "expected the whole shell, hashed {hashed} files"
     );
     assert_eq!(
