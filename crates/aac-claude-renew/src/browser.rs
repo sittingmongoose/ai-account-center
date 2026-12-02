@@ -959,6 +959,10 @@ mod tests {
             if s.contains("AAC_AX_EOF") {
                 return ok(if *stage == 2 {
                     PLACEHOLDER
+                } else if *stage == 1 {
+                    // Pressing Authorize sends the window to Claude Code's manual redirect
+                    // page, which is the page that shows the code.
+                    CALLBACK
                 } else if self.signed_out {
                     "https://claude.ai/login?reauth=1"
                 } else {
@@ -1045,6 +1049,10 @@ mod tests {
     }
 
     const URL: &str = "https://claude.com/cai/oauth/authorize?code=true&state=s";
+    /// Where the window lands after Authorize: Claude Code's manual redirect page
+    /// (`MANUAL_REDIRECT_URL` in the installed CLI), the page that shows the code.
+    const CALLBACK: &str =
+        "https://platform.claude.com/oauth/code/callback?code=abcdefghijABCDEFGHIJ1234&state=s";
     const PLACEHOLDER: &str = "file:///fixture/.ccs/claude-renew/run/open.Fix001.html";
 
     #[test]
@@ -1311,6 +1319,10 @@ mod tests {
                     && *reveals == pressed
                 {
                     *self.fields.lock().expect("lock") = fields.clone();
+                }
+                if pressed == "Authorize" {
+                    // The press sends the window to the manual redirect page.
+                    *self.page.lock().expect("lock") = CALLBACK.into();
                 }
                 return ok(r#"{"ok":true}"#);
             }

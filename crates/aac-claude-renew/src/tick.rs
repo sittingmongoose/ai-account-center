@@ -534,6 +534,8 @@ mod tests {
         browser_placeholder: bool,
         /// A second profile of the same account on the Windows computer.
         twin: bool,
+        /// Authorize was pressed: the window now shows the manual redirect page.
+        browser_pressed: bool,
         code_seen: Option<String>,
         logins: u32,
         presses: u32,
@@ -597,13 +599,22 @@ mod tests {
                 return ok("AACOPENED\n".into());
             }
             if text.contains("AACNAVIGATE") {
-                self.0.lock().expect("lock").browser_placeholder = false;
+                let mut w = self.0.lock().expect("lock");
+                w.browser_placeholder = false;
+                w.browser_pressed = false;
                 return ok("AACNAVIGATE\n".into());
             }
             if text.contains("AAC_AX_EOF") {
-                let placeholder = self.0.lock().expect("lock").browser_placeholder;
+                let (placeholder, pressed) = {
+                    let w = self.0.lock().expect("lock");
+                    (w.browser_placeholder, w.browser_pressed)
+                };
                 return ok(if placeholder {
                     "file:///fixture/.ccs/claude-renew/run/open.Fix001.html".into()
+                } else if pressed {
+                    // Pressing Authorize sends the window to Claude Code's manual
+                    // redirect page, which is the page that shows the code.
+                    "https://platform.claude.com/oauth/code/callback?code=abcdefghijABCDEFGHIJ1234&state=s".into()
                 } else {
                     "https://claude.com/cai/oauth/authorize?code=true&state=s".into()
                 });
@@ -629,7 +640,9 @@ mod tests {
                 );
             }
             if text.contains("click '@a:e1'") {
-                self.0.lock().expect("lock").presses += 1;
+                let mut w = self.0.lock().expect("lock");
+                w.presses += 1;
+                w.browser_pressed = true;
                 return ok(r#"{"ok":true}"#.into());
             }
             if text.contains("snapshot --window-id w-1") {
