@@ -989,3 +989,311 @@ fn a_multi_gigabyte_single_frame_log_is_read_to_its_end() {
         started.elapsed().as_secs_f64()
     );
 }
+
+static LARGE_DEADLINE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Write a realistic ~223 MB decoded / ~45-55 MB compressed single-frame Codex archive
+/// (55,000 turns of semi-random ASCII filler, under the 256 MiB decoded-cache cap).
+fn write_223mb_fixture(path: &Path) -> u64 {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut encoder = zstd::stream::write::Encoder::new(fs::File::create(path).unwrap(), 1).unwrap();
+    let base_ms = 1_793_677_111_000i64;
+    let mut decoded = 0u64;
+    let head = [
+        json!({"timestamp": chrono_like(base_ms), "type": "session_meta",
+               "payload": {"id": SESSION, "model_provider": "openai", "cwd": "/home/u/proj"}})
+        .to_string(),
+        json!({"timestamp": chrono_like(base_ms), "type": "turn_context", "payload": {"model": "gpt-6.1-sol"}})
+            .to_string(),
+    ];
+    for line in head {
+        encoder.write_all(line.as_bytes()).unwrap();
+        encoder.write_all(b"\n").unwrap();
+        decoded += line.len() as u64 + 1;
+    }
+    // 2 MiB pseudo-random ASCII ring buffer so slices compress realistically (~4:1)
+    // without spending seconds generating per-byte RNG output in debug builds.
+    let alphabet = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+/";
+    let mut state = 0x9e37_79b9_7f4a_7c15u64;
+    let mut ring = vec![0u8; 2 * 1024 * 1024];
+    for chunk in ring.chunks_exact_mut(8) {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        for (j, byte) in chunk.iter_mut().enumerate() {
+            *byte = alphabet[((state >> (j * 8)) & 63) as usize];
+        }
+    }
+    let mask = ring.len() - 4096;
+    let mut line_buf = Vec::with_capacity(4096);
+    for turn in 1..=55_000u64 {
+        let stamp = chrono_like(base_ms + (turn as i64) * 10_000);
+        let pos = ((turn as usize).wrapping_mul(1009)) & mask;
+        let pad = std::str::from_utf8(&ring[pos..pos + 3600]).unwrap();
+        line_buf.clear();
+        write!(
+            &mut line_buf,
+            "{{\"timestamp\":\"{stamp}\",\"type\":\"response_item\",\"payload\":{{\"type\":\"message\",\"content\":\"{pad}\"}}}}\n\
+             {{\"timestamp\":\"{stamp}\",\"type\":\"event_msg\",\"payload\":{{\"type\":\"token_count\",\"info\":{{\
+             \"total_token_usage\":{{\"input_tokens\":{},\"cached_input_tokens\":{},\"output_tokens\":{},\"reasoning_output_tokens\":0}},\
+             \"last_token_usage\":{{\"input_tokens\":1000,\"cached_input_tokens\":900,\"output_tokens\":10,\"reasoning_output_tokens\":0}}}}}}}}\n",
+            turn * 1000,
+            turn * 900,
+            turn * 10
+        )
+        .unwrap();
+        encoder.write_all(&line_buf).unwrap();
+        decoded += line_buf.len() as u64;
+    }
+    encoder.finish().unwrap();
+    decoded
+}
+
+/// Drive a persistent scan at `deadline_ms` until EOF, asserting every scan stops inside
+/// its deadline, never stalls, and strictly advances `readThrough` (no zero-progress livelock).
+fn drive_to_eof(fixture: &Path, deadline_ms: u64, cache_enabled: bool) -> (Totals, usize, Duration) {
+    let home = tempfile::tempdir().unwrap();
+    let log_path = home.path().join(".codex/sessions/2026/11/03").join(NAME);
+    fs::create_dir_all(log_path.parent().unwrap()).unwrap();
+    fs::hard_link(fixture, &log_path).unwrap();
+    let ccs = home.path().join("test-ccs");
+    if cache_enabled {
+        fs::create_dir(&ccs).unwrap();
+    } else {
+        fs::write(&ccs, b"not a directory").unwrap();
+    }
+    let env = persistent_env(home.path(), &ccs);
+    let mut prints = Map::new();
+    let mut totals = Totals::default();
+    let started = Instant::now();
+    for scan in 1..=200 {
+        let prev = prints.values().next().and_then(|p| p["readThrough"].as_u64()).unwrap_or(0);
+        let (done, elapsed) = persistent_step(home.path(), &env, &mut prints, &mut totals, deadline_ms, None);
+        assert!(
+            elapsed <= Duration::from_millis(deadline_ms + 500),
+            "scan {scan} overshot deadlineMs={deadline_ms}: {elapsed:?}"
+        );
+        if done {
+            return (totals, scan, started.elapsed());
+        }
+        let next = prints.values().next().and_then(|p| p["readThrough"].as_u64()).unwrap_or(0);
+        assert!(
+            next > prev,
+            "scan {scan} made zero progress at deadlineMs={deadline_ms} (stalled at offset {prev}, elapsed {elapsed:?})"
+        );
+    }
+    panic!("fixture did not finish within 200 scans at deadlineMs={deadline_ms}");
+}
+
+/// REVIEW-aac-codex-decoded-3: a 223 MB decoded single-frame archive must make progress on
+/// every scan at deadlineMs 1000 and 2000, finish cleanly, and match a plain read's hour totals.
+#[test]
+fn a_223mb_archive_finishes_at_1000ms_and_2000ms_matching_clean_read() {
+    let _guard = LARGE_DEADLINE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let work = tempfile::tempdir().unwrap();
+    let fixture = work.path().join("fixture-223mb.jsonl.zst");
+    let decoded = write_223mb_fixture(&fixture);
+    assert!(decoded > 210_000_000 && decoded < 256 * 1024 * 1024, "decoded={decoded}");
+
+    let (clean, _, _) = drive_to_eof(&fixture, 60_000, false);
+    assert_eq!(clean.sessions[4], 55_000);
+
+    for deadline_ms in [1_000, 2_000] {
+        let (totals, scans, elapsed) = drive_to_eof(&fixture, deadline_ms, true);
+        assert_eq!(
+            totals, clean,
+            "223 MB totals mismatch at deadlineMs={deadline_ms} ({scans} scans, {elapsed:?})"
+        );
+    }
+}
+
+/// REVIEW-aac-codex-decoded-3: a 1 GiB archive (223 MB decoded + 1 GiB sparse skippable tail)
+/// must make progress on every scan at deadlineMs 1000 and 2000, never repeatedly stall
+/// re-preparing a cold cache, and match a plain read's hour totals.
+#[test]
+fn a_1gib_archive_finishes_at_1000ms_and_2000ms_matching_clean_read() {
+    let _guard = LARGE_DEADLINE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let work = tempfile::tempdir().unwrap();
+    let fixture = work.path().join("fixture-1gib.jsonl.zst");
+    let decoded = write_223mb_fixture(&fixture);
+    assert!(decoded > 210_000_000 && decoded < 256 * 1024 * 1024, "decoded={decoded}");
+    let base_len = fs::metadata(&fixture).unwrap().len();
+    {
+        let mut f = fs::OpenOptions::new().append(true).open(&fixture).unwrap();
+        f.write_all(&0x184d_2a50u32.to_le_bytes()).unwrap();
+        f.write_all(&(1u32 << 30).to_le_bytes()).unwrap();
+        f.set_len(base_len + 8 + (1u64 << 30)).unwrap();
+    }
+    assert!(fs::metadata(&fixture).unwrap().len() > 1u64 << 30);
+
+    let (clean, _, _) = drive_to_eof(&fixture, 60_000, false);
+    assert_eq!(clean.sessions[4], 55_000);
+
+    for deadline_ms in [1_000, 2_000] {
+        let (totals, scans, elapsed) = drive_to_eof(&fixture, deadline_ms, true);
+        assert_eq!(
+            totals, clean,
+            "1 GiB totals mismatch at deadlineMs={deadline_ms} ({scans} scans, {elapsed:?})"
+        );
+    }
+}
+
+/// Warm decoded-copy resume reads only the new part past `readThrough` (never re-hashing
+/// the entire decoded prefix), and still detects a middle rewrite after warm O(1) reuse.
+#[test]
+fn a_warm_copy_resumes_in_place_and_still_detects_middle_rewrite() {
+    let home = tempfile::tempdir().unwrap();
+    let ccs = home.path().join("test-ccs");
+    fs::create_dir(&ccs).unwrap();
+    let env = persistent_env(home.path(), &ccs);
+    let joined = |model: &str| -> Vec<u8> {
+        lines_at(1_793_677_111_000, 120, 16_000, model)
+            .iter()
+            .flat_map(|line| [line.as_bytes(), b"\n".as_slice()])
+            .flatten()
+            .copied()
+            .collect()
+    };
+    let archive_a = sandwiched_log(&joined("gpt-6.1-sol"));
+    let archive_b = sandwiched_log(&joined("gpt-6.2-sol"));
+    assert_eq!(archive_a.len(), archive_b.len());
+
+    let path = home.path().join(".codex/sessions/2026/11/03").join(NAME);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, &archive_a).unwrap();
+
+    let mut prints = Map::new();
+    let mut totals = Totals::default();
+    // Scan 1: cold streaming cut. Scan 2: prepares .bin copy. Scan 3: warm O(1) seek reuse.
+    assert!(!persistent_step(home.path(), &env, &mut prints, &mut totals, 60_000, Some(25)).0);
+    assert!(!persistent_step(home.path(), &env, &mut prints, &mut totals, 60_000, Some(25)).0);
+    let cache = ccs.join("analytics-scan-index-v1-decoded");
+    let copy_path = fs::read_dir(&cache).unwrap().next().unwrap().unwrap().path();
+    let copy_id = aac_usage::fsx::identity(&copy_path).expect("copy identity");
+    let through_2 = saved_through(&prints);
+
+    assert!(!persistent_step(home.path(), &env, &mut prints, &mut totals, 60_000, Some(25)).0);
+    let through_3 = saved_through(&prints);
+    assert!(through_3 > through_2);
+    assert_eq!(aac_usage::fsx::identity(&copy_path), Some(copy_id), "warm copy reused");
+
+    // Now rewrite the middle in place (same inode, size, mtime, 64 KiB head and tail).
+    let stamp = fs::metadata(&path).unwrap().modified().unwrap();
+    fs::write(&path, &archive_b).unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(stamp)
+        .unwrap();
+
+    for _ in 0..100 {
+        if persistent_step(home.path(), &env, &mut prints, &mut totals, 60_000, Some(25)).0 {
+            break;
+        }
+    }
+    assert_eq!(totals.sessions[4], 120, "all turns counted once after middle rewrite");
+    assert!(
+        totals.hours.keys().all(|(_, model)| model == "gpt-6.2-sol"),
+        "middle rewrite after warm O(1) reuse must restart cleanly: {totals:?}"
+    );
+}
+
+/// Resume after an append reads only the newly appended bytes (plain .jsonl append resume
+/// via `readFrom`, and compressed .jsonl.zst second-frame append invalidates stale copy).
+#[test]
+fn resume_after_append_reads_only_the_new_part() {
+    // Part 1: plain .jsonl append resumes at the previous byte length and emits only the new turns.
+    let home = tempfile::tempdir().unwrap();
+    let ccs = home.path().join("test-ccs");
+    fs::create_dir(&ccs).unwrap();
+    let env = persistent_env(home.path(), &ccs);
+    let plain_path = home
+        .path()
+        .join(".codex/sessions/2026/11/03")
+        .join(NAME.trim_end_matches(".zst"));
+    fs::create_dir_all(plain_path.parent().unwrap()).unwrap();
+
+    let all_lines = lines_at(1_793_677_111_000, 120, 500, "gpt-6.1-sol");
+    let split = 2 + 2 * 60; // header + first 60 turns
+    let first_half: String = all_lines[..split].iter().map(|l| format!("{l}\n")).collect();
+    let second_half: String = all_lines[split..].iter().map(|l| format!("{l}\n")).collect();
+    fs::write(&plain_path, &first_half).unwrap();
+    let old_len = first_half.len() as u64;
+
+    let mut ask = request();
+    ask.fingerprints = json!({ "_store": { "settledBefore": { "codex": 0 }, "settledSlot": 1 } })
+        .as_object()
+        .unwrap()
+        .clone();
+    let first_ans = protocol::scan_persistent(&ask, home.path(), &env);
+    let first_prints = first_ans["kinds"]["codex"]["fingerprints"].as_object().unwrap().clone();
+    let mut totals = Totals::default();
+    add(&mut totals, &first_ans);
+    assert_eq!(totals.sessions[4], 60);
+
+    // Append the second 60 turns.
+    fs::OpenOptions::new()
+        .append(true)
+        .open(&plain_path)
+        .unwrap()
+        .write_all(second_half.as_bytes())
+        .unwrap();
+    ask.fingerprints = json!({
+        "_store": { "settledBefore": { "codex": 0 }, "settledSlot": 1 },
+        "codex": first_prints
+    })
+    .as_object()
+    .unwrap()
+    .clone();
+    let second_ans = protocol::scan_persistent(&ask, home.path(), &env);
+    let second_prints = second_ans["kinds"]["codex"]["fingerprints"].as_object().unwrap();
+    let print = second_prints.values().next().unwrap();
+    assert_eq!(
+        print["readFrom"].as_u64(),
+        Some(old_len),
+        "plain append resumes at previous length: {print}"
+    );
+    let mut delta = Totals::default();
+    add(&mut delta, &second_ans);
+    assert_eq!(delta.sessions[4], 60, "append scan reads only the 60 new turns");
+    add(&mut totals, &second_ans);
+
+    let clean = read_in_calls(home.path(), None, 60.0, Map::new());
+    assert_eq!(totals, clean.totals, "appended totals match clean read");
+
+    // Part 2: compressed .jsonl.zst with a second zstd frame appended invalidates the warm
+    // copy and counts every turn once without skipping or double-counting.
+    let zhome = tempfile::tempdir().unwrap();
+    let zccs = zhome.path().join("test-ccs");
+    fs::create_dir(&zccs).unwrap();
+    let zenv = persistent_env(zhome.path(), &zccs);
+    let zpath = zhome.path().join(".codex/sessions/2026/11/03").join(NAME);
+    fs::create_dir_all(zpath.parent().unwrap()).unwrap();
+    let frame1 = zstd::bulk::compress(first_half.as_bytes(), 1).unwrap();
+    let frame2 = zstd::bulk::compress(second_half.as_bytes(), 1).unwrap();
+    fs::write(&zpath, &frame1).unwrap();
+
+    let mut zprints = Map::new();
+    let mut ztotals = Totals::default();
+    assert!(!persistent_step(zhome.path(), &zenv, &mut zprints, &mut ztotals, 60_000, Some(25)).0);
+    assert!(!persistent_step(zhome.path(), &zenv, &mut zprints, &mut ztotals, 60_000, Some(25)).0);
+    assert_eq!(
+        fs::read_dir(zccs.join("analytics-scan-index-v1-decoded")).unwrap().count(),
+        1,
+        "warm copy prepared for frame 1"
+    );
+
+    fs::OpenOptions::new()
+        .append(true)
+        .open(&zpath)
+        .unwrap()
+        .write_all(&frame2)
+        .unwrap();
+    for _ in 0..100 {
+        if persistent_step(zhome.path(), &zenv, &mut zprints, &mut ztotals, 60_000, Some(25)).0 {
+            break;
+        }
+    }
+    assert_eq!(ztotals, clean.totals, "appended zstd archive totals match clean read");
+}
