@@ -12,8 +12,7 @@
 use serde_json::Value;
 use std::sync::OnceLock;
 
-/// `config/tables/cursor-plans.json`: the Cursor and X plan codes and their display names, the table
-/// `cursor-data.mjs` serves the page through the seam.
+/// Cursor and X plan codes and their display names, read directly from the shared configuration table.
 const CURSOR_PLANS: &str = include_str!("../../../config/tables/cursor-plans.json");
 
 /// One run of text in a page's line (`view-model.mjs` `run`): the words, whether they are emphasised, and the tone
@@ -99,7 +98,7 @@ pub fn plan_label(plan: &str, provider: &str) -> String {
     }
 }
 
-/// cursor-data.mjs `cursorPlanLabel`: the X and legacy tables' label for a code, else the code itself.
+/// The X and legacy tables' label for a plan code, or the code itself if there is no match.
 pub fn cursor_plan_label(plan: &str) -> String {
     static TABLE: OnceLock<Value> = OnceLock::new();
     let table = TABLE.get_or_init(|| serde_json::from_str(CURSOR_PLANS).unwrap_or(Value::Null));
