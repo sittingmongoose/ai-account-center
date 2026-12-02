@@ -501,7 +501,6 @@ impl<'h> ClaudePart<'h> {
 /// worker and reports are built before the next is read (each report reads only its own
 /// computer's). When the owners cannot be updated, every part's source is unreadable and none of
 /// its reports is kept.
-#[allow(clippy::too_many_arguments)]
 fn shape_claude(
     engine: &aac_store::engine::Engine,
     parked: Vec<ClaudePart<'_>>,
