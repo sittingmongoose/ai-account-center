@@ -11,7 +11,7 @@ use crate::agent_transport::ArgsText;
 use aac_store::scan_row::{Interner, ScanRow, with_interner};
 use aac_store::{
     analytics_cache,
-    contract::{Message, Report},
+    contract::{MAX_MESSAGES, Message},
     engine::Engine,
     error::Result,
 };
@@ -186,12 +186,69 @@ fn messages_key(host: &str, tool: &str) -> String {
     format!("live/scanner-messages/{host}/{tool}")
 }
 
+/// One outbox message, keeping its Claude mirror identity until mirror ownership is resolved.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(super) struct StagedMessage {
+    #[serde(flatten)]
+    pub message: Message,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        rename = "_claudeMirror"
+    )]
+    pub claude_mirror: Option<String>,
+}
+
 /// Pending messages for the next accepted hour report from this source.
 pub(super) fn pending_messages(store: &Engine, host: &str, tool: &str) -> Result<Vec<Message>> {
     Ok(analytics_cache::get(store, &messages_key(host, tool))?
-        .map(|bytes| serde_json::from_slice(&bytes))
+        .map(|bytes| serde_json::from_slice::<Vec<StagedMessage>>(&bytes))
         .transpose()?
-        .unwrap_or_default())
+        .unwrap_or_default()
+        .into_iter()
+        .map(|staged| staged.message)
+        .collect())
+}
+
+/// Drop pending Claude mirror messages owned by another computer before the live ingest runs.
+pub(super) fn prune_claude_mirror_messages(
+    store: &Engine,
+    host: &str,
+    keeps: impl Fn(&str) -> bool,
+) -> Result<()> {
+    let key = messages_key(host, "claude");
+    let Some(bytes) = analytics_cache::get(store, &key)? else {
+        return Ok(());
+    };
+    let pending: Vec<StagedMessage> = serde_json::from_slice(&bytes)?;
+    if !pending.iter().any(|entry| {
+        entry
+            .claude_mirror
+            .as_deref()
+            .is_some_and(|name| !keeps(name))
+    }) {
+        return Ok(());
+    }
+    let (_, saved) = analytics_cache::rewrite(store, |txn| {
+        let Some(messages) = txn.read(&key, |bytes| {
+            serde_json::from_slice::<Vec<StagedMessage>>(bytes)
+        })?
+        else {
+            return Ok(());
+        };
+        let remaining: Vec<StagedMessage> = messages?
+            .into_iter()
+            .filter(|entry| entry.claude_mirror.as_deref().is_none_or(&keeps))
+            .collect();
+        if remaining.is_empty() {
+            txn.remove(&key)?;
+        } else {
+            txn.insert(&key, &serde_json::to_vec(&remaining)?)?;
+        }
+        txn.commit();
+        Ok(())
+    })?;
+    saved
 }
 
 /// Remove the published entries. The activity generation lock serializes this with staging.
@@ -206,8 +263,9 @@ pub(super) fn acknowledge_messages(
     }
     let key = messages_key(host, tool);
     let (_, saved) = analytics_cache::rewrite(store, |txn| {
-        let Some(messages) =
-            txn.read(&key, |bytes| serde_json::from_slice::<Vec<Message>>(bytes))?
+        let Some(messages) = txn.read(&key, |bytes| {
+            serde_json::from_slice::<Vec<StagedMessage>>(bytes)
+        })?
         else {
             return Ok(());
         };
@@ -1070,6 +1128,8 @@ fn outcome(print: &Print, old: Option<&Print>, snapshot: CursorSnapshot) -> Outc
 struct Plan {
     /// The answer's prints, by bucket, in the answer's order.
     fresh: BTreeMap<u32, Vec<(Arc<str>, Print)>>,
+    /// The files whose rows were accepted by the apply loop.
+    accepted: HashSet<Arc<str>>,
     /// The files whose rows the loop replaced (before the files read whole are added).
     replace: HashSet<Arc<str>>,
     rejected: HashSet<Arc<str>>,
@@ -1145,25 +1205,49 @@ impl Change<'_, '_, '_> {
         &mut self.checkpoint.strings
     }
 
+    /// Whether `file`'s rows were accepted by the most recent [`Self::apply`] call.
+    pub fn accepted_file(&self, file: &str) -> bool {
+        self.plan
+            .as_ref()
+            .is_some_and(|plan| plan.accepted.contains(file))
+    }
+
     /// Commit messages with the prints that advanced their cursors. Keep the earlier pending
     /// records until the Store accepts the corresponding live report.
-    pub fn stage_messages(&mut self, reports: &[Report]) -> Result<()> {
-        for report in reports {
-            let key = messages_key(self.host, &report.tool);
-            let pending: Vec<Message> = self
+    pub fn stage_messages(&mut self, staged: &[(String, Vec<StagedMessage>)]) -> Result<()> {
+        for (tool, incoming) in staged {
+            if incoming.is_empty() {
+                continue;
+            }
+            let key = messages_key(self.host, tool);
+            let pending: Vec<StagedMessage> = self
                 .txn
-                .read(&key, |bytes| serde_json::from_slice::<Vec<Message>>(bytes))?
+                .read(&key, |bytes| {
+                    serde_json::from_slice::<Vec<StagedMessage>>(bytes)
+                })?
                 .transpose()?
                 .unwrap_or_default();
             // Match the Store's identity (hour and key). A later scan can revise a record
             // while it waits for the cells; the next ingest needs only its latest value.
-            let mut merged = BTreeMap::new();
-            for message in pending.iter().chain(&report.messages) {
-                let hour = aac_store::contract::parse_iso(&message.at)
+            // If an original copy and a mirror copy on the same host share an identity,
+            // keep it unmirrored so mirror pruning never drops the original.
+            let mut merged: BTreeMap<(Option<u64>, String), StagedMessage> = BTreeMap::new();
+            for mut entry in pending.into_iter().chain(incoming.iter().cloned()) {
+                let hour = aac_store::contract::parse_iso(&entry.message.at)
                     .map(|at| at / aac_store::contract::HOUR_MS);
-                merged.insert((hour, &message.key), message);
+                let id = (hour, entry.message.key.clone());
+                if let Some(prev) = merged.get(&id)
+                    && prev.claude_mirror.is_none()
+                {
+                    entry.claude_mirror = None;
+                }
+                merged.insert(id, entry);
             }
-            let messages: Vec<_> = merged.into_values().collect();
+            let mut messages: Vec<_> = merged.into_values().collect();
+            if messages.len() > MAX_MESSAGES {
+                let drop = messages.len() - MAX_MESSAGES;
+                messages.drain(..drop);
+            }
             let bytes = serde_json::to_vec(&messages)?;
             self.txn.insert(&key, &bytes)?;
             self.written.keys += 1;
@@ -1449,6 +1533,7 @@ impl Change<'_, '_, '_> {
         cache.states.insert(kind.to_owned(), metadata);
         self.plan = Some(Plan {
             fresh: by_bucket,
+            accepted,
             replace,
             rejected,
             enumerated,

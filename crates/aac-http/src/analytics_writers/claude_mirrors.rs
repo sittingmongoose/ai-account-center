@@ -363,14 +363,16 @@ impl Choice {
         owners
     }
 
+    /// Whether `host` owns a Claude mirror with identity `name` in this pass.
+    pub(super) fn keeps_mirror(&self, owners: &Owners, host: &str, name: &str) -> bool {
+        !self.originals.contains_key(name) && owners.get(name).is_some_and(|owner| owner == host)
+    }
+
     /// The part's rows without the mirrors another computer owns; a read left empty holds no
     /// usage.
     pub(super) fn keep(&self, owners: &Owners, part: &mut Part<'_>, states: &mut [Value]) {
         let keep = |row: &ScanRow| match row_identity(row, &part.identities) {
-            Some((name, true)) => {
-                !self.originals.contains_key(name)
-                    && owners.get(name).is_some_and(|host| host == part.host)
-            }
+            Some((name, true)) => self.keeps_mirror(owners, part.host, name),
             _ => true,
         };
         part.rows.retain(keep);

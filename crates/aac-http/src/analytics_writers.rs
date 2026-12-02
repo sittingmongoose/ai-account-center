@@ -530,6 +530,9 @@ fn shape_claude(
         for part in parked {
             let mut part = part.restore(engine)?;
             choice.keep(&owners, &mut part, states);
+            scan_state::prune_claude_mirror_messages(engine, part.host, |name| {
+                choice.keeps_mirror(&owners, part.host, name)
+            })?;
             claude_contributions::remember(engine, &part, "live", frame.now, pricing)?;
             // Every Claude source of a computer reads its part (computers are distinct, so
             // each has one part).
@@ -905,7 +908,15 @@ async fn scan_host(
         answer,
         Err(aac_core::Cause::AgentMissing | aac_core::Cause::AgentMismatch)
     ) {
-        fixed_scanner::scan(agents, host, args, timeout_ms, SCAN_MAX_BYTES).await
+        let fallback = fixed_scanner::scan(agents, host, args, timeout_ms, SCAN_MAX_BYTES).await;
+        match fallback {
+            Err(aac_core::Cause::AgentMissing)
+                if matches!(answer, Err(aac_core::Cause::AgentMismatch)) =>
+            {
+                answer
+            }
+            other => other,
+        }
     } else {
         answer
     }
@@ -924,13 +935,19 @@ async fn scan_live_host(
     use std::collections::BTreeMap;
 
     let answer = scan_host(agents, host, Arc::clone(&args), SCAN_DEADLINE_MS, call_id).await;
-    if !matches!(answer, Err(Cause::OutputTooLarge | Cause::AgentMismatch)) {
+    if !matches!(
+        answer,
+        Err(Cause::OutputTooLarge | Cause::AgentMismatch | Cause::Refused | Cause::Damaged)
+    ) {
         return answer;
     }
     let Ok(mut retry) = serde_json::from_str::<BTreeMap<&str, &RawValue>>(args.get()) else {
         return answer;
     };
-    if retry.remove("messages").is_none() {
+    if !retry
+        .remove("messages")
+        .is_some_and(|value| value.get() == "true")
+    {
         return answer;
     }
     let Ok(text) = serde_json::value::to_raw_value(&retry) else {
@@ -978,36 +995,104 @@ struct Applied<'h> {
     remote: Vec<Value>,
 }
 
-/// Price this tool's messages for the outbox, independently of its hour cells. Claude's
-/// rows are reconciled across mirrors later, but the messages belong to the observing host.
-fn message_report(
+/// Price and validate this tool's accepted, in-window messages for the outbox.
+/// Invalid messages are logged and skipped individually so they never abort the scan pass or
+/// drop hour cells.
+fn stage_tool_messages(
     source: &mut Value,
     msgs: &[aac_store::scan_row::ScanMessage],
-    now: i64,
+    (now, cutoff): (i64, i64),
     pricing: &dyn Pricing,
-) -> aac_store::error::Result<Option<aac_store::contract::Report>> {
+    claude_identities: Option<&scan_print::Identities>,
+) -> Vec<scan_state::StagedMessage> {
+    use aac_store::contract::{MAX_MESSAGES, Message, REPORT_SCHEMA, Report};
+
     if msgs.is_empty() {
-        return Ok(None);
+        return Vec::new();
     }
-    let refs: Vec<&aac_store::scan_row::ScanMessage> = msgs.iter().collect();
-    let (list, future) = collect::report_messages(&refs, now, pricing);
-    if future > 0 {
-        source["counts"]["futureDated"] = json!(future);
+    let cutoff_hour = cutoff.div_euclid(3_600_000) * 3_600_000;
+    let mut groups: std::collections::BTreeMap<
+        Option<&str>,
+        Vec<&aac_store::scan_row::ScanMessage>,
+    > = std::collections::BTreeMap::new();
+    for msg in msgs {
+        if !msg.at.is_some_and(|at| at >= cutoff_hour) {
+            continue;
+        }
+        let mirror = claude_identities
+            .and_then(|ids| ids.get(&msg.file))
+            .and_then(|(name, is_mirror)| is_mirror.then_some(name));
+        groups.entry(mirror).or_default().push(msg);
     }
-    if list.is_empty() {
-        return Ok(None);
+    if groups.is_empty() {
+        return Vec::new();
     }
-    let report = aac_store::contract::Report {
-        schema: aac_store::contract::REPORT_SCHEMA.into(),
-        computer: source["host"].as_str().unwrap_or_default().into(),
-        tool: source["tool"].as_str().unwrap_or_default().into(),
-        read_at: aac_store::usage::iso(now),
+    let computer = source["host"].as_str().unwrap_or_default().to_owned();
+    let tool = source["tool"].as_str().unwrap_or_default().to_owned();
+    let read_at = aac_store::usage::iso(now);
+    let now_u64 = now.max(0) as u64;
+    let mut future_total = 0u64;
+    let mut staged = Vec::new();
+    let mut skipped = 0usize;
+    let make_report = |messages: Vec<Message>| Report {
+        schema: REPORT_SCHEMA.into(),
+        computer: computer.clone(),
+        tool: tool.clone(),
+        read_at: read_at.clone(),
         state: "partial".into(),
-        messages: serde_json::from_value(Value::Array(list))?,
+        messages,
         ..Default::default()
     };
-    report.check()?;
-    Ok(Some(report))
+    for (mirror, refs) in groups {
+        let (list, future) = collect::report_messages(&refs, now, pricing);
+        future_total = future_total.saturating_add(future);
+        let mut parsed = Vec::with_capacity(list.len());
+        for value in list {
+            match serde_json::from_value::<Message>(value) {
+                Ok(message) => parsed.push(message),
+                Err(_) => skipped += 1,
+            }
+        }
+        let mirror_tag = mirror.map(str::to_owned);
+        for chunk in parsed.chunks(MAX_MESSAGES) {
+            let batch = make_report(chunk.to_vec());
+            if batch.check_at(now_u64).is_ok() {
+                staged.extend(batch.messages.into_iter().map(|message| {
+                    scan_state::StagedMessage {
+                        message,
+                        claude_mirror: mirror_tag.clone(),
+                    }
+                }));
+                continue;
+            }
+            for message in batch.messages {
+                let single = make_report(vec![message]);
+                if single.check_at(now_u64).is_ok() {
+                    if let Some(message) = single.messages.into_iter().next() {
+                        staged.push(scan_state::StagedMessage {
+                            message,
+                            claude_mirror: mirror_tag.clone(),
+                        });
+                    }
+                } else {
+                    skipped += 1;
+                }
+            }
+        }
+    }
+    if future_total > 0 {
+        let existing = source["counts"]["futureDated"].as_u64().unwrap_or(0);
+        source["counts"]["futureDated"] = json!(existing.saturating_add(future_total));
+    }
+    if skipped > 0 {
+        tracing::warn!(
+            host = computer.as_str(),
+            tool = tool.as_str(),
+            skipped,
+            "Skipped invalid Analytics messages during scan staging"
+        );
+    }
+    staged
 }
 
 /// Finish both hour commits before any outbox entries can be published. The next successful
@@ -1024,19 +1109,28 @@ fn ingest_live_reports(
         .filter_map(|r| r["index"].as_u64().map(|i| i as usize))
         .collect();
     for (index, report) in reports.iter().enumerate() {
-        if refused.contains(&index) || !matches!(report.state.as_str(), "ok" | "partial") {
+        let publishable = matches!(report.state.as_str(), "ok" | "partial")
+            || (report.state == "no_usage" && report.complete);
+        if refused.contains(&index) || !publishable {
             continue;
         }
         let publish = || -> aac_store::error::Result<()> {
             let messages = scan_state::pending_messages(engine, &report.computer, &report.tool)?;
             let mut published = Vec::new();
+            let complete = report.complete && report.cover_from.is_some();
             for (batch, messages) in messages.chunks(MAX_MESSAGES).enumerate() {
                 let pending = Report {
                     schema: report.schema.clone(),
                     computer: report.computer.clone(),
                     tool: report.tool.clone(),
                     read_at: report.read_at.clone(),
-                    state: "partial".into(),
+                    state: if complete { "ok" } else { "partial" }.into(),
+                    complete,
+                    cover_from: if complete {
+                        report.cover_from.clone()
+                    } else {
+                        None
+                    },
                     messages: messages.to_vec(),
                     ..Default::default()
                 };
@@ -1080,7 +1174,7 @@ fn apply_calls<'h>(
         .change(engine, host, cutoff, Some("claude"), |change| {
             let mut scanned = false;
             let mut claude_state = None;
-            let mut reports = Vec::new();
+            let mut staged = Vec::new();
             let mut applied = Applied {
                 claude: None,
                 remote: Vec::new(),
@@ -1108,6 +1202,15 @@ fn apply_calls<'h>(
                         for kind in &batch {
                             let (limited, discovering) = flags(kind);
                             let mut cache = change.tool(kind)?;
+                            let claude_identities = (kind == "claude").then(|| {
+                                answer
+                                    .kinds
+                                    .as_ref()
+                                    .and_then(|kinds| kinds.get("claude"))
+                                    .and_then(|read| read.fingerprints.as_ref())
+                                    .map(scan_print::Identities::of)
+                                    .unwrap_or_default()
+                            });
                             let mut source = scanned_kind_with(
                                 &mut answer,
                                 kind,
@@ -1119,12 +1222,21 @@ fn apply_calls<'h>(
                                     change.apply(kind, cache, answer, complete)
                                 },
                             )?;
-                            reports.extend(message_report(
+                            let msgs: Vec<_> = answer
+                                .take_messages(kind)
+                                .into_iter()
+                                .filter(|msg| change.accepted_file(&msg.file))
+                                .collect();
+                            let tool_staged = stage_tool_messages(
                                 &mut source,
-                                &answer.take_messages(kind),
-                                now,
+                                &msgs,
+                                (now, cutoff),
                                 pricing,
-                            )?);
+                                claude_identities.as_ref(),
+                            );
+                            if !tool_staged.is_empty() {
+                                staged.push((kind.clone(), tool_staged));
+                            }
                             if kind == "claude" {
                                 claude_state = Some(states.len());
                             } else {
@@ -1153,7 +1265,7 @@ fn apply_calls<'h>(
                     _ => states.extend(failed_scan_states(host, &batch, false)),
                 }
             }
-            change.stage_messages(&reports)?;
+            change.stage_messages(&staged)?;
             Ok(((applied, claude_state), scanned))
         })
         .map(|changed| {
@@ -2465,9 +2577,11 @@ mod tests {
 
     #[test]
     fn a_dropped_writer_keeps_messages_after_saving_the_scan_cursor() {
-        let dir = tempfile::tempdir().unwrap();
-        let open =
-            || aac_store::ops::open_engine(dir.path().to_str().unwrap(), None, None).unwrap();
+        let dir = tempfile::tempdir().expect("temp dir");
+        let open = || {
+            aac_store::ops::open_engine(dir.path().to_str().expect("store path"), None, None)
+                .expect("open store")
+        };
         let engine = open();
         let now = 1_795_000_000_000;
         let key = "0123456789abcdef";
@@ -2480,7 +2594,7 @@ mod tests {
             }}}},
             "messages": [{"k":"codex", "f":"file", "key":key, "at":now-1000, "m":"gpt-6", "i":7}]
         });
-        let mut checkpoint = scan_state::Checkpoint::load(&engine, "ubuntu").unwrap();
+        let mut checkpoint = scan_state::Checkpoint::load(&engine, "ubuntu").expect("load cp");
         let (_, saved) = apply_calls(
             &mut checkpoint,
             &engine,
@@ -2491,7 +2605,7 @@ mod tests {
                 Call::Answered {
                     packed: HashSet::new(),
                     answer: Ok(scan_answer::Held::Plain(
-                        serde_json::to_vec(&answer).unwrap(),
+                        serde_json::to_vec(&answer).expect("encode answer"),
                     )),
                 },
             )],
@@ -2499,41 +2613,49 @@ mod tests {
             &ResolverPricing::new(dir.path()),
             &mut Vec::new(),
         )
-        .unwrap();
-        saved.unwrap().unwrap();
-        assert!(activity::dump_messages(&engine).unwrap().is_empty());
+        .expect("apply calls");
+        saved.expect("saved option").expect("saved checkpoint");
+        assert!(
+            activity::dump_messages(&engine)
+                .expect("dump messages")
+                .is_empty()
+        );
         // Stop after the checkpoint commits, without letting the writer deliver its messages.
-        engine.close().unwrap();
+        engine.close().expect("close engine");
         drop(engine);
 
         let engine = open();
-        let mut checkpoint = scan_state::Checkpoint::load(&engine, "ubuntu").unwrap();
+        let mut checkpoint = scan_state::Checkpoint::load(&engine, "ubuntu").expect("reload cp");
         let req = checkpoint
             .requests(&engine, "ubuntu", json!({}), &kinds, &HashMap::new(), now)
-            .unwrap();
+            .expect("build requests");
         let args = checkpoint
             .args(&engine, "ubuntu", &req, &kinds)
-            .unwrap()
-            .unwrap();
+            .expect("build args")
+            .expect("scan args");
         assert_eq!(
             args.value()["fingerprints"]["codex"]["file"]["msgThrough"],
             640
         );
-        let pending = || scan_state::pending_messages(&engine, "ubuntu", "codex").unwrap();
+        let pending = || scan_state::pending_messages(&engine, "ubuntu", "codex").expect("pending");
         assert_eq!(pending().len(), 1);
         let mut report: aac_store::contract::Report = serde_json::from_value(json!({
             "schema": aac_store::contract::REPORT_SCHEMA,
             "computer": "ubuntu", "tool": "codex", "readAt": aac_store::usage::iso(now),
             "state": "partial",
         }))
-        .unwrap();
+        .expect("partial report");
         // A restart and a report for this source alone are insufficient to publish messages.
         assert!(
             ingest_live_reports(&engine, std::slice::from_ref(&report))
-                .unwrap()
+                .expect("ingest partial")
                 .is_empty()
         );
-        assert!(activity::dump_messages(&engine).unwrap().is_empty());
+        assert!(
+            activity::dump_messages(&engine)
+                .expect("dump messages")
+                .is_empty()
+        );
         assert_eq!(pending().len(), 1);
 
         let hour = (now - 1000).div_euclid(DAY / 24) * (DAY / 24);
@@ -2542,36 +2664,44 @@ mod tests {
             "inputTokens": 7, "outputTokens": 0, "cacheCreationTokens": 0, "cacheReadTokens": 0,
             "costUsd": 0.0
         }]))
-        .unwrap();
+        .expect("report cells");
         // Stop again after the hour ingest, before it has passed its outbox to the ledger.
         assert_eq!(
             activity::ingest(&engine, std::slice::from_ref(&report))
-                .unwrap()
+                .expect("ingest cells")
                 .put,
             1
         );
-        engine.close().unwrap();
+        engine.close().expect("close engine");
         drop(engine);
         let engine = open();
-        assert!(activity::dump_messages(&engine).unwrap().is_empty());
+        assert!(
+            activity::dump_messages(&engine)
+                .expect("dump messages")
+                .is_empty()
+        );
         assert_eq!(
             scan_state::pending_messages(&engine, "ubuntu", "codex")
-                .unwrap()
+                .expect("pending messages")
                 .len(),
             1
         );
         assert!(
             ingest_live_reports(&engine, std::slice::from_ref(&report))
-                .unwrap()
+                .expect("ingest live")
                 .is_empty()
         );
         assert!(
             scan_state::pending_messages(&engine, "ubuntu", "codex")
-                .unwrap()
+                .expect("pending messages")
                 .is_empty()
         );
-        assert!(ingest_live_reports(&engine, &[report]).unwrap().is_empty());
-        let kept = activity::dump_messages(&engine).unwrap();
+        assert!(
+            ingest_live_reports(&engine, &[report])
+                .expect("ingest live again")
+                .is_empty()
+        );
+        let kept = activity::dump_messages(&engine).expect("dump messages");
         assert_eq!(kept.len(), 1);
         assert_eq!(kept[0].2.k, key);
         assert_eq!(kept[0].2.i, 7);
@@ -3321,6 +3451,670 @@ mod tests {
             before + 1,
             "due activity_pass must reclaim allocator pages when the pass ends"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[cfg_attr(
+        not(target_os = "linux"),
+        ignore = "Linux-hosted dashboard fixture so the aliased Mac host stays remote"
+    )]
+    fn legacy_agent_oversized_messages_reply_retries_hours_only() {
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt;
+        use std::process::Command;
+
+        let dir = tempfile::tempdir().expect("fixture root");
+        let root = dir.path().canonicalize().expect("canonical fixture root");
+        let run = root.join("run");
+        fs::create_dir(&run).expect("private run dir");
+        fs::set_permissions(&run, fs::Permissions::from_mode(0o700)).expect("private run mode");
+        let package = root.join("package");
+        fs::create_dir_all(package.join("web-dashboard/public")).expect("package tables");
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        fs::copy(
+            repo.join("web-dashboard/public/computers.json"),
+            package.join("web-dashboard/public/computers.json"),
+        )
+        .expect("copy computers.json");
+        let mac_alias = aac_status::computers::registry()["mac"]["sshAlias"]
+            .as_str()
+            .expect("mac ssh alias")
+            .to_owned();
+        let script = format!(
+            r#"#!/usr/bin/python3
+import json, re, shlex, sys
+from pathlib import Path
+MAC = {mac_alias:?}
+if Path(sys.argv[0]).name == "ssh":
+    if "-G" in sys.argv[1:]:
+        sys.exit(0)
+    host, cmd = sys.argv[-2:]
+    stage = re.search(r"case '(probe|run)'", shlex.split(cmd)[-1]).group(1)
+    target = "aarch64-apple-darwin" if host == MAC else "x86_64-unknown-linux-gnu"
+else:
+    stage = "probe" if sys.argv[1:] == ["--version"] else "run"
+    target = "x86_64-unknown-linux-gnu"
+if stage == "probe":
+    print(json.dumps({{"name": "aac-agent", "version": "0.1.0", "protocol": 1, "target": target}}))
+    sys.exit(0)
+req = json.loads(sys.stdin.buffer.readline())
+args = req["args"]
+if args.get("messages"):
+    sys.exit(1)
+answer = {{
+    "version": 2, "truncated": False, "discoveryTruncated": False,
+    "kinds": {{"codex": {{"state": "ok", "fingerprints": {{}}}}}},
+    "rows": [{{"k": "codex", "f": "f1", "m": "gpt-6", "h": "2026-11-14 10:00", "i": 12, "o": 3, "cr": 0, "cw": 0, "c": 0.0, "n": 1}}],
+    "srows": [], "discovery": {{"kinds": {{}}}},
+    "reader": {{"name": "aac-usage-scan"}}, "sessions": {{}},
+}}
+print(json.dumps({{"type": "result", "protocol": 1, "id": req["id"], "value": answer}}, separators=(",", ":")), flush=True)
+"#
+        );
+        let worker = root.join("worker");
+        let ssh = root.join("ssh");
+        for path in [&worker, &ssh] {
+            fs::write(path, &script).expect("write fixture script");
+            fs::set_permissions(path, fs::Permissions::from_mode(0o700)).expect("script mode");
+        }
+        let sha = aac_core::sha256_hex(script.as_bytes());
+        let catalog = json!({"artifacts": [
+            {"file": worker, "target": "x86_64-unknown-linux-gnu", "version": "0.1.0", "sha256": sha},
+            {"file": worker, "target": "aarch64-apple-darwin", "version": "0.1.0", "sha256": sha},
+            {"file": worker, "target": "x86_64-pc-windows-msvc", "version": "0.1.0", "sha256": sha},
+        ]});
+        fs::write(root.join("catalog.json"), catalog.to_string()).expect("write catalog");
+        fs::write(root.join("id_key"), "fixture").expect("write key");
+        fs::write(root.join("known_hosts"), "fixture").expect("write known_hosts");
+        fs::write(
+            root.join("config.yaml"),
+            json!({
+                "agentTransport": "on",
+                "agentTransportSsh": {
+                    "identityFile": root.join("id_key"),
+                    "knownHostsFile": root.join("known_hosts"),
+                }
+            })
+            .to_string(),
+        )
+        .expect("write config.yaml");
+        let path_env = std::env::join_paths([
+            root.clone(),
+            PathBuf::from("/usr/bin"),
+            PathBuf::from("/bin"),
+        ])
+        .expect("PATH");
+        let child = Command::new(std::env::current_exe().expect("test binary"))
+            .args([
+                "--exact",
+                "analytics_writers::tests::legacy_agent_oversized_messages_reply_child",
+                "--nocapture",
+                "--ignored",
+            ])
+            .env_clear()
+            .env("PATH", path_env)
+            .env("HOME", &root)
+            .env("CCS_HOME", &root)
+            .env("AAC_AGENT_PACKAGE_ROOT", &package)
+            .env("AAC_AGENT_IDENTITY_FILE", root.join("id_key"))
+            .env("AAC_AGENT_KNOWN_HOSTS_FILE", root.join("known_hosts"))
+            .env("AAC_AGENT_CATALOG", root.join("catalog.json"))
+            .env("AAC_TEST_LEGACY_SCAN_ROOT", &root)
+            .output()
+            .expect("run legacy agent child");
+        let stdout = String::from_utf8_lossy(&child.stdout);
+        let stderr = String::from_utf8_lossy(&child.stderr);
+        assert!(
+            child.status.success()
+                && stdout.contains(
+                    "test analytics_writers::tests::legacy_agent_oversized_messages_reply_child ... ok"
+                ),
+            "legacy agent retry child failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    #[ignore = "driven by legacy_agent_oversized_messages_reply_retries_hours_only"]
+    async fn legacy_agent_oversized_messages_reply_child() {
+        let root = PathBuf::from(
+            std::env::var_os("AAC_TEST_LEGACY_SCAN_ROOT").expect("AAC_TEST_LEGACY_SCAN_ROOT"),
+        );
+        let agents = Arc::new(crate::agent_transport::Agents::new(root));
+        let mac_alias = aac_status::computers::registry()["mac"]["sshAlias"]
+            .as_str()
+            .expect("mac ssh alias")
+            .to_owned();
+        let remote_mac = crate::agent_transport::UsageHost {
+            id: "mac".into(),
+            platform: "mac",
+            alias: Some(mac_alias),
+            agent_available: true,
+            fixed_ssh_available: false,
+        };
+        assert!(
+            !fixed_scanner::eligible(&remote_mac),
+            "remote mac must not be eligible for fixed_scanner"
+        );
+        let local_ubuntu = crate::agent_transport::UsageHost {
+            id: "ubuntu".into(),
+            platform: "ubuntu",
+            alias: None,
+            agent_available: true,
+            fixed_ssh_available: false,
+        };
+        let raw_args = serde_json::value::to_raw_value(&json!({
+            "kinds": ["codex"],
+            "minDateMs": 0,
+            "immutableSqlite": false,
+            "messages": true,
+            "fingerprints": {"codex": {}},
+        }))
+        .expect("raw args");
+        let args = Arc::new(crate::agent_transport::ArgsText::new(raw_args));
+
+        for (label, host) in [("remote_mac", &remote_mac), ("local_ubuntu", &local_ubuntu)] {
+            let bytes = scan_live_host(&agents, host, Arc::clone(&args), label)
+                .await
+                .unwrap_or_else(|cause| {
+                    panic!("{label}: scan_live_host must retry hours-only, got {cause:?}")
+                });
+            let answer: Value = serde_json::from_slice(&bytes).expect("valid v2 answer JSON");
+            assert_eq!(answer["version"], 2, "{label}: {answer}");
+            assert_eq!(answer["rows"][0]["i"], 12, "{label}: {answer}");
+        }
+    }
+
+    #[test]
+    fn mirrored_claude_messages_are_pruned_and_orphaned_mirrors_are_kept() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let engine =
+            aac_store::ops::open_engine(dir.path().to_str().expect("store path"), None, None)
+                .expect("open engine");
+        let now = 1_795_000_000_000i64;
+        let cutoff = now - 31 * DAY;
+        let hour = (now - 3_600_000).div_euclid(3_600_000) * 3_600_000;
+        let hour_m2 = hour - 2 * 3_600_000;
+        let hour_m3 = hour - 3 * 3_600_000;
+        let h_label = |ms: i64| {
+            let s = aac_num::ecma::to_iso_string(ms).expect("iso");
+            s[..13].replace('T', " ") + ":00"
+        };
+        let kinds = vec!["claude".to_owned()];
+        let pricing = ResolverPricing::new(dir.path());
+
+        let ubuntu_answer = json!({
+            "version": 2, "reader": {"name": "aac-usage-scan"},
+            "kinds": {"claude": {"state": "ok", "fingerprints": {
+                "orig-shared": {"size": 640, "mtimeMs": now, "claudeName": "shared-sess-1", "claudeMirror": false, "msgThrough": 640, "msgHead": "h1"}
+            }}},
+            "rows": [{"k": "claude", "f": "orig-shared", "m": "claude-opus-4-5", "h": h_label(hour), "i": 100, "o": 10, "cr": 0, "cw": 0, "c": 0.0, "n": 1}],
+            "srows": [],
+            "messages": [{"k": "claude", "f": "orig-shared", "key": "1111111111111111", "at": hour + 1000, "m": "claude-opus-4-5", "i": 100, "o": 10}]
+        });
+        let mac_answer = json!({
+            "version": 2, "reader": {"name": "aac-usage-scan"},
+            "kinds": {"claude": {"state": "ok", "fingerprints": {
+                "mir-shared": {"size": 640, "mtimeMs": now, "claudeName": "shared-sess-1", "claudeMirror": true, "msgThrough": 640, "msgHead": "h2"},
+                "loc-same-h": {"size": 320, "mtimeMs": now, "claudeName": "mac-same-h", "claudeMirror": false, "msgThrough": 320, "msgHead": "h3"},
+                "loc-other-h": {"size": 320, "mtimeMs": now, "claudeName": "mac-other-h", "claudeMirror": false, "msgThrough": 320, "msgHead": "h4"},
+                "mir-orphan": {"size": 320, "mtimeMs": now, "claudeName": "orphan-sess", "claudeMirror": true, "msgThrough": 320, "msgHead": "h5"}
+            }}},
+            "rows": [
+                {"k": "claude", "f": "mir-shared", "m": "claude-opus-4-5", "h": h_label(hour), "i": 100, "o": 10, "cr": 0, "cw": 0, "c": 0.0, "n": 1},
+                {"k": "claude", "f": "loc-same-h", "m": "claude-opus-4-5", "h": h_label(hour), "i": 50, "o": 5, "cr": 0, "cw": 0, "c": 0.0, "n": 1},
+                {"k": "claude", "f": "loc-other-h", "m": "claude-opus-4-5", "h": h_label(hour_m3), "i": 40, "o": 4, "cr": 0, "cw": 0, "c": 0.0, "n": 1},
+                {"k": "claude", "f": "mir-orphan", "m": "claude-opus-4-5", "h": h_label(hour_m2), "i": 30, "o": 3, "cr": 0, "cw": 0, "c": 0.0, "n": 1}
+            ],
+            "srows": [],
+            "messages": [
+                {"k": "claude", "f": "mir-shared", "key": "2222222222222222", "at": hour + 1000, "m": "claude-opus-4-5", "i": 100, "o": 10},
+                {"k": "claude", "f": "loc-same-h", "key": "3333333333333333", "at": hour + 2000, "m": "claude-opus-4-5", "i": 50, "o": 5},
+                {"k": "claude", "f": "loc-other-h", "key": "4444444444444444", "at": hour_m3 + 1000, "m": "claude-opus-4-5", "i": 40, "o": 4},
+                {"k": "claude", "f": "mir-orphan", "key": "5555555555555555", "at": hour_m2 + 1000, "m": "claude-opus-4-5", "i": 30, "o": 3}
+            ]
+        });
+        let win_answer = json!({
+            "version": 2, "reader": {"name": "aac-usage-scan"},
+            "kinds": {"claude": {"state": "ok", "fingerprints": {
+                "win-mir": {"size": 640, "mtimeMs": now, "claudeName": "shared-sess-1", "claudeMirror": true, "msgThrough": 640, "msgHead": "h6"}
+            }}},
+            "rows": [{"k": "claude", "f": "win-mir", "m": "claude-opus-4-5", "h": h_label(hour), "i": 100, "o": 10, "cr": 0, "cw": 0, "c": 0.0, "n": 1}],
+            "srows": [],
+            "messages": [{"k": "claude", "f": "win-mir", "key": "6666666666666666", "at": hour + 1000, "m": "claude-opus-4-5", "i": 100, "o": 10}]
+        });
+
+        let mut states = Vec::new();
+        let mut claude_parts = Vec::new();
+        // Deliberately apply mac and windows BEFORE ubuntu to prove cold-pass ordering works too.
+        for (host, ans) in [
+            ("mac", mac_answer),
+            ("windows", win_answer),
+            ("ubuntu", ubuntu_answer),
+        ] {
+            let mut cp = scan_state::Checkpoint::load(&engine, host).expect("load checkpoint");
+            let (applied, saved) = apply_calls(
+                &mut cp,
+                &engine,
+                host,
+                (now, cutoff),
+                vec![(
+                    kinds.clone(),
+                    Call::Answered {
+                        packed: HashSet::new(),
+                        answer: Ok(scan_answer::Held::Plain(
+                            serde_json::to_vec(&ans).expect("encode answer"),
+                        )),
+                    },
+                )],
+                &|_| (false, false),
+                &pricing,
+                &mut states,
+            )
+            .expect("apply_calls");
+            saved.expect("saved option").expect("saved ok");
+            claude_parts.extend(applied.claude);
+        }
+
+        let scanner_owned: HashSet<String> = HashSet::from(["claude".to_owned()]);
+        let no_local: HashSet<String> = HashSet::new();
+        let frame = ReportFrame {
+            window_from_ms: cutoff,
+            now,
+            local_complete: &no_local,
+            scanner_owned: &scanner_owned,
+        };
+        let mut shaped = Shaped::default();
+        let ingestor = Ingestor::default();
+        shape_claude(
+            &engine,
+            claude_parts,
+            &mut states,
+            &pricing,
+            &frame,
+            &mut shaped,
+            &ingestor,
+        );
+        let (typed, _) = shaped.finish().expect("shaped reports");
+        assert!(
+            ingest_live_reports(&engine, &typed)
+                .expect("ingest live reports")
+                .is_empty()
+        );
+
+        let kept: Vec<(String, String)> = activity::dump_messages(&engine)
+            .expect("dump messages")
+            .into_iter()
+            .map(|(c, _, m)| (c, m.k))
+            .collect();
+        assert_eq!(
+            kept.len(),
+            4,
+            "expected ubuntu original + mac local same-hour + mac local other-hour + mac orphan mirror: {kept:?}"
+        );
+        assert!(kept.contains(&("ubuntu".into(), "1111111111111111".into())));
+        assert!(kept.contains(&("mac".into(), "3333333333333333".into())));
+        assert!(kept.contains(&("mac".into(), "4444444444444444".into())));
+        assert!(kept.contains(&("mac".into(), "5555555555555555".into())));
+        assert!(
+            !kept
+                .iter()
+                .any(|(_, k)| k == "2222222222222222" || k == "6666666666666666"),
+            "mirrored messages owned by ubuntu must never be stored on observing hosts: {kept:?}"
+        );
+
+        for host in ["ubuntu", "mac", "windows"] {
+            let pending =
+                scan_state::pending_messages(&engine, host, "claude").expect("pending messages");
+            assert!(
+                pending.is_empty(),
+                "{host} outbox must be empty after pass, got {} entries",
+                pending.len()
+            );
+        }
+    }
+
+    #[test]
+    fn settled_and_aged_out_live_messages_retire_without_dropping_durable_hours() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let engine =
+            aac_store::ops::open_engine(dir.path().to_str().expect("store path"), None, None)
+                .expect("open engine");
+        let hour_ms = 3_600_000i64;
+        let now = (1_795_000_000_000i64 / hour_ms) * hour_ms;
+        let cutoff = now - 31 * DAY;
+        let settled_with_cell = now - 80 * hour_ms;
+        let settled_empty = now - 79 * hour_ms;
+        let near_window_edge = now - 30 * DAY - 20 * hour_ms;
+        let pricing = ResolverPricing::new(dir.path());
+        let kinds = vec!["codex".to_owned()];
+
+        // Establish a durable cell at `settled_with_cell` and advance `settle_h` to `now - 72h`.
+        let settle_report: aac_store::contract::Report = serde_json::from_value(json!({
+            "schema": aac_store::contract::REPORT_SCHEMA,
+            "computer": "ubuntu", "tool": "codex",
+            "readAt": aac_store::usage::iso(now),
+            "state": "ok", "complete": true,
+            "coverFrom": aac_store::usage::iso(cutoff),
+            "cells": [
+                {
+                    "hour": aac_store::usage::iso(settled_with_cell), "modelRaw": "gpt-6",
+                    "inputTokens": 20, "outputTokens": 0, "cacheCreationTokens": 0, "cacheReadTokens": 0,
+                    "costUsd": 0.0
+                },
+                {
+                    "hour": aac_store::usage::iso(now - hour_ms), "modelRaw": "gpt-6",
+                    "inputTokens": 10, "outputTokens": 0, "cacheCreationTokens": 0, "cacheReadTokens": 0,
+                    "costUsd": 0.0
+                }
+            ]
+        }))
+        .expect("settle report");
+        activity::ingest(&engine, &[settle_report]).expect("ingest settle report");
+
+        let answer = json!({
+            "version": 2, "reader": {"name": "aac-usage-scan"},
+            "kinds": {"codex": {"state": "ok", "fingerprints": {
+                "f1": {"size": 640, "mtimeMs": now, "msgThrough": 640, "msgHead": "h1"}
+            }}},
+            "rows": [], "srows": [],
+            "messages": [
+                {"k": "codex", "f": "f1", "key": "aaaaaaaaaaaaaaaa", "at": settled_with_cell + 1000, "m": "gpt-6", "i": 20},
+                {"k": "codex", "f": "f1", "key": "bbbbbbbbbbbbbbbb", "at": settled_empty + 1000, "m": "gpt-6", "i": 15},
+                {"k": "codex", "f": "f1", "key": "cccccccccccccccc", "at": near_window_edge + 1000, "m": "gpt-6", "i": 5}
+            ]
+        });
+        let mut cp = scan_state::Checkpoint::load(&engine, "ubuntu").expect("load cp");
+        let (_, saved) = apply_calls(
+            &mut cp,
+            &engine,
+            "ubuntu",
+            (now, cutoff),
+            vec![(
+                kinds,
+                Call::Answered {
+                    packed: HashSet::new(),
+                    answer: Ok(scan_answer::Held::Plain(
+                        serde_json::to_vec(&answer).expect("encode"),
+                    )),
+                },
+            )],
+            &|_| (false, false),
+            &pricing,
+            &mut Vec::new(),
+        )
+        .expect("apply_calls");
+        saved.expect("saved").expect("saved ok");
+
+        // Partial report at `now`:
+        // - `aaaaaaaaaaaaaaaa` (settled, HAS cell) must be published and acked.
+        // - `bbbbbbbbbbbbbbbb` (settled, NO cell) must retire without storing.
+        // - `cccccccccccccccc` (behind settle? Wait: near_window_edge is 30d old so it is ALSO behind settle_h!).
+        // Test aged-out separately on a second tool ("omp") with no settle_h!
+        let partial_now: aac_store::contract::Report = serde_json::from_value(json!({
+            "schema": aac_store::contract::REPORT_SCHEMA,
+            "computer": "ubuntu", "tool": "codex",
+            "readAt": aac_store::usage::iso(now),
+            "state": "partial",
+        }))
+        .expect("partial codex");
+        assert!(
+            ingest_live_reports(&engine, &[partial_now])
+                .expect("ingest partial codex")
+                .is_empty()
+        );
+        let stored_codex: Vec<String> = activity::dump_messages(&engine)
+            .expect("dump messages")
+            .into_iter()
+            .map(|(_, _, m)| m.k)
+            .collect();
+        assert_eq!(
+            stored_codex,
+            vec!["aaaaaaaaaaaaaaaa".to_owned()],
+            "settled durable hour must publish while settled missing-cell hours must not"
+        );
+        assert!(
+            scan_state::pending_messages(&engine, "ubuntu", "codex")
+                .expect("pending codex")
+                .is_empty(),
+            "settled missing-cell messages must retire from outbox"
+        );
+
+        // Now test a message staged near the 31-day boundary on a tool with NO settle line yet:
+        // stays pending at `now`, then retires once it ages past the 31-day live window at `now + 2d`.
+        let omp_answer = json!({
+            "version": 2, "reader": {"name": "aac-usage-scan"},
+            "kinds": {"omp": {"state": "ok", "fingerprints": {
+                "f2": {"size": 100, "mtimeMs": now, "msgThrough": 100, "msgHead": "h2"}
+            }}},
+            "rows": [], "srows": [],
+            "messages": [
+                {"k": "omp", "f": "f2", "key": "dddddddddddddddd", "at": near_window_edge + 1000, "m": "gpt-6", "i": 9}
+            ]
+        });
+        let mut cp = scan_state::Checkpoint::load(&engine, "ubuntu").expect("load omp cp");
+        let (_, saved) = apply_calls(
+            &mut cp,
+            &engine,
+            "ubuntu",
+            (now, cutoff),
+            vec![(
+                vec!["omp".to_owned()],
+                Call::Answered {
+                    packed: HashSet::new(),
+                    answer: Ok(scan_answer::Held::Plain(
+                        serde_json::to_vec(&omp_answer).expect("encode omp"),
+                    )),
+                },
+            )],
+            &|_| (false, false),
+            &pricing,
+            &mut Vec::new(),
+        )
+        .expect("apply omp");
+        saved.expect("omp saved").expect("omp saved ok");
+
+        let partial_omp_now: aac_store::contract::Report = serde_json::from_value(json!({
+            "schema": aac_store::contract::REPORT_SCHEMA,
+            "computer": "ubuntu", "tool": "omp",
+            "readAt": aac_store::usage::iso(now),
+            "state": "partial",
+        }))
+        .expect("partial omp now");
+        ingest_live_reports(&engine, &[partial_omp_now]).expect("ingest omp now");
+        assert_eq!(
+            scan_state::pending_messages(&engine, "ubuntu", "omp")
+                .expect("pending omp now")
+                .len(),
+            1,
+            "in-window unsettled message must wait for its hour cell"
+        );
+
+        let partial_omp_later: aac_store::contract::Report = serde_json::from_value(json!({
+            "schema": aac_store::contract::REPORT_SCHEMA,
+            "computer": "ubuntu", "tool": "omp",
+            "readAt": aac_store::usage::iso(now + 2 * DAY),
+            "state": "partial",
+        }))
+        .expect("partial omp later");
+        ingest_live_reports(&engine, &[partial_omp_later]).expect("ingest omp later");
+        assert!(
+            scan_state::pending_messages(&engine, "ubuntu", "omp")
+                .expect("pending omp later")
+                .is_empty(),
+            "message aged out of the 31-day live window must retire from outbox"
+        );
+
+        // Complete no_usage report covering an in-window missing-cell hour retires its pending message.
+        let muse_answer = json!({
+            "version": 2, "reader": {"name": "aac-usage-scan"},
+            "kinds": {"muse": {"state": "ok", "fingerprints": {
+                "f3": {"size": 100, "mtimeMs": now, "msgThrough": 100, "msgHead": "h3"}
+            }}},
+            "rows": [], "srows": [],
+            "messages": [
+                {"k": "muse", "f": "f3", "key": "eeeeeeeeeeeeeeee", "at": now - hour_ms + 1000, "m": "gpt-6", "i": 4}
+            ]
+        });
+        let mut cp = scan_state::Checkpoint::load(&engine, "ubuntu").expect("load muse cp");
+        let (_, saved) = apply_calls(
+            &mut cp,
+            &engine,
+            "ubuntu",
+            (now, cutoff),
+            vec![(
+                vec!["muse".to_owned()],
+                Call::Answered {
+                    packed: HashSet::new(),
+                    answer: Ok(scan_answer::Held::Plain(
+                        serde_json::to_vec(&muse_answer).expect("encode muse"),
+                    )),
+                },
+            )],
+            &|_| (false, false),
+            &pricing,
+            &mut Vec::new(),
+        )
+        .expect("apply muse");
+        saved.expect("muse saved").expect("muse saved ok");
+        let complete_empty_muse: aac_store::contract::Report = serde_json::from_value(json!({
+            "schema": aac_store::contract::REPORT_SCHEMA,
+            "computer": "ubuntu", "tool": "muse",
+            "readAt": aac_store::usage::iso(now),
+            "state": "no_usage", "complete": true,
+            "coverFrom": aac_store::usage::iso(cutoff),
+        }))
+        .expect("complete no_usage muse");
+        ingest_live_reports(&engine, &[complete_empty_muse]).expect("ingest no_usage muse");
+        assert!(
+            scan_state::pending_messages(&engine, "ubuntu", "muse")
+                .expect("pending muse")
+                .is_empty(),
+            "complete no_usage report covering an empty hour must retire its pending message"
+        );
+    }
+
+    #[test]
+    fn invalid_message_labels_never_abort_apply_calls_or_drop_hour_cells() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let engine =
+            aac_store::ops::open_engine(dir.path().to_str().expect("store path"), None, None)
+                .expect("open engine");
+        let now = 1_795_000_000_000i64;
+        let cutoff = now - 31 * DAY;
+        let hour = (now - 3_600_000).div_euclid(3_600_000) * 3_600_000;
+        let hour_label = {
+            let s = aac_num::ecma::to_iso_string(hour).expect("iso");
+            s[..13].replace('T', " ") + ":00"
+        };
+        let over_200_bytes = "é".repeat(150);
+        let kinds = vec!["codex".to_owned(), "claude".to_owned()];
+        let answer = json!({
+            "version": 2, "reader": {"name": "aac-usage-scan"},
+            "kinds": {
+                "codex": {"state": "ok", "fingerprints": {"f-codex": {"size": 100, "mtimeMs": now, "msgThrough": 100, "msgHead": "hc"}}},
+                "claude": {"state": "ok", "fingerprints": {"f-claude": {"size": 200, "mtimeMs": now, "claudeName": "c1", "claudeMirror": false, "msgThrough": 200, "msgHead": "hl"}}}
+            },
+            "rows": [
+                {"k": "codex", "f": "f-codex", "m": "gpt-6", "h": hour_label, "i": 50, "o": 5, "cr": 0, "cw": 0, "c": 0.0, "n": 1},
+                {"k": "claude", "f": "f-claude", "m": "claude-opus-4-5", "h": hour_label, "i": 80, "o": 8, "cr": 0, "cw": 0, "c": 0.0, "n": 1}
+            ],
+            "srows": [],
+            "messages": [
+                {"k": "codex", "f": "f-codex", "key": "1111111111111111", "at": hour + 1000, "m": "gpt-6", "i": 50, "o": 5},
+                {"k": "claude", "f": "f-claude", "key": "2222222222222222", "at": hour + 1000, "m": "user@example.com", "i": 10, "o": 1},
+                {"k": "claude", "f": "f-claude", "key": "3333333333333333", "at": hour + 2000, "m": over_200_bytes, "i": 20, "o": 2},
+                {"k": "claude", "f": "f-claude", "key": "4444444444444444", "at": hour + 3000, "m": "ghp_123456789012345678901234567890123456", "i": 15, "o": 1},
+                {"k": "claude", "f": "f-claude", "key": "5555555555555555", "at": hour + 4000, "m": "claude-opus\u{0085}4", "i": 15, "o": 2},
+                {"k": "claude", "f": "f-claude", "key": "6666666666666666", "at": hour + 5000, "m": "claude-opus-4-5", "i": 20, "o": 2},
+                {"k": "claude", "f": "f-claude", "key": "not-a-hex-key!!", "at": hour + 6000, "m": "claude-opus-4-5", "i": 10, "o": 1}
+            ]
+        });
+        let pricing = ResolverPricing::new(dir.path());
+        let mut states = Vec::new();
+        let mut cp = scan_state::Checkpoint::load(&engine, "ubuntu").expect("load cp");
+        let (applied, saved) = apply_calls(
+            &mut cp,
+            &engine,
+            "ubuntu",
+            (now, cutoff),
+            vec![(
+                kinds,
+                Call::Answered {
+                    packed: HashSet::new(),
+                    answer: Ok(scan_answer::Held::Plain(
+                        serde_json::to_vec(&answer).expect("encode"),
+                    )),
+                },
+            )],
+            &|_| (false, false),
+            &pricing,
+            &mut states,
+        )
+        .expect("apply_calls must not abort on invalid message labels");
+        saved.expect("saved option").expect("checkpoint saved");
+
+        let scanner_owned: HashSet<String> =
+            HashSet::from(["codex".to_owned(), "claude".to_owned()]);
+        let no_local: HashSet<String> = HashSet::new();
+        let frame = ReportFrame {
+            window_from_ms: cutoff,
+            now,
+            local_complete: &no_local,
+            scanner_owned: &scanner_owned,
+        };
+        let mut shaped = Shaped::default();
+        let ingestor = Ingestor::default();
+        let early = Shaped::computer_sources(&states, 0, &scanner_owned);
+        let built = Shaped::build(&frame, &states, early, HashMap::new(), applied.remote);
+        shaped.keep(&ingestor, built);
+        shape_claude(
+            &engine,
+            applied.claude.into_iter().collect(),
+            &mut states,
+            &pricing,
+            &frame,
+            &mut shaped,
+            &ingestor,
+        );
+        let (typed, _) = shaped
+            .finish()
+            .expect("both codex and claude reports valid");
+        assert!(
+            ingest_live_reports(&engine, &typed)
+                .expect("ingest live reports")
+                .is_empty()
+        );
+        let cells = activity::dump_cells(&engine).expect("dump cells");
+        assert_eq!(
+            cells.len(),
+            2,
+            "both codex and claude hour cells must arrive"
+        );
+        let msgs = activity::dump_messages(&engine).expect("dump messages");
+        assert_eq!(
+            msgs.len(),
+            6,
+            "codex + 5 valid/sanitized claude messages must persist while bad-key message is skipped: {msgs:?}"
+        );
+        assert!(
+            msgs.iter()
+                .any(|(_, t, m)| t == "codex" && m.k == "1111111111111111"),
+            "codex message must be stored"
+        );
+        assert!(
+            msgs.iter()
+                .any(|(_, t, m)| t == "claude" && m.k == "6666666666666666"),
+            "valid claude message must be stored"
+        );
+        for (_, _, m) in &msgs {
+            assert!(
+                aac_store::contract::label_ok(&m.m, 200),
+                "every persisted message model must satisfy label_ok: {:?}",
+                m.m
+            );
+        }
     }
 }
 
