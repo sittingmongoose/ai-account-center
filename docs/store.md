@@ -137,12 +137,30 @@ store/
     seg-...
   intents/                        crash-idempotent maintenance intents
   backups/                        verified local backups (section 4.7)
-  quarantine/                     exact bytes of anything invalid, with a manifest
+  quarantine/                     corrupt/unreadable aac.redb copies and pre-restore snapshots
   tmp/                            same-filesystem temporary files
 ```
 
 Two logs, split by retention class, so expiry deletes whole segments and never rewrites one. Each log has
 its own sequence space, manifest and projector checkpoints.
+
+`quarantine/` holds two active recovery cases (`crates/aac-store/src/engine.rs`):
+
+- **Unopenable `aac.redb`:** when `aac.redb` fails to open for any reason other than another holder,
+  the engine moves it into a private `quarantine/<YYYYMMDDTHHMMSSZ>-<reason>/aac.redb` folder
+  (`<reason>` is `redb_corrupt` for `StorageError::Corrupted` or `redb_unreadable` otherwise, with a
+  unique `-<attempt>-<hex>` suffix on same-second collisions so an earlier copy is never overwritten),
+  records a `redb_quarantined` finding, and rebuilds `aac.redb` from the logs.
+- **Backup restore:** `restore` / `finish_restore` reserves a private
+  `quarantine/<YYYYMMDDTHHMMSSZ>-pre-restore-<hex>/` folder in the restore intent and moves the
+  previous `log/` directory and `aac.redb` there before promoting the staged backup.
+
+No manifest file is written inside `quarantine/`.
+
+*History (retired 2026-11-07):* earlier pre-release builds also had an event-quarantine path
+(`event_quarantined` and refusal provenance tables) that set aside logged events written by older
+unreleased test builds. That machinery was removed on 2026-11-07 (`1225bf524`) when store release 1
+adopted the policy of refusing unreleased test-build stores instead of upgrading them (2.6).
 
 ### 2.2 Record types
 
@@ -243,7 +261,7 @@ recovered.
 | Loss in the **ledger** log (answers, runs, switches) | as above, and Status answers become read-only until a backup restore or `ai-account-center dashboard store accept-loss` (later) (`store.loss_accepted`) | blocking banner |
 | Loss in the **readings** log | as above; writing continues | a history gap (shown as no reading, never as zero) |
 | Manifest missing or unreadable, segments present | rebuild the manifest by validating every frame; the watermark becomes the last valid frame | `store.integrity_detected` |
-| `aac.redb` fails to open for any reason but another holder (`check_integrity()` fails, a file left by a kill while redb was creating it, which has no magic number, an empty or unreadable file) | move it to `quarantine/`, create a new file, replay both logs from the start. A new redb (new store, rebuild, restore without redb) is made under `tmp/aac.redb.<random>` and renamed into place only after its first commit, so a kill mid-creation leaves only that temporary file, which the next open removes | `redb_quarantined`; rebuild in progress |
+| `aac.redb` fails to open for any reason but another holder (`check_integrity()` fails, a file left by a kill while redb was creating it, which has no magic number, an empty or unreadable file) | move it to a unique private `quarantine/<YYYYMMDDTHHMMSSZ>-<reason>/` folder (`redb_corrupt` or `redb_unreadable`, suffixed on same-second collisions), create a new file, replay both logs from the start. A new redb (new store, rebuild, restore without redb) is made under `tmp/aac.redb.<random>` and renamed into place only after its first commit, so a kill mid-creation leaves only that temporary file, which the next open removes | `redb_quarantined`; rebuild in progress |
 | A projector checkpoint that does not match the surviving events: an acknowledged event it was built from is gone or no longer validates (for example a bit flip in a sealed segment that is already projected), or the chain over retired events is not recorded | rebuild that projector's tables from the surviving events, then record the loss in the ledger | `projection_missing_events` (or `projection_unverifiable_missing`) with ordered bounds that hold the loss: from the first damaged or missing segment, or past the last surviving event, through the checkpoint (the whole covered range when neither is known); `projector_rebuilt`; the store is `degraded` |
 | Any disclosed loss, on a later open | kept in the `finding` table in the same transaction as the rows it explains (loss found by the checkpoint check, with the rebuild it causes), restored from the ledger's `store.integrity_detected` after a rebuild; each is written to the ledger once, in groups of at most a projector batch, each group marking its findings ledgered in its own commit, so a kill between groups leaves the rest for the next open | the same finding, until it is resolved (`accept-loss`, later) |
 | Store newer than the code (`store_schema_version`, a higher `store/release`, or an unknown frame/header version) | open nothing, change nothing | `newer_store`: the dashboard runs without history |
