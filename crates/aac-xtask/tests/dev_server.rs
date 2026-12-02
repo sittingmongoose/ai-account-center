@@ -400,7 +400,7 @@ fn serves_the_packaged_service_worker_and_its_import_byte_for_byte() {
             .as_array()
             .expect("packaged files")
             .iter()
-            .find(|entry| entry["path"] == &path[1..])
+            .find(|entry| entry["path"] == path[1..])
             .expect("manifest names the worker file");
         assert_eq!(file["bytes"], reply.body.len(), "{path} manifest length");
         assert_eq!(
