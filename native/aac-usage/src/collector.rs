@@ -1344,35 +1344,52 @@ impl Collector {
         }
     }
 
-    /// Whether a whole-store reader's messages still owe their first send: messages are asked
-    /// for, an earlier read fingerprinted the store, and that print never recorded a send.
-    /// Such a store is read again even when it did not change, as a line file with unsent
-    /// messages is.
-    pub fn store_messages_unsent(&self, kind: &str, key: &str) -> bool {
-        self.messages_wanted
-            && self
-                .prior_print(kind, key)
-                .is_some_and(|prior| prior.msg_through().is_none())
+    /// A whole-store reader's resume mark from its prior print: the ordering value (the last
+    /// sent row's time, in the reader's own unit) its next send starts at. None before the
+    /// first send.
+    pub fn store_message_mark(&self, kind: &str, key: &str) -> Option<u64> {
+        self.prior_print(kind, key)
+            .and_then(|prior| prior.msg_through())
     }
 
-    /// Record that a whole-store read sent the store's messages, on its pending print (the
-    /// print's size is the mark; only its presence is read back). A read the message cap cut
-    /// records nothing, so the next scan reads the store again.
-    pub fn note_store_messages_sent(&mut self, kind: &str, key: &str) {
-        if self.messages_wanted && !self.messages_cut {
-            self.set_pending(kind, key, |print| print.msg_through = Some(print.size));
+    /// Whether a whole-store reader's messages still owe a send: messages are asked for, an
+    /// earlier read fingerprinted the store, and that print recorded no send or only a
+    /// cap-cut one (a mark with no head, as a line file's capped send records). Such a store
+    /// is read again even when it did not change, and the send resumes at the mark.
+    pub fn store_messages_unsent(&self, kind: &str, key: &str) -> bool {
+        self.messages_wanted
+            && self.prior_print(kind, key).is_some_and(|prior| {
+                prior.msg_through().is_none() || prior.msg_head().is_none()
+            })
+    }
+
+    /// Record a whole-store send's resume mark on its pending print. A complete send also
+    /// records the head word; a cap-cut send keeps the mark alone, so the next scan reads
+    /// the store again and continues from the mark (rows at the mark re-send and dedupe by
+    /// key, exactly as a line file's capped send resumes).
+    pub fn note_store_message_mark(&mut self, kind: &str, key: &str, mark: u64, complete: bool) {
+        if self.messages_wanted {
+            self.set_pending(kind, key, |print| {
+                print.msg_through = Some(mark);
+                print.msg_head = complete.then(|| "store".to_string());
+            });
         }
     }
 
     /// Keep an earlier send's mark on an unchanged store's new print, so confirming the store
-    /// as it stands does not forget that its messages were sent. Call only on the unchanged
+    /// as it stands does not forget where its messages got to. Call only on the unchanged
     /// path: a changed store's new rows have sent nothing yet.
     pub fn carry_store_messages_sent(&mut self, kind: &str, key: &str) {
-        if self
-            .prior_print(kind, key)
-            .is_some_and(|prior| prior.msg_through().is_some())
-        {
-            self.set_pending(kind, key, |print| print.msg_through = Some(print.size));
+        let kept = self.prior_print(kind, key).and_then(|prior| {
+            prior
+                .msg_through()
+                .map(|through| (through, prior.msg_head().map(|head| head.to_hex_string())))
+        });
+        if let Some((through, head)) = kept {
+            self.set_pending(kind, key, |print| {
+                print.msg_through = Some(through);
+                print.msg_head = head;
+            });
         }
     }
 }

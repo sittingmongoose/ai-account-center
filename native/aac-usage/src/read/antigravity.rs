@@ -1058,8 +1058,10 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
         }
     }
     // Steps whose records named no identity are told apart by their full tuple plus an
-    // ordinal, as zcode's events are.
+    // ordinal, as zcode's events are. Messages are sent after the counting loop, in stamp
+    // order, from the resume mark.
     let mut unnamed: HashMap<String, u64> = HashMap::new();
+    let mut pending: Vec<(i64, String, Option<String>, String, [u64; 4])> = Vec::new();
     for (index, group) in groups.iter().enumerate() {
         if group.parent != index || group.stamp < collector.min_date_ms as f64 {
             continue;
@@ -1101,38 +1103,62 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
             );
         }
         collector.note_session("antigravity", &group.session, None);
-        let unit = if group.id.is_empty() {
-            let base = format!(
-                "a:{}|{epoch_ms}|{model}|[{}, {}, {}, {}]",
-                group.session, tokens[0], tokens[1], tokens[2], tokens[3]
+        if collector.messages_wanted {
+            let unit = if group.id.is_empty() {
+                let base = format!(
+                    "a:{}|{epoch_ms}|{model}|[{}, {}, {}, {}]",
+                    group.session, tokens[0], tokens[1], tokens[2], tokens[3]
+                );
+                let ordinal = unnamed.entry(base.clone()).or_default();
+                let unit = format!("{base}|{ordinal}");
+                *ordinal += 1;
+                unit
+            } else {
+                group.id.clone()
+            };
+            let key =
+                util::sha256_hex(format!("aac-msg-v1:antigravity:{unit}").as_bytes())[..16].to_string();
+            pending.push((epoch_ms, key, session_key, model, tokens));
+        }
+    }
+    pending.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    let bound = collector
+        .store_message_mark("antigravity", &storekey)
+        .map(|mark| mark as i64)
+        .unwrap_or(i64::MIN);
+    let mut mark = bound;
+    let mut complete = true;
+    if collector.messages_wanted && collector.capture.is_none() {
+        for (epoch_ms, key, session_key, model, tokens) in pending {
+            if epoch_ms < bound {
+                continue;
+            }
+            let before = collector.messages.len();
+            collector.message(
+                "antigravity",
+                &storekey,
+                key,
+                epoch_ms,
+                session_key.as_deref(),
+                &model,
+                None,
+                tokens,
+                0.0,
+                None,
             );
-            let ordinal = unnamed.entry(base.clone()).or_default();
-            let unit = format!("{base}|{ordinal}");
-            *ordinal += 1;
-            unit
-        } else {
-            group.id.clone()
-        };
-        let key = util::sha256_hex(format!("aac-msg-v1:antigravity:{unit}").as_bytes())[..16].to_string();
-        collector.message(
-            "antigravity",
-            &storekey,
-            key,
-            epoch_ms,
-            session_key.as_deref(),
-            &model,
-            None,
-            tokens,
-            0.0,
-            None,
-        );
+            if collector.messages.len() == before {
+                complete = false;
+                break;
+            }
+            mark = epoch_ms;
+        }
     }
     collector.agy_unreadable = state.unreadable;
     if read.is_empty() {
         return "error";
     }
     if state.unreadable == 0 {
-        collector.note_store_messages_sent("antigravity", &storekey);
+        collector.note_store_message_mark("antigravity", &storekey, mark.max(0) as u64, complete);
         collector.confirm_file("antigravity", &storekey);
     }
     "ok"

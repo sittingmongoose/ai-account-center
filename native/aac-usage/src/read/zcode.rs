@@ -227,11 +227,19 @@ fn scan_db(collector: &mut Collector, db: &Path, immutable: bool) -> &'static st
             break;
         }
     }
-    // Per-message records: the same rows ungrouped, in a fixed order. The table names no row
-    // id, so an event's identity is its full tuple plus how many identical tuples came before
-    // it; identical tuples are interchangeable, so the key set is the same on every re-read of
-    // the same rows.
-    if collector.messages_wanted {
+    // Per-message records: the same rows ungrouped, in a fixed order, from the resume mark.
+    // The table names no row id, so an event's identity is its full tuple plus how many
+    // identical tuples came before it; identical tuples share a started_at, so starting the
+    // query at the mark keeps every tuple's ordinal (and key) the same. The window binds to
+    // the cells' rule: the boundary hour the hour rows drop whole sends no messages either.
+    if collector.messages_wanted && collector.capture.is_none() {
+        let window = (collector.min_date_ms + 3_599_999).div_euclid(3_600_000) * 3_600_000;
+        let bound = collector
+            .store_message_mark("zcode", &filekey)
+            .map(|mark| mark as i64)
+            .unwrap_or(i64::MIN)
+            .max(window);
+        let mut mark = bound;
         // Streamed like Devin's replies: an ungrouped history is never held whole.
         let sent = (|| -> rusqlite::Result<bool> {
             let connection = open(db, immutable, collector.deadline())?;
@@ -242,7 +250,7 @@ fn scan_db(collector: &mut Collector, db: &Path, immutable: bool) -> &'static st
                  ORDER BY started_at, session_id, model_id, provider_id, input_tokens, \
                  output_tokens, cache_read_input_tokens, cache_creation_input_tokens",
             )?;
-            let mut rows = statement.query_map([collector.min_date_ms], |row| {
+            let mut rows = statement.query_map([bound], |row| {
                 (0..8)
                     .map(|i| row.get::<_, Sql>(i))
                     .collect::<rusqlite::Result<Vec<Sql>>>()
@@ -251,7 +259,6 @@ fn scan_db(collector: &mut Collector, db: &Path, immutable: bool) -> &'static st
             for event in &mut rows {
                 let event = event?;
                 if collector.expired() {
-                    // Cut short: unconfirmed below, so the records can send next scan.
                     return Ok(false);
                 }
                 let raw = match &event[0] {
@@ -262,7 +269,7 @@ fn scan_db(collector: &mut Collector, db: &Path, immutable: bool) -> &'static st
                     continue;
                 };
                 let provider = text(&event[2]).and_then(|t| util::clean_provider(Some(&t)));
-                let Some(started) = int(&event[3]).filter(|at| *at >= collector.min_date_ms) else {
+                let Some(started) = int(&event[3]) else {
                     continue;
                 };
                 let counts: Vec<Option<f64>> = event[4..8].iter().map(number).collect();
@@ -284,6 +291,7 @@ fn scan_db(collector: &mut Collector, db: &Path, immutable: bool) -> &'static st
                 let ordinal = seen.entry(unit.clone()).or_default();
                 let key = util::sha256_hex(format!("aac-msg-v1:zcode:{unit}|{ordinal}").as_bytes())[..16].to_string();
                 *ordinal += 1;
+                let before = collector.messages.len();
                 collector.message(
                     "zcode",
                     &filekey,
@@ -296,19 +304,31 @@ fn scan_db(collector: &mut Collector, db: &Path, immutable: bool) -> &'static st
                     0.0,
                     None,
                 );
+                if collector.messages.len() == before {
+                    // The answer cap took this row: stop here; the mark below resumes at it.
+                    return Ok(false);
+                }
+                mark = started;
             }
             Ok(true)
         })();
-        if !matches!(sent, Ok(true)) {
-            // The grouped reads above already answered; failed or cut records never confirm
-            // the database, so they are read (and can send) again next scan.
-            if collector.expired() {
-                collector.truncated = true;
+        match sent {
+            Ok(complete) => {
+                if collector.expired() {
+                    collector.truncated = true;
+                }
+                collector.note_store_message_mark("zcode", &filekey, mark.max(0) as u64, complete);
             }
-            return "ok";
+            Err(_) => {
+                // The grouped reads above already answered; a failed record read never
+                // confirms the database, so it is read (and can send) again next scan.
+                if collector.expired() {
+                    collector.truncated = true;
+                }
+                return "ok";
+            }
         }
     }
-    collector.note_store_messages_sent("zcode", &filekey);
     collector.confirm_file("zcode", &filekey);
     "ok"
 }
