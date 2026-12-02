@@ -817,10 +817,8 @@ pub fn headline_strip(view: &V) -> Option<V> {
 }
 
 pub fn copy_login_attention(view: &mut V, attention: &V) {
-    if let (Some(ending_soon), Some(unapplied)) = (
-        attention["endingSoon"].as_u64(),
-        attention["unapplied"].as_u64(),
-    ) && (ending_soon > 0 || unapplied > 0)
+    if let (Some(ending_soon), Some(unapplied)) = (attention["endingSoon"].as_u64(), attention["unapplied"].as_u64())
+        && (ending_soon > 0 || unapplied > 0)
     {
         view["loginAttention"] = json!({"endingSoon": ending_soon, "unapplied": unapplied});
     }

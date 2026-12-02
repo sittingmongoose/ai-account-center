@@ -7,7 +7,7 @@ use crate::{
     log::Finding,
     msgpack,
 };
-use redb::WriteTransaction;
+use redb::{ReadableTable, WriteTransaction};
 use serde::{Deserialize, Serialize};
 
 const RECORDED: Index = redb::TableDefinition::new("login_events_recorded");
@@ -72,10 +72,7 @@ pub struct Record {
 }
 
 fn hex(value: &str, length: usize) -> bool {
-    value.len() == length
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    value.len() == length && value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 pub fn account_key(account: &str) -> String {
@@ -106,10 +103,7 @@ impl Fact {
                 .computer
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-            && self
-                .fingerprint
-                .strip_prefix("sha256:")
-                .is_some_and(|fp| hex(fp, 16))
+            && self.fingerprint.strip_prefix("sha256:").is_some_and(|fp| hex(fp, 16))
             && self.expires_at.as_deref().is_none_or(|stamp| end_ms(stamp).is_some())
     }
 }
@@ -197,8 +191,7 @@ mod tests {
         Record {
             transition,
             observed_at_ms: 1_796_169_600_000,
-            operation: (transition != Transition::Expiring)
-                .then(|| "0123456789abcdef0123456789abcdef".into()),
+            operation: (transition != Transition::Expiring).then(|| "0123456789abcdef0123456789abcdef".into()),
             fact: Fact {
                 login_id: "01234567".into(),
                 kind: Kind::ClaudeToken,

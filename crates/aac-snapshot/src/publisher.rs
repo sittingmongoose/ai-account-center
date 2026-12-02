@@ -440,12 +440,25 @@ mod tests {
         let publisher = SnapshotPublisher::new(d);
         assert!(publisher.publish(&event()));
         let writes = writes.lock().expect("writes");
-        let json = writes.iter().find(|(name, _)| name == SNAPSHOT_JSON).expect("usage JSON");
+        let json = writes
+            .iter()
+            .find(|(name, _)| name == SNAPSHOT_JSON)
+            .expect("usage JSON");
         let snapshot: Value = serde_json::from_str(&json.1).expect("JSON snapshot");
-        assert_eq!(snapshot["loginAttention"], serde_json::json!({"endingSoon": 1, "unapplied": 2}));
-        let markdown = writes.iter().find(|(name, _)| name == SNAPSHOT_MARKDOWN).expect("usage markdown");
+        assert_eq!(
+            snapshot["loginAttention"],
+            serde_json::json!({"endingSoon": 1, "unapplied": 2})
+        );
+        let markdown = writes
+            .iter()
+            .find(|(name, _)| name == SNAPSHOT_MARKDOWN)
+            .expect("usage markdown");
         assert!(markdown.1.contains("1 static login ends within 30 days."));
-        assert!(markdown.1.contains("2 delivered Claude token copies are unused"));
+        assert!(
+            markdown
+                .1
+                .contains("2 delivered Claude token copies are unused")
+        );
     }
 
     #[test]

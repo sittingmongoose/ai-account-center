@@ -1131,7 +1131,8 @@ mod tests {
                 "expiresAt": null,
             }
         }]);
-        let record = |records: &Value| host.call_blocking("recordLoginEvents", &records.to_string());
+        let record =
+            |records: &Value| host.call_blocking("recordLoginEvents", &records.to_string());
         assert_eq!(record(&records)?, r#"{"stored":1}"#);
         assert_eq!(record(&records)?, r#"{"stored":0}"#);
         records[0]["fact"]["unrecognized"] = json!("fixture");

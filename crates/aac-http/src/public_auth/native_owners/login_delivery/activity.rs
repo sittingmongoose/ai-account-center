@@ -152,7 +152,8 @@ mod tests {
             }]
         });
         let warnings = |registry: &serde_json::Value| {
-            let parsed = Registry::parse(registry.to_string().as_bytes()).expect("fixture registry");
+            let parsed =
+                Registry::parse(registry.to_string().as_bytes()).expect("fixture registry");
             attention(&parsed, 1_796_169_600_000).unapplied
         };
         assert_eq!(warnings(&registry), 0);

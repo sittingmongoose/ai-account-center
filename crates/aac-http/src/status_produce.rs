@@ -3039,7 +3039,11 @@ mod low_tests {
     #[tokio::test]
     async fn the_produced_status_adds_and_clears_login_attention() {
         let (_scratch, ccs, reports) = scratch();
-        let produce = Produce::new(Feeds::new(), AnswersOwned::new(ccs.clone(), reports), ccs.clone());
+        let produce = Produce::new(
+            Feeds::new(),
+            AnswersOwned::new(ccs.clone(), reports),
+            ccs.clone(),
+        );
         let now = now_ms();
         let at = clamp_i64(now);
         let end = chrono::DateTime::from_timestamp_millis(at + 100_000)
@@ -3061,13 +3065,21 @@ mod low_tests {
             }],
         }]});
         let write_registry = |registry: &Json| {
-            aac_files::share::write_atomically(&ccs, "logins-registry.json", &registry.to_string(), 0o600)
-                .expect("write fixture login registry");
+            aac_files::share::write_atomically(
+                &ccs,
+                "logins-registry.json",
+                &registry.to_string(),
+                0o600,
+            )
+            .expect("write fixture login registry");
         };
         write_registry(&registry);
-        produce.after_scan(scan_with_thread("vm.fixture", now)).await;
+        produce
+            .after_scan(scan_with_thread("vm.fixture", now))
+            .await;
         let read = || {
-            let PublishedState::Ready(published) = produce.current_published().expect("publish") else {
+            let PublishedState::Ready(published) = produce.current_published().expect("publish")
+            else {
                 panic!("expected a ready generation");
             };
             let (clock, day) = published.zone.words(at).expect("zone contains now");

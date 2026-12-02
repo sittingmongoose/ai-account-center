@@ -3227,7 +3227,9 @@ fn strip_compose(view: &V) -> Option<V> {
             "detail": format!("{decisions} {} to look at.", one(decisions, "decision", "decisions"))
         }));
     }
-    items.extend(aac_status::read_status::login_attention_item(&view["loginAttention"]));
+    items.extend(aac_status::read_status::login_attention_item(
+        &view["loginAttention"],
+    ));
     let mut loops: Vec<V> = Vec::new();
     let mut loop_keys = Vec::new();
     let mut waiting = Vec::new();
