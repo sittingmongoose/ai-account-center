@@ -207,18 +207,21 @@ pub fn shell_fingerprint(public: &Path, staged: &BTreeMap<String, Vec<u8>>) -> R
     rows.extend(staged.iter().map(|(p, b)| (p.clone(), b.clone())));
     Ok(hash_rows(rows))
 }
+pub(crate) const FRAME_ROUTES: &[&str] = &[
+    "/",
+    "/app/home",
+    "/app/analytics",
+    "/app/accounts",
+    "/app/status",
+    "/app/scoreboard",
+];
+
 /// Canonical pages and sorted requestable assets for the service worker.
 pub fn precache_list(files: &[String], css: &[u8]) -> Vec<String> {
-    let mut out: Vec<_> = [
-        "/",
-        "/app/home",
-        "/app/analytics",
-        "/app/accounts",
-        "/app/status",
-        "/app/scoreboard",
-    ]
-    .map(str::to_string)
-    .into();
+    let mut out: Vec<_> = FRAME_ROUTES
+        .iter()
+        .map(|route| (*route).to_owned())
+        .collect();
     let mut assets: Vec<_> = files
         .iter()
         .filter(|p| {

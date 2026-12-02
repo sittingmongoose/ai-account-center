@@ -252,7 +252,7 @@ tests['standalone status: bootstrap failure keeps its message below the strip'] 
       { once: true }
     )
   );
-  await t.page.route('**/app/pkg/aac_web.js', (r) =>
+  await t.page.route((url) => /^\/(?:app\/pkg|pkg\/[^/]+)\/aac_web\.js$/.test(url.pathname), (r) =>
     r.fulfill({
       body: 'export default async function(){throw new Error("fixture start failure")}',
       contentType: 'text/javascript',

@@ -10,21 +10,66 @@ use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
+use std::collections::HashSet;
 use std::error::Error;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use crate::ui::SW_RUNTIME;
+use crate::ui::{FRAME_ROUTES, SW_RUNTIME};
 
 const DAY_MS: i64 = 86_400_000;
 
 struct Fixtures {
     leptos: PathBuf,
     public: PathBuf,
-    packaged_ui: PathBuf,
+    packaged_ui: Option<PackagedUi>,
     status_path: PathBuf,
     status: Mutex<Value>,
+}
+
+struct PackagedUi {
+    root: PathBuf,
+    files: HashSet<String>,
+}
+
+impl PackagedUi {
+    fn load(root: PathBuf) -> Option<Self> {
+        let manifest = read_json(&root.join("ui-build-manifest.json")).ok()?;
+        let files: HashSet<_> = manifest["files"]
+            .as_array()?
+            .iter()
+            .filter_map(|entry| entry["path"].as_str())
+            .filter(|name| {
+                !name.contains(['\\', ':'])
+                    && name.split('/').all(|part| !matches!(part, "" | "." | ".."))
+            })
+            .map(str::to_owned)
+            .collect();
+        ["app/index.html", "sw.js", SW_RUNTIME]
+            .iter()
+            .all(|name| files.contains(*name) && root.join(name).is_file())
+            .then_some(Self { root, files })
+    }
+
+    fn route(&self, path: &str) -> Option<Response> {
+        let name = if FRAME_ROUTES.contains(&path) {
+            "app/index.html"
+        } else {
+            path.strip_prefix('/')?
+        };
+        self.files.contains(name).then(|| {
+            let mut reply = file(&self.root.join(name));
+            if reply.status().is_success() {
+                // The packaged worker rejects no-store responses when filling its offline copy.
+                reply.headers_mut().insert(
+                    header::CACHE_CONTROL,
+                    header::HeaderValue::from_static("no-cache"),
+                );
+            }
+            reply
+        })
+    }
 }
 
 pub(crate) fn run(root: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
@@ -46,7 +91,7 @@ pub(crate) fn run(root: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
     let state = Arc::new(Fixtures {
         leptos,
         public: dashboard.join("public"),
-        packaged_ui: root.join("dist/ui"),
+        packaged_ui: PackagedUi::load(root.join("dist/ui")),
         status_path,
         status: Mutex::new(status),
     });
@@ -117,14 +162,11 @@ impl Fixtures {
     }
 
     fn static_route(&self, path: &str, headers: &HeaderMap) -> Option<Response> {
+        if let Some(reply) = self.packaged_ui.as_ref().and_then(|ui| ui.route(path)) {
+            return Some(reply);
+        }
         let reply = match path {
-            "/"
-            | "/app/home"
-            | "/app/analytics"
-            | "/app/accounts"
-            | "/app/status"
-            | "/app/scoreboard"
-            | "/__fixture/start-cover" => {
+            path if path == "/__fixture/start-cover" || FRAME_ROUTES.contains(&path) => {
                 match fs::read_to_string(self.leptos.join("index.html")) {
                     Ok(html) => response(
                         StatusCode::OK,
@@ -136,8 +178,7 @@ impl Fixtures {
                 }
             }
             "/__fixture/offline-cover" => file(&self.leptos.join("fixtures/offline-cover.html")),
-            "/sw.js" => file(&self.packaged_ui.join("sw.js")),
-            "/sw-runtime.js" => file(&self.packaged_ui.join(SW_RUNTIME)),
+            "/sw.js" | "/sw-runtime.js" => not_found(),
             "/status-bar.css" | "/sw-route.js" | "/computers.json" | "/manifest.webmanifest" => {
                 file(&self.public.join(&path[1..]))
             }

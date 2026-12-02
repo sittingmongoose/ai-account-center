@@ -263,6 +263,7 @@ fn serves_shells_and_media_ranges() {
         .expect("frame template")
         .replace("{{PKG}}", "/app/pkg")
         .replace("{{CSS}}", "/app/app.css");
+    let packaged = std::fs::read(root().join("dist/ui/app/index.html")).expect("packaged frame");
     for path in [
         "/",
         "/app/home",
@@ -278,7 +279,12 @@ fn serves_shells_and_media_ranges() {
             reply.header("content-type"),
             Some("text/html; charset=utf-8")
         );
-        assert_eq!(reply.body, template.as_bytes(), "{path}");
+        let expected = if path == "/__fixture/start-cover" {
+            template.as_bytes()
+        } else {
+            &packaged
+        };
+        assert!(reply.body == expected, "{path} did not serve its frame");
     }
     let cover = server.get("/__fixture/offline-cover");
     assert_eq!(cover.status, 200);
@@ -367,6 +373,21 @@ fn serves_the_packaged_service_worker_and_its_import_byte_for_byte() {
             reply.body.len()
         );
     }
+}
+
+#[test]
+fn installs_the_packaged_service_worker_from_real_fixture_responses() {
+    let server = Server::start(None);
+    let output = Command::new("node")
+        .arg(root().join("crates/aac-xtask/tests/oracles/dev-worker-install.mjs"))
+        .arg(format!("http://{}", server.address))
+        .output()
+        .expect("run the packaged worker install check with Node");
+    assert!(
+        output.status.success(),
+        "packaged worker install failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 #[test]
