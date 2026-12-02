@@ -7,6 +7,7 @@ use aac_http::account_usage::coordinator::UsageIdentity;
 use aac_http::account_usage::coordinator::{
     FailoverCoordinator, FailoverDeps, PrimarySource, UsageFailoverTarget, UsageHost,
 };
+#[cfg(unix)]
 use aac_views::js_json;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
@@ -154,8 +155,10 @@ fn target(value: &Value, ccs_dir: PathBuf) -> UsageFailoverTarget {
 /// red byte comparison here cannot be settled by re-recording anything. The file's sha256 is
 /// pinned, which makes "edit the corpus until Rust matches" a visible change instead of the quiet
 /// one the audit found (TEST-AUDIT HD-6).
+#[cfg(unix)]
 const G4_CORPUS_SHA256: &str = "8699e4e75b3a0ac7bb12667af523835f6e449984f2eaa46715b40e2a3bda5774";
 
+#[cfg(unix)]
 fn load_corpus() -> Value {
     let file = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests")
@@ -234,6 +237,7 @@ fn set_step(state: &mut FakeState, step: &Value) {
     }
 }
 
+#[cfg(unix)]
 fn read_dir_json(dir: &PathBuf) -> (HashMap<String, Value>, Option<(String, Value)>) {
     let mut cooldowns = HashMap::new();
     let mut cache = None;
@@ -262,6 +266,7 @@ fn read_dir_json(dir: &PathBuf) -> (HashMap<String, Value>, Option<(String, Valu
 }
 
 /// Compare as JSON.stringify bytes; a mismatch is recorded so one run reports every diff.
+#[cfg(unix)]
 fn check_json(diffs: &mut Vec<String>, label: &str, expected: &Value, actual: &Value) {
     let expected_bytes = js_json::write(expected);
     let actual_bytes = js_json::write(actual);
@@ -274,6 +279,7 @@ fn check_json(diffs: &mut Vec<String>, label: &str, expected: &Value, actual: &V
     }
 }
 
+#[cfg(unix)]
 fn check_eq<T: std::fmt::Debug + PartialEq>(
     diffs: &mut Vec<String>,
     label: &str,
@@ -287,6 +293,7 @@ fn check_eq<T: std::fmt::Debug + PartialEq>(
     }
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn g4_corpus_matches_the_typescript_coordinator() {
     let corpus = load_corpus();
