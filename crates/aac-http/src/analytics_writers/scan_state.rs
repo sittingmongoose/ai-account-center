@@ -726,6 +726,53 @@ struct PartPrints {
     fingerprints: Prints,
 }
 
+/// R67 deep review (usage privacy): a release 67 scanner's Codex `readState.prefixState` held up
+/// to 31 raw decoded log bytes, and this writer kept them. Drop every such `prefixState` (with the
+/// `archiveBind` that binds it) from each stored scanner checkpoint: the live parts, the
+/// revision 1 document left for a rollback, and the historical scans' checkpoints. A header that
+/// records the revision 1 document's digest is moved to the scrubbed document's digest in the same
+/// transaction, so the document is not taken for a rolled-back build's newer state. Every build
+/// reads a print without these fields (the scanner then verifies the read prefix from its own
+/// copy), so a rolled-back build loads the result. A tail-free midstate is kept. Idempotent: run
+/// once per process, it finds nothing once clean. Returns the rewritten store keys.
+pub(super) fn clear_codex_tail_bytes(store: &Engine) -> Result<Vec<String>> {
+    let mut legacy: HashMap<String, (String, String)> = HashMap::new();
+    analytics_cache::rewrite_prefixed(
+        store,
+        &["live/scanner/", "live/scanner2/", "history/"],
+        |key, bytes| {
+            let Ok(text) = std::str::from_utf8(bytes) else {
+                return Ok(None);
+            };
+            if let Some(host) = key.strip_prefix("live/scanner2/")
+                && !host.contains('/')
+            {
+                let Some((old, new)) = legacy.get(host) else {
+                    return Ok(None);
+                };
+                let Ok(mut header) = serde_json::from_str::<Value>(text) else {
+                    return Ok(None);
+                };
+                if header.get("migratedFrom").and_then(Value::as_str) != Some(old.as_str()) {
+                    return Ok(None);
+                }
+                header["migratedFrom"] = Value::String(new.clone());
+                return Ok(Some(serde_json::to_vec(&header)?));
+            }
+            let Some(scrubbed) = scan_print::drop_tail_bytes_text(text) else {
+                return Ok(None);
+            };
+            if let Some(host) = key.strip_prefix("live/scanner/") {
+                legacy.insert(
+                    host.to_owned(),
+                    (hex(&digest(bytes)), hex(&digest(scrubbed.as_bytes()))),
+                );
+            }
+            Ok(Some(scrubbed.into_bytes()))
+        },
+    )
+}
+
 fn changed() -> aac_store::error::Error {
     aac_store::error::Error::new("changed", "Analytics scanner state changed during a scan")
 }
@@ -1798,11 +1845,12 @@ impl Change<'_, '_, '_> {
                             Outcome::Unsaved | Outcome::Rejected => None,
                             Outcome::Accepted { .. } => {
                                 let saved = plan.snapshot.save(print);
-                                Some(if plan.preserve_msg_cursors {
+                                let saved = if plan.preserve_msg_cursors {
                                     keep_old_message_cursor(kind, saved, prior.get(&key))
                                 } else {
                                     saved
-                                })
+                                };
+                                Some(saved.without_tail_bytes())
                             }
                         };
                         if let Some(saved) = saved {
@@ -2298,7 +2346,7 @@ impl Cache {
                         whole.insert(Arc::clone(&key));
                     }
                     accepted.insert(Arc::clone(&key));
-                    prints.insert(key, snapshot.save(print));
+                    prints.insert(key, snapshot.save(print).without_tail_bytes());
                 }
             }
         }
@@ -3698,5 +3746,230 @@ mod tests {
         )
         .expect("put at cap");
         assert!(messages_backpressured(&store, "fixture", "codex").expect("at cap"));
+    }
+
+    /// A release 67 scanner's `prefixState`: the 73-byte state plus the hasher's unprocessed
+    /// tail, here a synthetic marker standing in for the end of a log line.
+    fn r67_state() -> String {
+        use base64::Engine as _;
+        let mut raw = vec![7u8; 72];
+        raw.push(22);
+        raw.extend_from_slice(b"R67-SERVER-TAIL-MARKER");
+        base64::engine::general_purpose::STANDARD_NO_PAD.encode(raw)
+    }
+
+    /// A release 68 tail-free midstate: 72 raw bytes, 96 characters.
+    fn midstate() -> String {
+        use base64::Engine as _;
+        base64::engine::general_purpose::STANDARD_NO_PAD.encode([9u8; 72])
+    }
+
+    fn cut_codex_print(state: &str, size: u64) -> Value {
+        json!({"size":size,"mtimeMs":size,"fileIdentity":"9:1","readThrough":size / 2,
+            "readState":{"model":"fixture","provider":"openai","prefixHash":"a".repeat(64),
+                "prefixState":state,"archiveBind":"b".repeat(64)},
+            "appendState":{"head":"h","tail":"t","parser":{"model":"fixture","prefixState":state}}})
+    }
+
+    fn cut_answer(prints: Value) -> Value {
+        json!({"kinds":{"codex":{"state":"ok","fingerprints":prints}},
+            "rows":[json!({"k":"codex","f":"leaky","m":"model","h":"2026-11-03 03:00","i":5,"n":1,"c":0})]})
+    }
+
+    /// Every value the store holds under the scanner checkpoint prefixes, by key.
+    fn scanner_values(store: &Engine) -> Vec<(String, Vec<u8>)> {
+        let mut out = Vec::new();
+        analytics_cache::rewrite_prefixed(
+            store,
+            &["live/scanner/", "live/scanner2/", "history/"],
+            |key, bytes| {
+                out.push((key.to_owned(), bytes.to_vec()));
+                Ok(None)
+            },
+        )
+        .expect("list scanner values");
+        out
+    }
+
+    fn holds(bytes: &[u8], text: &str) -> bool {
+        bytes
+            .windows(text.len())
+            .any(|window| window == text.as_bytes())
+    }
+
+    #[test]
+    fn r67_a_release_67_prefix_state_is_never_kept_and_a_midstate_is() {
+        let old = r67_state();
+        let new = midstate();
+        assert!(!scan_print::is_midstate_text(&old));
+        assert!(scan_print::is_midstate_text(&new));
+        let answer = cut_answer(
+            json!({"leaky":cut_codex_print(&old, 100),"clean":cut_codex_print(&new, 200)}),
+        );
+
+        // The historical scans' path.
+        let mut cache = Cache::default();
+        assert!(cache.apply_value("codex", &answer, true, 0));
+        let leaky = cache.fingerprints["codex"]["leaky"].to_value();
+        assert!(!holds(
+            cache.fingerprints["codex"]["leaky"].text().as_bytes(),
+            &old
+        ));
+        assert_eq!(leaky["readState"].get("prefixState"), None);
+        assert_eq!(leaky["readState"].get("archiveBind"), None);
+        assert_eq!(leaky["readState"]["prefixHash"], json!("a".repeat(64)));
+        assert_eq!(leaky["readState"]["model"], json!("fixture"));
+        assert_eq!(leaky["appendState"]["parser"].get("prefixState"), None);
+        assert_eq!(leaky["readThrough"], json!(50));
+        let clean = cache.fingerprints["codex"]["clean"].to_value();
+        assert_eq!(
+            clean,
+            cut_codex_print(&new, 200),
+            "a midstate print is kept as written"
+        );
+        assert!(!holds(&cache.encode().expect("document"), &old));
+
+        // The live writer's path.
+        let home = tempfile::tempdir().expect("fixture home");
+        let store = fixture_store(home.path());
+        let mut checkpoint = Checkpoint::load(&store, "fixture").expect("checkpoint");
+        checkpoint
+            .change(&store, "fixture", 0, None, |change| {
+                let mut cache = change.tool("codex")?;
+                change.apply("codex", &mut cache, &mut Answer::from_value(&answer), true)?;
+                change.put("codex", cache)?;
+                Ok(((), true))
+            })
+            .expect("live change")
+            .saved
+            .expect("saved")
+            .expect("written");
+        let values = scanner_values(&store);
+        assert!(
+            values.iter().any(|(_, bytes)| holds(bytes, &new)),
+            "the midstate is stored"
+        );
+        assert!(
+            values.iter().all(|(_, bytes)| !holds(bytes, &old)),
+            "no release 67 tail is stored"
+        );
+        let loaded = Cache::load(&store, "fixture").expect("load");
+        assert_eq!(loaded.fingerprints["codex"]["leaky"].to_value(), leaky);
+    }
+
+    #[test]
+    fn r67_stored_release_67_tail_bytes_are_cleared_everywhere_and_old_builds_still_load() {
+        let old = r67_state();
+        let new = midstate();
+        let home = tempfile::tempdir().expect("fixture home");
+        let store = fixture_store(home.path());
+        // What a release 67 writer stored: prints with the tail, as written.
+        let mut cache = Cache::default();
+        cache
+            .fingerprints
+            .entry("codex".to_owned())
+            .or_default()
+            .extend(
+                Prints::from_value(
+                    &json!({"leaky":cut_codex_print(&old, 100),"clean":cut_codex_print(&new, 200)}),
+                )
+                .0,
+            );
+        // The revision 1 document left for a rollback, then the parts migrated from it.
+        let document = cache.encode().expect("revision 1 document");
+        analytics_cache::put(&store, &legacy_key("fixture"), &document).expect("old build save");
+        forget_checked();
+        let mut migrated = Cache::load(&store, "fixture").expect("migrate");
+        migrated.save(&store, "fixture").expect("parts");
+        // A historical scan's checkpoint, and an unrelated cache value that mentions nothing.
+        analytics_cache::put(&store, "history/7/fixture/codex", &document).expect("history save");
+        analytics_cache::put(
+            &store,
+            "history/7/fixture/claude",
+            br#"{"fingerprints":{},"rows":[]}"#,
+        )
+        .expect("other history save");
+        let leaky_part = part_key("fixture", "codex", bucket("leaky"));
+        let before = scanner_values(&store);
+        let holding: Vec<&str> = before
+            .iter()
+            .filter(|(_, bytes)| holds(bytes, &old))
+            .map(|(key, _)| key.as_str())
+            .collect();
+        assert_eq!(
+            holding,
+            [
+                legacy_key("fixture").as_str(),
+                leaky_part.as_str(),
+                "history/7/fixture/codex"
+            ]
+        );
+
+        let cleared = clear_codex_tail_bytes(&store).expect("clear");
+        assert_eq!(
+            cleared,
+            [
+                legacy_key("fixture"),
+                header_key("fixture"),
+                leaky_part.clone(),
+                "history/7/fixture/codex".to_owned()
+            ]
+        );
+        let after = scanner_values(&store);
+        assert!(
+            after.iter().all(|(_, bytes)| !holds(bytes, &old)),
+            "no tail bytes are left"
+        );
+        for (key, bytes) in &before {
+            let now = &after.iter().find(|(k, _)| k == key).expect("kept key").1;
+            if !cleared.contains(key) {
+                assert_eq!(now, bytes, "{key} is untouched");
+            }
+        }
+        let expected = cut_codex_print(&old, 100);
+        let mut scrubbed = expected.clone();
+        scan_print::drop_tail_bytes(&mut scrubbed);
+        assert_ne!(scrubbed, expected);
+
+        // The parts load as parts: the revision 1 document is not taken for a newer state.
+        forget_checked();
+        let loaded = Cache::load(&store, "fixture").expect("load parts");
+        assert!(
+            loaded.saved.parts.values().all(|sum| *sum != [0; 32]),
+            "loaded from parts"
+        );
+        assert_eq!(loaded.fingerprints["codex"]["leaky"].to_value(), scrubbed);
+        assert_eq!(
+            loaded.fingerprints["codex"]["clean"].to_value(),
+            cut_codex_print(&new, 200)
+        );
+        // A rolled-back build reads the document and the historical checkpoint.
+        let legacy = analytics_cache::get(&store, &legacy_key("fixture"))
+            .expect("get")
+            .expect("document");
+        let rolled_back = Cache::decode(&legacy).expect("old build load");
+        assert_eq!(
+            rolled_back.fingerprints["codex"]["leaky"].to_value(),
+            scrubbed
+        );
+        let history = analytics_cache::get(&store, "history/7/fixture/codex")
+            .expect("get")
+            .expect("history");
+        assert_eq!(
+            Cache::decode(&history).expect("history load").fingerprints["codex"]["leaky"]
+                .to_value(),
+            scrubbed
+        );
+        let header: Header = serde_json::from_slice(
+            &analytics_cache::get(&store, &header_key("fixture"))
+                .expect("header")
+                .expect("header bytes"),
+        )
+        .expect("header json");
+        assert_eq!(header.migrated_from, Some(hex(&digest(&legacy))));
+        // A live pass loads it, and a second clearing finds nothing.
+        Checkpoint::load(&store, "fixture").expect("live load");
+        assert!(clear_codex_tail_bytes(&store).expect("again").is_empty());
+        assert_eq!(scanner_values(&store), after);
     }
 }

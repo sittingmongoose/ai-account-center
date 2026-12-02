@@ -40,8 +40,9 @@ pub struct LineBox {
     /// That version as restored with the saved parser state (at `through`), before the
     /// resumed read revalidates the prefix and takes over the running hash.
     pub codex_prefix_saved: Option<String>,
-    /// Serialized incremental hasher state at `through`, carried across warm decoded-copy
-    /// resumes so only newly read bytes past `through` are hashed.
+    /// The hasher's midstate at `through` (lanes and length, never log bytes), carried across
+    /// warm decoded-copy resumes so only the 0-31 tail bytes before `through` and the newly read
+    /// bytes past it are hashed.
     pub codex_prefix_state_saved: Option<String>,
     /// Whole-archive fingerprint of the verified decoded copy currently backing this read.
     pub codex_archive_fp: Option<String>,
@@ -73,7 +74,7 @@ impl LineBox {
         let (prefix_hash, prefix_state, bind) = match self.codex_prefix.as_ref() {
             Some(hasher) => {
                 let hash = hasher.finish_hex();
-                let state = hasher.encode_state();
+                let state = hasher.encode_midstate();
                 let bind = self
                     .codex_archive_fp
                     .as_deref()
@@ -147,12 +148,37 @@ fn saved_hex64(state: &Value, key: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// A saved hasher midstate, when it has the tail-free form. A release 67 state (which carried up
+/// to 31 raw decoded bytes) is dropped here, so it is neither used nor written back out.
 fn saved_prefix_state(state: &Value) -> Option<String> {
     state
         .get("prefixState")
         .and_then(Value::as_str)
-        .filter(|text| !text.is_empty() && text.len() <= 200)
+        .filter(|text| DualXxh64::is_midstate(text))
         .map(str::to_owned)
+}
+
+/// The hasher at `skip` from a saved midstate: the `skip % 32` bytes just before `skip` are read
+/// back from the verified decoded copy, leaving `reader` at `skip`. None when the midstate does
+/// not fit `skip` or the bytes cannot be read; the caller then takes a slower path.
+fn resume_midstate<R: Read + Seek>(reader: &mut R, skip: u64, state: &str) -> Option<DualXxh64> {
+    let tail_len = DualXxh64::tail_len(skip);
+    let mut tail = [0u8; 32];
+    reader
+        .seek(SeekFrom::Start(decoded::HEADER + skip - tail_len as u64))
+        .ok()?;
+    reader.read_exact(&mut tail[..tail_len]).ok()?;
+    DualXxh64::resume(state, &tail[..tail_len]).filter(|hasher| hasher.total_len() == skip)
+}
+
+/// Warm decoded-copy resumes that continued from a saved midstate (path 1 in [`read_into`]).
+static WARM_SEEKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How many warm resumes continued from a saved midstate in this process (a test probe: the
+/// slower paths give the same totals, so only this shows the midstate path ran).
+#[doc(hidden)]
+pub fn warm_midstate_resumes() -> u64 {
+    WARM_SEEKS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Feeds discarded decoded bytes into the prefix hash instead of a sink.
@@ -661,8 +687,9 @@ pub fn read_into(
             }
             // The copy is whole-archive verified against `copy.fingerprint`.
             // 1. If the checkpoint carries a valid `archiveBind` keyed by this exact
-            //    whole-archive fingerprint and a matching incremental `prefixState`, seek
-            //    directly to `skip` in O(1) without re-reading or re-hashing `[0, skip)`.
+            //    whole-archive fingerprint and a matching `prefixState` midstate, re-hash only
+            //    the 0-31 tail bytes before `skip` from the copy and continue at `skip`, without
+            //    re-reading `[0, skip)`.
             // 2. If the copy was just prepared in this call, `[0, skip)` was already hashed
             //    in memory during preparation (`copy.prefix_at_skip`), so verify it and seek.
             // 3. Otherwise (first transition onto a pre-existing warm copy), hash `[0, skip)`
@@ -670,13 +697,10 @@ pub fn read_into(
             let verified_hasher = if let (Some(bind), Some(state_str)) =
                 (saved_archive_bind.as_deref(), saved_prefix_state.as_deref())
                 && archive_bind(&copy.fingerprint, skip, saved_prefix, state_str) == bind
-                && let Some(hasher) = DualXxh64::decode_state(state_str)
-                && hasher.total_len() == skip
+                && let Some(hasher) = resume_midstate(&mut reader, skip, state_str)
                 && hasher.finish_hex() == saved_prefix
             {
-                if reader.seek(SeekFrom::Start(decoded::HEADER + skip)).is_err() {
-                    return restart(collector, line_box);
-                }
+                WARM_SEEKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 hasher
             } else if let Some(hasher) = copy.prefix_at_skip {
                 if hasher.total_len() != skip || hasher.finish_hex() != saved_prefix {

@@ -181,6 +181,43 @@ pub fn rewrite<T>(engine: &Engine, change: impl FnOnce(&mut Rewrite<'_>) -> Resu
     })
 }
 
+/// In one write transaction, offer `change` every value whose key starts with one of `prefixes`
+/// (each prefix's keys in key order, prefixes in the given order) and write back the bytes it
+/// returns. Returns the rewritten keys; nothing commits when `change` returns no bytes or fails.
+pub fn rewrite_prefixed(
+    engine: &Engine,
+    prefixes: &[&str],
+    mut change: impl FnMut(&str, &[u8]) -> Result<Option<Vec<u8>>>,
+) -> Result<Vec<String>> {
+    engine.with_db(|db| {
+        let txn = engine::begin(db)?;
+        let mut writes: Vec<(String, Vec<u8>)> = Vec::new();
+        {
+            let mut table = txn.open_table(TABLE)?;
+            for prefix in prefixes {
+                for item in table.range(*prefix..)? {
+                    let (key, bytes) = item?;
+                    if !key.value().starts_with(prefix) {
+                        break;
+                    }
+                    if let Some(new) = change(key.value(), bytes.value())? {
+                        writes.push((key.value().to_owned(), new));
+                    }
+                }
+            }
+            for (key, bytes) in &writes {
+                table.insert(key.as_str(), bytes.as_slice())?;
+            }
+        }
+        if writes.is_empty() {
+            txn.abort()?;
+        } else {
+            txn.commit()?;
+        }
+        Ok(writes.into_iter().map(|(key, _)| key).collect())
+    })
+}
+
 /// Drop a consumed scanner checkpoint after its completion receipt commits.
 pub fn remove(engine: &Engine, key: &str) -> Result<()> {
     engine.with_db(|db| {

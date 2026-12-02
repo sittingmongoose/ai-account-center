@@ -1197,6 +1197,8 @@ fn a_1gib_archive_finishes_at_1000ms_and_2000ms_matching_clean_read() {
 /// the entire decoded prefix), and still detects a middle rewrite after warm O(1) reuse.
 #[test]
 fn a_warm_copy_resumes_in_place_and_still_detects_middle_rewrite() {
+    // The large tests also take the midstate path; the probe below counts this test's own.
+    let _guard = LARGE_DEADLINE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let home = tempfile::tempdir().unwrap();
     let ccs = home.path().join("test-ccs");
     fs::create_dir(&ccs).unwrap();
@@ -1226,11 +1228,17 @@ fn a_warm_copy_resumes_in_place_and_still_detects_middle_rewrite() {
     let copy_path = fs::read_dir(&cache).unwrap().next().unwrap().unwrap().path();
     let copy_id = aac_usage::fsx::identity(&copy_path).expect("copy identity");
     let through_2 = saved_through(&prints);
+    assert_ne!(through_2 % 32, 0, "the midstate needs tail bytes back from the copy");
 
+    let warm_before = aac_usage::read::warm_midstate_resumes();
     assert!(!persistent_step(home.path(), &env, &mut prints, &mut totals, 60_000, Some(25)).0);
     let through_3 = saved_through(&prints);
     assert!(through_3 > through_2);
     assert_eq!(aac_usage::fsx::identity(&copy_path), Some(copy_id), "warm copy reused");
+    assert!(
+        aac_usage::read::warm_midstate_resumes() > warm_before,
+        "the warm resume continued from the saved midstate and the copy's tail bytes"
+    );
 
     // A tampered `readThrough` keeping the previous scan's `archiveBind` must be rejected
     // and restart cleanly from 0 instead of seeking past unverified bytes.

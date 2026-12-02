@@ -1729,6 +1729,7 @@ pub(crate) async fn analytics_jobs(
     let activity = async move {
         let models_dev = Arc::new(crate::models_dev::ModelsDevRefresh::new(&activity_root));
         let mut folders_cleared = false;
+        let mut tails_cleared = false;
         let mut history = history::Job::default();
         let mut migration_retry = aac_store::engine::now_ms() + 120_000;
         while !activity_stop.load(Ordering::Acquire) {
@@ -1738,6 +1739,28 @@ pub(crate) async fn analytics_jobs(
                 if !migrated && now >= migration_retry {
                     migrated = migrate_files(engine.clone(), &agents, &activity_root).await;
                     migration_retry = now + 120_000;
+                }
+                // R67 deep review (usage privacy): release 67 Codex checkpoints held raw log
+                // bytes; clear the stored copies once per process, before this pass reads them.
+                if !tails_cleared {
+                    tails_cleared = match scan_state::clear_codex_tail_bytes(&engine) {
+                        Ok(keys) => {
+                            if !keys.is_empty() {
+                                tracing::info!(
+                                    keys = keys.len(),
+                                    "Analytics scanner checkpoints: release 67 Codex tail bytes cleared"
+                                );
+                            }
+                            true
+                        }
+                        Err(error) => {
+                            tracing::warn!(
+                                code = error.code,
+                                "Analytics scanner checkpoints: release 67 Codex tail bytes not cleared yet"
+                            );
+                            false
+                        }
+                    };
                 }
                 if crate::analytics_route::capture_cwd(&activity_root) {
                     folders_cleared = false;

@@ -18,7 +18,9 @@ const P5: u64 = 0x27D4_EB2F_1656_67C5;
 const SEED_A: u64 = 0;
 const SEED_B: u64 = P1;
 const DOMAIN: &[u8; 15] = b"aac-xxh64x2-v1:";
-const STATE_FIXED_BYTES: usize = 32 + 32 + 8 + 1;
+/// Midstate: 4 + 4 lanes and the byte length. Base64 without padding: 96 characters.
+const MIDSTATE_BYTES: usize = 32 + 32 + 8;
+const MIDSTATE_TEXT_LEN: usize = 96;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct DualXxh64 {
@@ -187,11 +189,13 @@ impl DualXxh64 {
         crate::util::sha256_hex(&payload)
     }
 
-    /// Compact, self-contained incremental state (73..104 raw bytes, base64-encoded) so a
-    /// verified warm-copy resume hashes only newly read bytes past `readThrough`.
-    pub(crate) fn encode_state(&self) -> String {
-        let tail_len = usize::from(self.memsize);
-        let mut raw = Vec::with_capacity(STATE_FIXED_BYTES + tail_len);
+    /// The hasher's midstate without its unprocessed tail: both lane sets and the byte length
+    /// (72 raw bytes, base64-encoded). It carries no input bytes, so a checkpoint that leaves the
+    /// computer holds no decoded log text (R67 deep review, usage privacy). The `total_len % 32`
+    /// tail bytes that a stripe has not absorbed yet are read back from the verified decoded copy
+    /// on resume ([`DualXxh64::resume`]).
+    pub(crate) fn encode_midstate(&self) -> String {
+        let mut raw = Vec::with_capacity(MIDSTATE_BYTES);
         for lane in self.a {
             raw.extend_from_slice(&lane.to_le_bytes());
         }
@@ -199,18 +203,31 @@ impl DualXxh64 {
             raw.extend_from_slice(&lane.to_le_bytes());
         }
         raw.extend_from_slice(&self.total_len.to_le_bytes());
-        raw.push(self.memsize);
-        raw.extend_from_slice(&self.mem[..tail_len]);
         STANDARD_NO_PAD.encode(&raw)
     }
 
-    pub(crate) fn decode_state(encoded: &str) -> Option<Self> {
-        let raw = STANDARD_NO_PAD.decode(encoded).ok()?;
-        if raw.len() < STATE_FIXED_BYTES {
+    /// Whether `encoded` has the tail-free midstate form: exactly 72 raw bytes. The release 67
+    /// form (73 bytes plus up to 31 raw tail bytes) is refused, so it is never carried on.
+    pub(crate) fn is_midstate(encoded: &str) -> bool {
+        encoded.len() == MIDSTATE_TEXT_LEN
+            && STANDARD_NO_PAD
+                .decode(encoded)
+                .is_ok_and(|raw| raw.len() == MIDSTATE_BYTES)
+    }
+
+    /// The hasher at `total_len` from a midstate and the `total_len % 32` bytes just before
+    /// `total_len`, which the caller reads from a verified copy. The caller still checks the
+    /// result's digest against the saved prefix hash, which also covers those tail bytes.
+    pub(crate) fn resume(encoded: &str, tail: &[u8]) -> Option<Self> {
+        if encoded.len() != MIDSTATE_TEXT_LEN {
             return None;
         }
-        let memsize = raw[72];
-        if memsize >= 32 || raw.len() != STATE_FIXED_BYTES + usize::from(memsize) {
+        let raw = STANDARD_NO_PAD.decode(encoded).ok()?;
+        if raw.len() != MIDSTATE_BYTES {
+            return None;
+        }
+        let total_len = read_u64_le(&raw[64..]);
+        if total_len % 32 != tail.len() as u64 {
             return None;
         }
         let mut a = [0u64; 4];
@@ -221,16 +238,20 @@ impl DualXxh64 {
         for (i, lane) in b.iter_mut().enumerate() {
             *lane = read_u64_le(&raw[32 + i * 8..]);
         }
-        let total_len = read_u64_le(&raw[64..]);
         let mut mem = [0u8; 32];
-        mem[..usize::from(memsize)].copy_from_slice(&raw[STATE_FIXED_BYTES..]);
+        mem[..tail.len()].copy_from_slice(tail);
         Some(Self {
             a,
             b,
             total_len,
             mem,
-            memsize,
+            memsize: tail.len() as u8,
         })
+    }
+
+    /// How many tail bytes [`DualXxh64::resume`] needs for a midstate at `total_len`.
+    pub(crate) fn tail_len(total_len: u64) -> usize {
+        (total_len % 32) as usize
     }
 }
 
@@ -290,8 +311,10 @@ mod tests {
         for split in 0..=200 {
             let mut first = DualXxh64::new();
             first.update(&data[..split]);
-            let encoded = first.encode_state();
-            let mut resumed = DualXxh64::decode_state(&encoded).expect("valid state");
+            let encoded = first.encode_midstate();
+            assert!(DualXxh64::is_midstate(&encoded), "split={split}");
+            let tail = &data[split - DualXxh64::tail_len(split as u64)..split];
+            let mut resumed = DualXxh64::resume(&encoded, tail).expect("valid state");
             assert_eq!(resumed.total_len(), split as u64);
             assert_eq!(resumed.finish_hex(), first.finish_hex());
             resumed.update(&data[split..]);
@@ -314,12 +337,46 @@ mod tests {
             assert_ne!(h.finish_hex(), base_hex, "bit flip at {pos} detected");
         }
 
-        assert!(DualXxh64::decode_state("").is_none());
-        assert!(DualXxh64::decode_state("not valid base64!!!").is_none());
-        let mut bad = vec![0u8; STATE_FIXED_BYTES];
-        bad[72] = 32; // memsize >= 32 invalid
-        assert!(DualXxh64::decode_state(&STANDARD_NO_PAD.encode(&bad)).is_none());
-        bad[72] = 5; // missing 5 tail bytes
-        assert!(DualXxh64::decode_state(&STANDARD_NO_PAD.encode(&bad)).is_none());
+        assert!(DualXxh64::resume("", &[]).is_none());
+        assert!(DualXxh64::resume("not valid base64!!!", &[]).is_none());
+        let mut five = DualXxh64::new();
+        five.update(&data[..37]);
+        let encoded = five.encode_midstate();
+        // The tail must be exactly `total_len % 32` bytes.
+        assert!(DualXxh64::resume(&encoded, &data[33..37]).is_none());
+        assert!(DualXxh64::resume(&encoded, &data[31..37]).is_none());
+        assert!(DualXxh64::resume(&encoded, &data[32..37]).is_some());
+        // A wrong tail byte resumes, but its digest no longer matches the saved prefix hash.
+        let mut wrong = data[32..37].to_vec();
+        wrong[4] ^= 1;
+        let resumed = DualXxh64::resume(&encoded, &wrong).expect("shape is valid");
+        assert_ne!(resumed.finish_hex(), five.finish_hex());
+    }
+
+    /// R67 deep review (usage privacy): the release 67 state appended the hasher's unprocessed
+    /// tail, up to 31 raw decoded bytes. The midstate never holds input bytes, and the old form
+    /// (73 bytes plus the tail) is not accepted as one.
+    #[test]
+    fn the_midstate_holds_no_input_bytes_and_refuses_the_release_67_form() {
+        let marker = b"PRIVATE-TAIL-MARKER";
+        for split in 0..64usize {
+            let mut input = vec![b'q'; split];
+            input.extend_from_slice(marker);
+            let mut hasher = DualXxh64::new();
+            hasher.update(&input);
+            let encoded = hasher.encode_midstate();
+            let raw = STANDARD_NO_PAD.decode(&encoded).expect("base64");
+            assert_eq!(raw.len(), MIDSTATE_BYTES);
+            assert!(
+                !raw.windows(marker.len()).any(|w| w == marker),
+                "midstate carries input bytes at split={split}"
+            );
+            let mut old = raw.clone();
+            let tail_len = DualXxh64::tail_len(input.len() as u64);
+            old.push(tail_len as u8);
+            old.extend_from_slice(&input[input.len() - tail_len..]);
+            assert!(!DualXxh64::is_midstate(&STANDARD_NO_PAD.encode(&old)));
+            assert!(DualXxh64::resume(&STANDARD_NO_PAD.encode(&old), &[]).is_none());
+        }
     }
 }

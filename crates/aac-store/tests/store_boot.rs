@@ -313,3 +313,61 @@ fn housekeeping_meta_does_not_change_the_analytics_answer_generation() {
     drop(engine);
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn a_prefixed_rewrite_changes_only_the_values_it_returns_and_commits_once() {
+    use aac_store::analytics_cache as cache;
+    let dir = temp_dir("prefixed-rewrite");
+    let engine = open(&dir);
+    cache::put(&engine, "live/scanner/a", b"one").unwrap();
+    cache::put(&engine, "live/scanner2/a/codex/01", b"two").unwrap();
+    cache::put(&engine, "live/scannerz", b"outside").unwrap();
+    cache::put(&engine, "history/1/a/codex", b"three").unwrap();
+    cache::put(&engine, "other/key", b"one").unwrap();
+    let mut seen = Vec::new();
+    let rewritten = cache::rewrite_prefixed(
+        &engine,
+        &["live/scanner/", "live/scanner2/", "history/"],
+        |key, bytes| {
+            seen.push(key.to_owned());
+            Ok((bytes != b"two").then(|| [bytes, b"!"].concat()))
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        seen,
+        ["live/scanner/a", "live/scanner2/a/codex/01", "history/1/a/codex"]
+    );
+    assert_eq!(rewritten, ["live/scanner/a", "history/1/a/codex"]);
+    assert_eq!(
+        cache::get(&engine, "live/scanner/a").unwrap().as_deref(),
+        Some(&b"one!"[..])
+    );
+    assert_eq!(
+        cache::get(&engine, "live/scanner2/a/codex/01").unwrap().as_deref(),
+        Some(&b"two"[..])
+    );
+    assert_eq!(
+        cache::get(&engine, "history/1/a/codex").unwrap().as_deref(),
+        Some(&b"three!"[..])
+    );
+    assert_eq!(
+        cache::get(&engine, "live/scannerz").unwrap().as_deref(),
+        Some(&b"outside"[..])
+    );
+    assert_eq!(cache::get(&engine, "other/key").unwrap().as_deref(), Some(&b"one"[..]));
+    // A failing change commits nothing.
+    let failed = cache::rewrite_prefixed(&engine, &["history/"], |_, _| {
+        Err(aac_store::error::Error::new("io", "fixture failure"))
+    });
+    assert!(failed.is_err());
+    assert_eq!(
+        cache::get(&engine, "history/1/a/codex").unwrap().as_deref(),
+        Some(&b"three!"[..])
+    );
+    assert!(
+        cache::rewrite_prefixed(&engine, &["live/scanner/"], |_, _| Ok(None))
+            .unwrap()
+            .is_empty()
+    );
+}

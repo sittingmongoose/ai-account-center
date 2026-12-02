@@ -9,7 +9,6 @@ use indexmap::IndexMap;
 use serde::de::{self, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::ser::{SerializeMap, Serializer};
 use serde::{Deserialize, Serialize};
-#[cfg(test)]
 use serde_json::Value;
 use serde_json::value::RawValue;
 use std::borrow::Cow;
@@ -108,7 +107,121 @@ pub(super) fn same(left: Option<&RawValue>, right: Option<&RawValue>) -> bool {
     text(left) == text(right)
 }
 
+/// The key of a Codex parser state's prefix hasher midstate.
+const PREFIX_STATE: &[u8] = b"\"prefixState\"";
+
+/// Whether `bytes` (JSON text) may hold a `prefixState`: the cheap test before any parse.
+pub(super) fn mentions_prefix_state(bytes: &[u8]) -> bool {
+    bytes
+        .windows(PREFIX_STATE.len())
+        .any(|window| window == PREFIX_STATE)
+}
+
+/// The tail-free hasher midstate the scanner writes from release 68: 72 raw bytes, exactly 96
+/// characters of unpadded base64. A release 67 `prefixState` also carried the hasher's
+/// unprocessed tail, up to 31 raw decoded log bytes (R67 deep review, usage privacy), and is
+/// always longer.
+pub(super) fn is_midstate_text(text: &str) -> bool {
+    text.len() == 96
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'+' || byte == b'/')
+}
+
+/// Drop every `prefixState` in `value` that is not a tail-free midstate, with the `archiveBind`
+/// that binds it (useless without it). Returns how many were dropped. Without them the scanner
+/// verifies the read prefix from its decoded copy instead.
+pub(super) fn drop_tail_bytes(value: &mut Value) -> u64 {
+    match value {
+        Value::Object(map) => {
+            let mut dropped = 0;
+            if map
+                .get("prefixState")
+                .is_some_and(|state| !state.as_str().is_some_and(is_midstate_text))
+            {
+                map.shift_remove("prefixState");
+                map.shift_remove("archiveBind");
+                dropped += 1;
+            }
+            dropped + map.values_mut().map(drop_tail_bytes).sum::<u64>()
+        }
+        Value::Array(items) => items.iter_mut().map(drop_tail_bytes).sum(),
+        _ => 0,
+    }
+}
+
+/// `text` (JSON) with every release 67 `prefixState` dropped ([`drop_tail_bytes`]), or None when
+/// it holds none. Only members whose text mentions the key are descended into, and only the
+/// parser state that holds one is parsed whole, so a large checkpoint is never one value tree.
+pub(super) fn drop_tail_bytes_text(text: &str) -> Option<String> {
+    if !mentions_prefix_state(text.as_bytes()) {
+        return None;
+    }
+    match text.trim_start().as_bytes().first() {
+        Some(b'{') => {
+            let entries: Entries<'_> = serde_json::from_str(text).ok()?;
+            if entries.0.contains_key("prefixState") {
+                let mut value: Value = serde_json::from_str(text).ok()?;
+                return if drop_tail_bytes(&mut value) > 0 {
+                    serde_json::to_string(&value).ok()
+                } else {
+                    None
+                };
+            }
+            let replaced: Vec<(&String, Box<RawValue>)> = entries
+                .0
+                .iter()
+                .filter_map(|(key, value)| {
+                    let text = drop_tail_bytes_text(value.get())?;
+                    Some((key, RawValue::from_string(text).ok()?))
+                })
+                .collect();
+            if replaced.is_empty() {
+                return None;
+            }
+            let mut out: IndexMap<String, &RawValue> = entries
+                .0
+                .iter()
+                .map(|(key, value)| (key.clone(), *value))
+                .collect();
+            for (key, raw) in &replaced {
+                out.insert((*key).clone(), &**raw);
+            }
+            serde_json::to_string(&Entries(out)).ok()
+        }
+        Some(b'[') => {
+            let items: Vec<&RawValue> = serde_json::from_str(text).ok()?;
+            let replaced: Vec<(usize, Box<RawValue>)> = items
+                .iter()
+                .enumerate()
+                .filter_map(|(at, item)| {
+                    let text = drop_tail_bytes_text(item.get())?;
+                    Some((at, RawValue::from_string(text).ok()?))
+                })
+                .collect();
+            if replaced.is_empty() {
+                return None;
+            }
+            let mut out: Vec<&RawValue> = items.clone();
+            for (at, raw) in &replaced {
+                out[*at] = &**raw;
+            }
+            serde_json::to_string(&out).ok()
+        }
+        _ => None,
+    }
+}
+
 impl Print {
+    /// The print as the writer keeps it: a release 67 scanner's Codex `prefixState` (raw log
+    /// bytes, in `readState` or `appendState.parser`) is dropped; every other field is kept.
+    pub fn without_tail_bytes(self) -> Print {
+        match drop_tail_bytes_text(self.0.get()).and_then(|text| RawValue::from_string(text).ok()) {
+            Some(raw) => Print(raw),
+            None => self,
+        }
+    }
+
     /// The fields the writer reads. A print that is not an object has none.
     pub fn fields(&self) -> Fields<'_> {
         if !self.is_object() {
@@ -658,5 +771,32 @@ mod tests {
         assert_eq!(identities.get("c"), None);
         assert_eq!(identities.get("d"), Some(("m", false)));
         assert_eq!(identities.get("e"), Some(("n\\\"q", false)));
+    }
+
+    #[test]
+    fn r67_tail_bytes_are_dropped_only_where_they_are() {
+        let old = format!("{}AAAA", "B".repeat(96));
+        let new = "C".repeat(96);
+        let untouched = format!(
+            r#"{{"size":1,"readState":{{"prefixState":"{new}","archiveBind":"x"}},"note":"\"prefixState\""}}"#
+        );
+        assert_eq!(drop_tail_bytes_text(&untouched), None);
+        assert_eq!(
+            Print::from_value(&serde_json::from_str(&untouched).expect("fixture json"))
+                .without_tail_bytes()
+                .text(),
+            untouched
+        );
+        let nested = format!(
+            r#"{{"fingerprints":{{"codex":{{"a":{{"size":1.5,"readState":{{"model":"m","prefixState":"{old}","archiveBind":"x","prefixHash":"h"}}}},"b":{{"readState":{{"prefixState":"{new}","archiveBind":"y"}}}}}}}},"rows":[{{"k":"codex","x":[{{"prefixState":7}}]}}],"z":null}}"#
+        );
+        let dropped = drop_tail_bytes_text(&nested).expect("changed");
+        assert_eq!(
+            dropped,
+            format!(
+                r#"{{"fingerprints":{{"codex":{{"a":{{"size":1.5,"readState":{{"model":"m","prefixHash":"h"}}}},"b":{{"readState":{{"prefixState":"{new}","archiveBind":"y"}}}}}}}},"rows":[{{"k":"codex","x":[{{}}]}}],"z":null}}"#
+            )
+        );
+        assert_eq!(drop_tail_bytes_text(&dropped), None);
     }
 }
