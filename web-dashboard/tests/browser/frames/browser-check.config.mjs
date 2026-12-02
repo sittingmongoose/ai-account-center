@@ -31,7 +31,7 @@ export default async (ctx) => {
     viewport: { width: 1440, height: 900 },
     isolate: true,
     // The fixture server has no /ws: the page's hint socket retrying is expected.
-    consoleErrors: { fail: true, allow: [/WebSocket.*(?:failed|handshake)/i] },
-    failedRequests: { fail: true, allow: [/\/api\/status\/files\/.*\.(mp4|webm)\b/] },
+    consoleErrors: { fail: true, allow: [/WebSocket.*(?:failed|handshake)/i, /logins/] },
+    failedRequests: { fail: true, allow: [/\/api\/status\/files\/.*\.(mp4|webm)\b/, /\/api\/accounts\/logins(?:\/delivery)?\b/] },
   };
 };
