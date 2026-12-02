@@ -403,6 +403,46 @@ mod tests {
     }
 
     #[test]
+    fn concurrent_preparations_never_serve_a_torn_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rollout.jsonl.zst");
+        let payload: Vec<u8> = (0..262_144u32).map(|i| (i.wrapping_mul(31) % 251) as u8).collect();
+        fs::write(&path, zstd::bulk::compress(&payload, 1).unwrap()).unwrap();
+        let index = dir.path().join("scan");
+        let handles: Vec<_> = (0..4)
+            .map(|_| {
+                let path = path.clone();
+                let index = index.clone();
+                std::thread::spawn(move || {
+                    let mut cache = Cache::beside(&index);
+                    let mut source = fsx::open_regular(&path).unwrap();
+                    cache.open(&mut source, &path, KEY).0.map(|Copy { mut file, len }| {
+                        let mut all = Vec::new();
+                        file.read_to_end(&mut all).unwrap();
+                        (len, all)
+                    })
+                })
+            })
+            .collect();
+        let mut served = 0;
+        for handle in handles {
+            // Losing a publication race may honestly serve nothing (the caller then streams);
+            // a served copy must always be the whole decoded archive, never torn bytes.
+            if let Some((len, all)) = handle.join().unwrap() {
+                served += 1;
+                assert_eq!(len as usize, payload.len());
+                assert_eq!(all, payload);
+            }
+        }
+        assert!(served >= 1, "at least one scan prepares a copy");
+        let copies = fs::read_dir(index.with_file_name("analytics-scan-index-v1-decoded"))
+            .unwrap()
+            .filter(|entry| entry.as_ref().unwrap().path().extension().is_some_and(|ext| ext == "bin"))
+            .count();
+        assert_eq!(copies, 1, "one saved copy for the one archive key");
+    }
+
+    #[test]
     fn an_archive_over_the_decoded_cap_leaves_no_seekable_copy() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("rollout.jsonl.zst");

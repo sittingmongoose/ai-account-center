@@ -217,6 +217,44 @@ fn a_resumed_archive_prepares_one_private_seekable_copy() {
 }
 
 #[test]
+fn a_corrupted_archive_invents_no_usage_and_reports_partial() {
+    let home = tempfile::tempdir().unwrap();
+    let ccs = home.path().join("test-ccs");
+    fs::create_dir(&ccs).unwrap();
+    let env = Env::from([
+        ("HOME".to_string(), home.path().to_string_lossy().into_owned()),
+        ("PATH".to_string(), String::new()),
+        ("CCS_HOME".to_string(), ccs.to_string_lossy().into_owned()),
+    ]);
+    let (path, _) = write_log(home.path(), 120, 16_000, "gpt-6.1-sol", true);
+    let mut ask = request();
+    ask.line_budget = Some(25);
+    let first = protocol::scan_persistent(&ask, home.path(), &env);
+    ask.fingerprints = json!({"codex": &first["kinds"]["codex"]["fingerprints"]})
+        .as_object()
+        .unwrap()
+        .clone();
+    // The resumed scan prepares the seekable decoded copy of the good archive.
+    let second = protocol::scan_persistent(&ask, home.path(), &env);
+    let cache = ccs.join("analytics-scan-index-v1-decoded");
+    assert_eq!(fs::read_dir(&cache).unwrap().count(), 1, "copy prepared");
+
+    // The archive is destroyed in place. The next resumed scan must refuse it honestly:
+    // no rows invented from the stale copy, the kind reports partial, the copy is dropped.
+    fs::write(&path, b"not a zstd archive at all, just damaged bytes").unwrap();
+    ask.fingerprints = json!({"codex": &second["kinds"]["codex"]["fingerprints"]})
+        .as_object()
+        .unwrap()
+        .clone();
+    let third = protocol::scan_persistent(&ask, home.path(), &env);
+    let mut totals = Totals::default();
+    add(&mut totals, &third);
+    assert_eq!(totals, Totals::default(), "no usage invented: {third}");
+    assert_eq!(third["kinds"]["codex"]["partial"], true, "{third}");
+    assert_eq!(fs::read_dir(&cache).unwrap().count(), 0, "the stale copy is dropped");
+}
+
+#[test]
 fn a_single_frame_log_is_read_across_calls_without_counting_twice() {
     let home = tempfile::tempdir().unwrap();
     let (_, decoded) = write_log(home.path(), 600, 2_000, "gpt-6.1-sol", true);
