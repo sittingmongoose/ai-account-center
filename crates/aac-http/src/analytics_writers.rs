@@ -921,16 +921,16 @@ async fn scan_live_host(
 ) -> Result<Vec<u8>, aac_core::Cause> {
     use aac_core::Cause;
     use serde_json::value::RawValue;
+    use std::collections::BTreeMap;
 
     let answer = scan_host(agents, host, Arc::clone(&args), SCAN_DEADLINE_MS, call_id).await;
     if !matches!(answer, Err(Cause::OutputTooLarge | Cause::AgentMismatch)) {
         return answer;
     }
-    let Ok(mut retry) = serde_json::from_str::<indexmap::IndexMap<&str, &RawValue>>(args.get())
-    else {
+    let Ok(mut retry) = serde_json::from_str::<BTreeMap<&str, &RawValue>>(args.get()) else {
         return answer;
     };
-    if retry.shift_remove("messages").is_none() {
+    if retry.remove("messages").is_none() {
         return answer;
     }
     let Ok(text) = serde_json::value::to_raw_value(&retry) else {
