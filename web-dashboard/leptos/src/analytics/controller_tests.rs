@@ -32,6 +32,8 @@ struct World {
     signed_out: RefCell<Vec<String>>,
     storage: RefCell<HashMap<String, String>>,
     aborted: Cell<u32>,
+    /// The browser's prefers-reduced-motion.
+    reduced: Cell<bool>,
     /// Answers given at once by path prefix; a path without one waits until `answer`.
     routes: RefCell<Vec<(String, Reply)>>,
 }
@@ -86,7 +88,7 @@ impl Host for TestHost {
         true
     }
     fn reduced_motion(&self) -> bool {
-        false
+        self.0.reduced.get()
     }
     fn emit(&self, key: &str, json: &str) {
         self.0.emitted.borrow_mut().push((key.into(), json.into()));
@@ -511,6 +513,129 @@ fn a_return_within_the_interval_draws_the_held_answer_without_a_view_read() {
     c.show();
     w.settle();
     assert_eq!(w.count("/api/views/analytics"), views);
+    c.stop();
+}
+
+// The trend glides ("morph") from the shape on screen to a timed refresh's answer of the same shape; the first draw, a
+// new shape and reduced motion draw it still ("static"). `analytics-motion` goes out just before each new view.
+#[test]
+fn the_trend_glides_only_between_same_shaped_answers_and_never_with_reduced_motion() {
+    let (w, c) = make();
+    let motions = |w: &World| -> Vec<String> {
+        w.emitted
+            .borrow()
+            .iter()
+            .filter(|(k, _)| k == "analytics-motion")
+            .map(|(_, j)| j.clone())
+            .collect()
+    };
+    c.show();
+    w.settle();
+    assert_eq!(motions(&w), ["static"], "the first draw");
+    let mut at = T0;
+    let mut refresh_with = |line: &str| {
+        at += 60_000.0;
+        let mut next = answer("7d", at, &["codex:a"]);
+        next["view"]["usage"]["trend"]["paths"]["totalLine"] = json!(line);
+        w.route("/api/views/analytics", ok(next));
+        w.run(60_000.0); // the dashboard's 60 s refresh
+    };
+    refresh_with("M0 1L1 0"); // the first answer's shape: two points
+    assert_eq!(motions(&w), ["static", "morph"]);
+    refresh_with("M0 0L1 1L2 2"); // three points
+    assert_eq!(motions(&w), ["static", "morph", "static"]);
+    refresh_with("M0 2L1 1L2 0");
+    assert_eq!(motions(&w), ["static", "morph", "static", "morph"]);
+    w.reduced.set(true);
+    refresh_with("M0 0L1 2L2 1");
+    assert_eq!(
+        motions(&w),
+        ["static", "morph", "static", "morph", "static"],
+        "reduced motion never glides"
+    );
+    c.stop();
+}
+
+/// The side reads answered and the session mark they wrote cleared, with the view read out and the clock moved on:
+/// only the view read can write the mark now.
+fn view_read_out() -> (Rc<World>, Analytics) {
+    let (w, c) = waiting();
+    c.show();
+    w.settle();
+    w.answer("/api/accounts/dashboard", ok(dashboard(&["codex:a"])));
+    w.answer("/api/accounts/preferences", ok(json!({})));
+    assert_eq!(w.count("/api/views/analytics"), 1);
+    assert!(
+        w.storage
+            .borrow_mut()
+            .remove("aac-session-seen-at")
+            .is_some()
+    );
+    w.now.set(T0 + 5_000.0);
+    (w, c)
+}
+
+// The sign-in page's session mark (session/words.rs SEEN_KEY): a successful Analytics view read records that the
+// server accepted this session, at its own clock time, so a later sign-out within the lifetime reads as ended early.
+#[test]
+fn a_successful_view_read_records_the_session_use_at_its_own_time() {
+    assert_eq!(SEEN_KEY, "aac-session-seen-at");
+    let (w, c) = view_read_out();
+    w.answer("/api/views/analytics", ok(answer("7d", T0, &["codex:a"])));
+    assert_eq!(
+        w.storage.borrow().get("aac-session-seen-at").cloned(),
+        Some("1780000005000".to_string())
+    );
+    c.stop();
+}
+
+#[test]
+fn a_refused_view_read_records_no_session_use() {
+    for (status, code) in [
+        (503, "analytics_unavailable"),
+        (401, "auth_required"),
+        (500, ""),
+    ] {
+        let (w, c) = view_read_out();
+        w.answer(
+            "/api/views/analytics",
+            Reply {
+                status,
+                text: json!({"error": "refused", "code": code}).to_string(),
+                retry_after: None,
+            },
+        );
+        assert_eq!(
+            w.storage.borrow().get("aac-session-seen-at"),
+            None,
+            "{status}"
+        );
+        c.stop();
+    }
+}
+
+// Between answers only the read age moves: the 15 s tick rewords "read ... ago" from the served instant and sends
+// nothing (the refresh interval here is ten minutes, so no read is due).
+#[test]
+fn the_tick_rewords_the_read_age_and_sends_nothing() {
+    let (w, c) = make();
+    w.route(
+        "/api/accounts/dashboard",
+        ok(json!({
+            "schemaVersion": 1,
+            "accounts": [{"id": "codex:a", "provider": "codex"}],
+            "settings": {"refreshIntervalSeconds": 600},
+        })),
+    );
+    c.show();
+    w.settle();
+    assert_eq!(w.last("analytics-head").unwrap()["read"], "just now");
+    let sent = w.requests.borrow().len();
+    w.run(HEAD_EVERY_MS);
+    assert_eq!(w.last("analytics-head").unwrap()["read"], "15s ago");
+    w.run(3.0 * HEAD_EVERY_MS);
+    assert_eq!(w.last("analytics-head").unwrap()["read"], "1m ago");
+    assert_eq!(w.requests.borrow().len(), sent, "the tick sends nothing");
     c.stop();
 }
 

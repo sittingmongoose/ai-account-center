@@ -588,22 +588,146 @@ pub(crate) mod tests {
         }
     }
 
+    /// The parts `Intl` writes for `epoch` in a zone `offset_minutes` east of UTC.
+    fn parts_at(epoch: f64, offset_minutes: f64) -> Parts {
+        let local = (epoch / 1000.0).floor() * 1000.0 + offset_minutes * 60_000.0;
+        let days = (local / DAY).floor() as i64;
+        let (y, m, d) = civil_from_days(days);
+        let ms = local - days as f64 * DAY;
+        Parts {
+            year: y as f64,
+            month: m as f64,
+            day: d as f64,
+            hour: (ms / H).floor(),
+            minute: ((ms % H) / 60_000.0).floor(),
+            second: ((ms % 60_000.0) / 1000.0).floor(),
+            weekday_sun0: (days + 4).rem_euclid(7) as f64,
+        }
+    }
+
     impl Wall for NewYork {
         fn parts(&self, epoch: f64) -> Parts {
-            let local = (epoch / 1000.0).floor() * 1000.0 + ny_offset_minutes(epoch) * 60_000.0;
-            let days = (local / DAY).floor() as i64;
-            let (y, m, d) = civil_from_days(days);
-            let ms = local - days as f64 * DAY;
-            Parts {
-                year: y as f64,
-                month: m as f64,
-                day: d as f64,
-                hour: (ms / H).floor(),
-                minute: ((ms % H) / 60_000.0).floor(),
-                second: ((ms % 60_000.0) / 1000.0).floor(),
-                weekday_sun0: (days + 4).rem_euclid(7) as f64,
-            }
+            parts_at(epoch, ny_offset_minutes(epoch))
         }
+    }
+
+    /// Any stand-in zone from its 2026 offset rule.
+    struct Rule(fn(f64) -> f64);
+
+    impl Wall for Rule {
+        fn parts(&self, epoch: f64) -> Parts {
+            parts_at(epoch, (self.0)(epoch))
+        }
+    }
+
+    fn utc_offset(_: f64) -> f64 {
+        0.0
+    }
+
+    /// Asia/Kolkata: +5:30 all year.
+    fn kolkata_offset(_: f64) -> f64 {
+        330.0
+    }
+
+    /// Australia/Lord_Howe's 2026 rules: a half-hour daylight shift, +11:00 until 2026-04-04 15:00Z, +10:30 until
+    /// 2026-10-03 15:30Z, then +11:00 again.
+    fn lord_howe_offset(epoch: f64) -> f64 {
+        let standard_from = date_utc(2026.0, 3.0, 4.0, 15.0, 0.0, 0.0);
+        let daylight_from = date_utc(2026.0, 9.0, 3.0, 15.0, 30.0, 0.0);
+        if epoch >= standard_from && epoch < daylight_from {
+            630.0
+        } else {
+            660.0
+        }
+    }
+
+    // The five cases the review compared against the retired time-format.mjs in Chromium (America/New_York on both
+    // sides of the fall-back hour, UTC, Asia/Kolkata, Australia/Lord_Howe): their exact offset windows and day starts.
+    // The words themselves (format probes, 12/24-hour locales, short zone names) are the browser's Intl, which a host
+    // test cannot call: the browser kit's analytics-locale check covers those.
+    #[test]
+    fn the_reviewed_zones_find_their_offset_windows() {
+        let fall_back = date_utc(2026.0, 10.0, 1.0, 6.0, 0.0, 0.0);
+        for now in [fall_back - 30.0 * 60_000.0, fall_back + 30.0 * 60_000.0] {
+            let facts = zone_facts_over(&ny_offset_minutes, now, (3, 3));
+            let from = facts["from"].as_i64().unwrap();
+            assert_eq!(
+                facts["offsets"],
+                json!([[from, -240], [fall_back as i64, -300]]),
+                "New York, {now}"
+            );
+        }
+        let now = date_utc(2026.0, 5.0, 1.0, 12.0, 0.0, 0.0);
+        for (rule, minutes) in [(utc_offset as fn(f64) -> f64, 0), (kolkata_offset, 330)] {
+            let facts = zone_facts_over(&rule, now, ANALYTICS_ZONE_DAYS);
+            assert_eq!(facts["offsets"], json!([[facts["from"].clone(), minutes]]));
+        }
+        let facts = zone_facts_over(&lord_howe_offset, now, (200, 200));
+        assert_eq!(
+            facts["offsets"],
+            json!([
+                [facts["from"].clone(), 660],
+                [date_utc(2026.0, 3.0, 4.0, 15.0, 0.0, 0.0) as i64, 630],
+                [date_utc(2026.0, 9.0, 3.0, 15.0, 30.0, 0.0) as i64, 660]
+            ])
+        );
+    }
+
+    #[test]
+    fn the_reviewed_zones_start_their_days_and_hours_in_the_zone() {
+        // New York's 25-hour Sunday: 01:30 EDT and 01:30 EST are the same day, which started at 04:00Z
+        let fall_back = date_utc(2026.0, 10.0, 1.0, 6.0, 0.0, 0.0);
+        let ny = Rule(ny_offset_minutes);
+        for t in [fall_back - 30.0 * 60_000.0, fall_back + 30.0 * 60_000.0] {
+            assert_eq!(
+                zoned_day_start(&ny, t),
+                date_utc(2026.0, 10.0, 1.0, 4.0, 0.0, 0.0)
+            );
+            assert_eq!(
+                zoned_add_days(&ny, t, 1),
+                date_utc(2026.0, 10.0, 2.0, 5.0, 0.0, 0.0)
+            );
+        }
+        let utc = Rule(utc_offset);
+        let t = date_utc(2026.0, 5.0, 3.0, 14.0, 0.0, 0.0);
+        assert_eq!(
+            zoned_day_start(&utc, t),
+            date_utc(2026.0, 5.0, 3.0, 0.0, 0.0, 0.0)
+        );
+        assert_eq!(
+            zoned_month_start(&utc, t),
+            date_utc(2026.0, 5.0, 1.0, 0.0, 0.0, 0.0)
+        );
+        // Kolkata: 20:00Z is 01:30 the next day
+        let kolkata = Rule(kolkata_offset);
+        let t = date_utc(2026.0, 5.0, 3.0, 20.0, 0.0, 0.0);
+        assert_eq!(
+            zoned_day_start(&kolkata, t),
+            date_utc(2026.0, 5.0, 3.0, 18.0, 30.0, 0.0)
+        );
+        assert_eq!(
+            zoned_month_start(&kolkata, t),
+            date_utc(2026.0, 4.0, 31.0, 18.0, 30.0, 0.0)
+        );
+        assert_eq!(
+            zoned_hour_start(&kolkata, t + 10.0 * 60_000.0),
+            date_utc(2026.0, 5.0, 3.0, 19.0, 30.0, 0.0)
+        );
+        // Lord Howe's daylight end: 2026-04-05 is 24.5 hours long, and its hours start at half past in UTC
+        let lord_howe = Rule(lord_howe_offset);
+        let t = date_utc(2026.0, 3.0, 4.0, 20.0, 0.0, 0.0);
+        assert_eq!(
+            zoned_day_start(&lord_howe, t),
+            date_utc(2026.0, 3.0, 4.0, 13.0, 0.0, 0.0)
+        );
+        assert_eq!(
+            zoned_add_days(&lord_howe, t, 1),
+            date_utc(2026.0, 3.0, 5.0, 13.0, 30.0, 0.0)
+        );
+        assert_eq!(
+            zoned_hour_start(&lord_howe, date_utc(2026.0, 5.0, 3.0, 14.0, 10.0, 0.0)),
+            date_utc(2026.0, 5.0, 3.0, 13.0, 30.0, 0.0)
+        );
     }
 
     #[test]

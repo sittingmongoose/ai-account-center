@@ -364,6 +364,11 @@ export const tests = {
 			const on = document.querySelector('.ax-tools-row .seg button.on');
 			return !!on && /30D/.test(on.textContent.trim()) && document.querySelectorAll('.ax-page .kpi').length === 5;
 		}, null, { timeout: 10000, hard: true });
+		// The sign-out lands mid-read: the runtime's controller starts at once, so the first session's view read is out
+		// and the sign-out aborts it; and the frame's /ws may fail one upgrade before its check-gated retry stops
+		// (hints.rs, as in frame-commands). Both are the page's honest sign-out: allow exactly those here.
+		await t.noFailedRequests('requests: only a view read the sign-out aborted', { allow: [/\/api\/views\/analytics\?/] });
+		await t.noConsoleErrors('console: only the hints socket retrying while signed out', { allow: [/WebSocket connection to 'ws:\/\/127\.0\.0\.1:\d+\/ws' failed: HTTP Authentication failed/] });
 	},
 
 	async 'analytics: every block is drawn from the view, and the controls come back drawn'(t) {

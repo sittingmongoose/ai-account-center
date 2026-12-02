@@ -65,7 +65,8 @@ test('this runtime loads no page module: only a saved older runtime gets a loade
     const install = at(`window.${name} = loader('/${file}'`);
     assert.ok(page.lastIndexOf(`if (retained.has('/${file}'))`, install) > install - 80, `${name} is installed only for a retained copy`);
   }
-  assert.ok(at('if (!(await cache.match(address))?.ok) continue;', recovered - 2000) < recoveredInstall, 'a copy without the module is not asked for it');
+  // which runtime needs them is the retained glue's own word (recover-runtime.test.mjs runs the choice)
+  assert.ok(at('const selfContained = /\\bexport function aacNoPageModules\\(/.test(await js.text());', recovered - 2000) < recoveredInstall, 'only a runtime that says it loads none starts without them');
   for (const file of ['frame-analytics.mjs', 'time-format.mjs', 'auth-view.mjs', 'transport.mjs', 'computers.mjs']) {
     assert.ok(!existsSync(new URL(`../public/${file}`, import.meta.url)), `public/${file} is retired (J-02a)`);
   }

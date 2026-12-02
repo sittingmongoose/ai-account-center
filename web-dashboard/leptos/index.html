@@ -174,11 +174,12 @@
             try {
               const module = await WebAssembly.compile(await wasm.arrayBuffer());
               const modules = cachedModules(cache);
-              // An older runtime's page modules, when its copy holds them (one from J-02a on has none): each must be
-              // complete, so a copy missing a dependency is passed over for another generation.
+              // A runtime from J-02a on loads no page module and says so (its glue exports aacNoPageModules). An older
+              // one loads Analytics' controller and the time facts from its own copy, so that copy must hold both,
+              // complete: a copy missing either is passed over for another generation.
+              const selfContained = /\bexport function aacNoPageModules\(/.test(await js.text());
               const retained = new Set();
-              for (const address of ['/time-format.mjs', '/frame-analytics.mjs']) {
-                if (!(await cache.match(address))?.ok) continue;
+              for (const address of selfContained ? [] : ['/time-format.mjs', '/frame-analytics.mjs']) {
                 await modules.prepare(address);
                 retained.add(address);
               }

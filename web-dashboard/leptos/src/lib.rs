@@ -416,6 +416,14 @@ fn listen_to_shell() {
     }
 }
 
+/// Marks a runtime that loads no page module from `public/` (J-02a on: Analytics' controller and the time facts are in
+/// the runtime). index.html's recovery looks for this export in a retained runtime's glue: a runtime without it is an
+/// older one that loads its own `frame-analytics.mjs` and `time-format.mjs`, so a copy missing either is passed over.
+#[wasm_bindgen(js_name = aacNoPageModules)]
+pub fn no_page_modules() -> bool {
+    true
+}
+
 #[wasm_bindgen(start)]
 pub fn start() {
     console_error_panic_hook::set_once();
