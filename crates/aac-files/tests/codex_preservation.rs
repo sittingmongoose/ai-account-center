@@ -52,8 +52,16 @@ fn preserves_only_the_staged_profile_under_its_activation_lease() -> std::io::Re
     Ok(())
 }
 
-fn native_non_utf8_names() -> (OsString, OsString, OsString) {
-    #[cfg(unix)]
+fn native_profile_names() -> (OsString, OsString, OsString) {
+    #[cfg(target_vendor = "apple")]
+    {
+        (
+            OsString::from("note-\u{8336}.txt"),
+            OsString::from("nested-\u{56fd}"),
+            OsString::from("child-\u{661f}.bin"),
+        )
+    }
+    #[cfg(all(unix, not(target_vendor = "apple")))]
     {
         use std::ffi::OsStr;
         use std::os::unix::ffi::OsStrExt;
@@ -107,7 +115,7 @@ fn native_non_utf8_names() -> (OsString, OsString, OsString) {
 }
 
 #[test]
-fn preserves_native_non_utf8_profile_entries_under_codex_lease() -> std::io::Result<()> {
+fn preserves_native_profile_entries_under_codex_lease() -> std::io::Result<()> {
     let temp = tempfile::tempdir()?;
     let root = temp.path().canonicalize()?;
     let home = root.join("codex");
@@ -116,10 +124,13 @@ fn preserves_native_non_utf8_profile_entries_under_codex_lease() -> std::io::Res
     let preserved = "profile.preserved.456.native";
     let source = instances.join(staged);
     let backup = instances.join(preserved);
-    let (top_file, nested_dir, nested_file) = native_non_utf8_names();
-    assert!(top_file.to_str().is_none());
-    assert!(nested_dir.to_str().is_none());
-    assert!(nested_file.to_str().is_none());
+    let (top_file, nested_dir, nested_file) = native_profile_names();
+    #[cfg(not(target_vendor = "apple"))]
+    {
+        assert!(top_file.to_str().is_none());
+        assert!(nested_dir.to_str().is_none());
+        assert!(nested_file.to_str().is_none());
+    }
 
     fs::create_dir_all(source.join(&nested_dir))?;
     fs::write(source.join(&top_file), b"top-native-bytes")?;
