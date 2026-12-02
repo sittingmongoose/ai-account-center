@@ -58,7 +58,7 @@ fn parse(args: &[String]) -> Result<Options> {
     };
     let (mut seen_from, mut seen_to) = (false, false);
     let mut i = 0;
-    let value = |i: &mut usize, flag: &str| -> Result<String> {
+    let mut value = |i: &mut usize, flag: &str| -> Result<String> {
         *i += 1;
         args.get(*i)
             .cloned()
@@ -226,18 +226,12 @@ pub fn run(args: &[String]) -> Result<()> {
                 .collect()
         })
         .unwrap_or_default();
-    let rows: Vec<&ScanRow> = rows_all
-        .iter()
-        .filter(|row| &*row.kind == o.tool.as_str())
-        .collect();
+    let rows: Vec<&ScanRow> = rows_all.iter().filter(|row| &*row.kind == o.tool).collect();
     let srows: Vec<&ScanRow> = srows_all
         .iter()
-        .filter(|row| &*row.kind == o.tool.as_str())
+        .filter(|row| &*row.kind == o.tool)
         .collect();
-    let msgs: Vec<&ScanMessage> = msgs_all
-        .iter()
-        .filter(|msg| &*msg.kind == o.tool.as_str())
-        .collect();
+    let msgs: Vec<&ScanMessage> = msgs_all.iter().filter(|msg| &*msg.kind == o.tool).collect();
 
     // What of the re-read falls in the chosen range? Nothing at all means the source logs
     // are gone (or never held this range): refuse rather than erase stored history.
