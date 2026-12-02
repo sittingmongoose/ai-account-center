@@ -994,7 +994,7 @@ fn inventory_read_note(load: &Load, provider: &str) -> Option<(String, bool)> {
         )),
         Load::Ready(inv) if inv.status != "ok" => {
             let why = why_not(&inv.reason, provider);
-            let why = if why == CANT_USE_NOW {
+            let why = if why == CANT_USE_NOW && provider == "claude" {
                 INVENTORY_UNREAD.to_string()
             } else {
                 why
@@ -2125,6 +2125,18 @@ impl Default for ResetCtx {
     }
 }
 
+pub const STILL_UNCONFIRMED_LINE: &str = "A reset claim on this account is still unconfirmed. AAC won't use another until it confirms this one.";
+
+pub fn claim_line(said: Option<Said>, lock: &Unresolved) -> Option<Said> {
+    said.or_else(|| {
+        (lock.blocks() && lock.has_claim_evidence()).then(|| Said {
+            text: STILL_UNCONFIRMED_LINE.into(),
+            bad: true,
+            check: true,
+        })
+    })
+}
+
 // ---- the views ----------------------------------------------------------------------------------------------------
 
 /// The "Resets and balances" fact group.
@@ -2212,16 +2224,8 @@ pub fn ResetsGroup(
         if !rc.shows_claim_evidence() {
             return None;
         }
-        let said = rc.said.get();
         let pending = rc.unresolved.with(Unresolved::blocks);
-        let said = said.or_else(|| {
-            pending.then(|| Said {
-                text: "A reset claim on this account is still unconfirmed. AAC won't use another until it confirms this one."
-                    .into(),
-                bad: true,
-                check: true,
-            })
-        });
+        let said = rc.unresolved.with(|lock| claim_line(rc.said.get(), lock));
         said.map(|s| {
             let show_check = s.check || pending;
             view! {
@@ -3185,7 +3189,16 @@ mod tests {
             );
             rc.take("claude:one", unread, 1.);
             assert_eq!(rc.said.get_untracked(), None);
-            assert!(rc.unresolved.get_untracked().blocks());
+            let lock = rc.unresolved.get_untracked();
+            assert!(lock.blocks());
+            assert!(!lock.has_claim_evidence());
+            assert_eq!(claim_line(rc.said.get_untracked(), &lock), None);
+            let mut pending = lock.clone();
+            pending.key = Some("attempt".into());
+            assert_eq!(
+                claim_line(None, &pending).map(|said| said.text),
+                Some(STILL_UNCONFIRMED_LINE.to_string())
+            );
             let (text, _) = rc
                 .load
                 .with_untracked(|l| inventory_read_note(l, "claude"))

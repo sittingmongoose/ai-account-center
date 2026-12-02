@@ -127,6 +127,9 @@ impl Unresolved {
     pub fn blocks(&self) -> bool {
         self.blocked
     }
+    pub fn has_claim_evidence(&self) -> bool {
+        self.key.is_some() || !self.confirmation_keys.is_empty()
+    }
     /// Only the originating dialog can consume its own sole outstanding token.
     pub fn owns_confirmation(&self, key: &str) -> bool {
         self.key.is_none() && self.confirmation_keys.as_slice() == [key]

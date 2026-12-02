@@ -341,9 +341,13 @@ export const tests = {
 				const seen = await t.page.evaluate((sel) => ({
 					details: document.querySelector('.details')?.innerText ?? '',
 					lines: [...document.querySelectorAll(`${sel} .fg-sum, ${sel} .fg-line`)].map((el) => el.innerText.replace(/\s+/g, ' ').trim()),
+					red: [...document.querySelectorAll(`${sel} .fg-line.w-crit`)].map((el) => el.innerText.replace(/\s+/g, ' ').trim()),
+					result: !!document.querySelector(`${sel} [data-probe="reset-result"]`),
 					state: document.querySelector('.details .dt-sub')?.innerText ?? '',
 				}), section);
 				await t.check(`${c.name}: the reading is live`, /Live/.test(seen.state), seen.state);
+				await t.check(`${c.name}: no still-unconfirmed claim is invented`, !/still unconfirmed/i.test(seen.details) && !seen.result, JSON.stringify(seen.lines));
+				await t.check(`${c.name}: exactly one red line in the Grants group`, seen.red.length === 1 && seen.red[0] === why, JSON.stringify(seen.red));
 				await t.check(`${c.name}: no "Usage is unavailable" text`, !/usage is unavailable/i.test(seen.details), JSON.stringify(seen.lines));
 				const sentences = seen.lines.join(' ').split(/(?<=\.)\s+/).map((x) => x.trim()).filter(Boolean);
 				const repeated = sentences.filter((x, i) => sentences.indexOf(x) !== i);
