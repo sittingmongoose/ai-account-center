@@ -1665,7 +1665,8 @@
       "file": "crates/aac-http/tests/native_public_collection.rs",
       "kind": "helper",
       "evidence": [
-        "helper"
+        "helper",
+        "table"
       ]
     },
     {
