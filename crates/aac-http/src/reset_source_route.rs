@@ -1829,6 +1829,14 @@ pub(crate) fn read(ctx: &SourceContext, db: &Path, account: &str) -> Res<Value> 
                     }
                     let err = failure.code;
                     if !claude_read_fallback_allowed(err) {
+                        // A fallback host refusing identity matching still fails closed, but
+                        // must not replace the primary host's login-required reason.
+                        if index > 0
+                            && err == "stale-inventory"
+                            && let Some(prev) = last_err
+                        {
+                            return Err(more_specific_claude_error(prev, err));
+                        }
                         return Err(err);
                     }
                     last_err = Some(match last_err {
@@ -2572,18 +2580,25 @@ if action == 'read':
 
     #[cfg(unix)]
     #[test]
-    fn dual_host_fallback_with_different_organization_returns_stale_inventory() {
+    fn dual_host_fallback_with_different_organization_keeps_the_primary_login_state() {
         const ACCT_A: &str = "11111111-1111-1111-1111-111111111111";
         const ACCT_B: &str = "22222222-2222-2222-2222-222222222222";
         const ORG_W: &str = "33333333-3333-3333-3333-333333333333";
         const ORG_M: &str = "44444444-4444-4444-4444-444444444444";
 
-        // 1. Within-read fallback after Windows captured W (SSH drop, signed-out, or missing Code login on pinned read).
-        for (win_mode, mac_acct, mac_org) in [
-            ("read-down", ACCT_A, ORG_M),
-            ("read-signed-out", ACCT_A, ORG_M),
-            ("read-no-matching-code", ACCT_A, ORG_M),
-            ("read-down", ACCT_B, ORG_W),
+        // 1. Within-read fallback after Windows captured W (SSH drop, signed-out, or missing
+        // Code login on pinned read). A Mac on another account or organization refuses the
+        // binding, but the Windows login-required reason survives that refusal.
+        for (win_mode, mac_acct, mac_org, expected) in [
+            ("read-down", ACCT_A, ORG_M, "stale-inventory"),
+            ("read-signed-out", ACCT_A, ORG_M, "signed-out"),
+            (
+                "read-no-matching-code",
+                ACCT_A,
+                ORG_M,
+                "no-matching-code-login",
+            ),
+            ("read-down", ACCT_B, ORG_W, "stale-inventory"),
         ] {
             let fixture = DualClaudeFixture::new(json!({
                 "win": {
@@ -2606,8 +2621,8 @@ if action == 'read':
 
             assert_eq!(
                 read(&fixture.ctx, &fixture.db, "claude:dual"),
-                Err("stale-inventory"),
-                "within-read fallback ({win_mode}, {mac_acct}, {mac_org}) must refuse mismatched host"
+                Err(expected),
+                "within-read fallback ({win_mode}, {mac_acct}, {mac_org}) must fail closed with {expected}"
             );
             let calls = fixture.take_calls();
             assert!(
