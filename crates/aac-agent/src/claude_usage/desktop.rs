@@ -503,8 +503,14 @@ pub(crate) fn live_login_entries(
 
 const MAX_CODE_LOGIN_ROOTS: usize = 32;
 pub(crate) fn regular_file(path: &Path) -> bool {
-    std::fs::symlink_metadata(path)
-        .is_ok_and(|m| m.is_file() && !m.file_type().is_symlink() && !reparse(&m))
+    regular_file_present(path).is_ok_and(|present| present)
+}
+pub(crate) fn regular_file_present(path: &Path) -> Result<bool, Unavailable> {
+    match std::fs::symlink_metadata(path) {
+        Ok(m) if m.is_file() && !m.file_type().is_symlink() && !reparse(&m) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        _ => Err(Unavailable::new("unavailable")),
+    }
 }
 /// `_code_login_roots`: ~/.claude, then saved instances, then T3's account folders.
 pub(crate) fn code_login_roots(home: &Path) -> Vec<PathBuf> {
