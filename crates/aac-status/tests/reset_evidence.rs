@@ -895,6 +895,37 @@ fn concurrent_read_issuance_races_allocation_and_keeps_orders_unique() {
 }
 
 #[test]
+fn concurrent_opens_of_one_claims_file_all_succeed() {
+    const OPENERS: usize = 12;
+    for round in 0..8 {
+        let (dir, first) = open();
+        let db = dir.path().join(format!("round-{round}.sqlite"));
+        drop(first);
+        for existing in [false, true] {
+            let barrier = std::sync::Arc::new(std::sync::Barrier::new(OPENERS));
+            let workers: Vec<_> = (0..OPENERS)
+                .map(|i| {
+                    let barrier = barrier.clone();
+                    let db = db.clone();
+                    std::thread::spawn(move || {
+                        barrier.wait();
+                        let mut store = Store::open(&db)?;
+                        store.captured_ticket(&format!("route-{i}")).map(|_| ())
+                    })
+                })
+                .collect();
+            for worker in workers {
+                assert_eq!(
+                    worker.join().unwrap(),
+                    Ok(()),
+                    "round {round}, existing file {existing}: every concurrent open succeeds"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn ticket_order_verifies_an_attempt_after_wall_clock_correction() {
     let (_dir, mut store) = open();
     let future = NOW + 86_400_000;
