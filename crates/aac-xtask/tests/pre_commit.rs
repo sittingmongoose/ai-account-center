@@ -1,7 +1,5 @@
-//! Pre-commit hook control-flow tests, ported from
-//! `tests/unit/scripts/pre-commit.test.js`. Runs the real hook with harmless
-//! disposable command stand-ins. No git or product command executes; a failed
-//! phase must stop the hook's control flow.
+//! Pre-commit hook control-flow tests with a disposable Git index.
+//! Stub the validator so a failed phase proves control flow without a product build.
 
 #![cfg(unix)]
 
@@ -46,18 +44,36 @@ fn run_hook(
         "#!/bin/sh\nprintf \"%s\\n\" \"$2\" >> \"$AAC_HOOK_FIXTURE_LOG\"\nif [ \"$2\" = \"$AAC_HOOK_FIXTURE_FAIL\" ]; then exit 17; fi\n",
     );
     write_tool(
-        "git",
-        &format!("#!/bin/sh\nprintf \"%s\\n\" \"{staged_path}\"\n"),
-    );
-    write_tool(
         "hostname",
         &format!("#!/bin/sh\nprintf \"%s\\n\" \"{host}\"\n"),
     );
     if built_ui {
         fs::create_dir_all(scratch.join("dist/ui")).expect("fixture dist");
     }
+    let root = repo_root();
+    let inputs = Path::new("crates/aac-xtask/src/ui-inputs.txt");
+    let fixture_inputs = scratch.join(inputs);
+    fs::create_dir_all(fixture_inputs.parent().expect("input list folder")).expect("fixture");
+    fs::copy(root.join(inputs), &fixture_inputs).expect("fixture input list");
+    let staged = scratch.join(staged_path);
+    fs::create_dir_all(staged.parent().expect("staged file folder")).expect("fixture");
+    fs::write(staged, "fixture\n").expect("staged file");
+    for args in [&["init", "--quiet"][..], &["add", "--", staged_path][..]] {
+        let result = Command::new("git")
+            .args(args)
+            .current_dir(scratch)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .output()
+            .expect("fixture git");
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
     let log = scratch.join("phases");
-    let hook = repo_root().join(".husky/pre-commit");
+    let hook = root.join(".husky/pre-commit");
     let mut cmd = Command::new("/bin/sh");
     cmd.args(["-e", hook.to_str().expect("hook path")])
         .current_dir(scratch)
