@@ -113,7 +113,7 @@ fn path_key(p: &Path) -> String {
         text
     }
 }
-fn configured_root(root: &Path) -> Result<Option<PathBuf>, ()> {
+fn checked_profile_root(root: &Path) -> Result<Option<PathBuf>, ()> {
     let text = root.to_string_lossy();
     if !root.is_absolute() || text.starts_with("\\\\") || text.starts_with("//") {
         return Err(());
@@ -269,12 +269,12 @@ fn desktop_candidates_with(
             if is_default || named_default(&root) {
                 bound.extend(desktop_selectors("default"));
             }
-            match configured_root(&root) {
+            match checked_profile_root(&root) {
                 Err(()) => out.incomplete.extend(bound.clone()),
                 Ok(Some(canonical)) => {
                     let moved = desktop::resolve_windows_profile_root(&canonical, home);
                     root = if moved != canonical {
-                        match configured_root(&moved) {
+                        match checked_profile_root(&moved) {
                             Ok(Some(current)) => current,
                             Err(()) => {
                                 out.incomplete.extend(bound.clone());
@@ -382,17 +382,14 @@ fn desktop_root(
     if path_key(&desktop::resolve_windows_profile_root(root, home)) != path_key(root) {
         return;
     }
-    let root = if configured.contains(&path_key(root)) {
-        match configured_root(root) {
-            Ok(Some(r)) => r,
-            Ok(None) => return,
-            Err(()) => {
-                out.incomplete.extend(selectors.iter().cloned());
-                return;
-            }
+    let root = match checked_profile_root(root) {
+        Ok(Some(canonical)) if configured.contains(&path_key(root)) => canonical,
+        Ok(Some(_)) => root.to_path_buf(),
+        Ok(None) => return,
+        Err(()) => {
+            out.incomplete.extend(selectors.iter().cloned());
+            return;
         }
-    } else {
-        root.to_path_buf()
     };
     match profile_markers_present(&root) {
         Ok(true) => {}
@@ -1280,6 +1277,42 @@ mod tests {
     fn discovery_fixture_markers(root: &Path) {
         write(&root.join("config.json"), json!({}));
         write(&root.join("Local State"), json!({}));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn desktop_discovery_reports_a_dangling_default_store_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().canonicalize().unwrap();
+        let store_parent = home.join("AppData/Local/Claude-Data");
+        let store = store_parent.join("claude_pzs8sxrjxfjjc");
+        std::fs::create_dir_all(&store_parent).unwrap();
+        let inventory = || {
+            discovery_fixture_inventory(
+                &home,
+                Some(json!({
+                    "id": "default",
+                    "email": "default@example.test",
+                    "isDefault": true
+                })),
+            )
+        };
+
+        let absent = inventory();
+        assert_eq!(absent["candidates"], json!([]));
+        assert!(absent.get("incompleteSelectors").is_none());
+
+        std::os::unix::fs::symlink(home.join("missing-store"), store).unwrap();
+        let dangling = inventory();
+        assert_eq!(dangling["candidates"], json!([]));
+        assert_eq!(
+            dangling["incompleteSelectors"],
+            json!([
+                "claude-desktop-profile:default",
+                "claude-profile:default",
+                "discover"
+            ])
+        );
     }
 
     #[test]
