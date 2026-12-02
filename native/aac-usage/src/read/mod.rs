@@ -6,6 +6,7 @@ pub mod codex;
 pub mod cursor;
 pub(crate) mod decoded;
 pub mod devin;
+pub(crate) mod fast_hash;
 pub mod kimi;
 pub mod muse;
 pub mod omp;
@@ -16,8 +17,8 @@ pub mod zcode;
 use crate::collector::{self, Collector, MAX_FILES, MAX_LINE_BYTES};
 use crate::fsx;
 use crate::util::{self, path_text};
+use fast_hash::DualXxh64;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
@@ -33,12 +34,20 @@ pub struct LineBox {
     pub model: Option<String>,
     pub cwd: Option<String>,
     pub previous: Option<[f64; 4]>,
-    /// Running SHA-256 of the decoded bytes up to `through` in a compressed Codex read:
+    /// Running digest of the decoded bytes up to `through` in a compressed Codex read:
     /// the archive version a cut checkpoint binds its saved offset and parser state to.
-    pub codex_prefix: Option<Sha256>,
+    pub(crate) codex_prefix: Option<DualXxh64>,
     /// That version as restored with the saved parser state (at `through`), before the
     /// resumed read revalidates the prefix and takes over the running hash.
     pub codex_prefix_saved: Option<String>,
+    /// Serialized incremental hasher state at `through`, carried across warm decoded-copy
+    /// resumes so only newly read bytes past `through` are hashed.
+    pub codex_prefix_state_saved: Option<String>,
+    /// Whole-archive fingerprint of the verified decoded copy currently backing this read.
+    pub codex_archive_fp: Option<String>,
+    /// Keyed binding of `(archiveFingerprint, through, prefixHash, prefixState)` restored
+    /// from saved state; verified on warm-copy resume before taking the O(1) seek path.
+    pub codex_archive_bind_saved: Option<String>,
     // Claude: the response in progress (key, model, hour, tokens, epoch ms, session, offset).
     pub claude_pending: Option<claude::Pending>,
     /// Byte offset of the line being parsed (per-message keys and `msgThrough`).
@@ -61,17 +70,38 @@ impl LineBox {
     /// Codex's carry-over between lines, for a read the deadline cut. No identifier: the session
     /// travels as a digest only, checked against the log's own first line on resume.
     pub fn codex_state(&self) -> Value {
-        json!({
+        let (prefix_hash, prefix_state, bind) = match self.codex_prefix.as_ref() {
+            Some(hasher) => {
+                let hash = hasher.finish_hex();
+                let state = hasher.encode_state();
+                let bind = self
+                    .codex_archive_fp
+                    .as_deref()
+                    .map(|fp| archive_bind(fp, self.through, &hash, &state));
+                (Some(hash), Some(state), bind)
+            }
+            None => (
+                self.codex_prefix_saved.clone(),
+                self.codex_prefix_state_saved.clone(),
+                self.codex_archive_bind_saved.clone(),
+            ),
+        };
+        let mut state = json!({
             "model": self.model,
             "provider": self.provider,
             "previous": self.previous.map(|p| p.to_vec()),
             "sessionDigest": self.session.as_deref().map(session_digest),
-            "prefixHash": self
-                .codex_prefix
-                .as_ref()
-                .map(prefix_hex)
-                .or_else(|| self.codex_prefix_saved.clone()),
-        })
+            "prefixHash": prefix_hash,
+        });
+        if let Some(map) = state.as_object_mut() {
+            if let Some(prefix_state) = prefix_state {
+                map.insert("prefixState".to_string(), Value::String(prefix_state));
+            }
+            if let Some(bind) = bind {
+                map.insert("archiveBind".to_string(), Value::String(bind));
+            }
+        }
+        state
     }
 
     /// Restore the model, provider and running totals saved by `codex_state`.
@@ -89,7 +119,9 @@ impl LineBox {
             (numbers.len() == 4 && numbers.iter().all(|n| n.is_finite() && *n >= 0.0))
                 .then(|| [numbers[0], numbers[1], numbers[2], numbers[3]])
         });
-        self.codex_prefix_saved = saved_prefix_hash(state);
+        self.codex_prefix_saved = saved_hex64(state, "prefixHash");
+        self.codex_prefix_state_saved = saved_prefix_state(state);
+        self.codex_archive_bind_saved = saved_hex64(state, "archiveBind");
     }
 }
 
@@ -98,29 +130,33 @@ pub fn session_digest(session: &str) -> String {
     util::sha256_hex(format!("aac-resume-v1:{session}").as_bytes())[..16].to_string()
 }
 
-fn digest_hex(digest: &[u8]) -> String {
-    let mut text = String::with_capacity(64);
-    for byte in digest {
-        text.push_str(&format!("{byte:02x}"));
-    }
-    text
+/// Cryptographic binding of a checkpoint's `(through, prefixHash, prefixState)` to the
+/// scanner-private whole-archive fingerprint of the verified decoded copy. Neither
+/// `through` nor the incremental hasher state can be tampered with or reused across a
+/// rewritten archive without breaking this tag.
+fn archive_bind(archive_fp: &str, through: u64, prefix_hash: &str, prefix_state: &str) -> String {
+    util::sha256_hex(format!("aac-archive-bind-v1:{archive_fp}:{through}:{prefix_hash}:{prefix_state}").as_bytes())
 }
 
-fn prefix_hex(hasher: &Sha256) -> String {
-    digest_hex(&hasher.clone().finalize())
-}
-
-/// The decoded-prefix version a saved parser state carries, when it carries a usable one.
-fn saved_prefix_hash(state: &Value) -> Option<String> {
+/// A 64-character hex digest carried in a saved parser state, when valid.
+fn saved_hex64(state: &Value, key: &str) -> Option<String> {
     state
-        .get("prefixHash")
+        .get(key)
         .and_then(Value::as_str)
         .filter(|text| text.len() == 64 && text.bytes().all(|byte| byte.is_ascii_hexdigit()))
         .map(str::to_owned)
 }
 
+fn saved_prefix_state(state: &Value) -> Option<String> {
+    state
+        .get("prefixState")
+        .and_then(Value::as_str)
+        .filter(|text| !text.is_empty() && text.len() <= 200)
+        .map(str::to_owned)
+}
+
 /// Feeds discarded decoded bytes into the prefix hash instead of a sink.
-struct HashWriter<'a>(&'a mut Sha256);
+struct HashWriter<'a>(&'a mut DualXxh64);
 
 impl Write for HashWriter<'_> {
     fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
@@ -540,8 +576,11 @@ pub fn read_into(
     let skip = line_box.through;
     if skip == 0 {
         if compressed {
-            line_box.codex_prefix = Some(Sha256::new());
+            line_box.codex_prefix = Some(DualXxh64::new());
             line_box.codex_prefix_saved = None;
+            line_box.codex_prefix_state_saved = None;
+            line_box.codex_archive_fp = None;
+            line_box.codex_archive_bind_saved = None;
             let Ok(decoder) = zstd::stream::read::Decoder::new(file) else {
                 note_unreadable_log(collector, path);
                 return Outcome::Unreadable;
@@ -582,8 +621,16 @@ pub fn read_into(
     // print's size/mtime/edge samples cannot prove the already-read bytes are the same.
     let saved_prefix = saved_state
         .as_ref()
-        .and_then(saved_prefix_hash)
+        .and_then(|s| saved_hex64(s, "prefixHash"))
         .or_else(|| line_box.codex_prefix_saved.clone());
+    let saved_prefix_state = saved_state
+        .as_ref()
+        .and_then(saved_prefix_state)
+        .or_else(|| line_box.codex_prefix_state_saved.clone());
+    let saved_archive_bind = saved_state
+        .as_ref()
+        .and_then(|s| saved_hex64(s, "archiveBind"))
+        .or_else(|| line_box.codex_archive_bind_saved.clone());
     let restart = |collector: &mut Collector, line_box: &mut LineBox| {
         *line_box = LineBox {
             message_from,
@@ -596,7 +643,7 @@ pub fn read_into(
         let Some(saved_prefix) = saved_prefix.as_deref() else {
             return restart(collector, line_box);
         };
-        if let Some(copy) = collector.decoded_archive(&mut file, path, filekey) {
+        if let Some(copy) = collector.decoded_archive(&mut file, path, filekey, Some(skip)) {
             let mut reader = BufReader::with_capacity(1 << 16, copy.file);
             let head = head_line(collector, kind, filekey, &mut reader, line_box, skip, None);
             if skip > copy.len
@@ -605,34 +652,63 @@ pub fn read_into(
             {
                 return restart(collector, line_box);
             }
-            // The copy is whole-archive verified, but the saved offset and parser state
-            // are only trusted when they were saved from these exact decoded bytes.
-            if reader.seek(SeekFrom::Start(decoded::HEADER)).is_err() {
-                return restart(collector, line_box);
-            }
-            let mut hasher = Sha256::new();
-            let mut left = skip;
-            let mut buffer = [0u8; 64 * 1024];
-            while left > 0 {
-                if collector.expired() {
-                    collector.truncated = true;
-                    line_box.through = skip;
-                    return Outcome::Cut;
+            // The copy is whole-archive verified against `copy.fingerprint`.
+            // 1. If the checkpoint carries a valid `archiveBind` keyed by this exact
+            //    whole-archive fingerprint and a matching incremental `prefixState`, seek
+            //    directly to `skip` in O(1) without re-reading or re-hashing `[0, skip)`.
+            // 2. If the copy was just prepared in this call, `[0, skip)` was already hashed
+            //    in memory during preparation (`copy.prefix_at_skip`), so verify it and seek.
+            // 3. Otherwise (first transition onto a pre-existing warm copy), hash `[0, skip)`
+            //    from the copy with the fast digest before resuming.
+            let verified_hasher = if let (Some(bind), Some(state_str)) =
+                (saved_archive_bind.as_deref(), saved_prefix_state.as_deref())
+                && archive_bind(&copy.fingerprint, skip, saved_prefix, state_str) == bind
+                && let Some(hasher) = DualXxh64::decode_state(state_str)
+                && hasher.total_len() == skip
+                && hasher.finish_hex() == saved_prefix
+            {
+                if reader.seek(SeekFrom::Start(decoded::HEADER + skip)).is_err() {
+                    return restart(collector, line_box);
                 }
-                let take = left.min(buffer.len() as u64) as usize;
-                match reader.read(&mut buffer[..take]) {
-                    Ok(0) => return restart(collector, line_box),
-                    Ok(read) => {
-                        hasher.update(&buffer[..read]);
-                        left -= read as u64;
+                hasher
+            } else if let Some(hasher) = copy.prefix_at_skip {
+                if hasher.total_len() != skip || hasher.finish_hex() != saved_prefix {
+                    return restart(collector, line_box);
+                }
+                if reader.seek(SeekFrom::Start(decoded::HEADER + skip)).is_err() {
+                    return restart(collector, line_box);
+                }
+                hasher
+            } else {
+                if reader.seek(SeekFrom::Start(decoded::HEADER)).is_err() {
+                    return restart(collector, line_box);
+                }
+                let mut hasher = DualXxh64::new();
+                let mut left = skip;
+                let mut buffer = [0u8; 64 * 1024];
+                while left > 0 {
+                    if collector.expired() {
+                        collector.truncated = true;
+                        line_box.through = skip;
+                        return Outcome::Cut;
                     }
-                    Err(_) => return restart(collector, line_box),
+                    let take = left.min(buffer.len() as u64) as usize;
+                    match reader.read(&mut buffer[..take]) {
+                        Ok(0) => return restart(collector, line_box),
+                        Ok(read) => {
+                            hasher.update(&buffer[..read]);
+                            left -= read as u64;
+                        }
+                        Err(_) => return restart(collector, line_box),
+                    }
                 }
-            }
-            if prefix_hex(&hasher) != saved_prefix {
-                return restart(collector, line_box);
-            }
-            line_box.codex_prefix = Some(hasher);
+                if hasher.finish_hex() != saved_prefix {
+                    return restart(collector, line_box);
+                }
+                hasher
+            };
+            line_box.codex_prefix = Some(verified_hasher);
+            line_box.codex_archive_fp = Some(copy.fingerprint);
             line_box.through = skip;
             return read_lines(collector, kind, reader, filekey, parse, flush, line_box);
         }
@@ -647,7 +723,7 @@ pub fn read_into(
             return Outcome::Unreadable;
         };
         let mut reader = BufReader::with_capacity(1 << 16, decoder);
-        let mut hasher = Sha256::new();
+        let mut hasher = DualXxh64::new();
         let Some(head) = head_line(collector, kind, filekey, &mut reader, line_box, skip, Some(&mut hasher)) else {
             return restart(collector, line_box);
         };
@@ -672,10 +748,11 @@ pub fn read_into(
         let Some(saved_prefix) = saved_prefix.as_deref() else {
             return restart(collector, line_box);
         };
-        if prefix_hex(&hasher) != saved_prefix {
+        if hasher.finish_hex() != saved_prefix {
             return restart(collector, line_box);
         }
         line_box.codex_prefix = Some(hasher);
+        line_box.codex_archive_fp = None;
         line_box.through = skip;
         let outcome = read_lines(collector, kind, reader, filekey, parse, flush, line_box);
         if outcome == Outcome::Unreadable {
@@ -707,7 +784,7 @@ fn head_line<R: BufRead>(
     reader: &mut R,
     line_box: &mut LineBox,
     skip: u64,
-    mut hash: Option<&mut Sha256>,
+    mut hash: Option<&mut DualXxh64>,
 ) -> Option<u64> {
     let mut line = Vec::new();
     let read = reader

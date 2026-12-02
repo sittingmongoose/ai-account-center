@@ -342,10 +342,14 @@ impl Collector {
         source: &mut std::fs::File,
         path: &Path,
         key: &str,
+        capture_prefix_at: Option<u64>,
     ) -> Option<crate::read::decoded::Copy> {
         // Cache work is capped inside this deadline and charged to it: the scan always
         // stops at its requested deadline, so `spent` is never added back here.
-        let (copy, _spent) = self.decoded.as_mut()?.open(source, path, key, self.deadline);
+        let (copy, _spent) = self
+            .decoded
+            .as_mut()?
+            .open(source, path, key, self.deadline, capture_prefix_at);
         copy
     }
 

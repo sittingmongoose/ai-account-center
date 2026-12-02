@@ -1,20 +1,21 @@
 //! Private, bounded seekable copies of partially read Codex archives. A zstd frame cannot be
 //! entered at a decoded offset. Preparing the complete file once makes later resumes seekable.
 
+use super::fast_hash::DualXxh64;
 use crate::fsx::decoded_files;
 use crate::{fsx, util};
-use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-const MAGIC: &[u8; 8] = b"AACZST01";
+const MAGIC: &[u8; 8] = b"AACZST02";
 pub(super) const HEADER: u64 = 8 + 64 + 8;
 const MAX_DECODED: u64 = 256 * 1024 * 1024;
 const MAX_ENTRIES: usize = 8;
 const ALLOWANCE: Duration = Duration::from_secs(1);
+const IO_BUF_BYTES: usize = 256 * 1024;
 static TEMP_ID: AtomicU64 = AtomicU64::new(0);
 
 pub(crate) struct Cache {
@@ -26,6 +27,11 @@ pub(crate) struct Cache {
 pub(crate) struct Copy {
     pub file: File,
     pub len: u64,
+    /// Whole-archive fingerprint binding identity and every compressed byte.
+    pub fingerprint: String,
+    /// When this copy was prepared in this call and `capture_prefix_at` was reached, the
+    /// decoded-prefix hasher state at that exact offset (avoids re-reading `[0, skip)`).
+    pub prefix_at_skip: Option<DualXxh64>,
 }
 
 impl Cache {
@@ -41,14 +47,18 @@ impl Cache {
     /// one both hash compressed bytes, so each pass stops at the earlier of the per-scan
     /// allowance and half the scan time left before `scan_deadline`, and its elapsed time
     /// is charged to the allowance (never added back to the scan deadline). Past that
-    /// cap the caller streams with the rest of its budget. The returned reader is
-    /// positioned at the first decoded byte, past the cache header.
+    /// cap the caller streams with the rest of its budget. When a pass times out, a small
+    /// private negative-cache marker suppresses repeating the doomed pass at the same or
+    /// smaller budget for the same archive identity until the archive changes or a scan
+    /// offers a larger budget. The returned reader is positioned at the first decoded byte,
+    /// past the cache header.
     pub(crate) fn open(
         &mut self,
         source: &mut File,
         path: &Path,
         key: &str,
         scan_deadline: Instant,
+        capture_prefix_at: Option<u64>,
     ) -> (Option<Copy>, Duration) {
         if !valid_key(key) || decoded_files::directory(&self.root).is_err() {
             return (None, Duration::ZERO);
@@ -59,8 +69,22 @@ impl Cache {
             return (None, Duration::ZERO);
         }
         let deadline = start + budget;
+        let budget_ms = budget.as_millis().min(u128::from(u64::MAX)) as u64;
         let saved = self.root.join(format!("{key}.bin"));
+        let skip_marker = self.root.join(format!("{key}.skip"));
         let copy = (|| {
+            let parts = source_parts(source).ok()?;
+            if let Some(failed_budget_ms) = read_negative_cache(&skip_marker, &parts) {
+                let ceiling = failed_budget_ms
+                    .saturating_add(failed_budget_ms / 5)
+                    .max(failed_budget_ms.saturating_add(25));
+                if budget_ms <= ceiling {
+                    return None;
+                }
+            } else if fs::symlink_metadata(&skip_marker).is_ok() {
+                let _ = decoded_files::remove(&skip_marker);
+            }
+
             // A saved copy can only be judged against a fresh whole-archive fingerprint.
             // A cold miss skips that pass: preparation hashes the bytes it consumes.
             let mut known = None;
@@ -73,7 +97,10 @@ impl Cache {
                         let _ = decoded_files::remove(&saved);
                         known = Some(fingerprint);
                     }
-                    Err(error) if error.kind() == io::ErrorKind::TimedOut => return None,
+                    Err(error) if error.kind() == io::ErrorKind::TimedOut => {
+                        write_negative_cache(&skip_marker, &parts, budget_ms);
+                        return None;
+                    }
                     Err(_) => {
                         let _ = decoded_files::remove(&saved);
                         return None;
@@ -81,20 +108,33 @@ impl Cache {
                 }
             }
             if Instant::now() >= deadline {
+                write_negative_cache(&skip_marker, &parts, budget_ms);
                 return None;
             }
             self.make_room().ok()?;
-            self.prepare(source, path, &saved, known.as_deref(), deadline).ok()
+            match self.prepare(source, path, &saved, known.as_deref(), deadline, capture_prefix_at) {
+                Ok(copy) => {
+                    let _ = decoded_files::remove(&skip_marker);
+                    Some(copy)
+                }
+                Err(error) if error.kind() == io::ErrorKind::TimedOut => {
+                    write_negative_cache(&skip_marker, &parts, budget_ms);
+                    None
+                }
+                Err(_) => None,
+            }
         })();
         let spent = start.elapsed();
         self.remaining = self.remaining.saturating_sub(spent);
         (copy, spent)
     }
 
-    /// Keep the newest complete copies. The cache is private and filenames are scoped to this
-    /// module, so an old abandoned preparation can be safely removed at the same time.
+    /// Keep the newest complete copies and bound negative-cache markers. The cache is
+    /// private and filenames are scoped to this module, so an old abandoned preparation
+    /// can be safely removed at the same time.
     fn make_room(&self) -> io::Result<()> {
         let mut complete = Vec::new();
+        let mut skips = Vec::new();
         for entry in fs::read_dir(&self.root)? {
             let entry = entry?;
             if !entry.file_type()?.is_file() {
@@ -106,6 +146,18 @@ impl Cache {
                 && path.file_stem().and_then(|stem| stem.to_str()).is_some_and(valid_key)
             {
                 complete.push((meta.modified()?, path));
+            } else if path.extension().is_some_and(|ext| ext == "skip")
+                && path.file_stem().and_then(|stem| stem.to_str()).is_some_and(valid_key)
+            {
+                if meta
+                    .modified()?
+                    .elapsed()
+                    .is_ok_and(|age| age > Duration::from_secs(600))
+                {
+                    let _ = decoded_files::remove(path);
+                } else {
+                    skips.push((meta.modified()?, path));
+                }
             } else if path.extension().is_some_and(|ext| ext == "new")
                 && meta
                     .modified()?
@@ -123,6 +175,11 @@ impl Cache {
                 result => result?,
             }
         }
+        skips.sort_unstable();
+        let remove_skips = skips.len().saturating_sub(MAX_ENTRIES);
+        for (_, path) in skips.into_iter().take(remove_skips) {
+            let _ = decoded_files::remove(path);
+        }
         Ok(())
     }
 
@@ -133,6 +190,7 @@ impl Cache {
         saved: &Path,
         signature: Option<&str>,
         deadline: Instant,
+        capture_prefix_at: Option<u64>,
     ) -> io::Result<Copy> {
         let parts = source_parts(source)?;
         source.seek(SeekFrom::Start(0))?;
@@ -162,20 +220,22 @@ impl Cache {
                 None => output.write_all(&[b'0'; 64])?,
             }
             output.write_all(&0u64.to_le_bytes())?;
-            let mut decoded = 0;
+            let mut decoded = 0u64;
+            let mut prefix = capture_prefix_at.filter(|&at| at > 0).map(|at| (at, DualXxh64::new()));
+            let mut captured_prefix = None;
             // One pass over the compressed bytes: the decoder's reader hashes and counts
             // every byte it pulls, still under the preparation deadline, so the published
             // fingerprint covers the exact source that was decoded (no second hash pass).
             let content = {
                 let mut hashing = HashReader {
                     inner: &mut *source,
-                    digest: Sha256::new(),
+                    digest: DualXxh64::new(),
                     bytes: 0,
                     deadline,
                 };
                 let mut decoder = zstd::stream::read::Decoder::new(&mut hashing)?;
                 decoder.window_log_max(28)?;
-                let mut buffer = vec![0; 64 * 1024];
+                let mut buffer = vec![0; IO_BUF_BYTES];
                 loop {
                     if Instant::now() >= deadline {
                         return Err(io::Error::new(io::ErrorKind::TimedOut, "archive preparation deadline"));
@@ -184,12 +244,22 @@ impl Cache {
                     if read == 0 {
                         break;
                     }
+                    let before = decoded;
                     decoded += read as u64;
                     if decoded > self.max_decoded {
                         return Err(io::Error::new(
                             io::ErrorKind::InvalidData,
                             "archive exceeds cache bound",
                         ));
+                    }
+                    if let Some((target, hasher)) = prefix.as_mut()
+                        && before < *target
+                    {
+                        let take = ((*target - before) as usize).min(read);
+                        hasher.update(&buffer[..take]);
+                        if before + take as u64 == *target {
+                            captured_prefix = Some(hasher.clone());
+                        }
                     }
                     output.write_all(&buffer[..read])?;
                 }
@@ -200,7 +270,7 @@ impl Cache {
                         "archive changed during preparation",
                     ));
                 }
-                hex_digest(&hashing.digest.finalize())
+                hashing.digest.finish_hex()
             };
             check_source_parts(source, path, &parts)?;
             let fingerprint = fingerprint_parts(&parts, &content);
@@ -214,13 +284,18 @@ impl Cache {
             output.write_all(fingerprint.as_bytes())?;
             output.seek(SeekFrom::Start(HEADER - 8))?;
             output.write_all(&decoded.to_le_bytes())?;
-            output.sync_data()?;
+            output.flush()?;
             output.seek(SeekFrom::Start(HEADER))?;
             decoded_files::publish(&temp, saved)?;
-            Ok(decoded)
+            Ok((decoded, fingerprint, captured_prefix))
         })();
         match result {
-            Ok(len) => Ok(Copy { file: output, len }),
+            Ok((len, fingerprint, prefix_at_skip)) => Ok(Copy {
+                file: output,
+                len,
+                fingerprint,
+                prefix_at_skip,
+            }),
             Err(error) => {
                 drop(output);
                 let _ = decoded_files::remove(&temp);
@@ -234,18 +309,54 @@ fn valid_key(key: &str) -> bool {
     key.len() == 64 && key.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
-fn hex_digest(digest: &[u8]) -> String {
-    let mut text = String::with_capacity(64);
-    for byte in digest {
-        text.push_str(&format!("{byte:02x}"));
+fn read_negative_cache(path: &Path, parts: &SourceParts) -> Option<u64> {
+    let file = decoded_files::open(path).ok()?;
+    let mut bytes = Vec::new();
+    file.take(128).read_to_end(&mut bytes).ok()?;
+    let text = std::str::from_utf8(&bytes).ok()?.trim();
+    let mut fields = text.split(':');
+    if fields.next() != Some("v1") {
+        return None;
     }
-    text
+    let dev: u64 = fields.next()?.parse().ok()?;
+    let ino: u64 = fields.next()?.parse().ok()?;
+    let len: u64 = fields.next()?.parse().ok()?;
+    let mtime_ns: i128 = fields.next()?.parse().ok()?;
+    let failed_budget_ms: u64 = fields.next()?.parse().ok()?;
+    if fields.next().is_some() {
+        return None;
+    }
+    (dev == parts.dev && ino == parts.ino && len == parts.len && mtime_ns == parts.mtime_ns).then_some(failed_budget_ms)
+}
+
+fn write_negative_cache(path: &Path, parts: &SourceParts, failed_budget_ms: u64) {
+    let temp = path.with_extension(format!(
+        "{}.{}.new",
+        std::process::id(),
+        TEMP_ID.fetch_add(1, Ordering::Relaxed)
+    ));
+    let Ok(mut file) = decoded_files::create(&temp) else {
+        return;
+    };
+    let line = format!(
+        "v1:{}:{}:{}:{}:{}\n",
+        parts.dev, parts.ino, parts.len, parts.mtime_ns, failed_budget_ms
+    );
+    let wrote = file.write_all(line.as_bytes()).and_then(|()| file.flush());
+    drop(file);
+    if wrote.is_ok() {
+        let _ = decoded_files::remove(path);
+        if decoded_files::publish(&temp, path).is_ok() {
+            return;
+        }
+    }
+    let _ = decoded_files::remove(&temp);
 }
 
 /// Hashes and counts every byte the decoder pulls, refusing to read past the deadline.
 struct HashReader<'a> {
     inner: &'a mut File,
-    digest: Sha256,
+    digest: DualXxh64,
     bytes: u64,
     deadline: Instant,
 }
@@ -299,15 +410,15 @@ fn fingerprint_parts(parts: &SourceParts, content: &str) -> String {
     util::sha256_hex(format!("{}:{}:{}:{}:{content}", parts.dev, parts.ino, parts.len, parts.mtime_ns).as_bytes())
 }
 
-/// SHA-256 of every compressed byte of the already-open file, stopping at the deadline
-/// between chunks. A copy is reused only for the exact archive it was decoded from: an
-/// in-place rewrite that keeps the size and mtime (and so slips past an edge sample,
-/// REVIEW-r20 R20-3) still changes this digest.
+/// Fast full-archive digest of every compressed byte of the already-open file, stopping at
+/// the deadline between chunks. A copy is reused only for the exact archive it was decoded
+/// from: an in-place rewrite that keeps the size and mtime (and so slips past an edge
+/// sample, REVIEW-r20 R20-3) still changes this digest.
 fn hash_whole(source: &mut File, size: u64, deadline: Instant) -> io::Result<String> {
     source.seek(SeekFrom::Start(0))?;
-    let mut digest = Sha256::new();
+    let mut digest = DualXxh64::new();
     let mut left = size;
-    let mut buffer = [0u8; 64 * 1024];
+    let mut buffer = vec![0u8; IO_BUF_BYTES];
     while left > 0 {
         if Instant::now() >= deadline {
             return Err(io::Error::new(io::ErrorKind::TimedOut, "archive hash deadline"));
@@ -317,7 +428,7 @@ fn hash_whole(source: &mut File, size: u64, deadline: Instant) -> io::Result<Str
         digest.update(&buffer[..take]);
         left -= take as u64;
     }
-    Ok(hex_digest(&digest.finalize()))
+    Ok(digest.finish_hex())
 }
 
 fn fingerprint(source: &mut File, path: &Path, deadline: Instant) -> io::Result<String> {
@@ -342,7 +453,12 @@ fn open_copy(path: &Path, fingerprint: &str, max_decoded: u64) -> io::Result<Cop
             "invalid decoded cache entry",
         ));
     }
-    Ok(Copy { file, len })
+    Ok(Copy {
+        file,
+        len,
+        fingerprint: fingerprint.to_owned(),
+        prefix_at_skip: None,
+    })
 }
 
 #[cfg(test)]
@@ -358,8 +474,8 @@ mod tests {
 
     fn open_first(cache: &mut Cache, path: &Path) -> (u8, Duration) {
         let mut source = fsx::open_regular(path).unwrap();
-        let (copy, spent) = cache.open(&mut source, path, KEY, far());
-        let Copy { mut file, len } = copy.expect("whole decoded copy");
+        let (copy, spent) = cache.open(&mut source, path, KEY, far(), None);
+        let Copy { mut file, len, .. } = copy.expect("whole decoded copy");
         assert_eq!(len, 8192);
         let mut first = [0];
         file.read_exact(&mut first).unwrap();
@@ -477,7 +593,7 @@ mod tests {
         fs::write(&path, &compressed[..compressed.len() - 1]).unwrap();
         let mut cache = Cache::beside(&dir.path().join("scan"));
         let mut source = fsx::open_regular(&path).unwrap();
-        assert!(cache.open(&mut source, &path, KEY, far()).0.is_none());
+        assert!(cache.open(&mut source, &path, KEY, far(), None).0.is_none());
         assert_eq!(fs::read_dir(&cache.root).unwrap().count(), 0);
     }
 
@@ -488,7 +604,7 @@ mod tests {
         fs::write(&path, b"not a zstd archive at all, just damaged bytes").unwrap();
         let mut cache = Cache::beside(&dir.path().join("scan"));
         let mut source = fsx::open_regular(&path).unwrap();
-        assert!(cache.open(&mut source, &path, KEY, far()).0.is_none());
+        assert!(cache.open(&mut source, &path, KEY, far(), None).0.is_none());
         assert_eq!(fs::read_dir(&cache.root).unwrap().count(), 0);
     }
 
@@ -502,7 +618,7 @@ mod tests {
         let mut cache = Cache::beside(&dir.path().join("scan"));
         let mut source = fsx::open_regular(&path).unwrap();
         assert!(
-            cache.open(&mut source, &path, KEY, far()).0.is_none(),
+            cache.open(&mut source, &path, KEY, far(), None).0.is_none(),
             "a copy decoded from half an archive must never be served as complete"
         );
         assert_eq!(fs::read_dir(&cache.root).unwrap().count(), 0);
@@ -548,7 +664,7 @@ mod tests {
         let mut cache = Cache::beside(&dir.path().join("scan"));
         let mut source = fsx::open_regular(&path).unwrap();
         let start = Instant::now();
-        let (copy, spent) = cache.open(&mut source, &path, KEY, far());
+        let (copy, spent) = cache.open(&mut source, &path, KEY, far(), None);
         let elapsed = start.elapsed();
         assert!(
             elapsed < Duration::from_secs(5),
@@ -558,7 +674,7 @@ mod tests {
             spent <= ALLOWANCE + Duration::from_secs(1),
             "spent is charged to the allowance: {spent:?}"
         );
-        if let Some(Copy { mut file, len }) = copy {
+        if let Some(Copy { mut file, len, .. }) = copy {
             assert_eq!(len, 8192);
             let mut first = [0];
             file.read_exact(&mut first).unwrap();
@@ -578,14 +694,14 @@ mod tests {
 
         let mut fresh = Cache::beside(&dir.path().join("scan"));
         let mut source = fsx::open_regular(&path).unwrap();
-        let (copy, spent) = fresh.open(&mut source, &path, KEY, Instant::now());
+        let (copy, spent) = fresh.open(&mut source, &path, KEY, Instant::now(), None);
         assert!(copy.is_none(), "no scan time left: stream instead");
         assert_eq!(spent, Duration::ZERO);
     }
 
     /// REVIEW-aac-agent16 Medium 2: validating a saved copy hashes every compressed byte,
     /// so with the per-scan allowance spent the cache must not even hash — the caller
-    /// streams instead. (Today the initial hash runs before the allowance starts.)
+    /// streams instead.
     #[test]
     fn an_exhausted_allowance_serves_no_saved_copy() {
         let dir = tempfile::tempdir().unwrap();
@@ -597,7 +713,7 @@ mod tests {
         let mut spent_cache = Cache::beside(&dir.path().join("scan"));
         spent_cache.remaining = Duration::ZERO;
         let mut source = fsx::open_regular(&path).unwrap();
-        let (copy, spent) = spent_cache.open(&mut source, &path, KEY, far());
+        let (copy, spent) = spent_cache.open(&mut source, &path, KEY, far(), None);
         assert!(copy.is_none(), "past the allowance the caller falls back to streaming");
         assert_eq!(spent, Duration::ZERO);
     }
@@ -610,10 +726,50 @@ mod tests {
         let mut cache = Cache::beside(&dir.path().join("scan"));
         cache.remaining = Duration::ZERO;
         let mut source = fsx::open_regular(&path).unwrap();
-        let (copy, spent) = cache.open(&mut source, &path, KEY, far());
+        let (copy, spent) = cache.open(&mut source, &path, KEY, far(), None);
         assert!(copy.is_none(), "the per-scan allowance is spent");
         assert_eq!(spent, Duration::ZERO);
         assert_eq!(fs::read_dir(&cache.root).unwrap().count(), 0);
+    }
+
+    /// REVIEW-aac-codex-decoded-3: a timed-out cold preparation records a negative-cache
+    /// marker so subsequent scans at the same or shorter budget skip preparation immediately,
+    /// while a larger budget or a changed archive retries cleanly.
+    #[test]
+    fn timed_out_preparation_sets_negative_cache_and_larger_budget_retries() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rollout.jsonl.zst");
+        let payload: Vec<u8> = (0..1_048_576u32).map(|i| (i.wrapping_mul(31) % 251) as u8).collect();
+        fs::write(&path, zstd::bulk::compress(&payload, 1).unwrap()).unwrap();
+        let index = dir.path().join("scan");
+
+        // Tiny budget (1 ns) forces preparation timeout and writes `{KEY}.skip`.
+        let mut tiny = Cache::beside(&index);
+        tiny.remaining = Duration::from_nanos(1);
+        let mut source = fsx::open_regular(&path).unwrap();
+        assert!(tiny.open(&mut source, &path, KEY, far(), None).0.is_none());
+        let skip_marker = tiny.root.join(format!("{KEY}.skip"));
+        assert!(skip_marker.is_file(), "negative-cache marker written on timeout");
+
+        // Same tiny budget (<= failed_budget_ms + slack) returns immediately without building.
+        let mut same_budget = Cache::beside(&index);
+        same_budget.remaining = Duration::from_millis(10);
+        let mut source = fsx::open_regular(&path).unwrap();
+        let (copy, spent) = same_budget.open(&mut source, &path, KEY, far(), None);
+        assert!(copy.is_none(), "negative cache suppresses doomed retry");
+        assert!(spent < Duration::from_millis(100));
+
+        // Larger budget retries, prepares the copy, and clears the marker.
+        let mut full = Cache::beside(&index);
+        let mut source = fsx::open_regular(&path).unwrap();
+        let (copy, _) = full.open(&mut source, &path, KEY, far(), Some(4096));
+        let copy = copy.expect("larger budget prepares copy");
+        assert_eq!(copy.len as usize, payload.len());
+        let captured = copy.prefix_at_skip.expect("prefix captured during preparation");
+        let mut expected = DualXxh64::new();
+        expected.update(&payload[..4096]);
+        assert_eq!(captured.finish_hex(), expected.finish_hex());
+        assert!(!skip_marker.exists(), "marker cleared once copy is published");
     }
 
     #[test]
@@ -631,9 +787,9 @@ mod tests {
                     let mut cache = Cache::beside(&index);
                     let mut source = fsx::open_regular(&path).unwrap();
                     cache
-                        .open(&mut source, &path, KEY, far())
+                        .open(&mut source, &path, KEY, far(), None)
                         .0
-                        .map(|Copy { mut file, len }| {
+                        .map(|Copy { mut file, len, .. }| {
                             let mut all = Vec::new();
                             file.read_to_end(&mut all).unwrap();
                             (len, all)
@@ -675,7 +831,7 @@ mod tests {
         let mut cache = Cache::beside(&dir.path().join("scan"));
         cache.max_decoded = 4096;
         let mut source = fsx::open_regular(&path).unwrap();
-        assert!(cache.open(&mut source, &path, KEY, far()).0.is_none());
+        assert!(cache.open(&mut source, &path, KEY, far(), None).0.is_none());
         assert_eq!(fs::read_dir(&cache.root).unwrap().count(), 0);
     }
 }

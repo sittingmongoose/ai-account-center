@@ -1016,7 +1016,7 @@ fn write_223mb_fixture(path: &Path) -> u64 {
     let alphabet = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+/";
     let mut state = 0x9e37_79b9_7f4a_7c15u64;
     let mut ring = vec![0u8; 2 * 1024 * 1024];
-    for chunk in ring.chunks_exact_mut(8) {
+    for chunk in ring.as_chunks_mut::<8>().0 {
         state ^= state << 13;
         state ^= state >> 7;
         state ^= state << 17;
@@ -1067,7 +1067,11 @@ fn drive_to_eof(fixture: &Path, deadline_ms: u64, cache_enabled: bool) -> (Total
     let mut totals = Totals::default();
     let started = Instant::now();
     for scan in 1..=200 {
-        let prev = prints.values().next().and_then(|p| p["readThrough"].as_u64()).unwrap_or(0);
+        let prev = prints
+            .values()
+            .next()
+            .and_then(|p| p["readThrough"].as_u64())
+            .unwrap_or(0);
         let (done, elapsed) = persistent_step(home.path(), &env, &mut prints, &mut totals, deadline_ms, None);
         assert!(
             elapsed <= Duration::from_millis(deadline_ms + 500),
@@ -1076,7 +1080,11 @@ fn drive_to_eof(fixture: &Path, deadline_ms: u64, cache_enabled: bool) -> (Total
         if done {
             return (totals, scan, started.elapsed());
         }
-        let next = prints.values().next().and_then(|p| p["readThrough"].as_u64()).unwrap_or(0);
+        let next = prints
+            .values()
+            .next()
+            .and_then(|p| p["readThrough"].as_u64())
+            .unwrap_or(0);
         assert!(
             next > prev,
             "scan {scan} made zero progress at deadlineMs={deadline_ms} (stalled at offset {prev}, elapsed {elapsed:?})"
@@ -1093,7 +1101,10 @@ fn a_223mb_archive_finishes_at_1000ms_and_2000ms_matching_clean_read() {
     let work = tempfile::tempdir().unwrap();
     let fixture = work.path().join("fixture-223mb.jsonl.zst");
     let decoded = write_223mb_fixture(&fixture);
-    assert!(decoded > 210_000_000 && decoded < 256 * 1024 * 1024, "decoded={decoded}");
+    assert!(
+        decoded > 210_000_000 && decoded < 256 * 1024 * 1024,
+        "decoded={decoded}"
+    );
 
     let (clean, _, _) = drive_to_eof(&fixture, 60_000, false);
     assert_eq!(clean.sessions[4], 55_000);
@@ -1105,6 +1116,47 @@ fn a_223mb_archive_finishes_at_1000ms_and_2000ms_matching_clean_read() {
             "223 MB totals mismatch at deadlineMs={deadline_ms} ({scans} scans, {elapsed:?})"
         );
     }
+
+    // Force a deep checkpoint (>150 MB) and verify warm O(1) resume completes the tail quickly
+    // even on fast CPUs where an unbudgeted scan 1 might finish in one pass.
+    let home = tempfile::tempdir().unwrap();
+    let log_path = home.path().join(".codex/sessions/2026/11/03").join(NAME);
+    fs::create_dir_all(log_path.parent().unwrap()).unwrap();
+    fs::hard_link(&fixture, &log_path).unwrap();
+    let ccs = home.path().join("test-ccs");
+    fs::create_dir(&ccs).unwrap();
+    let env = persistent_env(home.path(), &ccs);
+    let mut prints = Map::new();
+    let mut totals = Totals::default();
+    // Cut at 80,000 lines (~40,000 turns, ~162 MB decoded).
+    assert!(!persistent_step(home.path(), &env, &mut prints, &mut totals, 60_000, Some(80_000)).0);
+    let deep_skip = saved_through(&prints);
+    assert!(deep_skip > 150_000_000, "deep checkpoint at {deep_skip}");
+    // Scan 2 prepares the decoded copy and advances 1,000 lines (emitting archiveBind).
+    assert!(!persistent_step(home.path(), &env, &mut prints, &mut totals, 60_000, Some(1_000)).0);
+    let after_prepare = saved_through(&prints);
+    assert!(after_prepare > deep_skip);
+    // Scan 3 uses warm O(1) seek at >160 MB inside deadlineMs=1000 and must advance cleanly.
+    let mut scan = 2;
+    loop {
+        scan += 1;
+        let prev = saved_through(&prints);
+        let (done, elapsed) = persistent_step(home.path(), &env, &mut prints, &mut totals, 1_000, None);
+        assert!(
+            elapsed <= Duration::from_millis(1_500),
+            "deep warm resume scan {scan} overshot 1000 ms: {elapsed:?}"
+        );
+        if done {
+            break;
+        }
+        let next = saved_through(&prints);
+        assert!(
+            next > prev,
+            "deep warm resume scan {scan} stalled at {prev} ({elapsed:?})"
+        );
+        assert!(scan < 50, "deep warm resume took too many scans");
+    }
+    assert_eq!(totals, clean, "deep warm resume totals match clean read");
 }
 
 /// REVIEW-aac-codex-decoded-3: a 1 GiB archive (223 MB decoded + 1 GiB sparse skippable tail)
@@ -1116,7 +1168,10 @@ fn a_1gib_archive_finishes_at_1000ms_and_2000ms_matching_clean_read() {
     let work = tempfile::tempdir().unwrap();
     let fixture = work.path().join("fixture-1gib.jsonl.zst");
     let decoded = write_223mb_fixture(&fixture);
-    assert!(decoded > 210_000_000 && decoded < 256 * 1024 * 1024, "decoded={decoded}");
+    assert!(
+        decoded > 210_000_000 && decoded < 256 * 1024 * 1024,
+        "decoded={decoded}"
+    );
     let base_len = fs::metadata(&fixture).unwrap().len();
     {
         let mut f = fs::OpenOptions::new().append(true).open(&fixture).unwrap();
@@ -1176,6 +1231,20 @@ fn a_warm_copy_resumes_in_place_and_still_detects_middle_rewrite() {
     let through_3 = saved_through(&prints);
     assert!(through_3 > through_2);
     assert_eq!(aac_usage::fsx::identity(&copy_path), Some(copy_id), "warm copy reused");
+
+    // A tampered `readThrough` keeping the previous scan's `archiveBind` must be rejected
+    // and restart cleanly from 0 instead of seeking past unverified bytes.
+    let mut tampered = prints.clone();
+    for print in tampered.values_mut() {
+        print["readThrough"] = json!(through_3 + 128);
+    }
+    let mut tampered_totals = Totals::default();
+    let (tampered_done, _) = persistent_step(home.path(), &env, &mut tampered, &mut tampered_totals, 60_000, None);
+    assert!(tampered_done, "tampered checkpoint restarted cleanly to EOF");
+    assert_eq!(
+        tampered_totals.sessions[4], 120,
+        "all 120 turns counted after tamper restart"
+    );
 
     // Now rewrite the middle in place (same inode, size, mtime, 64 KiB head and tail).
     let stamp = fs::metadata(&path).unwrap().modified().unwrap();
@@ -1279,7 +1348,9 @@ fn resume_after_append_reads_only_the_new_part() {
     assert!(!persistent_step(zhome.path(), &zenv, &mut zprints, &mut ztotals, 60_000, Some(25)).0);
     assert!(!persistent_step(zhome.path(), &zenv, &mut zprints, &mut ztotals, 60_000, Some(25)).0);
     assert_eq!(
-        fs::read_dir(zccs.join("analytics-scan-index-v1-decoded")).unwrap().count(),
+        fs::read_dir(zccs.join("analytics-scan-index-v1-decoded"))
+            .unwrap()
+            .count(),
         1,
         "warm copy prepared for frame 1"
     );
