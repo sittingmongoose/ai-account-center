@@ -195,6 +195,11 @@ pub fn read(db_path: &Path, account: &str, command: &HelperCommand) -> Result<Va
     if raw["unavailable"] == true && raw["reason"].as_str() == Some("rate-limited") {
         return Err("rate-limited");
     }
+    // The host can vanish between capture and this second invocation: its plain
+    // unavailable envelope is the unavailable-host outcome, never a binding drift.
+    if raw["unavailable"] == true {
+        return Err("credential-host-unavailable");
+    }
     if raw["savedLoginBinding"] != capture.saved_login_binding
         || raw["identity"]["account"] != capture.account
         || raw["identity"]["organization"] != capture.organization
