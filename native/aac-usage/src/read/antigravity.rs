@@ -827,6 +827,23 @@ struct Group {
     quality: u8,
     tokens: [u64; 4],
     id: String,
+    id_stamp: f64,
+    id_undated: bool,
+}
+
+fn identity_order(left: &Group, right: &Group) -> std::cmp::Ordering {
+    left.id
+        .is_empty()
+        .cmp(&right.id.is_empty())
+        .then_with(|| left.id_undated.cmp(&right.id_undated))
+        .then_with(|| {
+            if left.id_undated {
+                std::cmp::Ordering::Equal
+            } else {
+                left.id_stamp.total_cmp(&right.id_stamp)
+            }
+        })
+        .then_with(|| left.id.cmp(&right.id))
 }
 
 fn step_id(keys: &[String]) -> String {
@@ -982,20 +999,22 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
             (groups[a].stamp, groups[a].quality)
         };
         let tokens: [u64; 4] = std::array::from_fn(|i| groups[a].tokens[i].max(groups[b].tokens[i]));
-        let (first_id, other_id) = if first_is_target {
-            (&groups[a].id, &groups[b].id)
+        let identity = if identity_order(&groups[a], &groups[b]).is_le() {
+            a
         } else {
-            (&groups[b].id, &groups[a].id)
+            b
         };
-        let id = if first_id.is_empty() {
-            other_id.clone()
-        } else {
-            first_id.clone()
-        };
+        let (id, id_stamp, id_undated) = (
+            groups[identity].id.clone(),
+            groups[identity].id_stamp,
+            groups[identity].id_undated,
+        );
         let source_size = groups[b].size;
         let target = &mut groups[a];
         target.tokens = tokens;
         target.id = id;
+        target.id_stamp = id_stamp;
+        target.id_undated = id_undated;
         target.model = model;
         target.session = first_session;
         target.stamp = best_stamp;
@@ -1017,6 +1036,8 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
                 quality: candidate.quality,
                 tokens: candidate.tokens,
                 id: step_id(&candidate.keys),
+                id_stamp: candidate.stamp,
+                id_undated: candidate.quality == 0,
             });
             for key in &candidate.keys {
                 if let Some(existing) = identities.get(key).copied() {

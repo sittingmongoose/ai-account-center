@@ -1358,3 +1358,45 @@ fn antigravity_later_timestamped_linked_copy_keeps_the_published_key() {
         "the same usage keeps its published key within one hour: {next}"
     );
 }
+
+fn antigravity_dated_copy_db(path: &Path, record_id: &[u8], stamp: u64) {
+    let connection = Connection::open(path).unwrap();
+    connection
+        .execute_batch("CREATE TABLE steps (idx INTEGER, metadata BLOB)")
+        .unwrap();
+    connection
+        .execute(
+            "INSERT INTO steps VALUES (1, ?1)",
+            [[
+                antigravity_linked_copy(None, record_id),
+                field_bytes(8, &field_number(1, stamp)),
+            ]
+            .concat()],
+        )
+        .unwrap();
+}
+
+#[test]
+fn antigravity_linked_copy_in_an_earlier_sorting_database_keeps_the_published_key() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join(".gemini/antigravity/conversations");
+    fs::create_dir_all(&dir).unwrap();
+    let hour = (UNIX_EPOCH.elapsed().unwrap().as_secs() / 3600 - 2) * 3600;
+    antigravity_dated_copy_db(&dir.join("z-original.db"), b"rec-a", hour + 60);
+    let first = scan(home.path(), &["antigravity"], None, true);
+    let before = messages(&first);
+    assert_eq!(before.len(), 1, "{first}");
+    assert_eq!(before[0]["at"], (hour + 60) * 1000);
+    assert_eq!(before[0]["i"], 100);
+
+    antigravity_dated_copy_db(&dir.join("a-later.db"), b"rec-z", hour + 90);
+    let second = scan(home.path(), &["antigravity"], Some(&first), true);
+    let after = messages(&second);
+    assert_eq!(after.len(), 1, "{second}");
+    assert_eq!(after[0]["at"], before[0]["at"], "{second}");
+    assert_eq!(second["rows"][0]["i"], 100);
+    assert_eq!(
+        before[0]["key"], after[0]["key"],
+        "a linked copy found earlier in the walk keeps the published key: {second}"
+    );
+}
