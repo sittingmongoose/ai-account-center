@@ -100,7 +100,7 @@ const installOutcome = (t) =>
 
 /** Closes the last client, so the waiting worker activates as on the next launch; returns its caches once active. */
 async function nextLaunch(t, build) {
-  await t.page.goto('about:blank');
+  await t.app.leavePage(() => t.page.goto('about:blank'));
   for (let i = 0; i < 150; i++) {
     for (const worker of t.context.serviceWorkers()) {
       try {
@@ -120,8 +120,7 @@ async function nextLaunch(t, build) {
 }
 
 async function offlineLaunch(t, origin, address, label, expectedBuildId = null) {
-  await t.context.setOffline(true);
-  try {
+  return t.app.offline(async () => {
     await t.page.goto(new URL(address, origin).href, { waitUntil: 'commit', timeout: 20000 });
     await frameStarted(t, 20000).catch(() => {});
     const result = await t.page.evaluate(() => ({
@@ -137,9 +136,7 @@ async function offlineLaunch(t, origin, address, label, expectedBuildId = null) 
       await t.equal(`${label}: ${address} runs the expected build (no stale shell)`, result.buildId, expectedBuildId);
     }
     return result;
-  } finally {
-    await t.context.setOffline(false);
-  }
+  });
 }
 
 export const tests = {

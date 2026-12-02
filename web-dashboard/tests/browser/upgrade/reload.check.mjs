@@ -139,16 +139,13 @@ export const tests = {
     }
 
     // Offline launch must serve the newer shell from cache, never a stale older shell.
-    await t.context.setOffline(true);
-    try {
+    await t.app.offline(async () => {
       for (const address of ['/', '/app/home']) {
         await t.page.goto(new URL(address, origin).href, { waitUntil: 'commit', timeout: 20000 });
         await frameAny(t.page, 20000);
         await t.equal(`offline ${address} serves the newer build (no stale shell)`, await runningBuild(t.page), builds.current.buildId);
       }
-    } finally {
-      await t.context.setOffline(false);
-    }
+    });
   },
 
   async 'resumed with nothing typed: the frame hands over once by itself with no reload loop'(t) {

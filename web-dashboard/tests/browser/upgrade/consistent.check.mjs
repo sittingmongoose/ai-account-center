@@ -64,14 +64,11 @@ async function outcome(page) {
 }
 
 async function offline(t, origin, address) {
-  await t.context.setOffline(true);
-  try {
+  return t.app.offline(async () => {
     await t.page.goto(new URL(address, origin).href, { waitUntil: 'commit' });
     await frame(t.page, 10000).catch(() => {});
-    return await state(t.page);
-  } finally {
-    await t.context.setOffline(false);
-  }
+    return state(t.page);
+  });
 }
 
 async function active(t, id) {
@@ -96,16 +93,28 @@ async function active(t, id) {
 }
 
 export const tests = {};
+const historical = new Map();
+
+function historicalTest(name, setting, run) {
+  historical.set(name, { setting, run });
+  tests[name] = run;
+}
+
+export function configureHistoricalTests(args, reportSkip) {
+  for (const [name, { setting, run }] of historical) {
+    if (args[setting]) {
+      tests[name] = run;
+    } else {
+      delete tests[name];
+      reportSkip(name, setting);
+    }
+  }
+}
 for (const [version, setting] of [
   ['previous', 'previousUi'],
   ['fix1', 'fix1Ui'],
 ]) {
-  tests[`cross-version ${version}: failed update, navigation, close last client, offline launch`] = async (t) => {
-    if (!t.args[setting]) {
-      // Opt-in only: an absent fixture records no check instead of a green "is opt in" pass
-      // (TEST-AUDIT B-1; this branch zeroed four of this file's five tests).
-      return;
-    }
+  historicalTest(`cross-version ${version}: failed update, navigation, close last client, offline launch`, setting, async (t) => {
     const previous = readBuild(String(t.args[setting]));
     const { origin, builds } = await start(t, version);
     await t.check('two genuinely different packaged runtimes', previous.buildId !== builds.current.buildId);
@@ -122,7 +131,7 @@ for (const [version, setting] of [
     await t.check('entry page recovers usable Home with matching retained controllers online', online.frame && online.usableHome, JSON.stringify(online));
     await t.equal('recovery preserves destination, query and fragment', online.path, '/app/home?e2e#kept');
     await t.equal('the recovered app is not left under the loading splash', online.splash, false);
-    await t.page.goto('about:blank');
+    await t.app.leavePage(() => t.page.goto('about:blank'));
     const after = await offline(t, origin, '/?e2e#kept');
     await t.check('next offline launch starts the retained app', after.frame, JSON.stringify(after));
     await t.equal('the offline retained app is not left under the loading splash', after.splash, false);
@@ -132,14 +141,10 @@ for (const [version, setting] of [
       allow: [/Failed to load resource:.*(?:status of 503|ERR_FAILED).*\/aac_web_bg\.wasm/],
     });
     await t.app.cancelledReads(t);
-  };
+  });
 }
 
-tests['a fixed worker preserves its complete version across a different real build'] = async (t) => {
-  if (!t.args.fix1Ui) {
-    await t.check('cross-version fixture is opt in', true);
-    return;
-  }
+historicalTest('a fixed worker preserves its complete version across a different real build', 'fix1Ui', async (t) => {
   const replacement = readBuild(String(t.args.fix1Ui));
   const { origin, builds } = await start(t, 'current');
   const cacheName = 'aac-shell-' + builds.current.shellBuildId;
@@ -151,31 +156,28 @@ tests['a fixed worker preserves its complete version across a different real bui
   await frame(t.page, 10000).catch(() => {});
   const saved = await t.page.evaluate(async (name) => (await (await caches.open(name)).match('/')).text(), cacheName);
   await t.equal('ordinary navigation never overwrites the installed entry', saved, entry);
-  await t.page.goto('about:blank');
+  await t.app.leavePage(() => t.page.goto('about:blank'));
   await t.check('fixed worker still opens its original app offline', (await offline(t, origin, '/')).frame);
   await t.noConsoleErrors('only the deliberately interrupted wasm request may fail', {
     allow: [/Failed to load resource:.*(?:status of 503|ERR_FAILED).*\/aac_web_bg\.wasm/],
   });
   await t.app.cancelledReads(t);
-};
+});
 
-tests['two tabs keep replacement waiting; canonical trailing slash aliases work offline'] = async (t) => {
-  if (!t.args.fix1Ui) {
-    await t.check('cross-version fixture is opt in', true);
-    return;
-  }
+historicalTest('two tabs keep replacement waiting; canonical trailing slash aliases work offline', 'fix1Ui', async (t) => {
   const { origin, builds } = await start(t, 'fix1');
   await t.goto('/__upgrade/ready');
   const second = await t.context.newPage();
+  t.run.watch(second);
   try {
     await second.goto(origin + '/__upgrade/ready');
     await t.app.control({ uiVersion: 'current', failPath: null });
     await t.equal('complete replacement waits', await outcome(t.page), 'installed');
-    await t.page.goto('about:blank');
+    await t.app.leavePage(() => t.page.goto('about:blank'));
     const waiting = await second.evaluate(async () => (await navigator.serviceWorker.getRegistration('/'))?.waiting?.state);
     await t.equal('remaining tab keeps replacement waiting', waiting, 'installed');
   } finally {
-    await second.close();
+    await t.app.leavePage(() => second.close(), second);
   }
   const next = await active(t, builds.current.shellBuildId);
   await t.check('last client closing activates replacement', !!next, JSON.stringify(next));
@@ -186,22 +188,19 @@ tests['two tabs keep replacement waiting; canonical trailing slash aliases work 
   }
   const unknown = await offline(t, origin, '/app/x');
   await t.check('unknown app path still refuses shell fallback', !unknown.frame && unknown.text.includes('has not been downloaded'), JSON.stringify(unknown));
+  const refusedUrl = new URL('/app/x', origin).href;
   const refused = t.run.events.failedRequests
     .slice(t.requestStart)
-    .filter((r) => new URL(r.url).pathname === '/app/x');
-  await t.check(
-    'the unknown route was refused with exactly the 503',
-    refused.length === 1 && refused.every((r) => r.status === 503),
-    JSON.stringify(refused)
-  );
+    .filter((r) => r.url === refusedUrl);
+  const expectedRefusal = refused.length === 1 && refused[0].status === 503;
+  await t.check('the unknown route was refused with exactly the 503', expectedRefusal, JSON.stringify(refused));
   await t.noConsoleErrors('only the explicitly refused unknown route may return 503', {
     allow: [/status of 503.*\/app\/x(?:\s|$)/],
   });
   await t.app.cancelledReads(t, 'requests: only the refused route and reads the test cancelled', {
-    allow: [/\/app\/x(?:\?|$)/],
+    allow: expectedRefusal ? refused : [],
   });
-};
-
+});
 
 async function activateWaiting(page) {
   return page.evaluate(async () => {

@@ -1,27 +1,61 @@
-// browser-check 2.0.78 URL rules match HTTP failures and transport errors alike (gap 85b2da).
-// Keep the runner's navigation-cancellation handling. A document navigation cancels whatever the
-// previous one still had in flight, and the runner records that as a `net::ERR_ABORTED` failure at the
-// same URL; it is not a failure of this check. Match the expected error per event, after dropping those
-// cancellations, so one cancelled fetch at an allowed URL cannot veto the expected failure at another
-// (TOOL-ISSUES r64-share-cancelled-probe).
-const NAVIGATION_CANCELLED = 'net::ERR_ABORTED';
-const cancelled = (request) => request.status === undefined && request.error === NAVIGATION_CANCELLED;
+const expectedEvents = new WeakSet();
+
+function eventRule(t, accepts) {
+  const start = t.requestStart;
+  const deferred = t.deferredRequests ?? [];
+  const rule = /(?!)/;
+  rule.test = (url) => {
+    const sameUrl = [...deferred, ...t.run.events.failedRequests.slice(start)]
+      .filter((event) => event.url === url);
+    return sameUrl.some(accepts) && sameUrl.every((event) => event.cancelledBy || accepts(event));
+  };
+  return rule;
+}
+
+function allowRequestEvents(t, accepts) {
+  const check = t.noFailedRequests.bind(t);
+  t.noFailedRequests = (name, opts = {}) => check(name, {
+    ...opts,
+    allow: [...(opts.allow ?? []), eventRule(t, accepts)],
+  });
+}
+
 export function checkRequestFailures(expectedError, paths) {
   return (t) => {
     const expectedUrls = new Set(paths.map((path) => new URL(path, t.run.baseURL).href));
-    const check = t.noFailedRequests.bind(t);
-    t.noFailedRequests = (name, opts = {}) => {
-      const start = t.requestStart;
-      const deferred = t.deferredRequests ?? [];
-      // The runner calls RegExp.test with the URL, including again after it refreshes
-      // request identity. Read the current events each time so a late HTTP error counts.
-      // The pattern itself never matches if a runner version copies it.
-      const rule = /(?!)/;
-      rule.test = (url) => expectedUrls.has(url) &&
-        [...deferred, ...t.run.events.failedRequests.slice(start)].every((request) =>
-          request.url !== url || cancelled(request) || (request.status === undefined && request.error === expectedError)
-        );
-      return check(name, { ...opts, allow: [...(opts.allow ?? []), rule] });
-    };
+    allowRequestEvents(t, (event) =>
+      expectedUrls.has(event.url) && event.status === undefined && event.error === expectedError
+    );
   };
+}
+
+export function allowRecordedRequestFailures(t) {
+  allowRequestEvents(t, (event) => expectedEvents.has(event));
+}
+
+export async function recordRequestFailures(t, action, accepts, page = t.page) {
+  const events = t.run.events.failedRequests;
+  let index;
+  const beforeRecord = () => { index = events.length; };
+  const afterRecord = (request) => {
+    const event = events[index];
+    if (events.length === index + 1 && event.url === request.url() &&
+        event.error === request.failure()?.errorText && accepts(request, event)) {
+      expectedEvents.add(event);
+    }
+  };
+  page.prependListener('requestfailed', beforeRecord);
+  page.on('requestfailed', afterRecord);
+  try {
+    return await action();
+  } finally {
+    page.off('requestfailed', beforeRecord);
+    page.off('requestfailed', afterRecord);
+  }
+}
+
+export function checkRecordedRequestFailures(t, name, allowed = []) {
+  return t.noFailedRequests(name, {
+    allow: [eventRule(t, (event) => expectedEvents.has(event) || allowed.includes(event))],
+  });
 }

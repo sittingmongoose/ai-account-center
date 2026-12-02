@@ -3,6 +3,7 @@
 // builders (ANALYTICS_VIEW_VERSION 7); the page draws it and sends its action kinds back. These check every block is drawn from made-up data
 // (../device/analytics-fixture.mjs), that the controls reach bridge.js and come back drawn, that the charts' labels
 // never overlap (DOM measurement), and the layout in each format with no sideways scroll.
+import { checkRecordedRequestFailures, recordRequestFailures } from '../request-failures.mjs';
 import { analyticsRequestContext } from '../rust-home-builder.mjs';
 import { analyticsFixture } from '../device/analytics-fixture.mjs';
 import { dashboard as richDashboard } from '../accounts-fixture.mjs';
@@ -363,13 +364,13 @@ export const tests = {
 				t.goto('/app/analytics?e2e', { settleMs: 0 }),
 			]);
 			await t.noFailedRequests('no requests failed before sign-out');
-			const [canceled] = await Promise.all([
+			const [canceled] = await recordRequestFailures(t, () => Promise.all([
 				t.page.waitForEvent('requestfailed', { predicate: (request) => request === firstRead, timeout: 15000 }),
 				t.page.evaluate(() => window.aacFrameSession.signOut()),
-			]);
+			]), (request, event) => request === firstRead && event.error === 'net::ERR_ABORTED');
 			await t.equal('sign-out aborts the pending first-session view read', canceled.failure()?.errorText, 'net::ERR_ABORTED');
 			await t.until('signed out', () => !!document.querySelector('.signin-page'), null, { timeout: 15000, hard: true });
-			await t.noFailedRequests('sign-out only canceled the first-session view read', { allow: [firstRead.url()] });
+			await checkRecordedRequestFailures(t, 'sign-out only canceled the first-session view read');
 		} finally {
 			release();
 		}
