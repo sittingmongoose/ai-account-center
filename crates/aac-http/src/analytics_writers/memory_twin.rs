@@ -1002,7 +1002,6 @@ fn whole_pass(
             super::shape_claude(
                 engine,
                 std::mem::take(&mut parked),
-                &std::collections::HashMap::new(),
                 &mut states,
                 &pricing,
                 &frame,

@@ -9,7 +9,7 @@ use super::scan_answer::Answer;
 use super::scan_print::{self, Fingerprints, Identities, Print, Prints};
 use crate::agent_transport::ArgsText;
 use aac_store::scan_row::{Interner, ScanRow, with_interner};
-use aac_store::{analytics_cache, engine::Engine, error::Result};
+use aac_store::{activity, analytics_cache, contract::Report, engine::Engine, error::Result};
 use serde::{Deserialize, Serialize, Serializer, ser::SerializeMap};
 use serde_json::value::RawValue;
 use serde_json::{Map, Value, json};
@@ -175,6 +175,22 @@ fn header_key(host: &str) -> String {
 
 fn part_key(host: &str, kind: &str, bucket: u32) -> String {
     format!("live/scanner2/{host}/{kind}/{bucket:02x}")
+}
+
+fn messages_key(host: &str) -> String {
+    format!("live/scanner-messages/{host}")
+}
+
+/// Deliver the reports sealed with the checkpoint. If the process stops after ingest but before
+/// removal, the next scan tries them again and the Store dedupes by key.
+pub(super) fn drain_messages(store: &Engine, host: &str) -> Result<()> {
+    let key = messages_key(host);
+    if let Some(bytes) = analytics_cache::get(store, &key)? {
+        let reports: Vec<Report> = serde_json::from_slice(&bytes)?;
+        activity::ingest_scanner_messages(store, &reports)?;
+        analytics_cache::remove(store, &key)?;
+    }
+    Ok(())
 }
 
 /// A file's bucket: FNV-1a of its key.
@@ -1091,6 +1107,23 @@ impl Change<'_, '_, '_> {
     /// The string table an answer's rows share with the tools' rows.
     pub fn strings(&mut self) -> &mut Interner {
         &mut self.checkpoint.strings
+    }
+
+    /// Commit messages with the prints that advanced their cursors. The activity writer drains
+    /// this entry before scanning the computer again, so a newer response cannot overtake it.
+    pub fn stage_messages(&mut self, reports: &[Report]) -> Result<()> {
+        if reports.is_empty() {
+            return Ok(());
+        }
+        let key = messages_key(self.host);
+        if self.txn.read(&key, |_| ())?.is_some() {
+            return Err(changed());
+        }
+        let bytes = serde_json::to_vec(reports)?;
+        self.txn.insert(&key, &bytes)?;
+        self.written.keys += 1;
+        self.written.bytes += bytes.len();
+        Ok(())
     }
 
     /// The kept tool's rows, session rows and identities, once it is written back (again by the

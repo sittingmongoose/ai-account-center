@@ -501,11 +501,9 @@ impl<'h> ClaudePart<'h> {
 /// worker and reports are built before the next is read (each report reads only its own
 /// computer's). When the owners cannot be updated, every part's source is unreadable and none of
 /// its reports is kept.
-#[allow(clippy::too_many_arguments)]
 fn shape_claude(
     engine: &aac_store::engine::Engine,
     parked: Vec<ClaudePart<'_>>,
-    messages: &HashMap<String, Vec<aac_store::scan_row::ScanMessage>>,
     states: &mut [Value],
     pricing: &dyn Pricing,
     frame: &ReportFrame<'_>,
@@ -536,13 +534,11 @@ fn shape_claude(
             // Every Claude source of a computer reads its part (computers are distinct, so
             // each has one part).
             let group = shaped.claude_sources(states, part.host);
-            let mut worker = part.report_worker(frame.now, pricing);
-            // This computer's messages ride its worker unfiltered by the mirror owners:
-            // they are what its own logs held, kept per computer, and never feed a total.
-            if let Some(list) = messages.get(part.host) {
-                attach_messages(&mut worker, list, frame.now, pricing);
-            }
-            let remote = vec![worker_entry("claude", part.host, worker)];
+            let remote = vec![worker_entry(
+                "claude",
+                part.host,
+                part.report_worker(frame.now, pricing),
+            )];
             drop(part);
             let built = Shaped::build(frame, states, group, HashMap::new(), remote);
             claude.keep(ingestor, built);
@@ -915,6 +911,41 @@ async fn scan_host(
     }
 }
 
+/// Older agents have no message paging. If their complete reply exceeded the frame cap,
+/// preserve the hour scan while the agent is upgraded. The retry asks for no sent cursors.
+async fn scan_live_host(
+    agents: &Arc<crate::agent_transport::Agents>,
+    host: &crate::agent_transport::UsageHost,
+    args: Arc<crate::agent_transport::ArgsText>,
+    call_id: &str,
+) -> Result<Vec<u8>, aac_core::Cause> {
+    use aac_core::Cause;
+    use serde_json::value::RawValue;
+
+    let answer = scan_host(agents, host, Arc::clone(&args), SCAN_DEADLINE_MS, call_id).await;
+    if !matches!(answer, Err(Cause::OutputTooLarge | Cause::AgentMismatch)) {
+        return answer;
+    }
+    let Ok(mut retry) = serde_json::from_str::<indexmap::IndexMap<&str, &RawValue>>(args.get())
+    else {
+        return answer;
+    };
+    if retry.shift_remove("messages").is_none() {
+        return answer;
+    }
+    let Ok(text) = serde_json::value::to_raw_value(&retry) else {
+        return answer;
+    };
+    scan_host(
+        agents,
+        host,
+        Arc::new(crate::agent_transport::ArgsText::new(text)),
+        SCAN_DEADLINE_MS,
+        call_id,
+    )
+    .await
+}
+
 fn failed_scan_states(host: &str, kinds: &[String], agent_missing: bool) -> Vec<Value> {
     kinds
         .iter()
@@ -941,35 +972,42 @@ enum Call {
     },
 }
 
-/// A computer's answers applied: its Claude part (set aside), the worker results of its
-/// other tools, and Claude's per-message records (priced with its worker at the Claude end).
+/// A computer's answers applied: its Claude part (set aside) and other tools' worker results.
 struct Applied<'h> {
     claude: Option<ClaudePart<'h>>,
-    claude_messages: Vec<aac_store::scan_row::ScanMessage>,
     remote: Vec<Value>,
 }
 
-/// Attach one tool's priced per-message records to its worker (`reportMessages`, moved into
-/// the report by the report builder). The scanner sends each file's messages once, past its
-/// sent cursor, so they ride this pass's worker only; the store dedupes them by key.
-fn attach_messages(
-    worker: &mut Value,
+/// Price this tool's messages for the outbox, independently of its hour cells. Claude's
+/// rows are reconciled across mirrors later, but the messages belong to the observing host.
+fn message_report(
+    source: &mut Value,
     msgs: &[aac_store::scan_row::ScanMessage],
     now: i64,
     pricing: &dyn Pricing,
-) {
+) -> aac_store::error::Result<Option<aac_store::contract::Report>> {
     if msgs.is_empty() {
-        return;
+        return Ok(None);
     }
     let refs: Vec<&aac_store::scan_row::ScanMessage> = msgs.iter().collect();
     let (list, future) = collect::report_messages(&refs, now, pricing);
-    if !list.is_empty() {
-        worker["reportMessages"] = Value::Array(list);
-    }
     if future > 0 {
-        let total = worker["futureDated"].as_u64().unwrap_or(0) + future;
-        worker["futureDated"] = json!(total);
+        source["counts"]["futureDated"] = json!(future);
     }
+    if list.is_empty() {
+        return Ok(None);
+    }
+    let report = aac_store::contract::Report {
+        schema: aac_store::contract::REPORT_SCHEMA.into(),
+        computer: source["host"].as_str().unwrap_or_default().into(),
+        tool: source["tool"].as_str().unwrap_or_default().into(),
+        read_at: aac_store::usage::iso(now),
+        state: "partial".into(),
+        messages: serde_json::from_value(Value::Array(list))?,
+        ..Default::default()
+    };
+    report.check()?;
+    Ok(Some(report))
 }
 
 /// What [`apply_calls`] gave: the applied answers, and the save (None when not saved).
@@ -994,9 +1032,9 @@ fn apply_calls<'h>(
         .change(engine, host, cutoff, Some("claude"), |change| {
             let mut scanned = false;
             let mut claude_state = None;
+            let mut reports = Vec::new();
             let mut applied = Applied {
                 claude: None,
-                claude_messages: Vec::new(),
                 remote: Vec::new(),
             };
             for (batch, call) in calls {
@@ -1022,7 +1060,7 @@ fn apply_calls<'h>(
                         for kind in &batch {
                             let (limited, discovering) = flags(kind);
                             let mut cache = change.tool(kind)?;
-                            let source = scanned_kind_with(
+                            let mut source = scanned_kind_with(
                                 &mut answer,
                                 kind,
                                 host,
@@ -1033,20 +1071,19 @@ fn apply_calls<'h>(
                                     change.apply(kind, cache, answer, complete)
                                 },
                             )?;
+                            reports.extend(message_report(
+                                &mut source,
+                                &answer.take_messages(kind),
+                                now,
+                                pricing,
+                            )?);
                             if kind == "claude" {
                                 claude_state = Some(states.len());
-                                applied.claude_messages.extend(answer.take_messages(kind));
                             } else {
-                                let mut worker = collect::worker_for_report(
+                                let worker = collect::worker_for_report(
                                     &scan_state::of_kind(&cache.rows, kind),
                                     &scan_state::of_kind(&cache.srows, kind),
                                     host,
-                                    now,
-                                    pricing,
-                                );
-                                attach_messages(
-                                    &mut worker,
-                                    &answer.take_messages(kind),
                                     now,
                                     pricing,
                                 );
@@ -1068,6 +1105,7 @@ fn apply_calls<'h>(
                     _ => states.extend(failed_scan_states(host, &batch, false)),
                 }
             }
+            change.stage_messages(&reports)?;
             Ok(((applied, claude_state), scanned))
         })
         .map(|changed| {
@@ -1154,8 +1192,6 @@ async fn activity_pass(
     }
     let pricing = ResolverPricing::new(ccs_dir);
     let mut claude = Vec::new();
-    let mut claude_messages: HashMap<String, Vec<aac_store::scan_row::ScanMessage>> =
-        HashMap::new();
     let mut states: Vec<Value> = Vec::new();
     let preferences = crate::account_reads::preferences(ccs_dir);
     let kinds = aac_providers::scanner_kinds()
@@ -1178,6 +1214,20 @@ async fn activity_pass(
     let mut mapped_complete = false;
     'computers: for computer in &computers {
         let host = computer.id.as_str();
+        {
+            let guard = state.lock().unwrap_or_else(|p| p.into_inner());
+            if guard.generation != generation {
+                return;
+            }
+            if let Err(error) = scan_state::drain_messages(engine, host) {
+                tracing::warn!(
+                    code = error.code,
+                    "Pending Analytics messages could not be saved"
+                );
+                states.extend(failed_scan_states(host, &kinds, false));
+                continue;
+            }
+        }
         let mut checkpoint = match scan_state::Checkpoint::load(engine, host) {
             Ok(checkpoint) => checkpoint,
             Err(error) => {
@@ -1273,7 +1323,7 @@ async fn activity_pass(
                 }
             }
             let call_id = format!("g14-activity-{generation}-{host}-{}", batch[0]);
-            let answer = scan_host(agents, computer, text, SCAN_DEADLINE_MS, &call_id).await;
+            let answer = scan_live_host(agents, computer, text, &call_id).await;
             calls.push((
                 batch.clone(),
                 Call::Answered {
@@ -1284,7 +1334,8 @@ async fn activity_pass(
         }
         // A superseded pass leaves the store to the newer one, and its results are dropped at
         // its end: it stops here.
-        if state.lock().unwrap_or_else(|p| p.into_inner()).generation != generation {
+        let guard = state.lock().unwrap_or_else(|p| p.into_inner());
+        if guard.generation != generation {
             return;
         }
         let flags = |kind: &str| {
@@ -1344,25 +1395,15 @@ async fn activity_pass(
         }
         let Applied {
             claude: part,
-            claude_messages: part_messages,
             remote,
         } = applied;
-        if !part_messages.is_empty() {
-            claude_messages
-                .entry(host.to_owned())
-                .or_default()
-                .extend(part_messages);
-        }
         claude.extend(part);
         drop(checkpoint);
         // This computer's reports of the scanner's tools other than Claude, built now and held
         // trimmed and typed: its worker trees are gone before the next computer is read.
         let early = Shaped::computer_sources(&states, start_state, &scanner_owned);
         let built = Shaped::build(&frame, &states, early, HashMap::new(), remote);
-        shaped.keep(
-            &state.lock().unwrap_or_else(|p| p.into_inner()).ingestor,
-            built,
-        );
+        shaped.keep(&guard.ingestor, built);
     }
     // Shape and ingest under the lock; a superseding generation drops this pass's writes.
     let mut guard = state.lock().unwrap_or_else(|p| p.into_inner());
@@ -1372,7 +1413,6 @@ async fn activity_pass(
     shape_claude(
         engine,
         claude,
-        &claude_messages,
         &mut states,
         &pricing,
         &frame,
@@ -1407,6 +1447,14 @@ async fn activity_pass(
                 guard.ingestor.accept(remember, &refused);
             }
             Err(_) => guard.ingestor.forget(&remember),
+        }
+    }
+    for computer in &computers {
+        if let Err(error) = scan_state::drain_messages(engine, &computer.id) {
+            tracing::warn!(
+                code = error.code,
+                "Pending Analytics messages could not be saved"
+            );
         }
     }
     guard.states = states;
@@ -2392,6 +2440,70 @@ mod tests {
             &Answer::from_value(&wrong_kinds),
             &kinds
         ));
+    }
+
+    #[test]
+    fn a_dropped_writer_keeps_messages_after_saving_the_scan_cursor() {
+        let dir = tempfile::tempdir().unwrap();
+        let open =
+            || aac_store::ops::open_engine(dir.path().to_str().unwrap(), None, None).unwrap();
+        let engine = open();
+        let now = 1_795_000_000_000;
+        let key = "0123456789abcdef";
+        let kinds = vec!["codex".into()];
+        let answer = json!({
+            "version": 2,
+            "reader": {"name": "aac-usage-scan"},
+            "kinds": {"codex": {"state": "ok", "fingerprints": {"file": {
+                "size": 640, "mtimeMs": now, "msgThrough": 640, "msgHead": "head"
+            }}}},
+            "messages": [{"k":"codex", "f":"file", "key":key, "at":now-1000, "m":"gpt-6", "i":7}]
+        });
+        let mut checkpoint = scan_state::Checkpoint::load(&engine, "ubuntu").unwrap();
+        let (_, saved) = apply_calls(
+            &mut checkpoint,
+            &engine,
+            "ubuntu",
+            (now, now - 31 * DAY),
+            vec![(
+                kinds.clone(),
+                Call::Answered {
+                    packed: HashSet::new(),
+                    answer: Ok(scan_answer::Held::Plain(
+                        serde_json::to_vec(&answer).unwrap(),
+                    )),
+                },
+            )],
+            &|_| (false, false),
+            &ResolverPricing::new(dir.path()),
+            &mut Vec::new(),
+        )
+        .unwrap();
+        saved.unwrap().unwrap();
+        assert!(activity::dump_messages(&engine).unwrap().is_empty());
+        // Stop after the checkpoint commits, without letting the writer deliver its messages.
+        engine.close().unwrap();
+        drop(engine);
+
+        let engine = open();
+        let mut checkpoint = scan_state::Checkpoint::load(&engine, "ubuntu").unwrap();
+        let req = checkpoint
+            .requests(&engine, "ubuntu", json!({}), &kinds, &HashMap::new(), now)
+            .unwrap();
+        let args = checkpoint
+            .args(&engine, "ubuntu", &req, &kinds)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            args.value()["fingerprints"]["codex"]["file"]["msgThrough"],
+            640
+        );
+        scan_state::drain_messages(&engine, "ubuntu").unwrap();
+        scan_state::drain_messages(&engine, "ubuntu").unwrap();
+        let kept = activity::dump_messages(&engine).unwrap();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].2.k, key);
+        assert_eq!(kept[0].2.i, 7);
     }
 
     #[test]
@@ -3439,7 +3551,6 @@ mod shaped_tests {
             shape_claude(
                 &new_store,
                 parked,
-                &HashMap::new(),
                 &mut states,
                 &pricing,
                 &frame,
