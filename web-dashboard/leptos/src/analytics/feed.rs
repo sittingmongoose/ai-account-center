@@ -167,14 +167,21 @@ fn controller_for(id: u64) -> Option<Analytics> {
 /// comes back with an account drawn the old way (`Analytics::dashboard_changed`); a view that only ticked reads
 /// nothing.
 pub(crate) fn dashboard_view(json: &str) {
+    let current = CURRENT.with(|c| c.borrow().as_ref().map(|(_, a)| a.clone()));
+    DASHBOARD_IDS.with(|last| follow_dashboard(&mut last.borrow_mut(), json, current.as_ref()));
+}
+
+/// Compares a dashboard view's ids with the last ones seen (`last`, kept updated) and tells `controller` when they
+/// changed.
+pub(super) fn follow_dashboard(
+    last: &mut Option<Vec<String>>,
+    json: &str,
+    controller: Option<&Analytics>,
+) {
     let ids = view_ids(json);
-    let changed = DASHBOARD_IDS.with(|last| {
-        let mut last = last.borrow_mut();
-        let changed = last.as_ref() != Some(&ids);
-        *last = Some(ids);
-        changed
-    });
-    if changed && let Some(c) = CURRENT.with(|c| c.borrow().as_ref().map(|(_, a)| a.clone())) {
+    let changed = last.as_ref() != Some(&ids);
+    *last = Some(ids);
+    if changed && let Some(c) = controller {
         c.dashboard_changed();
     }
 }
