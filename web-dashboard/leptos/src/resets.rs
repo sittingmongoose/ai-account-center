@@ -292,7 +292,6 @@ pub fn why_not(reason: &str, provider: &str) -> String {
         "identity-unconfirmed" | "identity-changed" => {
             "AAC couldn't confirm which account this is, so it won't use this reset.".into()
         }
-        "stale-inventory" => "AAC couldn't verify a fresh reset inventory for this account.".into(),
         "no-matching-code-login" => "AAC found no matching Claude Code login on Windows for this account.".into(),
         "ambiguous-code-login" => "AAC found several matching Claude Code logins on Windows and couldn't select one for this reset.".into(),
         "claim-unproven" => "AAC has yet to verify that this key can use a reset pack.".into(),
@@ -983,24 +982,6 @@ fn inventory_read_note(load: &Load, provider: &str) -> Option<(String, bool)> {
     }
 }
 
-fn rows_for_load(
-    load: &Load,
-    provider: &str,
-    reading_rows: &[ReadingRow],
-    now: f64,
-) -> (Vec<Row>, bool) {
-    match load {
-        Load::Ready(inventory) if inventory.status == "ok" || inventory.status == "unsupported" => {
-            (rows_from_inventory(inventory, provider, now), false)
-        }
-        _ => {
-            let rows = rows_from_reading(reading_rows, now);
-            let last_reported = provider == "claude" && !rows.is_empty();
-            (rows, last_reported)
-        }
-    }
-}
-
 #[cfg(test)]
 mod inventory_read_note_tests {
     use super::*;
@@ -1023,36 +1004,29 @@ mod inventory_read_note_tests {
     }
 
     #[test]
-    fn unconfirmed_or_stale_claude_inventory_keeps_last_reported_rows_list_only() {
-        let reading = [ReadingRow {
-            key: "fixture".into(),
-            state: "ready".into(),
-            left: 2,
-            count: 2,
+    fn unconfirmed_web_identity_keeps_public_rows_list_only_and_explains_why() {
+        let load = Load::Ready(Inventory {
+            status: "unavailable".into(),
+            reason: "identity-unconfirmed".into(),
             ..Default::default()
-        }];
-        for (reason, expected) in [
-            (
-                "identity-unconfirmed",
-                "AAC couldn't confirm which account this is",
-            ),
-            (
-                "stale-inventory",
-                "AAC couldn't verify a fresh reset inventory",
-            ),
-        ] {
-            let load = Load::Ready(Inventory {
-                status: "unavailable".into(),
-                reason: reason.into(),
+        });
+        let (text, bad) = inventory_read_note(&load, "claude").unwrap();
+        assert!(bad && text.contains("AAC couldn't confirm which account this is"));
+        let rows = rows_from_reading(
+            &[ReadingRow {
+                key: "fixture".into(),
+                state: "ready".into(),
+                left: 2,
+                count: 2,
                 ..Default::default()
-            });
-            let (text, bad) = inventory_read_note(&load, "claude").unwrap();
-            assert!(bad && text.contains(expected));
-            let (rows, last_reported) = rows_for_load(&load, "claude", &reading, 0.);
-            assert!(last_reported);
-            assert_eq!(rows.len(), 1);
-            assert!(!rows[0].claimable && rows[0].grant_key.is_none());
-        }
+            }],
+            0.,
+        );
+        assert!(!rows.is_empty());
+        assert!(
+            rows.iter()
+                .all(|row| !row.claimable && row.grant_key.is_none())
+        );
     }
 
     #[test]
@@ -1847,10 +1821,14 @@ pub fn ResetsGroup(
     let rows = Memo::new(move |_| {
         let now = js_sys::Date::now();
         let provider = rc.provider.get();
-        rc.load
-            .with(|load| rows_for_load(load, &provider, &reading_rows, now))
+        rc.load.with(|l| match l {
+            Load::Ready(inv) if inv.status == "ok" || inv.status == "unsupported" => {
+                rows_from_inventory(inv, &provider, now)
+            }
+            _ => rows_from_reading(&reading_rows, now),
+        })
     });
-    let has_rows = move || rows.with(|(rows, _)| !rows.is_empty());
+    let has_rows = move || rows.with(|r| !r.is_empty());
     let mode_s = StoredValue::new(mode.clone());
     let zai_external = move || {
         mode_s.get_value() == "zai"
@@ -1860,14 +1838,9 @@ pub fn ResetsGroup(
     };
     let summary_v = move || {
         let mode = mode_s.get_value();
-        let (lead, rest) = rows.with(|(r, last_reported)| {
+        let (lead, rest) = rows.with(|r| {
             if mode != "zai" || zai_external() {
-                let (lead, rest) = summary(r, &mode, &day);
-                return if *last_reported {
-                    (format!("Last reported: {lead}"), rest)
-                } else {
-                    (lead, rest)
-                };
+                return summary(r, &mode, &day);
             }
             if r.is_empty()
                 && !rc
@@ -1881,12 +1854,8 @@ pub fn ResetsGroup(
         view! { <p class="fg-sum"><b>{lead}</b>{(!rest.is_empty()).then(|| format!(" {rest}"))}</p> }
     };
     let head = move || {
-        rows.with(|(r, last_reported)| {
-            head_end(r).map(|(ready, tail)| {
-                let qualifier = last_reported.then_some("Last reported: ");
-                view! { <span class="end">{qualifier}<b>{ready}</b>{tail}</span> }
-            })
-        })
+        rows.with(|r| head_end(r))
+            .map(|(ready, tail)| view! { <span class="end"><b>{ready}</b>{tail}</span> })
     };
     // Why there are no buttons, when the rows came from the reading.
     let why = move || {
@@ -1939,7 +1908,7 @@ pub fn ResetsGroup(
             }
         })
     };
-    let ready_total = Memo::new(move |_| rows.with(|(r, _)| counts(r).ready));
+    let ready_total = Memo::new(move |_| rows.with(|r| counts(r).ready));
     let n_bal = balances.len();
     // An account with balances but no resets of any kind (Cursor credits, say) gets a plain balances group.
     let resets = !mode.is_empty() || !no_reading_rows;
@@ -1956,12 +1925,7 @@ pub fn ResetsGroup(
                 <table class="ft resets-table">
                     <thead><tr><th class="cap">"State"</th><th class="cap">"Refills"</th><th class="cap r">"Expires"</th></tr></thead>
                     <tbody>
-                        {move || {
-                            let (rows, last_reported) = rows.get();
-                            rows.into_iter().map(|row| view! {
-                                <ResetRow rc=rc row=row ready_total=ready_total last_reported=last_reported/>
-                            }).collect_view()
-                        }}
+                        {move || rows.get().into_iter().map(|row| view! { <ResetRow rc=rc row=row ready_total=ready_total/> }).collect_view()}
                     </tbody>
                 </table>
             })}
@@ -1983,7 +1947,7 @@ pub fn ResetsGroup(
 }
 
 #[component]
-fn ResetRow(rc: ResetCtx, row: Row, ready_total: Memo<u128>, last_reported: bool) -> impl IntoView {
+fn ResetRow(rc: ResetCtx, row: Row, ready_total: Memo<u128>) -> impl IntoView {
     let spent = row.phase.spent();
     let now = js_sys::Date::now();
     let expires = row.expires_at_ms.map(when).filter(|s| !s.is_empty());
@@ -2001,11 +1965,10 @@ fn ResetRow(rc: ResetCtx, row: Row, ready_total: Memo<u128>, last_reported: bool
             row.phase.word()
         }
     );
-    let qualifier = last_reported.then_some("Last reported: ");
     let left = (row.left > 1).then(|| format!("{} left", row.left));
     view! {
         <tr class:spent=spent class:unknown=row.unknown data-probe=probe>
-            <td class="w">{qualifier}{row.phase.word()}{left.map(|t| view! { <small>{t}</small> })}</td>
+            <td class="w">{row.phase.word()}{left.map(|t| view! { <small>{t}</small> })}</td>
             <td>{row.refills.clone()}{(!row.note.is_empty()).then(|| view! { <small>{row.note.clone()}</small> })}</td>
             <td class="r nw">
                 {match expires { Some(t) => view! { <span>{t}</span> }.into_any(), None => view! { <span class="q3">"No expiry given"</span> }.into_any() }}
