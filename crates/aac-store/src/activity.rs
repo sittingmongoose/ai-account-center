@@ -2330,8 +2330,7 @@ pub fn close_days(engine: &Engine, now: u64) -> Result<Json> {
                     sources.push(ev);
                 }
             }
-            let mut day_msgs: Vec<MsgsEv> = Vec::new();
-            {
+            let day_msgs: Vec<MsgsEv> = {
                 let table = txn.open_table(ACT_MSG)?;
                 let lo = Key::new().u32(next);
                 let hi = Key::new().u32(next).u32(u32::MAX).u32(u32::MAX).u8(u8::MAX);
@@ -2355,7 +2354,7 @@ pub fn close_days(engine: &Engine, now: u64) -> Result<Json> {
                             .push(ev_from_msg(&mut text, next, hour, rec)?);
                     }
                 }
-                day_msgs = by_source
+                by_source
                     .into_iter()
                     .map(|((c, t), put)| MsgsEv {
                         c,
@@ -2363,8 +2362,8 @@ pub fn close_days(engine: &Engine, now: u64) -> Result<Json> {
                         put,
                         clear: Vec::new(),
                     })
-                    .collect();
-            }
+                    .collect()
+            };
             let mut sessions: Vec<(String, SessEv)> = Vec::new();
             {
                 let index = txn.open_table(ACT_SESSION_BY_LAST)?;
