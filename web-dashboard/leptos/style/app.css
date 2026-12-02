@@ -770,6 +770,36 @@ textarea.note::placeholder { color: var(--ink-4); }
   .sb-matrix th:last-child, .sb-matrix .runs-col, .sb-matrix .mname .r { display: none; }
 }
 .runs-col { text-align: right; font-variant-numeric: tabular-nums; color: var(--ink-2); white-space: nowrap; }
+/* Below desktop (the Duo open on its side, a small laptop window) the table fits its card: fixed columns, the Model
+   and effort column 168 px, Pass 60 px and the jobs sharing the rest, words wrapping inside their cells (DEVICE-PROD
+   M4). Only when each job would get less than 92 px does the table grow past the card; it then scrolls sideways with
+   the Model and effort column held at the left, so a row never loses its name. */
+@container content (min-width: 760px) and (max-width: 1279.98px) {
+  .sb-matrix table { table-layout: fixed; min-width: calc(168px + 60px + var(--sb-jobs, 5) * 92px); }
+  .sb-matrix th:first-child { width: 168px; }
+  .sb-matrix th.num-col { width: 60px; }
+  /* The Last run and Runs columns stay in the table at no width (hidden with display: none, the family lines' colspan
+     still made their columns, which took a share of the card in a fixed layout); the jobs take every pixel left. */
+  .sb-matrix table th:last-child, .sb-matrix table .runs-col, .sb-matrix table .last-col { display: table-cell; width: 0; padding: 0;
+    font-size: 0; color: transparent; overflow: hidden; white-space: nowrap; }
+  .sb-matrix table th:last-child > *, .sb-matrix table .runs-col > *, .sb-matrix table .last-col > * { display: none; }
+  .sb-matrix th, .sb-matrix td { padding: 8px 6px; overflow-wrap: break-word; }
+  .sb-matrix th:first-child, .sb-matrix td:first-child { padding-left: 12px; }
+  .sb-matrix th .cap { font-size: 10px; letter-spacing: .03em; }
+  .sb-matrix .mname { gap: 6px; }
+  .sb-matrix .mname .t { white-space: normal; }
+  /* A note's part stays on one line while it fits its column; only a part wider than the column wraps inside it. */
+  .sb-matrix .vsub .nw { display: inline-block; max-width: 100%; white-space: normal; vertical-align: top; }
+  .sb-matrix tr.sub td:first-child { padding-left: 32px; }
+  .sb-matrix tr.sb-fam td, .sb-matrix tr.sb-mod td { padding-left: 12px; }
+  .sb-matrix th:first-child, .sb-matrix tr[data-row] td:first-child { position: sticky; left: 0; z-index: 1; }
+  .sb-matrix tr[data-row] td:first-child { background: var(--paper); }
+  .sb-matrix tr[data-row]:hover td:first-child { background: var(--row-hover); }
+  .sb-matrix tr.sel td:first-child, .sb-matrix tr.sel:hover td:first-child { background: var(--sel-fill); }
+  /* The family and model lines span the row; their words stay at the left while the jobs scroll. */
+  .sb-matrix .sb-fam-in, .sb-matrix tr.sb-mod .mname { position: sticky; left: 12px; display: inline-flex; align-items: baseline; width: max-content; }
+  .sb-matrix tr.sb-mod .mname { display: flex; align-items: center; }
+}
 
 /* Scoreboard v2: sort, dates, filters and grouping; Family > Model > Effort lines. */
 .sb-tools, .sb-filters, .sb-range { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
@@ -1488,8 +1518,11 @@ button.ut-row:disabled { cursor: default; opacity: 1; }
 @container content (min-width: 600px) and (max-width: 759.98px) {
   /* Duo portrait: the model list two cards across. */
   .sb-models { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
-  .sbm { border-right: 1px solid var(--rule-2); }
-  .sbm:nth-child(2n) { border-right: 0; }
+  /* Family and model lines span the row; each card takes the column scoreboard.rs list_columns gave it, so a model's
+     heading sits above its own efforts in reading order (DEVICE-PROD M3). */
+  .sb-models > .sbm-fam, .sb-models > .sbm-mod { grid-column: 1 / -1; }
+  .sbm[data-col='1'] { grid-column: 1; border-right: 1px solid var(--rule-2); }
+  .sbm[data-col='2'] { grid-column: 2; }
   .sbm:last-child { border-bottom: 1px solid var(--rule-2); }
   .sbm-jobs { grid-template-columns: minmax(0, 1fr); }
 }
