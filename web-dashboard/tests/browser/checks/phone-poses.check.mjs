@@ -22,6 +22,7 @@ const POSE = {
 	iphonePortrait: { name: 'iphone-portrait', w: 402, h: 812, safe: '0,0,34,0', duo: false },
 	iphoneLandscape: { name: 'iphone-landscape', w: 874, h: 402, safe: '0,62,21,62', duo: false },
 	duoFolded: { name: 'duo-folded', w: 466, h: 678, safe: '0,84,34,0', duo: true },
+	duoFoldedSafari: { name: 'duo-folded-safari', w: 400, h: 580, safe: '0,84,34,0', duo: true },
 	duoFoldedTurned: { name: 'duo-folded-turned', w: 678, h: 466, safe: '0,84,34,0', duo: true },
 	duoOpenUpright: { name: 'duo-open-upright', w: 669, h: 869, safe: '0,0,34,0', duo: true },
 	duoOpenLandscape: { name: 'duo-open-landscape', w: 951, h: 669, safe: '0,84,34,0', duo: true },
@@ -158,8 +159,8 @@ const listOrder = () => {
 
 // ---------- Status: the pinned-thread sheet ----------
 
-async function openStatus(t, p) {
-	const design = { ...fixture('status-design-view.json'), spendByStream: fixture('spend-by-stream.json'), generatedAt: new Date().toISOString() };
+async function openStatus(t, p, spendByStream = fixture('spend-by-stream.json')) {
+	const design = { ...fixture('status-design-view.json'), spendByStream, generatedAt: new Date().toISOString() };
 	await t.app.signIn();
 	await t.page.route((u) => new URL(u).pathname === '/api/status', (r) => r.fulfill({ json: design }));
 	await t.page.route((u) => new URL(u).pathname === '/api/status/answers', (r) => r.fulfill({ json: { results: [] } }));
@@ -404,6 +405,80 @@ export const tests = {
 	// DEVICE-PROD M1 on Accounts: tapping an account card's body opens Details through the native details view. Opt in
 	// with --set homeDetails=1: it reads the kit server's own (temporary-home) accounts, unstubbed, like
 	// home-server-view's Home Details check.
+	async 'phone poses: Duo Safari keeps three Home meters aligned'(t) {
+		const p = POSE.duoFoldedSafari;
+		await poseContext(t, p);
+		await t.app.stub('/api/accounts/dashboard', homeAccounts());
+		await t.app.stub('/api/claude/desktop-profiles', homeProfiles());
+		await t.app.open({ page: 'home', query: `safe=${p.safe}` });
+		const section = t.page.locator('.hsec[data-sec="claude"] .htable.cols-3');
+		await section.waitFor({ state: 'visible' });
+		const layout = await section.evaluate((table) => {
+			const boxes = (parent, selector) => [...parent.querySelectorAll(selector)].map((element) => {
+				const { left, top, right } = element.getBoundingClientRect();
+				return { left, top, right, clipped: element.scrollWidth > element.clientWidth + 1 };
+			});
+			return {
+				width: table.getBoundingClientRect().width,
+				headers: boxes(table, '.hhead .hcol'),
+				rows: [...table.querySelectorAll('.hrow')].map(row => boxes(row, '.hcells > .hcell')),
+			};
+		});
+		const facts = JSON.stringify(layout);
+		const sameLine = cells => cells.length === 3 && cells.every(cell => Math.abs(cell.top - cells[0].top) < 1);
+		await t.check('the Home card is about 290 px wide', layout.width >= 280 && layout.width <= 305, facts);
+		await t.check('all three column labels sit on one line', sameLine(layout.headers), facts);
+		await t.check('all account meters line up under those labels', layout.rows.length > 0 && layout.rows.every(cells =>
+			sameLine(cells) && cells.every((cell, i) => Math.abs(cell.left - layout.headers[i].left) < 1
+				&& Math.abs(cell.right - layout.headers[i].right) < 1)), facts);
+		await t.check('the compact cells contain their text', [...layout.headers, ...layout.rows.flat()].every(cell => !cell.clipped), facts);
+	},
+
+	async 'phone poses: Duo landscape keeps Status spend columns reachable'(t) {
+		const p = POSE.duoOpenLandscape;
+		for (const wide of [false, true]) {
+			await t.step(wide ? 'extra account columns' : 'six account columns and credits', async () => {
+				const spend = fixture('spend-by-stream.json');
+				const period = spend.periods[0];
+				period.rows[0].label = 'Dashboard and desktop tray release verification';
+				spend.defaultPeriod = period.id;
+				const reading = period.rows[0].cells.find(Boolean);
+				for (let i = 0; i < (wide ? 8 : 1); i++) {
+					period.columns.push({ ...period.columns[0], id: `account-${i + 1}`, accountLabel: `Account ${i + 1}` });
+					for (const row of period.rows) row.cells.push(row.bucket ? null : reading);
+				}
+				await poseContext(t, p);
+				await openStatus(t, p, spend);
+				const table = t.page.locator('.spend-table');
+				await table.waitFor({ state: 'visible' });
+				const layout = await table.evaluate((scroller) => {
+					const scrollerRect = scroller.getBoundingClientRect();
+					const headers = [...scroller.querySelectorAll('thead th')];
+					const first = headers[0];
+					const last = headers.at(-1);
+					const atStart = first.getBoundingClientRect().left;
+					const overflow = scroller.scrollWidth - scroller.clientWidth;
+					scroller.scrollLeft = scroller.scrollWidth;
+					return {
+						overflow, columns: headers.length, scrolled: scroller.scrollLeft,
+						streamShift: first.getBoundingClientRect().left - atStart,
+						lastEdge: last.getBoundingClientRect().right - scrollerRect.right,
+						pageOverflow: document.documentElement.scrollWidth - innerWidth,
+					};
+				});
+				const facts = JSON.stringify(layout);
+				await t.check('all fixture columns render', layout.columns === (wide ? 15 : 8), facts);
+				await t.check('the status page fits its viewport', layout.pageOverflow <= 1, facts);
+				await t.check('the last column is fully reachable', layout.lastEdge <= 1, facts);
+				if (wide) {
+					await t.check('the table scrolls and keeps Stream visible', layout.overflow > 0 && layout.scrolled > 0 && Math.abs(layout.streamShift) <= 1, facts);
+				} else {
+					await t.check('the normal table fits the card without sideways scroll', layout.overflow <= 1, facts);
+				}
+			});
+		}
+	},
+
 	async 'phone poses: an Accounts card opens Details'(t) {
 		if (t.args.homeDetails !== '1') return;
 		await poseContext(t, POSE.iphonePortrait);
