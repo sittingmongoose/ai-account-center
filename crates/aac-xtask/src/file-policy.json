@@ -38,11 +38,11 @@
     },
     {
       "path": "crates/aac-agent/src/apps/updater/",
-      "reason": "Update all (W1-W6, ported from app_updates.py and its workers): it installs and moves other apps' files (CLI packages, desktop bundles, ZCode and T3 adapters, the T3 runtime) and reads their manifests, /proc and session files, plus its own worker locks, pending markers and Windows task request files. None is an AAC private store; moving its own locks and markers onto aac-files registry rows is follow-up l2-updater-files."
+      "reason": "Update all (W1-W6, ported from app_updates.py and its workers): it installs and moves other apps' files (CLI packages, desktop bundles, ZCode and T3 adapters, the T3 runtime) and reads their manifests, /proc and session files, plus its own worker locks, pending markers and Windows task request files. None is an AAC private store; its own locks and markers keep these mechanics permanently because they are job-control files beside other apps' installs, not AAC private store rows."
     },
     {
       "path": "crates/aac-claude-renew/src/",
-      "reason": "The Claude renewal service (signin-works) keeps its own settings, state, run lock and log under ~/.ccs/claude-renew and publishes one status file to the share folder: create_new lock, 0600 state written then renamed, append-only scrubbed log. Like aac-renewal it is a separate service crate; moving it onto aac-files registry rows is follow-up l2-renew-files."
+      "reason": "The Claude renewal service (signin-works) keeps its own settings, state, run lock and log under ~/.ccs/claude-renew and publishes one status file to the share folder: create_new lock, 0600 state written then renamed, append-only scrubbed log. Like aac-renewal it is a separate service crate; keeping these mechanics inside the service crate is permanent because they are service state and a share status file, not AAC private store rows."
     },
     {
       "path": "crates/aac-snapshot/src/reader/",
@@ -66,15 +66,11 @@
     },
     {
       "path": "crates/aac-status/src/answer_signing.rs",
-      "reason": "The R4 answer-key lifecycle keeps the TypeScript mechanics byte for byte: exclusive 0600 creation, hard-link admission (a racing process uses the first key), fsync of file and folder, and the broken-key repair rename. The key is a credential the signer owns; the answers store writer lock is held by the caller. Follow-up: a leased aac-files writer for the key row once the registry lists it."
+      "reason": "The R4 answer-key lifecycle keeps the TypeScript mechanics byte for byte: exclusive 0600 creation, hard-link admission (a racing process uses the first key), fsync of file and folder, and the broken-key repair rename. The key is a credential the signer owns; the answers store writer lock is held by the caller. This key lifecycle is permanent outside aac-files because the key is a credential owned by the signer, not a registry row."
     },
     {
       "path": "crates/aac-renewal/src/",
-      "reason": "G10 saved-login renewal ports the TS Codex renewal mechanics: bounded reads of the Codex CLI's own auth files and Linux /proc (another tool's data and kernel data, not AAC private registry files), and the atomic 0600 temp+rename write of auth.json and the advisory codex-renewal-status.json under the Codex activation lock (the TS codex-atomic-file.ts writer; neither path is a private-files registry row). The parity bin and fixtures write fake-credential sandboxes in temp roots. Follow-up l2-renewal-readers: move the bounded reads onto aac_files::read."
-    },
-    {
-      "path": "crates/aac-renewal/src/",
-      "reason": "G10 saved-login renewal ports the TS Codex renewal mechanics: bounded reads of the Codex CLI's own auth files and Linux /proc (another tool's data and kernel data, not AAC private registry files), and the atomic 0600 temp+rename write of auth.json and the advisory codex-renewal-status.json under the Codex activation lock (the TS codex-atomic-file.ts writer; neither path is a private-files registry row). The parity bin and fixtures write fake-credential sandboxes in temp roots. Follow-up l2-renewal-readers: move the bounded reads onto aac_files::read."
+      "reason": "G10 saved-login renewal ports the TS Codex renewal mechanics: bounded reads of the Codex CLI's own auth files and Linux /proc (another tool's data and kernel data, not AAC private registry files), and the atomic 0600 temp+rename write of auth.json and the advisory codex-renewal-status.json under the Codex activation lock (the TS codex-atomic-file.ts writer; neither path is a private-files registry row). The parity bin and fixtures write fake-credential sandboxes in temp roots. These bounded reads are permanent outside aac-files because they read another tool's files and kernel data, not AAC private registry rows."
     },
     {
       "path": "crates/aac-xtask/src/",
