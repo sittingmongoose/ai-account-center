@@ -232,7 +232,8 @@ fn scan_db(collector: &mut Collector, db: &Path, immutable: bool) -> &'static st
     // it; identical tuples are interchangeable, so the key set is the same on every re-read of
     // the same rows.
     if collector.messages_wanted {
-        let events: rusqlite::Result<Vec<Vec<Sql>>> = (|| {
+        // Streamed like Devin's replies: an ungrouped history is never held whole.
+        let sent = (|| -> rusqlite::Result<bool> {
             let connection = open(db, immutable, collector.deadline())?;
             let mut statement = connection.prepare(
                 "SELECT session_id, model_id, provider_id, started_at, input_tokens, \
@@ -241,27 +242,18 @@ fn scan_db(collector: &mut Collector, db: &Path, immutable: bool) -> &'static st
                  ORDER BY started_at, session_id, model_id, provider_id, input_tokens, \
                  output_tokens, cache_read_input_tokens, cache_creation_input_tokens",
             )?;
-            let rows = statement.query_map([collector.min_date_ms], |row| {
+            let mut rows = statement.query_map([collector.min_date_ms], |row| {
                 (0..8)
                     .map(|i| row.get::<_, Sql>(i))
                     .collect::<rusqlite::Result<Vec<Sql>>>()
             })?;
-            rows.collect()
-        })();
-        let Ok(events) = events else {
-            // The grouped reads above already answered; failed records never confirm the
-            // database, so they are read (and can send) again next scan.
-            if collector.expired() {
-                collector.truncated = true;
-            }
-            return "ok";
-        };
-        let mut seen: std::collections::HashMap<String, u64> = std::collections::HashMap::new();
-        for event in events {
-            if collector.expired() {
-                collector.truncated = true;
-                return "ok";
-            }
+            let mut seen: std::collections::HashMap<String, u64> = std::collections::HashMap::new();
+            for event in &mut rows {
+                let event = event?;
+                if collector.expired() {
+                    // Cut short: unconfirmed below, so the records can send next scan.
+                    return Ok(false);
+                }
             let raw = match &event[0] {
                 Sql::Text(text) => Some(text.clone()),
                 _ => None,
@@ -309,6 +301,16 @@ fn scan_db(collector: &mut Collector, db: &Path, immutable: bool) -> &'static st
                 0.0,
                 None,
             );
+            }
+            Ok(true)
+        })();
+        if !matches!(sent, Ok(true)) {
+            // The grouped reads above already answered; failed or cut records never confirm
+            // the database, so they are read (and can send) again next scan.
+            if collector.expired() {
+                collector.truncated = true;
+            }
+            return "ok";
         }
     }
     collector.note_store_messages_sent("zcode", &filekey);
