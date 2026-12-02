@@ -385,7 +385,7 @@ fn pass(
         Checkpoint::load(engine, HOST).expect("load")
     });
     let requests = meter.step("size the scan requests", || {
-        let args = super::scan_request(&kinds, cutoff, json!({}), false, None);
+        let args = super::scan_request(&kinds, cutoff, json!({}), false, None, false);
         checkpoint
             .requests(engine, HOST, args, &kinds, &twin.settled_before, twin.now)
             .expect("requests")
@@ -490,7 +490,7 @@ fn memory_twin_busy_computer_pass() {
     let mut lines = HashMap::new();
     {
         let cache = Cache::load(&engine, HOST).expect("load");
-        let args = super::scan_request(&kinds, twin.now - 31 * DAY, json!({}), false, None);
+        let args = super::scan_request(&kinds, twin.now - 31 * DAY, json!({}), false, None, false);
         for (batch, args) in scan_state::requests(
             args,
             &kinds,
@@ -638,7 +638,7 @@ async fn soak_pass(
     for (host, twin) in twins {
         let cutoff = twin.now - 31 * DAY;
         let mut checkpoint = Checkpoint::load(engine, host).expect("load");
-        let args = super::scan_request(&kinds, cutoff, json!({}), false, None);
+        let args = super::scan_request(&kinds, cutoff, json!({}), false, None, false);
         let requests = checkpoint
             .requests(engine, host, args, &kinds, &twin.settled_before, twin.now)
             .expect("requests");
@@ -732,7 +732,7 @@ fn memory_twin_soak() {
             .expect("seed checkpoint");
         drop(checkpoint);
         let cache = Cache::load(&engine, host).expect("load");
-        let args = super::scan_request(&kinds, twin.now - 31 * DAY, json!({}), false, None);
+        let args = super::scan_request(&kinds, twin.now - 31 * DAY, json!({}), false, None, false);
         for (batch, args) in scan_state::requests(
             args,
             &kinds,
@@ -884,7 +884,7 @@ fn whole_pass(
                 // As `activity_pass` runs it (spike 8): the checkpoint one tool at a time, the
                 // answers applied in one transaction once every request is answered.
                 let mut checkpoint = Checkpoint::load(engine, host).expect("load");
-                let args = super::scan_request(&kinds, cutoff, json!({}), false, None);
+                let args = super::scan_request(&kinds, cutoff, json!({}), false, None, false);
                 let requests = checkpoint
                     .requests(engine, host, args, &kinds, &twin.settled_before, twin.now)
                     .expect("requests");
@@ -938,7 +938,7 @@ fn whole_pass(
             // Before spike 7: the whole checkpoint held while each answer is applied, every
             // worker result held to the pass's end.
             let mut cache = Cache::load(engine, host).expect("load");
-            let args = super::scan_request(&kinds, cutoff, json!({}), false, None);
+            let args = super::scan_request(&kinds, cutoff, json!({}), false, None, false);
             let requests = scan_state::Requests::new(
                 args,
                 &kinds,
@@ -1002,6 +1002,7 @@ fn whole_pass(
             super::shape_claude(
                 engine,
                 std::mem::take(&mut parked),
+                &std::collections::HashMap::new(),
                 &mut states,
                 &pricing,
                 &frame,
@@ -1138,7 +1139,7 @@ fn whole_pass_setup(dir: &std::path::Path) -> WholePassSetup {
             .expect("seed checkpoint");
         drop(checkpoint);
         let cache = Cache::load(&engine, host).expect("load");
-        let args = super::scan_request(&kinds, twin.now - 31 * DAY, json!({}), false, None);
+        let args = super::scan_request(&kinds, twin.now - 31 * DAY, json!({}), false, None, false);
         for (batch, args) in scan_state::requests(
             args,
             &kinds,

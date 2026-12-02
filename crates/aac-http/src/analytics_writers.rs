@@ -504,6 +504,7 @@ impl<'h> ClaudePart<'h> {
 fn shape_claude(
     engine: &aac_store::engine::Engine,
     parked: Vec<ClaudePart<'_>>,
+    messages: &HashMap<String, Vec<aac_store::scan_row::ScanMessage>>,
     states: &mut [Value],
     pricing: &dyn Pricing,
     frame: &ReportFrame<'_>,
@@ -534,7 +535,12 @@ fn shape_claude(
             // Every Claude source of a computer reads its part (computers are distinct, so
             // each has one part).
             let group = shaped.claude_sources(states, part.host);
-            let worker = part.report_worker(frame.now, pricing);
+            let mut worker = part.report_worker(frame.now, pricing);
+            // This computer's messages ride its worker unfiltered by the mirror owners:
+            // they are what its own logs held, kept per computer, and never feed a total.
+            if let Some(list) = messages.get(part.host) {
+                attach_messages(&mut worker, list, frame.now, pricing);
+            }
             let remote = vec![worker_entry("claude", part.host, worker)];
             drop(part);
             let built = Shaped::build(frame, states, group, HashMap::new(), remote);
@@ -852,6 +858,7 @@ fn scan_request(
     extra: Value,
     cwd: bool,
     experiment_roots: Option<&Map<String, Value>>,
+    messages: bool,
 ) -> Value {
     let mut request = json!({
         "kinds": kinds,
@@ -862,6 +869,12 @@ fn scan_request(
         "deadlineMs": SCANNER_BUDGET_MS,
         "presence": true,
     });
+    // Per-message records ride the live pass (the store keeps them; the scanner sends each
+    // file's only past its sent cursor). The historical backfill does not ask: its cache
+    // holds rows, not messages, and old hours get their messages from a re-import.
+    if messages {
+        request["messages"] = json!(true);
+    }
     if let Some(roots) = experiment_roots.filter(|roots| !roots.is_empty()) {
         request["experimentRoots"] = json!(roots);
     }
@@ -927,11 +940,35 @@ enum Call {
     },
 }
 
-/// A computer's answers applied: its Claude part (set aside), and the worker results of its
-/// other tools.
+/// A computer's answers applied: its Claude part (set aside), the worker results of its
+/// other tools, and Claude's per-message records (priced with its worker at the Claude end).
 struct Applied<'h> {
     claude: Option<ClaudePart<'h>>,
+    claude_messages: Vec<aac_store::scan_row::ScanMessage>,
     remote: Vec<Value>,
+}
+
+/// Attach one tool's priced per-message records to its worker (`reportMessages`, moved into
+/// the report by the report builder). The scanner sends each file's messages once, past its
+/// sent cursor, so they ride this pass's worker only; the store dedupes them by key.
+fn attach_messages(
+    worker: &mut Value,
+    msgs: &[aac_store::scan_row::ScanMessage],
+    now: i64,
+    pricing: &dyn Pricing,
+) {
+    if msgs.is_empty() {
+        return;
+    }
+    let refs: Vec<&aac_store::scan_row::ScanMessage> = msgs.iter().collect();
+    let (list, future) = collect::report_messages(&refs, now, pricing);
+    if !list.is_empty() {
+        worker["reportMessages"] = Value::Array(list);
+    }
+    if future > 0 {
+        let total = worker["futureDated"].as_u64().unwrap_or(0) + future;
+        worker["futureDated"] = json!(total);
+    }
 }
 
 /// What [`apply_calls`] gave: the applied answers, and the save (None when not saved).
@@ -958,6 +995,7 @@ fn apply_calls<'h>(
             let mut claude_state = None;
             let mut applied = Applied {
                 claude: None,
+                claude_messages: Vec::new(),
                 remote: Vec::new(),
             };
             for (batch, call) in calls {
@@ -996,11 +1034,18 @@ fn apply_calls<'h>(
                             )?;
                             if kind == "claude" {
                                 claude_state = Some(states.len());
+                                applied.claude_messages.extend(answer.take_messages(kind));
                             } else {
-                                let worker = collect::worker_for_report(
+                                let mut worker = collect::worker_for_report(
                                     &scan_state::of_kind(&cache.rows, kind),
                                     &scan_state::of_kind(&cache.srows, kind),
                                     host,
+                                    now,
+                                    pricing,
+                                );
+                                attach_messages(
+                                    &mut worker,
+                                    &answer.take_messages(kind),
                                     now,
                                     pricing,
                                 );
@@ -1108,6 +1153,8 @@ async fn activity_pass(
     }
     let pricing = ResolverPricing::new(ccs_dir);
     let mut claude = Vec::new();
+    let mut claude_messages: HashMap<String, Vec<aac_store::scan_row::ScanMessage>> =
+        HashMap::new();
     let mut states: Vec<Value> = Vec::new();
     let preferences = crate::account_reads::preferences(ccs_dir);
     let kinds = aac_providers::scanner_kinds()
@@ -1170,6 +1217,7 @@ async fn activity_pass(
             experiments
                 .map(experiment_roots::Snapshot::scanner_roots)
                 .as_ref(),
+            true,
         );
         let settled_before = activity::settled_before(engine, host).unwrap_or_default();
         let start_state = states.len();
@@ -1295,8 +1343,15 @@ async fn activity_pass(
         }
         let Applied {
             claude: part,
+            claude_messages: part_messages,
             remote,
         } = applied;
+        if !part_messages.is_empty() {
+            claude_messages
+                .entry(host.to_owned())
+                .or_default()
+                .extend(part_messages);
+        }
         claude.extend(part);
         drop(checkpoint);
         // This computer's reports of the scanner's tools other than Claude, built now and held
@@ -1316,6 +1371,7 @@ async fn activity_pass(
     shape_claude(
         engine,
         claude,
+        &claude_messages,
         &mut states,
         &pricing,
         &frame,
@@ -1670,7 +1726,14 @@ mod tests {
     fn the_scanner_budget_leaves_room_inside_the_scan_call() {
         // The agent stops a scan call at SCAN_DEADLINE_MS; the scanner must return its partial
         // rows before that, so a long first scan resumes instead of failing the whole computer.
-        let request = scan_request(&["codex".to_owned()], 0, serde_json::json!({}), false, None);
+        let request = scan_request(
+            &["codex".to_owned()],
+            0,
+            serde_json::json!({}),
+            false,
+            None,
+            false,
+        );
         let budget = request["deadlineMs"].as_u64().expect("deadlineMs");
         assert!(budget <= 120_000, "the scanner refuses budgets over 120 s");
         assert!(
@@ -1731,7 +1794,7 @@ mod tests {
         let kinds = aac_providers::scanner_kinds()
             .map(str::to_owned)
             .collect::<Vec<_>>();
-        let request = scan_request(&kinds, 0, json!({}), false, Some(&roots));
+        let request = scan_request(&kinds, 0, json!({}), false, Some(&roots), false);
         assert_eq!(request["experimentRoots"], json!({"codex": [root]}));
         assert_eq!(request["cwd"], false);
         assert_eq!(request["presence"], true);
@@ -1742,7 +1805,7 @@ mod tests {
         };
         let local = native_scan(&request);
         assert_eq!(local["rows"].as_array().expect("usage rows").len(), 1);
-        let remote = scan_request(&kinds, 0, json!({}), false, None);
+        let remote = scan_request(&kinds, 0, json!({}), false, None, false);
         assert_eq!(remote["experimentRoots"], Value::Null);
         assert_eq!(native_scan(&remote)["rows"], json!([]));
     }
@@ -2052,6 +2115,7 @@ mod tests {
             json!({}),
             false,
             None,
+            false,
         );
         let answer = aac_usage::protocol::scan(
             &aac_usage::protocol::parse_request(request.to_string().as_bytes())
@@ -2158,7 +2222,7 @@ mod tests {
         let mut claude = Vec::new();
         for (host, home) in [("mac", empty.path()), ("nas1", unreadable.path())] {
             let mut cache = scan_state::Cache::default();
-            let args = scan_request(&kinds, cutoff, json!({}), false, None);
+            let args = scan_request(&kinds, cutoff, json!({}), false, None, false);
             let [(batch, request)] =
                 scan_state::requests(args, &kinds, &cache.fingerprints, &HashMap::new(), now)
                     .try_into()
@@ -3374,6 +3438,7 @@ mod shaped_tests {
             shape_claude(
                 &new_store,
                 parked,
+                &HashMap::new(),
                 &mut states,
                 &pricing,
                 &frame,
