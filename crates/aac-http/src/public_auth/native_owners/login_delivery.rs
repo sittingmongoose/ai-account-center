@@ -2137,7 +2137,10 @@ mod tests {
         let path = root.path().canonicalize().unwrap();
         let (native, jobs) = NativeOwners::start(
             path.clone(),
-            Default::default(),
+            super::super::Groups {
+                writes: true,
+                ..Default::default()
+            },
             HubCache::default(),
             DashboardEvents(tokio::sync::broadcast::channel(4).0),
             Default::default(),
