@@ -4,8 +4,7 @@
 //! The Mac backend is a native port of the fixed Python program (`claude-host-mac-program.ts`);
 //! the Windows backend generates the reference's fixed PowerShell byte for byte and runs it
 //! locally behind the same encoded bootstrap. Guards stay in the front door: `purge` also
-//! needs the TS-issued permit (`permit.rs`), and every unproven input delegates to the
-//! labelled reference transport.
+//! needs the TS-issued permit (`permit.rs`), and every unproven input is refused.
 mod categories;
 mod mac;
 mod permit;
@@ -327,14 +326,15 @@ pub(crate) async fn run_verb(args: Value) -> Result<Value, Failure> {
 
 fn run(args: &Value, worker: &windows::Worker) -> Result<Value, Failure> {
     // The proof scope covers the whole verb: a reject anywhere (an unknown key, an
-    // unproven spelling, a Python-only JSON number) delegates it to the reference.
+    // unproven spelling, a Python-only JSON number) refuses it. No helper stands
+    // behind this verb any more (G-02).
     let mut outcome: Result<Value, Failure> = Ok(json!({}));
     let value = proof::scope(|| {
         outcome = run_inner(args, worker);
         outcome.clone().unwrap_or_else(|_| json!({}))
     });
     if value == proof::fallback() {
-        Ok(proof::fallback())
+        Err(refused("unsupported claude-host request"))
     } else {
         outcome
     }
