@@ -394,6 +394,17 @@ fn run_inner(args: &Value, worker: &windows::Worker) -> Result<Value, Failure> {
 mod tests {
     use super::*;
 
+    /// G-02: an unproven claude-host request is refused, never delegated.
+    #[test]
+    fn an_unproven_claude_host_request_is_refused_never_a_python_fallback() {
+        let worker = windows::Worker::new().expect("worker");
+        let answer = run(&json!({"op": "state", "host": "mac", "extra": 1}), &worker);
+        assert!(
+            matches!(answer, Err(ref failure) if failure.cause == Cause::Refused),
+            "{answer:?}"
+        );
+    }
+
     #[test]
     fn id_and_trash_patterns_match_the_reference() {
         assert!(profile_id_valid("work2"));
