@@ -36,6 +36,7 @@ struct World {
     reduced: Cell<bool>,
     /// Answers given at once by path prefix; a path without one waits until `answer`.
     routes: RefCell<Vec<(String, Reply)>>,
+    applied_zone: RefCell<Option<String>>,
 }
 
 struct TestHost(Rc<World>);
@@ -113,14 +114,20 @@ impl Host for TestHost {
         &NewYork
     }
     fn display_zone(&self) -> String {
-        "America/New_York".into()
+        self.0
+            .applied_zone
+            .borrow()
+            .clone()
+            .unwrap_or_else(|| "America/New_York".into())
     }
-    fn set_display_zone(&self, _zone: &str) {}
+    fn set_display_zone(&self, zone: &str) {
+        *self.0.applied_zone.borrow_mut() = Some(zone.into());
+    }
     fn zone_name(&self, _now: f64) -> String {
         "EDT".into()
     }
-    fn zone_facts(&self, _zone: &str, _now: f64) -> Value {
-        json!({"from": 0, "to": 1, "offsets": [[0, -240]]})
+    fn zone_facts(&self, zone: &str, _now: f64) -> Value {
+        json!({"zone": zone, "from": 0, "to": 1, "offsets": [[0, -240]]})
     }
     fn probe(&self) -> Value {
         json!(["-1,234.57"])
@@ -885,5 +892,125 @@ fn a_return_before_the_side_read_reads_the_dashboard_once() {
         (before.0 + 1, before.1 + 1),
         "the return reads the dashboard and preferences once"
     );
+    c.stop();
+}
+
+fn last_view_context(w: &World) -> Value {
+    let requests = w.requests.borrow();
+    let sent = requests
+        .iter()
+        .rev()
+        .find(|r| r.path.starts_with("/api/views/analytics"))
+        .expect("a view request");
+    serde_json::from_str(sent.context.as_deref().expect("a context")).expect("json")
+}
+
+#[test]
+fn an_empty_home_placeholder_does_not_set_the_baseline() {
+    let (w, c) = make();
+    c.show();
+    w.settle();
+    c.hide();
+    let before = reads(&w);
+    let mut last = None;
+    let first = r#"{"sections":[{"id":"codex","cards":[{"id":"codex:a"}]}]}"#;
+    let hidden = r#"{"sections":[{"id":"codex","cards":[]}]}"#;
+    crate::analytics::feed::follow_dashboard(&mut last, "", Some(&c));
+    crate::analytics::feed::follow_dashboard(&mut last, first, Some(&c));
+    w.run(SIDE_SETTLE_MS * 2.0);
+    assert_eq!(
+        reads(&w),
+        before,
+        "the placeholder then the first real view read nothing"
+    );
+    crate::analytics::feed::follow_dashboard(&mut last, hidden, Some(&c));
+    w.run(SIDE_SETTLE_MS * 2.0);
+    assert_eq!(reads(&w), (before.0 + 1, before.1 + 1));
+    c.stop();
+}
+
+#[test]
+fn a_zone_saved_elsewhere_recomposes_on_return_with_the_new_zone() {
+    let (w, c) = make();
+    c.show();
+    w.settle();
+    assert_eq!(last_view_context(&w)["zone"]["zone"], "America/New_York");
+    c.hide();
+    w.route(
+        "/api/accounts/preferences",
+        ok(json!({"timeZone": "Europe/Paris"})),
+    );
+    let mut last = None;
+    crate::analytics::feed::follow_dashboard(
+        &mut last,
+        r#"{"sections":[{"id":"codex","cards":[{"id":"codex:a"}]}]}"#,
+        Some(&c),
+    );
+    w.run(1_000.0);
+    let views = w.count("/api/views/analytics");
+    c.show();
+    w.settle();
+    assert_eq!(
+        w.count("/api/views/analytics"),
+        views + 1,
+        "the return composes again"
+    );
+    assert_eq!(last_view_context(&w)["zone"]["zone"], "Europe/Paris");
+    c.stop();
+}
+
+#[test]
+fn a_same_id_sign_out_recomposes_on_return_without_the_old_quota() {
+    let (w, c) = make();
+    let signed_in = json!({
+        "schemaVersion": 1,
+        "accounts": [{"id": "codex:a", "provider": "codex", "status": "ok", "windows": [{"key": "5h", "usedPercent": 30}]}],
+        "settings": {"refreshIntervalSeconds": 60},
+    });
+    w.route("/api/accounts/dashboard", ok(signed_in));
+    w.route(
+        "/api/views/analytics",
+        ok(answer("7d", T0, &["codex:a 30%"])),
+    );
+    c.show();
+    w.settle();
+    assert!(
+        w.last("analytics")
+            .expect("a drawn view")
+            .to_string()
+            .contains("30%")
+    );
+    c.hide();
+    let signed_out = json!({
+        "schemaVersion": 1,
+        "accounts": [{"id": "codex:a", "provider": "codex", "status": "needs_sign_in", "windows": []}],
+        "settings": {"refreshIntervalSeconds": 60},
+    });
+    w.route("/api/accounts/dashboard", ok(signed_out));
+    w.route(
+        "/api/views/analytics",
+        ok(answer("7d", T0 + 1_000.0, &["codex:a"])),
+    );
+    let mut last = None;
+    crate::analytics::feed::follow_dashboard(
+        &mut last,
+        r#"{"sections":[{"id":"codex","cards":[{"id":"codex:a"}]}]}"#,
+        Some(&c),
+    );
+    w.run(1_000.0);
+    let views = w.count("/api/views/analytics");
+    c.show();
+    w.settle();
+    assert_eq!(
+        w.count("/api/views/analytics"),
+        views + 1,
+        "the return composes again"
+    );
+    assert_eq!(
+        last_view_context(&w)["dashboard"]["accounts"][0]["status"],
+        "needs_sign_in"
+    );
+    let drawn = w.last("analytics").expect("a drawn view").to_string();
+    assert!(!drawn.contains("30%"), "the old quota is gone: {drawn}");
     c.stop();
 }
