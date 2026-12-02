@@ -247,12 +247,10 @@ account alias serialization, durable ambiguous recovery, cooldowns, exact
 selection and fresh verification. Tests use temporary homes and synthetic
 protocol material; they do not invoke real provider refresh or writes.
 
-The real Node binding also has a completely offline scenario:
-`node crates/aac-status/tests/reset_abi.cjs /absolute/path/to/test-module.node`.
-Use a native artifact built in an isolated target directory. It exercises only
-`resetClaims` with generated nonces and synthetic snapshots, never source or
-provider methods. It verifies exact selection, one-shot confirmation, durable
-provider-success state, read-only verification and audit privacy.
+The Rust integration suite in `crates/aac-status/tests/reset_service.rs`
+runs a complete synthetic claim through both the service and the internal
+dispatcher. It also checks that service requests cannot supply the ledger path
+and that ticketed reads admit only the expected fields.
 
 ## Details UI
 

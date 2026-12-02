@@ -1,6 +1,6 @@
-//! M5 lane K: the private service's claims-file call is the native ABI with a server-owned path.
-//! The same request sequence on twin ledgers gives the same answers through `service_call` and
-//! through `dispatch` (the napi `resetClaims`), and the service refuses a path from the wire.
+//! Reset claims use a server-owned ledger path.
+//! The same request sequence on twin ledgers gives the same answers through `service_call`
+//! and the Rust dispatcher, and the service refuses a path from the wire.
 mod support;
 use aac_status::reset::*;
 use serde_json::{Value, json};
@@ -54,7 +54,7 @@ fn snapshot(db: &Path, left_b: u32, used: f64) -> Value {
     .unwrap()
 }
 
-/// One ledger. `service` sends the service body; otherwise the native ABI with `dbPath`.
+/// One ledger. The internal dispatcher takes `dbPath`; the service supplies it itself.
 struct Ledger {
     _dir: tempfile::TempDir,
     db: std::path::PathBuf,
@@ -167,7 +167,7 @@ fn run(ledger: &Ledger) -> Vec<std::result::Result<Value, &'static str>> {
 }
 
 #[test]
-fn service_answers_equal_the_native_abi_through_a_whole_claim() {
+fn service_answers_equal_the_dispatcher_through_a_whole_claim() {
     let native = run(&Ledger::new(false));
     let service = run(&Ledger::new(true));
     assert_eq!(native.len(), service.len());
