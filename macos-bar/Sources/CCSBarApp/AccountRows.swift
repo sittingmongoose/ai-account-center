@@ -165,6 +165,9 @@ struct AccountRow: View {
             hovered: rowHovered)
         case .window(let window):
           meter(window)
+        case .notOnPlan:
+          MeterView(key: "\(account.id)|seven_day_fable", window: nil, unavailableText: "Not on plan",
+            unavailableHelp: "This Claude plan has no Fable usage window.", hovered: rowHovered)
         }
       } else if let window = column == "5h" ? account.fiveHourWindow : account.weeklyWindow {
         meter(window)

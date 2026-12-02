@@ -827,7 +827,9 @@ public partial class MainWindow : Window
         var key = account.Id + "|" + column.Key;
         if (provider == "claude" && column.Key == "fable")
         {
-            if (!account.IsMaxPlanAccount) return null; // Pro: no Fable cell
+            if (account.IsProPlanAccount)
+                return MutedMeter(key, "This Claude plan has no Fable usage window.", "Not on plan");
+            if (!account.IsMaxPlanAccount) return null;
             var fable = column.Pick(account);
             if (fable is null)
             {

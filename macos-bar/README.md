@@ -31,8 +31,8 @@ its threshold notch) was removed on 2026-11-14: the tray reads usage and opens C
   unavailable with no number and reads "Reset at 10:15 AM · new reading pending" (shorter forms in a narrow cell,
   "Pending" beside a label), never 0%. The menu bar skips such a reading. The refresh timer re-checks this on every
   tick, so a window flips when its reset passes while the panel is open.
-- **Claude Fable** has its own column for Max plans only, read from the provider's `seven_day_fable` window; a Max
-  account without one shows "Not reported yet", and Pro accounts have no Fable cell.
+- **Claude Fable** has its own column when the section includes a Max account. A Max row shows the provider's
+  `seven_day_fable` reading or "Not reported yet" when a successful read omits it. Pro rows show "Not on plan."
 - **Active mark (Selected row).** In Codex and Antigravity the row of the live login, as the dashboard marks it, sits
   on one accent-tinted platter that glides to the new row when the dashboard reports another live login (ease-out, no
   overshoot). Its action slot shows a filled check, "Active" and "on Ubuntu" with no button chrome, at the slot's

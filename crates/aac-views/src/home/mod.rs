@@ -301,6 +301,20 @@ fn is_max_plan(account: Acc) -> R<bool> {
     }))
 }
 
+fn is_pro_plan(account: Acc) -> R<bool> {
+    match account.get("planClass") {
+        None | Some(Value::Null) => {
+            let plan = str_field(account.get("plan"))?
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase()
+                .replace(['_', '-'], " ");
+            Ok(matches!(plan.as_str(), "pro" | "claude pro"))
+        }
+        Some(class) => Ok(is_str(Some(class), "pro")),
+    }
+}
+
 /// view-model.mjs `claudeSignInNeeded`.
 fn claude_sign_in_needed(account: Acc) -> String {
     let list = array(account.get("signInNeeded"));
@@ -569,6 +583,14 @@ fn claude_section(
                                 na_text: missing_words(account, "Not reported yet"),
                             },
                         )?
+                    } else if is_pro_plan(account)? {
+                        MeterView {
+                            key: format!("{}|seven_day_fable", text(account.get("id"))),
+                            label: "Fable".into(),
+                            full_label: "Fable".into(),
+                            na_text: "Not on plan".into(),
+                            ..MeterView::default()
+                        }
                     } else {
                         missing_cell(account)
                     }

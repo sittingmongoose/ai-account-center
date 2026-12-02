@@ -63,6 +63,48 @@ fn zai_hides_empty_pack_summaries_and_keeps_individual_records() {
     assert_eq!(qwen.len(), 6);
 }
 
+#[test]
+fn home_fable_names_the_pro_entitlement_in_a_mixed_section() -> Result<(), String> {
+    let text = std::fs::read_to_string(spec_dir().join("cases.json")).map_err(|e| e.to_string())?;
+    let table: Table = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    let mut case = table
+        .cases
+        .into_iter()
+        .find(|c| c.name == "guards#1")
+        .ok_or("guards#1 is missing")?;
+    for (label, class, expected) in [
+        ("Max 20x", serde_json::json!("pro"), "Not on plan"),
+        ("Claude Pro", serde_json::Value::Null, "Not on plan"),
+        ("Future plan", serde_json::Value::Null, ""),
+        ("Pro", serde_json::json!("max"), "Not reported yet"),
+    ] {
+        let account = &mut case.dashboard["accounts"][1];
+        account["plan"] = serde_json::json!(label);
+        account["planClass"] = class;
+        account["status"] = serde_json::json!("ok");
+        let view = build(envelope_of(&case)?).map_err(|decline| format!("{decline:?}"))?;
+        let section = view
+            .sections
+            .iter()
+            .find(|s| s.id == "claude")
+            .ok_or("Claude")?;
+        let column = section
+            .columns
+            .iter()
+            .position(|c| c.key == "seven_day_fable")
+            .ok_or("Fable column")?;
+        let row = section
+            .rows
+            .iter()
+            .find(|r| r.id == "claude:2")
+            .ok_or("Pro row")?;
+        let cell = &row.cells[column];
+        assert_eq!(cell.na_text, expected, "{label}");
+        assert!(!cell.has_value, "{label}");
+    }
+    Ok(())
+}
+
 /// The envelope the front door sends for this case.
 fn envelope_of(case: &Case) -> Result<Envelope, String> {
     serde_json::from_value(serde_json::json!({

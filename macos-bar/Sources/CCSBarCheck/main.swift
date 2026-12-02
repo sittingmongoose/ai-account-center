@@ -1072,8 +1072,8 @@ private func checkTrayPresentation() throws {
   maxWithoutFable["status"] = "ok"
   guard case .notReported = try decode(maxWithoutFable).fableCell
   else { throw CheckFailure(description: "A Max account without a Fable window must read Not reported yet, never zero") }
-  guard case .notApplicable = try decode(account("claude-pro", "claude", plan: "Pro", windows: claudeWindows)).fableCell
-  else { throw CheckFailure(description: "Pro accounts get no Fable cell in the tray") }
+  guard case .notOnPlan = try decode(account("claude-pro", "claude", plan: "Pro", windows: claudeWindows)).fableCell
+  else { throw CheckFailure(description: "Pro rows read Not on plan when the Fable column is present") }
   let maximal = try decode(account("claude-maxim", "claude", plan: "Maximal", windows: claudeWindows))
   try expect(!maximal.isMaxPlan,
     "Only real Max plan names count as Max")
@@ -3149,6 +3149,11 @@ private func checkPlanClassGate() throws {
     "The compact Max row gives the reported Fable window its own slot")
   let maxNamedPro = try account(plan: "Max 20x", planClass: "pro")
   try expect(!maxNamedPro.isMaxPlan, "A Pro class is decisive even when the name says Max")
+  guard case .notOnPlan = maxNamedPro.fableCell,
+        case .notOnPlan = try account(plan: "Claude Pro", planClass: nil).fableCell,
+        case .notApplicable = try account(plan: "Future plan", planClass: nil).fableCell else {
+    throw CheckFailure(description: "The Fable column labels confirmed Pro entitlements and keeps unknown plans blank")
+  }
   let maxNamedNoClass = try account(plan: "claude-max-20x", planClass: nil)
   try expect(maxNamedNoClass.isMaxPlan, "Without a class the display name still gates")
   let malformed = try account(plan: "Ultra", planClass: 42)
@@ -3285,8 +3290,8 @@ private func checkDynamicClaudeWindows() throws {
   let proWithFable = try account("claude-pro-fable", "claude", plan: "Pro", windows: [
     rawWindow("seven_day_fable", "Weekly Fable usage", ["usedPercent": 5]),
   ])
-  guard case .notApplicable = proWithFable.fableCell else {
-    throw CheckFailure(description: "Pro never has a Fable cell, even with exact window")
+  guard case .notOnPlan = proWithFable.fableCell else {
+    throw CheckFailure(description: "Pro shows Not on plan even if the payload contains a Fable window")
   }
 
   // 4. compactWindows ordering: core first, scoped in reported order, Fable last; surface is ordinary
@@ -3635,7 +3640,7 @@ do {
   print("PASS Claude Sign-in needed per computer before Open, read loosely")
   print("PASS retired switching fields ignored, tray order, and tray-hidden providers and accounts")
   try checkTrayPresentation()
-  print("PASS Fable on Max only, exact Codex cells, menu-bar reading, two-decimal numbers, and no-overshoot motion")
+  print("PASS Fable plan labels, exact Codex cells, menu-bar reading, two-decimal numbers, and no-overshoot motion")
   try checkAccountHeading()
   print("PASS account rows head with the Label and carry the email on their second line")
   try checkAntigravityPlanDisplay()

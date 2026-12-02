@@ -47,12 +47,20 @@ enum ReviewR2Check {
       check(namedText.components(separatedBy: "same@example.com").count == 2,
         "a Label that is the address is drawn once, not twice: \(namedText)")
 
-      var pro = account("claude", provider: "claude")
+      let pro = account("claude", provider: "claude")
       let proSample = try dashboard([pro])
       check(!SectionLayout.make("claude", accounts: proSample.accounts).columns.contains { $0.key == "fable" }, "Pro-only header has no Fable column")
-      pro["plan"] = "max"
-      let maxSample = try dashboard([pro])
+      var max = account("claude-max", provider: "claude")
+      max["plan"] = "max"
+      let maxSample = try dashboard([max])
       check(SectionLayout.make("claude", accounts: maxSample.accounts).columns.contains { $0.key == "fable" }, "Max header has Fable without a reported window")
+
+      let mixedSample = try dashboard([pro, max])
+      AlignmentProbe.frames = [:]
+      let (mixedHost, _, mixedWindow) = PreviewRenderer.host(mixedSample, options: PreviewRenderer.Options([]))
+      defer { mixedWindow.orderOut(nil) }
+      let mixedText = try PreviewRenderer.recognizedText(mixedHost).joined(separator: " ")
+      check(mixedText.contains("Not on plan"), "Pro row displays its Fable entitlement in a mixed section")
 
       let cached = try JSONDecoder().decode(AccountQuotaWindow.self, from: Data("""
         {"key":"credits","label":"Credits","kind":"balance","remaining":4,"status":"cached","sampledAt":"2026-09-01T12:00:00Z","usedPercent":20}

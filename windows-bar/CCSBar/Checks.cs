@@ -397,6 +397,11 @@ public static partial class Checks
         var nameOnlyOnClaude = new DashboardAccount { Provider = "codex", Plan = "Max 20x" };
         report.Checks["plan_class_gate_agrees_with_the_other_layers"] = classUltra.IsMaxPlanAccount && !classProNamedMax.IsMaxPlanAccount
             && namedMaxNoClass.IsMaxPlanAccount && !classOnlyOnClaude.IsMaxPlanAccount && !nameOnlyOnClaude.IsMaxPlanAccount;
+        var namedProNoClass = new DashboardAccount { Provider = "claude", Plan = "Claude Pro" };
+        var unknownClaudePlan = new DashboardAccount { Provider = "claude", Plan = "Future plan" };
+        report.Checks["pro_entitlement_labels_fable_only_for_known_claude_plans"] =
+            classProNamedMax.IsProPlanAccount && namedProNoClass.IsProPlanAccount && !classUltra.IsProPlanAccount
+            && !unknownClaudePlan.IsProPlanAccount && !classOnlyOnClaude.IsProPlanAccount;
         var mixed = new[] { "zai", "newcode", "codex", "claude", "antigravity", "zai" }.Select(provider => new DashboardAccount { Provider = provider }).ToArray();
         // Owner, 2026-11-21: OpenCode Go accounts are each their own tray row; other providers keep one row.
         var goAccounts = new[]

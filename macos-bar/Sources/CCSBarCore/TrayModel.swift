@@ -173,6 +173,7 @@ public enum FableCell: Sendable {
   case unavailable
   case notReported
   case window(AccountQuotaWindow)
+  case notOnPlan
 }
 
 extension DashboardAccount {
@@ -232,10 +233,14 @@ extension DashboardAccount {
     return meterWindows.first
   }
 
-  /// Fable appears only on Claude Max rows, read from the provider-reported exact `seven_day_fable` window.
-  /// Surface windows `seven_day_fable_*` are ordinary scoped meters and never fill this cell.
   public var fableCell: FableCell {
-    guard provider == "claude", isMaxPlan else { return .notApplicable }
+    guard provider == "claude" else { return .notApplicable }
+    let planName = plan?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+      .replacingOccurrences(of: "_", with: " ").replacingOccurrences(of: "-", with: " ")
+    if planClass == "pro" || (planClass == nil && (planName == "pro" || planName == "claude pro")) {
+      return .notOnPlan
+    }
+    guard isMaxPlan else { return .notApplicable }
     if let window = visibleWindows.first(where: { $0.key == "seven_day_fable" }) {
       return .window(window)
     }

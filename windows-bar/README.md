@@ -10,9 +10,10 @@ The panel is 760 logical pixels wide (850 tall), clamped to the monitor's work a
 - **Header:** the Apex Soft mark, "AI Account Center" and one status line ("9 of 9 reporting · cached · updated
   3:15 PM"; hover for the relative time and any providers hidden in the trays). Before pairing it says "Not paired",
   then "Pairing", "Securing this tray" or "Signed out".
-- **Claude, Codex, Antigravity:** one card each with column captions over the meters. Claude shows 5-hour, Weekly and,
-  for Max plans only, Fable (`seven_day_fable`; "Not reported yet" when a Max account has no Fable window; Pro accounts
-  get no Fable cell). Each Claude row ends with the Open on Mac / Open on Windows pair. Antigravity shows T3's CLI quota under
+- **Claude, Codex, Antigravity:** one card each with column captions over the meters. Claude shows 5-hour and Weekly.
+  Sections with a Max account also show Fable. A Max row shows the provider's `seven_day_fable` reading or "Not reported yet"
+  when a successful read omits it. Pro rows show "Not on plan." Each Claude row ends with the Open on Mac / Open on
+  Windows pair. Antigravity shows T3's CLI quota under
   "In T3 (Antigravity CLI)". When any canonical pool is reported, the tray uses Home's four captions in order:
   T3 Gemini 5hr, T3 Gemini wk, T3 Claude GPT 5hr, T3 Claude GPT wk. Extra T3 pools follow, up to five compact columns total.
   A missing extra pool shows "Not reported" when T3 has a live reading. The tray uses "Unavailable" for failed CLI

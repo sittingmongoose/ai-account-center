@@ -226,6 +226,9 @@ public sealed class DashboardAccount
         // Max is a Claude entitlement class: another provider's row is never Max,
         // by class or by display name — the same rule as the web and Mac gates.
         Provider == "claude" && (PlanClass != null ? PlanClass == "max" : Formatting.IsMaxPlan(Plan));
+    public bool IsProPlanAccount =>
+        Provider == "claude" && (PlanClass != null ? PlanClass == "pro" :
+            Plan?.Trim().ToLowerInvariant().Replace('_', ' ').Replace('-', ' ') is "pro" or "claude pro");
     public string Platform { get; set; } = "";
     public string? Host { get; set; }
     [JsonIgnore] public string Provenance => Host ?? Platform;

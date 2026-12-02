@@ -262,7 +262,9 @@ export const tests = {
 		}));
 		await t.check('no switch control, switch point or approval is drawn', await t.page.evaluate(() =>
 			!document.querySelector('.um-notch, .hauto, .hauto-off, .hconfirm, .hact, .hglide, .adialog')));
-		await t.check('a Pro account leaves its Fable cell empty', await t.page.evaluate(() => document.querySelectorAll('.hrow[data-row="claude:pro-a"] .hcell')[2]?.classList.contains('empty')));
+		const proFable = t.page.locator(`${ROW('claude:pro-a')} .hcell`).nth(2);
+		await t.text(proFable.locator('.um-na'), 'Not on plan', 'Pro Fable says Not on plan');
+		await t.check('Pro Fable has no percentage', await proFable.locator('.um-num').count() === 0);
 		await t.check('no Home row carries an Active mark', await t.page.evaluate(() =>
 			!document.querySelector('.hmark, .hmark-t, .hcheck, .active-mark') && !document.querySelector('.hrow.active')));
 		await t.text('.hrow[data-row="codex:primary"] .hamts', /62\.5K\s*credits/);

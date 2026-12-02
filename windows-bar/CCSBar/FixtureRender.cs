@@ -54,7 +54,7 @@ public static class FixtureRender
             window.ApplyDashboardSample(Clone(fixture));
             await Settle(window);
             SavePng(window, Path.Combine(directory, $"panel-{name}.png"));
-            report.Checks[$"{name}_fable_on_max_only"] = Fable(window);
+            report.Checks[$"{name}_fable_entitlement"] = Fable(window);
             report.Checks[$"{name}_provider_order_today"] = Order(window, new[] { "section:claude", "section:codex", "section:antigravity", "provider:cursor", "provider:muse", "provider:kimi-code", "provider:qwen", "provider:zai", "provider:opencode-go:opencode-go:example-1", "provider:opencode-go:opencode-go:example-2" });
             report.Checks[$"{name}_tabular_instrument_sans_resolves"] = FontResolves();
             report.Checks[$"{name}_section_columns_and_names_aligned"] = Columns(window, measures, name);
@@ -820,7 +820,7 @@ public static class FixtureRender
         var max = new[] { "claude:example-1", "claude:example-3", "claude:example-4" };
         var meters = All(window.ContentPanel).OfType<Meter>().ToArray();
         return max.All(id => meters.Any(meter => meter.Key == id + "|fable" && meter.Target == 0))
-            && meters.All(meter => meter.Key != "claude:example-2|fable");
+            && meters.Any(meter => meter.Key == "claude:example-2|fable" && meter.ValueShown == "Not on plan");
     }
 
     private static IEnumerable<Meter> FindMetersIn(DependencyObject parent) => All(parent).OfType<Meter>();
