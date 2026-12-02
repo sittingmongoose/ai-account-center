@@ -463,3 +463,433 @@ fn zcode_row_appended_at_the_mark_still_sends() {
         "the row at the mark arrives: {sent:?}"
     );
 }
+
+// ---- Deep guard fixes: lookback on completed changed-store resume, future-row guard, Lows ----
+
+#[test]
+fn zcode_overlapping_earlier_turn_emits_within_lookback_and_unchanged_stays_quiet() {
+    let home = tempfile::tempdir().unwrap();
+    let db = home.path().join(".zcode/cli/db/db.sqlite");
+    fs::create_dir_all(db.parent().unwrap()).unwrap();
+    let connection = Connection::open(&db).unwrap();
+    // s-old is 2 hours earlier (outside lookback); s-fast completes first at +70s.
+    connection
+        .execute_batch(
+            "CREATE TABLE model_usage (session_id TEXT, model_id TEXT, provider_id TEXT,
+              started_at INTEGER, input_tokens INTEGER, output_tokens INTEGER,
+              cache_read_input_tokens INTEGER, cache_creation_input_tokens INTEGER);
+             INSERT INTO model_usage VALUES ('s-old', 'fixture-model', 'fixture-provider', 1794423670000, 40, 5, 0, 0);
+             INSERT INTO model_usage VALUES ('s-fast', 'fixture-model', 'fixture-provider', 1794430870000, 50, 7, 0, 0);",
+        )
+        .unwrap();
+
+    let first = scan(home.path(), &["zcode"], None, true);
+    assert_eq!(messages(&first).len(), 2, "{first}");
+
+    // Overlapping slower turn commits with started_at 10s before s-fast.
+    connection
+        .execute(
+            "INSERT INTO model_usage VALUES ('s-slow', 'fixture-model', 'fixture-provider', 1794430860000, 80, 12, 0, 0)",
+            [],
+        )
+        .unwrap();
+    drop(connection);
+
+    let second = scan(home.path(), &["zcode"], Some(&first), true);
+    let sent = messages(&second);
+    let slow_s = util::session_key("zcode", Some("s-slow")).unwrap();
+    let old_s = util::session_key("zcode", Some("s-old")).unwrap();
+    assert!(
+        sent.iter().any(|m| m["s"] == slow_s.as_str()),
+        "overlapping slower turn must emit within lookback: {sent:?}"
+    );
+    assert!(
+        !sent.iter().any(|m| m["s"] == old_s.as_str()),
+        "rows older than the lookback window must not re-emit: {sent:?}"
+    );
+
+    let quiet = scan(home.path(), &["zcode"], Some(&second), true);
+    assert!(messages(&quiet).is_empty(), "unchanged store must stay quiet: {quiet}");
+}
+
+#[test]
+fn devin_streaming_reply_completing_before_mark_emits_on_next_scan() {
+    let home = tempfile::tempdir().unwrap();
+    let db = home.path().join(".local/share/devin/cli/sessions.db");
+    fs::create_dir_all(db.parent().unwrap()).unwrap();
+    let connection = Connection::open(&db).unwrap();
+    connection
+        .execute_batch(
+            "CREATE TABLE sessions (id TEXT PRIMARY KEY, working_directory TEXT, model TEXT);
+             CREATE TABLE message_nodes (row_id INTEGER PRIMARY KEY, session_id TEXT,
+               chat_message TEXT, created_at INTEGER);
+             INSERT INTO sessions VALUES ('s-devin', '/home/u/proj', 'swe-2-max');",
+        )
+        .unwrap();
+    let old_msg = json!({"message_id": "m-old", "role": "assistant",
+        "metadata": {"created_at": "2026-09-18T19:33:20Z", "generation_model": "swe-2-max",
+                     "metrics": {"input_tokens": 100, "output_tokens": 10,
+                                 "cache_read_tokens": 0, "cache_creation_tokens": 0}}});
+    let slow_streaming = json!({"message_id": "m-slow", "role": "assistant",
+        "metadata": {"created_at": "2026-09-18T22:48:24Z", "generation_model": "swe-2-max",
+                     "metrics": {}}});
+    let fast_done = json!({"message_id": "m-fast", "role": "assistant",
+        "metadata": {"created_at": "2026-09-18T22:48:34Z", "generation_model": "swe-2-max",
+                     "metrics": {"input_tokens": 200, "output_tokens": 20,
+                                 "cache_read_tokens": 0, "cache_creation_tokens": 0}}});
+    connection
+        .execute(
+            "INSERT INTO message_nodes VALUES (1, 's-devin', ?1, 1789760000)",
+            [old_msg.to_string()],
+        )
+        .unwrap();
+    connection
+        .execute(
+            "INSERT INTO message_nodes VALUES (2, 's-devin', ?1, 1789771704)",
+            [slow_streaming.to_string()],
+        )
+        .unwrap();
+    connection
+        .execute(
+            "INSERT INTO message_nodes VALUES (3, 's-devin', ?1, 1789771714)",
+            [fast_done.to_string()],
+        )
+        .unwrap();
+
+    let first = scan(home.path(), &["devin"], None, true);
+    assert_eq!(messages(&first).len(), 2, "{first}");
+
+    // Streaming reply finishes with final token metrics while retaining its earlier created_at.
+    let slow_done = json!({"message_id": "m-slow", "role": "assistant",
+        "metadata": {"created_at": "2026-09-18T22:48:24Z", "generation_model": "swe-2-max",
+                     "metrics": {"input_tokens": 300, "output_tokens": 90,
+                                 "cache_read_tokens": 0, "cache_creation_tokens": 0}}});
+    connection
+        .execute(
+            "UPDATE message_nodes SET chat_message = ?1 WHERE row_id = 2",
+            [slow_done.to_string()],
+        )
+        .unwrap();
+    drop(connection);
+
+    let second = scan(home.path(), &["devin"], Some(&first), true);
+    let sent = messages(&second);
+    let slow_key = key16("aac-msg-v1:devin:s-devin:m-slow");
+    let old_key = key16("aac-msg-v1:devin:s-devin:m-old");
+    assert!(
+        sent.iter().any(|m| m["key"] == slow_key.as_str()),
+        "completed streaming reply must emit within lookback: {sent:?}"
+    );
+    assert!(
+        !sent.iter().any(|m| m["key"] == old_key.as_str()),
+        "replies older than the lookback window must not re-emit: {sent:?}"
+    );
+
+    let quiet = scan(home.path(), &["devin"], Some(&second), true);
+    assert!(messages(&quiet).is_empty(), "unchanged store must stay quiet: {quiet}");
+}
+
+#[cfg(unix)]
+#[test]
+fn antigravity_overlapping_conversation_step_emits_within_lookback() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join(".gemini/antigravity/conversations");
+    fs::create_dir_all(&dir).unwrap();
+    let open_conv = |name: &str| {
+        let conn = Connection::open(dir.join(name)).unwrap();
+        conn.execute_batch("CREATE TABLE steps (idx INTEGER, metadata BLOB)")
+            .unwrap();
+        conn
+    };
+    let old_conn = open_conv("conv-old.db");
+    antigravity_step(&old_conn, 1, 1_794_423_670, b"rec-old");
+    drop(old_conn);
+    let b_conn = open_conv("conv-b.db");
+    antigravity_step(&b_conn, 1, 1_794_430_870, b"rec-b");
+    drop(b_conn);
+
+    let first = scan(home.path(), &["antigravity"], None, true);
+    assert_eq!(messages(&first).len(), 2, "{first}");
+
+    // Another conversation flushes a step stamped 10s before conv-b's step.
+    let a_conn = open_conv("conv-a.db");
+    antigravity_step(&a_conn, 1, 1_794_430_860, b"rec-a");
+    drop(a_conn);
+
+    let second = scan(home.path(), &["antigravity"], Some(&first), true);
+    let sent = messages(&second);
+    let a_key = key16("aac-msg-v1:antigravity:antigravity:11:rec-a");
+    let old_key = key16("aac-msg-v1:antigravity:antigravity:11:rec-old");
+    assert!(
+        sent.iter().any(|m| m["key"] == a_key.as_str()),
+        "overlapping Antigravity step must emit within lookback: {sent:?}"
+    );
+    assert!(
+        !sent.iter().any(|m| m["key"] == old_key.as_str()),
+        "steps older than the lookback window must not re-emit: {sent:?}"
+    );
+
+    let quiet = scan(home.path(), &["antigravity"], Some(&second), true);
+    assert!(messages(&quiet).is_empty(), "unchanged store must stay quiet: {quiet}");
+}
+
+#[test]
+fn zcode_future_dated_row_is_skipped_and_does_not_poison_mark() {
+    let home = tempfile::tempdir().unwrap();
+    let db = home.path().join(".zcode/cli/db/db.sqlite");
+    fs::create_dir_all(db.parent().unwrap()).unwrap();
+    let connection = Connection::open(&db).unwrap();
+    connection
+        .execute_batch(
+            "CREATE TABLE model_usage (session_id TEXT, model_id TEXT, provider_id TEXT,
+              started_at INTEGER, input_tokens INTEGER, output_tokens INTEGER,
+              cache_read_input_tokens INTEGER, cache_creation_input_tokens INTEGER);
+             INSERT INTO model_usage VALUES ('s-1', 'fixture-model', 'fixture-provider', 1794430860000, 50, 7, 0, 0);
+             INSERT INTO model_usage VALUES ('s-future', 'fixture-model', 'fixture-provider', 2050000000000, 99, 9, 0, 0);",
+        )
+        .unwrap();
+
+    let first = scan(home.path(), &["zcode"], None, true);
+    let sent1 = messages(&first);
+    assert_eq!(sent1.len(), 1, "future-dated row must be skipped: {first}");
+    assert_eq!(sent1[0]["at"], 1_794_430_860_000u64);
+    let fp1 = first["kinds"]["zcode"]["fingerprints"]
+        .as_object()
+        .unwrap()
+        .values()
+        .next()
+        .unwrap();
+    assert_eq!(
+        fp1["msgThrough"], 1_794_430_860_000u64,
+        "future row must not poison msgThrough: {fp1}"
+    );
+
+    connection
+        .execute(
+            "INSERT INTO model_usage VALUES ('s-real-new', 'fixture-model', 'fixture-provider', 1794430920000, 60, 8, 0, 0)",
+            [],
+        )
+        .unwrap();
+    drop(connection);
+
+    let second = scan(home.path(), &["zcode"], Some(&first), true);
+    let sent2 = messages(&second);
+    let new_s = util::session_key("zcode", Some("s-real-new")).unwrap();
+    assert!(
+        sent2.iter().any(|m| m["s"] == new_s.as_str()),
+        "normal row after a future-dated row must still emit: {sent2:?}"
+    );
+    assert!(
+        !sent2.iter().any(|m| m["at"] == 2_050_000_000_000u64),
+        "future-dated row must never emit: {sent2:?}"
+    );
+}
+
+#[test]
+fn devin_null_created_at_reply_retries_when_cut_by_message_cap() {
+    let home = tempfile::tempdir().unwrap();
+    // Fill MAX_MESSAGES (20,000) in zcode before devin runs.
+    let zdb = home.path().join(".zcode/cli/db/db.sqlite");
+    fs::create_dir_all(zdb.parent().unwrap()).unwrap();
+    let mut zconn = Connection::open(&zdb).unwrap();
+    let tx = zconn.transaction().unwrap();
+    tx.execute_batch(
+        "CREATE TABLE model_usage (session_id TEXT, model_id TEXT, provider_id TEXT,
+          started_at INTEGER, input_tokens INTEGER, output_tokens INTEGER,
+          cache_read_input_tokens INTEGER, cache_creation_input_tokens INTEGER);",
+    )
+    .unwrap();
+    {
+        let mut insert = tx
+            .prepare("INSERT INTO model_usage VALUES ('s', 'fixture-model', 'fixture-provider', ?1, 10, 1, 0, 0)")
+            .unwrap();
+        for i in 0..20_000i64 {
+            insert.execute([1_794_430_860_000 + i]).unwrap();
+        }
+    }
+    tx.commit().unwrap();
+    drop(zconn);
+
+    // One Devin reply with m.created_at IS NULL (dated from chat_message.metadata.created_at).
+    let ddb = home.path().join(".local/share/devin/cli/sessions.db");
+    fs::create_dir_all(ddb.parent().unwrap()).unwrap();
+    let dconn = Connection::open(&ddb).unwrap();
+    dconn
+        .execute_batch(
+            "CREATE TABLE sessions (id TEXT PRIMARY KEY, working_directory TEXT, model TEXT);
+             CREATE TABLE message_nodes (row_id INTEGER PRIMARY KEY, session_id TEXT,
+               chat_message TEXT, created_at INTEGER);
+             INSERT INTO sessions VALUES ('devin-null', '/home/u/proj', 'swe-2-max');",
+        )
+        .unwrap();
+    let msg = json!({"message_id": "m-null-ts", "role": "assistant",
+        "metadata": {"created_at": "2026-09-18T22:48:23.537068954Z", "generation_model": "swe-2-max",
+                     "metrics": {"input_tokens": 100, "output_tokens": 25,
+                                 "cache_read_tokens": 0, "cache_creation_tokens": 0}}});
+    dconn
+        .execute(
+            "INSERT INTO message_nodes VALUES (1, 'devin-null', ?1, NULL)",
+            [msg.to_string()],
+        )
+        .unwrap();
+    drop(dconn);
+
+    let pass1 = scan(home.path(), &["zcode", "devin"], None, true);
+    assert_eq!(messages(&pass1).len(), 20_000);
+    assert_eq!(pass1["messagesCut"], true);
+    assert!(
+        !messages(&pass1).iter().any(|m| m["k"] == "devin"),
+        "zcode filled the cap before devin"
+    );
+
+    let pass2 = scan(home.path(), &["zcode", "devin"], Some(&pass1), true);
+    let sent2 = messages(&pass2);
+    let want = key16("aac-msg-v1:devin:devin-null:m-null-ts");
+    assert!(
+        sent2.iter().any(|m| m["k"] == "devin" && m["key"] == want.as_str()),
+        "NULL created_at devin reply must retry and arrive on pass 2: {sent2:?}"
+    );
+
+    let pass3 = scan(home.path(), &["zcode", "devin"], Some(&pass2), true);
+    assert!(messages(&pass3).is_empty(), "steady state must be quiet: {pass3}");
+}
+
+#[test]
+fn store_messages_false_changed_read_preserves_mark_and_sends_new_rows() {
+    let home = tempfile::tempdir().unwrap();
+    let zdb = home.path().join(".zcode/cli/db/db.sqlite");
+    fs::create_dir_all(zdb.parent().unwrap()).unwrap();
+    let zconn = Connection::open(&zdb).unwrap();
+    zconn
+        .execute_batch(
+            "CREATE TABLE model_usage (session_id TEXT, model_id TEXT, provider_id TEXT,
+              started_at INTEGER, input_tokens INTEGER, output_tokens INTEGER,
+              cache_read_input_tokens INTEGER, cache_creation_input_tokens INTEGER);
+             INSERT INTO model_usage VALUES ('s-old', 'fixture-model', 'fixture-provider', 1794423660000, 40, 5, 0, 0);
+             INSERT INTO model_usage VALUES ('s-1', 'fixture-model', 'fixture-provider', 1794430860000, 50, 7, 0, 0);",
+        )
+        .unwrap();
+
+    let ddb = home.path().join(".local/share/devin/cli/sessions.db");
+    fs::create_dir_all(ddb.parent().unwrap()).unwrap();
+    let dconn = Connection::open(&ddb).unwrap();
+    dconn
+        .execute_batch(
+            "CREATE TABLE sessions (id TEXT PRIMARY KEY, working_directory TEXT, model TEXT);
+             CREATE TABLE message_nodes (row_id INTEGER PRIMARY KEY, session_id TEXT,
+               chat_message TEXT, created_at INTEGER);
+             INSERT INTO sessions VALUES ('devin-s', '/home/u/proj', 'swe-2-max');",
+        )
+        .unwrap();
+    let m_old = json!({"message_id": "m-old", "role": "assistant",
+        "metadata": {"created_at": "2026-09-18T19:33:20Z", "generation_model": "swe-2-max",
+                     "metrics": {"input_tokens": 100, "output_tokens": 10,
+                                 "cache_read_tokens": 0, "cache_creation_tokens": 0}}});
+    let m_1 = json!({"message_id": "m-1", "role": "assistant",
+        "metadata": {"created_at": "2026-09-18T22:50:14Z", "generation_model": "swe-2-max",
+                     "metrics": {"input_tokens": 120, "output_tokens": 15,
+                                 "cache_read_tokens": 0, "cache_creation_tokens": 0}}});
+    dconn
+        .execute(
+            "INSERT INTO message_nodes VALUES (1, 'devin-s', ?1, 1789760000)",
+            [m_old.to_string()],
+        )
+        .unwrap();
+    dconn
+        .execute(
+            "INSERT INTO message_nodes VALUES (2, 'devin-s', ?1, 1789771814)",
+            [m_1.to_string()],
+        )
+        .unwrap();
+
+    let pass1 = scan(home.path(), &["zcode", "devin"], None, true);
+    assert_eq!(messages(&pass1).len(), 4, "{pass1}");
+
+    // Both stores change before a messages:false scan.
+    zconn
+        .execute(
+            "INSERT INTO model_usage VALUES ('s-2', 'fixture-model', 'fixture-provider', 1794430920000, 60, 8, 0, 0)",
+            [],
+        )
+        .unwrap();
+    let m_2 = json!({"message_id": "m-2", "role": "assistant",
+        "metadata": {"created_at": "2026-09-18T22:51:14Z", "generation_model": "swe-2-max",
+                     "metrics": {"input_tokens": 150, "output_tokens": 20,
+                                 "cache_read_tokens": 0, "cache_creation_tokens": 0}}});
+    dconn
+        .execute(
+            "INSERT INTO message_nodes VALUES (3, 'devin-s', ?1, 1789771874)",
+            [m_2.to_string()],
+        )
+        .unwrap();
+    drop(zconn);
+    drop(dconn);
+
+    let pass2 = scan(home.path(), &["zcode", "devin"], Some(&pass1), false);
+    assert!(messages(&pass2).is_empty());
+
+    // Next messages:true scan sees unchanged stores since pass2: must send new rows without
+    // re-sending old rows from outside the lookback window.
+    let pass3 = scan(home.path(), &["zcode", "devin"], Some(&pass2), true);
+    let sent3 = messages(&pass3);
+    let z_new = util::session_key("zcode", Some("s-2")).unwrap();
+    let z_old = util::session_key("zcode", Some("s-old")).unwrap();
+    let d_new = key16("aac-msg-v1:devin:devin-s:m-2");
+    let d_old = key16("aac-msg-v1:devin:devin-s:m-old");
+    assert!(sent3.iter().any(|m| m["s"] == z_new.as_str()), "{sent3:?}");
+    assert!(sent3.iter().any(|m| m["key"] == d_new.as_str()), "{sent3:?}");
+    assert!(
+        !sent3.iter().any(|m| m["s"] == z_old.as_str()),
+        "messages:false read must not wipe zcode mark and re-send old history: {sent3:?}"
+    );
+    assert!(
+        !sent3.iter().any(|m| m["key"] == d_old.as_str()),
+        "messages:false read must not wipe devin mark and re-send old history: {sent3:?}"
+    );
+
+    let pass4 = scan(home.path(), &["zcode", "devin"], Some(&pass3), true);
+    assert!(messages(&pass4).is_empty(), "steady state must be quiet: {pass4}");
+}
+
+#[cfg(unix)]
+#[test]
+fn antigravity_messages_false_changed_read_preserves_mark_and_sends_new_step() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join(".gemini/antigravity/conversations");
+    fs::create_dir_all(&dir).unwrap();
+    let open_conv = |name: &str| {
+        let conn = Connection::open(dir.join(name)).unwrap();
+        conn.execute_batch("CREATE TABLE steps (idx INTEGER, metadata BLOB)")
+            .unwrap();
+        conn
+    };
+    let old_conn = open_conv("conv-old.db");
+    antigravity_step(&old_conn, 1, 1_794_423_660, b"rec-old");
+    drop(old_conn);
+    let c1 = open_conv("conv-1.db");
+    antigravity_step(&c1, 1, 1_794_430_860, b"rec-1");
+    drop(c1);
+
+    let pass1 = scan(home.path(), &["antigravity"], None, true);
+    assert_eq!(messages(&pass1).len(), 2, "{pass1}");
+
+    let c2 = open_conv("conv-2.db");
+    antigravity_step(&c2, 1, 1_794_430_920, b"rec-2");
+    drop(c2);
+
+    let pass2 = scan(home.path(), &["antigravity"], Some(&pass1), false);
+    assert!(messages(&pass2).is_empty());
+
+    let pass3 = scan(home.path(), &["antigravity"], Some(&pass2), true);
+    let sent3 = messages(&pass3);
+    let new_key = key16("aac-msg-v1:antigravity:antigravity:11:rec-2");
+    let old_key = key16("aac-msg-v1:antigravity:antigravity:11:rec-old");
+    assert!(sent3.iter().any(|m| m["key"] == new_key.as_str()), "{sent3:?}");
+    assert!(
+        !sent3.iter().any(|m| m["key"] == old_key.as_str()),
+        "messages:false read must not wipe antigravity mark and re-send old history: {sent3:?}"
+    );
+
+    let pass4 = scan(home.path(), &["antigravity"], Some(&pass3), true);
+    assert!(messages(&pass4).is_empty(), "steady state must be quiet: {pass4}");
+}
