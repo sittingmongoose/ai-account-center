@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import shlex
 import shutil
+import subprocess
 import sys
 import time
 
@@ -39,6 +40,15 @@ elif mode == "flood":
     sys.stdout.write("x" * 65536)
     sys.stdout.flush()
     sys.stderr.write("x" * 65536)
+elif mode == "lost-ack":
+    remote = subprocess.Popen(
+        ["/bin/sh", "-c", argv[-1]],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    remote.wait()
+    time.sleep(5)
 elif mode == "shipping":
     if tool == "scp":
         if scenario.get("uploadFailure"):

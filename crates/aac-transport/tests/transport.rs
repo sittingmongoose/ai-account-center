@@ -365,6 +365,45 @@ async fn timeout_cancel_and_output_cap_terminate_processes() {
 }
 
 #[tokio::test]
+async fn remote_deadline_stops_the_child_and_grandchild_without_acknowledgement() {
+    let fixture = Fixture::new();
+    fixture.scenario(json!({"mode": "lost-ack"}));
+    let program = r#"
+from pathlib import Path
+import signal, subprocess, sys, time
+
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+root, name = Path(sys.argv[1]), sys.argv[2]
+if name == 'child':
+    subprocess.Popen([sys.executable, '-c', sys.argv[3], str(root), 'grandchild'])
+(root / (name + '-started')).touch()
+time.sleep(3)
+(root / (name + '-survived')).touch()
+"#;
+    let argv = [
+        "python3".into(),
+        "-c".into(),
+        program.into(),
+        fixture.root.path().as_os_str().into(),
+        "child".into(),
+        program.into(),
+    ];
+    let options = CallOptions::new(Duration::from_secs(2), 1024);
+    let result = fixture.computer.execute(&argv, &[], &options).await;
+    assert!(matches!(result, Err(error) if error.cause == Cause::Timeout));
+    for name in ["child", "grandchild"] {
+        assert!(fixture.root.path().join(format!("{name}-started")).exists());
+    }
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    for name in ["child", "grandchild"] {
+        assert!(
+            !fixture.root.path().join(format!("{name}-survived")).exists(),
+            "remote {name} survived the deadline"
+        );
+    }
+}
+
+#[tokio::test]
 async fn clones_limit_a_computer_to_four_concurrent_channels() {
     let fixture = Fixture::new();
     // Each fake ssh holds until the test releases it (TRANS-13), so what overlaps is decided by
