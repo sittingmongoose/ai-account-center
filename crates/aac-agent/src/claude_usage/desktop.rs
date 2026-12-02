@@ -121,11 +121,13 @@ pub(crate) fn login_binding(account: &Value, cache: &Value) -> String {
 }
 
 /// `read_json`: one object of at most 1 MiB (UTF-8, optional BOM). Missing is unavailable.
-fn read_capped(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
+fn read_capped(path: &Path) -> Result<Option<Vec<u8>>, Unavailable> {
     use std::io::Read;
-    let file = std::fs::File::open(path)?;
+    let file = std::fs::File::open(path).map_err(|_| Unavailable::new("unavailable"))?;
     let mut bytes = vec![];
-    file.take(MAX_BYTES as u64 + 1).read_to_end(&mut bytes)?;
+    file.take(MAX_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| Unavailable::new("unavailable"))?;
     Ok((bytes.len() <= MAX_BYTES).then_some(bytes))
 }
 fn parse_json_object(bytes: &[u8]) -> Option<Map<String, Value>> {
@@ -567,7 +569,7 @@ fn code_login_oauth_with(
     if !regular_file(&credentials) {
         return Ok(None);
     }
-    let bytes = read_capped(&credentials).map_err(|_| Unavailable::new("unavailable"))?;
+    let bytes = read_capped(&credentials)?;
     let Some(saved) = bytes.as_deref().and_then(parse_json_object) else {
         return Ok(None);
     };
