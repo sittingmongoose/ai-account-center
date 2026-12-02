@@ -1402,6 +1402,121 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_shared_default_selector_keeps_the_live_desktop_login_beside_an_absent_or_expired_root() {
+        fn fixture_decrypt(
+            root: &Path,
+        ) -> Result<(String, serde_json::Map<String, Value>), crate::claude_usage::Unavailable>
+        {
+            let config = desktop::read_json(&root.join("config.json"))?;
+            desktop::read_json(&root.join("Local State"))?;
+            let account = config
+                .get("lastKnownAccountUuid")
+                .and_then(Value::as_str)
+                .filter(|a| desktop::is_uuid(a))
+                .ok_or(crate::claude_usage::Unavailable::new("needs_sign_in"))?
+                .to_owned();
+            let cache = config
+                .get("testCache")
+                .and_then(Value::as_object)
+                .cloned()
+                .ok_or(crate::claude_usage::Unavailable::new("unavailable"))?;
+            Ok((account, cache))
+        }
+        let write_desktop = |dir: &Path, account: &str, entry_account: &str, expires: i64| {
+            let key = format!(
+                "acct:{entry_account}|22222222-2222-2222-2222-222222222222:33333333-3333-3333-3333-333333333333:https://api.anthropic.com:user:profile"
+            );
+            write(
+                &dir.join("Local State"),
+                json!({"os_crypt":{"encrypted_key":"synthetic"}}),
+            );
+            write(
+                &dir.join("config.json"),
+                json!({
+                    "lastKnownAccountUuid": account,
+                    "testCache": { key: { "token": "synthetic-desktop-token", "expiresAt": expires } }
+                }),
+            );
+        };
+        const LIVE: &str = "11111111-1111-1111-1111-111111111111";
+        const LEGACY: &str = "55555555-5555-5555-5555-555555555555";
+        const OTHER: &str = "77777777-7777-7777-7777-777777777777";
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let ccs = home.join(".ccs");
+        let live_dir = home.join("AppData/Roaming/Claude-home");
+        let legacy_dir = home.join("AppData/Roaming/Claude");
+        write_desktop(&live_dir, LIVE, LIVE, 9_000_000_000_000);
+        write(
+            &ccs.join("claude-desktop-profiles.json"),
+            json!({
+                "version": 1,
+                "profiles": [
+                    {"id":"home","email":"home@example.test","windows":{"isDefault":true,"profilePath":live_dir.to_string_lossy()}}
+                ]
+            }),
+        );
+        let ctx = Context {
+            provider: "claude".into(),
+            platform: "windows",
+            home: home.to_path_buf(),
+            ccs,
+            claude_profile: None,
+        };
+        let inv = || proof::scope(|| inventory_with(&ctx, true, fixture_decrypt));
+        let live_row = |out: &Value| {
+            let rows = out["candidates"].as_array().unwrap();
+            assert_eq!(rows.len(), 1, "{out}");
+            assert_eq!(rows[0]["email"], "home@example.test", "{out}");
+            let selectors: Vec<&str> = rows[0]["selectors"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(Value::as_str)
+                .collect();
+            assert!(selectors.contains(&"claude-profile:default"), "{out}");
+            assert!(selectors.contains(&"claude-profile:home"), "{out}");
+        };
+
+        let alone = inv();
+        live_row(&alone);
+        assert!(alone.get("incompleteSelectors").is_none(), "{alone}");
+        assert!(alone.get("signInNeededSelectors").is_none(), "{alone}");
+
+        write_desktop(&legacy_dir, LEGACY, OTHER, 9_000_000_000_000);
+        let absent = inv();
+        live_row(&absent);
+        assert_eq!(
+            absent["incompleteSelectors"],
+            json!([
+                "claude-desktop-profile:default",
+                "claude-profile:default",
+                "discover"
+            ]),
+            "{absent}"
+        );
+        assert!(absent.get("signInNeededSelectors").is_none(), "{absent}");
+
+        write_desktop(&legacy_dir, LEGACY, LEGACY, 1_000);
+        let expired = inv();
+        let rows = expired["candidates"].as_array().unwrap();
+        assert!(
+            rows.iter().any(|r| r["email"] == "home@example.test"
+                && r["selectors"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!("claude-profile:default"))),
+            "{expired}"
+        );
+        assert_eq!(
+            expired["signInNeededSelectors"],
+            json!(["claude-desktop-profile:default", "claude-profile:default"]),
+            "{expired}"
+        );
+        assert!(expired.get("incompleteSelectors").is_none(), "{expired}");
+    }
+
     /// R67 M1 on real Windows DPAPI: two Windows Desktop profiles survive a corrupt
     /// `~/.claude/.credentials.json` and a corrupt `~/.claude.json`, and corrupting one Desktop
     /// profile's `config.json` marks only that profile incomplete.
