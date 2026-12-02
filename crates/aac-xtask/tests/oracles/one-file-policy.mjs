@@ -12,7 +12,8 @@ import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const ROOT = fileURLToPath(new URL('../..', import.meta.url));
+// `tests/oracles/` under `crates/aac-xtask/`: four levels up is the repository root.
+const ROOT = fileURLToPath(new URL('../../../..', import.meta.url));
 const CUT_RECEIPT = JSON.parse(
   readFileSync(new URL('./one-file-cut-receipt.json', import.meta.url), 'utf8')
 );
