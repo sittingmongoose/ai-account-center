@@ -388,6 +388,25 @@ mod tests {
         assert_eq!(fs::read_dir(&cache.root).unwrap().count(), 0);
     }
 
+    /// REVIEW-aac-agent16 Medium 2: validating a saved copy hashes every compressed byte,
+    /// so with the per-scan allowance spent the cache must not even hash — the caller
+    /// streams instead. (Today the initial hash runs before the allowance starts.)
+    #[test]
+    fn an_exhausted_allowance_serves_no_saved_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rollout.jsonl.zst");
+        fs::write(&path, zstd::bulk::compress(&[b'a'; 8192], 1).unwrap()).unwrap();
+        let mut cache = Cache::beside(&dir.path().join("scan"));
+        assert_eq!(open_first(&mut cache, &path).0, b'a', "copy prepared");
+
+        let mut spent_cache = Cache::beside(&dir.path().join("scan"));
+        spent_cache.remaining = Duration::ZERO;
+        let mut source = fsx::open_regular(&path).unwrap();
+        let (copy, spent) = spent_cache.open(&mut source, &path, KEY);
+        assert!(copy.is_none(), "past the allowance the caller falls back to streaming");
+        assert_eq!(spent, Duration::ZERO);
+    }
+
     #[test]
     fn an_exhausted_allowance_prepares_no_copy() {
         let dir = tempfile::tempdir().unwrap();

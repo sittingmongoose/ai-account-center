@@ -424,6 +424,89 @@ fn an_interior_rewrite_resumes_from_current_bytes_not_the_saved_copy() {
     );
 }
 
+/// REVIEW-aac-agent16 Medium 1: the same interior rewrite, but the new archive's turn
+/// context names a different model. The saved parser state (model, cumulative totals)
+/// describes the old bytes, so a resume must be refused and the file read fresh: every
+/// row then belongs to the new model. Serving the rebuilt copy with the old state would
+/// attribute the resumed turns to the old model.
+#[test]
+fn an_interior_rewrite_of_the_model_restarts_with_a_clean_parser_state() {
+    let home = tempfile::tempdir().unwrap();
+    let ccs = home.path().join("test-ccs");
+    fs::create_dir(&ccs).unwrap();
+    let env = Env::from([
+        ("HOME".to_string(), home.path().to_string_lossy().into_owned()),
+        ("PATH".to_string(), String::new()),
+        ("CCS_HOME".to_string(), ccs.to_string_lossy().into_owned()),
+    ]);
+    let joined = |model: &str| -> Vec<u8> {
+        lines_at(1_793_677_111_000, 120, 16_000, model)
+            .iter()
+            .flat_map(|line| [line.as_bytes(), b"\n".as_slice()])
+            .flatten()
+            .copied()
+            .collect()
+    };
+    let archive_a = sandwiched_log(&joined("gpt-6.1-sol"));
+    let archive_b = sandwiched_log(&joined("gpt-6.2-sol"));
+    assert_eq!(archive_a.len(), archive_b.len());
+    assert_eq!(&archive_a[..256], &archive_b[..256], "same print head");
+    assert_eq!(&archive_a[archive_a.len() - 256..], &archive_b[archive_b.len() - 256..], "same print tail");
+
+    let path = home.path().join(".codex/sessions/2026/11/03").join(NAME);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, &archive_a).unwrap();
+
+    let mut prints: Map<String, Value> = Map::new();
+    let mut totals = Totals::default();
+    let step = |prints: &mut Map<String, Value>, totals: &mut Totals| -> bool {
+        let mut ask = request();
+        ask.fingerprints = json!({ "codex": prints.clone() }).as_object().unwrap().clone();
+        ask.line_budget = Some(25);
+        let answer = protocol::scan_persistent(&ask, home.path(), &env);
+        let fresh = answer["kinds"]["codex"]["fingerprints"].as_object().unwrap().clone();
+        for (key, print) in &fresh {
+            match print.get("readFrom").and_then(Value::as_u64) {
+                Some(from) => assert_eq!(
+                    prints.get(key).and_then(|p| p["readThrough"].as_u64()),
+                    Some(from),
+                    "a resumed answer starts where the last one stopped"
+                ),
+                None => *totals = Totals::default(),
+            }
+            prints.insert(key.clone(), print.clone());
+        }
+        add(totals, &answer);
+        !fresh.is_empty() && fresh.values().all(|p| p.get("readThrough").is_none())
+    };
+
+    assert!(!step(&mut prints, &mut totals));
+    assert!(!step(&mut prints, &mut totals));
+    assert!(totals.sessions[4] > 0 && totals.sessions[4] < 120);
+    let cache = ccs.join("analytics-scan-index-v1-decoded");
+    assert_eq!(fs::read_dir(&cache).unwrap().count(), 1, "copy prepared");
+
+    let stamp = fs::metadata(&path).unwrap().modified().unwrap();
+    fs::write(&path, &archive_b).unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(stamp)
+        .unwrap();
+
+    for _ in 0..100 {
+        if step(&mut prints, &mut totals) {
+            break;
+        }
+    }
+    assert_eq!(totals.sessions[4], 120, "every turn counted once: {totals:?}");
+    assert!(
+        totals.hours.keys().all(|(_, model)| model == "gpt-6.2-sol"),
+        "a changed archive restarts clean, so no row keeps the old model: {totals:?}"
+    );
+}
+
 #[test]
 fn a_single_frame_log_is_read_across_calls_without_counting_twice() {
     let home = tempfile::tempdir().unwrap();
