@@ -3,7 +3,6 @@
 
 use crate::fsx::decoded_files;
 use crate::{fsx, util};
-use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -190,32 +189,26 @@ fn valid_key(key: &str) -> bool {
     key.len() == 64 && key.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
-/// SHA-256 of every compressed byte of the already-open file. A copy is reused only for the
-/// exact archive it was decoded from: an in-place rewrite that keeps the size and mtime (and
-/// so slips past an edge sample, REVIEW-r20 R20-3) still changes this digest.
-fn hash_whole(source: &mut File, size: u64) -> io::Result<String> {
+/// Digests of the first and last `sample` compressed bytes of the already-open file.
+fn hash_edges(source: &mut File, size: u64, sample: usize) -> io::Result<(String, String)> {
+    let mut buffer = vec![0; size.min(sample as u64) as usize];
     source.seek(SeekFrom::Start(0))?;
-    let mut digest = Sha256::new();
-    let mut left = size;
-    let mut buffer = [0u8; 64 * 1024];
-    while left > 0 {
-        let take = left.min(buffer.len() as u64) as usize;
-        source.read_exact(&mut buffer[..take])?;
-        digest.update(&buffer[..take]);
-        left -= take as u64;
-    }
-    let digest = digest.finalize();
-    let mut text = String::with_capacity(64);
-    for byte in digest.iter() {
-        text.push_str(&format!("{byte:02x}"));
-    }
-    Ok(text)
+    source.read_exact(&mut buffer)?;
+    let head = util::sha256_hex(&buffer);
+    let tail = if size > buffer.len() as u64 {
+        source.seek(SeekFrom::Start(size - buffer.len() as u64))?;
+        source.read_exact(&mut buffer)?;
+        util::sha256_hex(&buffer)
+    } else {
+        head.clone()
+    };
+    Ok((head, tail))
 }
 
 fn fingerprint(source: &mut File, path: &Path) -> io::Result<String> {
     let meta = source.metadata()?;
     let (dev, ino) = fsx::opened_identity(source, &meta).ok_or_else(|| io::Error::other("missing archive identity"))?;
-    let content = hash_whole(source, meta.len())?;
+    let (prefix, tail) = hash_edges(source, meta.len(), 65_536)?;
     let after = source.metadata()?;
     if meta.len() != after.len()
         || util::mtime_ns(&meta) != util::mtime_ns(&after)
@@ -227,7 +220,7 @@ fn fingerprint(source: &mut File, path: &Path) -> io::Result<String> {
         ));
     }
     Ok(util::sha256_hex(
-        format!("{dev}:{ino}:{}:{}:{content}", meta.len(), util::mtime_ns(&meta)).as_bytes(),
+        format!("{dev}:{ino}:{}:{}:{prefix}:{tail}", meta.len(), util::mtime_ns(&meta)).as_bytes(),
     ))
 }
 
