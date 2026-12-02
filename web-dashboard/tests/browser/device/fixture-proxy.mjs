@@ -305,7 +305,7 @@ const server = http.createServer((req, res) => {
 		// The page sends answers to the cards above, which only this proxy invented: forwarded to the real
 		// server every entry came back refused and a device tap always ended "Sent 0" (TOOL-ISSUES row 38).
 		// Answer it here from the same view GET /api/status serves, per entry, in the shape
-		// web-dashboard/leptos/src/api.rs reads (and dev/serve.mjs uses). Nothing is kept: a reload shows
+		// web-dashboard/leptos/src/api.rs reads (and aac-xtask dev serve uses). Nothing is kept: a reload shows
 		// the card open again.
 		const chunks = [];
 		req.on('data', (d) => chunks.push(d)).on('end', () => {

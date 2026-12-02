@@ -1592,7 +1592,7 @@ fn cli_edge_and_retired_bins_contract() {
             .env("CI", "1")
             .env("NO_COLOR", "1")
             .output()
-            .unwrap()
+            .unwrap_or_else(|err| panic!("failed to launch {}: {err}", exe.display()))
     };
 
     // Core help, version, dashboard help, and config alias help exit 0 with ASCII text.
@@ -1738,7 +1738,7 @@ fn cli_usage_hub_and_proxy_commands() {
             .env("CI", "1")
             .env("NO_COLOR", "1")
             .output()
-            .unwrap()
+            .unwrap_or_else(|err| panic!("failed to launch {}: {err}", bin.display()))
     };
 
     // 1. usage-hub: status (off) -> generate requires --stdout -> generate --stdout -> duplicate refused -> status (on) -> rotate -> off.

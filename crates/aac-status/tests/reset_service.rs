@@ -117,6 +117,7 @@ fn run(ledger: &Ledger) -> Vec<std::result::Result<Value, &'static str>> {
         4,
         json!({"key": key, "caller": caller, "snapshot": snapshot(&ledger.db, 1, 100.0)}),
     );
+    assert_eq!(prepared.as_ref().unwrap()["account"]["label"], "synthetic-principal");
     let token = prepared.as_ref().unwrap()["confirmationToken"]
         .as_str()
         .unwrap()
@@ -144,6 +145,7 @@ fn run(ledger: &Ledger) -> Vec<std::result::Result<Value, &'static str>> {
         8,
         json!({"key": key, "caller": caller, "token": token, "snapshot": snapshot(&ledger.db, 1, 100.0)}),
     );
+    assert_eq!(write.as_ref().unwrap()["routeAccount"], ACCOUNT);
     let attempt = write.as_ref().unwrap()["attemptKey"].as_str().unwrap().to_owned();
     out.push(write);
     out.push(ledger.call("pending", 9, json!({})));

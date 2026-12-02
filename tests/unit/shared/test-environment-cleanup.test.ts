@@ -1,10 +1,13 @@
 import { describe, expect, it, afterEach } from 'bun:test';
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
 const helperPath = path.resolve(import.meta.dir, '../../shared/fixtures/test-environment.js');
+// Resolve the Node executable before timing individual cleanup cases. A PATH launcher can
+// bootstrap its own runtime on every call inside the isolated test home.
+const node = execFileSync('node', ['-p', 'process.execPath'], { encoding: 'utf8', timeout: 5000 }).trim();
 // The helper is CommonJS; load it through createRequire or import default.
 // Bun handles CJS interop, so we use require-equivalent via import.
 const helper = await import(helperPath);
@@ -26,7 +29,7 @@ async function runChildThatCreatesHome(signal?: string) {
   `;
   if (!signal) {
     // Normal exit: use spawnSync so we reliably capture stdout even when the child exits immediately.
-    const res = spawnSync('node', ['-e', script], {
+    const res = spawnSync(node, ['-e', script], {
       encoding: 'utf8',
       env: { ...process.env },
       timeout: 5000,
@@ -35,7 +38,7 @@ async function runChildThatCreatesHome(signal?: string) {
     const home = (res.stdout || '').trim().split('\n')[0];
     return home;
   }
-  const child = Bun.spawn(['node', '-e', script], {
+  const child = Bun.spawn([node, '-e', script], {
     stdout: 'pipe',
     stderr: 'pipe',
     env: { ...process.env },

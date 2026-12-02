@@ -1,6 +1,9 @@
 //! The native boot publishes its own dashboard without an HTTP feed producer.
 #![cfg(unix)]
 #![allow(clippy::unwrap_used)]
+#[path = "support/private_root.rs"]
+mod support;
+
 use aac_http::{
     Boot, NativeAccountUsage,
     account_usage::{AccountUsageCache, Desktop, producer::CompanionInputs},
@@ -68,7 +71,7 @@ fn fixture_boot(root: &Path) -> (std::path::PathBuf, Vec<u8>) {
 
 #[tokio::test]
 async fn native_boot_builds_all_selectors_from_private_settings_without_a_feed() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = support::private_root("aac-nc-").unwrap();
     let root = fs::canonicalize(dir.path()).unwrap();
     let (folder, input) = fixture_boot(&root);
     let measured_source = json!({
@@ -283,7 +286,7 @@ async fn binary_serves_the_native_accounts_route_without_generation_headers() {
     use std::process::Stdio;
     use tokio::{io::AsyncWriteExt, process::Command};
 
-    let dir = tempfile::tempdir().unwrap();
+    let dir = support::private_root("aac-nc-").unwrap();
     let root = fs::canonicalize(dir.path()).unwrap();
     let (folder, mut input) = fixture_boot(&root);
     private_file(

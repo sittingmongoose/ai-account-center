@@ -71,7 +71,13 @@ browser-check run web-dashboard/tests/browser/checks --grep 'status real pins' \
 - **Private output guard.** Real-pins captures contain full thread/sheet text and optional screenshots and must stay outside any Git checkout, repository artifacts, and CI uploads. Both `browser-check.config.mjs` setup and `status-real-pins.check.mjs` refuse a `--out` directory that resolves inside a Git checkout (including worktrees and symlinks).
 - **Nothing else is real.** HOME and every other home-like variable stay temporary, the doorbell is off, and nothing is answered.
 
-`checks/status-page.check.mjs` and `checks/scoreboard-page.check.mjs` cover the Status and Scoreboard pages: deck flows, the layout in each format (with `?safe=t,r,b,l` giving the measured Duo insets), the `?embed=1` page drawing no chrome, and honest words when `spendByStream` or `byModel` are missing. `frames/` (its own config) shoots whole-page images for review: `browser-check run web-dashboard/tests/browser/frames --set out=<folder>`, needing only `web-dashboard/leptos/pkg` built.
+`checks/status-page.check.mjs` and `checks/scoreboard-page.check.mjs` cover the Status and Scoreboard pages: deck flows, the layout in each format (with `?safe=t,r,b,l` giving the measured Duo insets), the `?embed=1` page drawing no chrome, and honest words when `spendByStream` or `byModel` are missing.
+
+The `frames/` kit shoots whole-page images for review with
+`browser-check run web-dashboard/tests/browser/frames --set out=<folder>`.
+It needs a built `web-dashboard/leptos/pkg` and a prebuilt `aac-xtask` executable.
+See the [Leptos build notes](../../leptos/NOTES.md#status-and-scoreboard-redesign-2026-11-09)
+for the default executable path and the `AAC_XTASK_BINARY` override.
 
 Frames that aren't listed are saved as snaps for `browser-check diff <base run> <candidate run>`.
 

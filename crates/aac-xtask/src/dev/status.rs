@@ -80,20 +80,21 @@ fn live_view(fixtures: &Fixtures, now: DateTime<Utc>) -> Result<Value, Box<dyn E
 pub(super) fn answers(fixtures: &Fixtures, data: &Value) -> Response {
     let answers = match data.get("answers") {
         None | Some(Value::Null) => &[][..],
-        Some(Value::Array(answers)) if answers.iter().all(valid_answer) => answers.as_slice(),
+        Some(Value::Array(answers))
+            if answers.iter().all(|answer| answer["cardId"].is_string()) =>
+        {
+            answers.as_slice()
+        }
         _ => return StatusCode::BAD_REQUEST.into_response(),
     };
 
     match apply_answers(fixtures, answers) {
         Ok(results) => success(json!({"results": results})),
+        Err(err) if err.kind() == io::ErrorKind::InvalidInput => {
+            StatusCode::BAD_REQUEST.into_response()
+        }
         Err(err) => fixture_error(&err),
     }
-}
-
-fn valid_answer(answer: &Value) -> bool {
-    answer["cardId"].is_string()
-        && (matches!(answer["kind"].as_str(), Some("done" | "object"))
-            || answer["choice"].is_array())
 }
 
 fn apply_answers(fixtures: &Fixtures, answers: &[Value]) -> io::Result<Vec<Value>> {
@@ -119,11 +120,12 @@ fn apply_answer(cards: &mut Value, input: &Value) -> io::Result<Value> {
             json!({"cardId": id, "outcome": "card_changed", "code": "card_changed", "error": "The question changed."}),
         );
     };
-    let now = iso(Utc::now().timestamp_millis());
     let choice = match input["kind"].as_str() {
         Some(kind @ ("done" | "object")) => json!([kind]),
-        _ => input["choice"].clone(),
+        _ if input["choice"].is_array() => input["choice"].clone(),
+        _ => return Err(io::ErrorKind::InvalidInput.into()),
     };
+    let now = iso(Utc::now().timestamp_millis());
     if choice.as_array().is_some_and(Vec::is_empty) {
         let mut note = json!({"at": now, "delivery": {"state": "rang", "at": now, "detail": ""}});
         copy_field(input, &mut note, "note");

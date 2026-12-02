@@ -301,6 +301,7 @@ fn serves_shells_and_media_ranges() {
     assert_eq!(full.header("content-type"), Some("video/mp4"));
     for (range, start, end) in [
         ("bytes=1-5", 1, 5),
+        ("bytes=0-1,4-5", 0, 1),
         ("bytes=5-", 5, full.body.len() - 1),
         ("bytes=-5", full.body.len() - 5, full.body.len() - 1),
     ] {
@@ -313,6 +314,21 @@ fn serves_shells_and_media_ranges() {
         assert_eq!(partial.body, full.body[start..=end], "{range}");
     }
     assert_eq!(server.get("/app/nothing").status, 404);
+}
+
+#[test]
+fn missing_routes_keep_the_plain_404_without_a_media_type() {
+    let server = Server::start(None);
+    for (method, path) in [
+        ("GET", "/api/status/files/missing.mp4"),
+        ("GET", "/api/logins/delivery/missing"),
+        ("POST", "/api/accounts/synthetic-account/reset-claims"),
+    ] {
+        let reply = server.request(method, path, "", "");
+        assert_eq!(reply.status, 404, "{method} {path}");
+        assert_eq!(reply.header("content-type"), None, "{method} {path}");
+        assert_eq!(reply.body, b"not found", "{method} {path}");
+    }
 }
 
 #[test]
@@ -455,6 +471,30 @@ fn status_answers_edit_only_the_in_memory_fixture_until_reset() {
         answer(18, json!(["choice"]))["results"][0]["code"],
         "card_changed"
     );
+    let post_answers = |answers| {
+        let body = json!({"answers": answers}).to_string();
+        server.request("POST", "/api/status/answers", "", &body)
+    };
+    let reply = post_answers(json!([
+        {"cardId": "missing", "cardSeq": 1, "cardSha256": "missing"},
+        {"cardId": "fixture-question", "cardSeq": 17, "cardSha256": "fixture", "choice": []}
+    ]));
+    assert_eq!(reply.status, 200);
+    assert_eq!(
+        reply.json(),
+        json!({"results": [
+            {"cardId": "missing", "outcome": "card_changed", "code": "card_changed", "error": "The question changed."},
+            {"cardId": "fixture-question", "outcome": "recorded", "code": "", "error": ""}
+        ]})
+    );
+    let cards_before = status()["cards"].clone();
+    let reply = post_answers(json!([
+        {"cardId": "fixture-question", "cardSeq": 17, "cardSha256": "fixture", "choice": []},
+        {"cardId": "fixture-question", "cardSeq": 17, "cardSha256": "fixture"}
+    ]));
+    assert_eq!(reply.status, 400);
+    assert_eq!(status()["cards"], cards_before);
+    assert_eq!(server.get("/__reset").status, 200);
     assert_eq!(answer(17, json!([]))["results"][0]["outcome"], "recorded");
     assert_eq!(
         status()["cards"]["open"][0]["notes"][0]["note"],

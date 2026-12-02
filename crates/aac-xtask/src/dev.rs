@@ -289,7 +289,7 @@ fn fixture_error(err: &dyn Error) -> Response {
 }
 
 fn not_found() -> Response {
-    (StatusCode::NOT_FOUND, "not found").into_response()
+    (StatusCode::NOT_FOUND, Body::from("not found")).into_response()
 }
 
 fn basename(path: &str) -> Option<&str> {
@@ -367,7 +367,8 @@ fn media(path: &Path, headers: &HeaderMap) -> Response {
 }
 
 fn byte_range(raw: &str) -> Option<(Option<usize>, Option<usize>)> {
-    let (start, end) = raw.strip_prefix("bytes=")?.split_once('-')?;
+    let first = raw.split(',').next()?.trim();
+    let (start, end) = first.strip_prefix("bytes=")?.split_once('-')?;
     let number = |text: &str| {
         if text.is_empty() {
             Some(None)

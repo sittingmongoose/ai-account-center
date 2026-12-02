@@ -292,9 +292,10 @@ async fn g4_corpus_matches_the_typescript_coordinator() {
     let corpus = load_corpus();
     let scenarios = corpus.as_array().expect("scenarios");
     let mut checked = 0;
-    // The corpus's cache keys are bound to this fixed fixture root. Serialize cooperating test
-    // processes instead of moving the root: concurrent runs otherwise share coordinator state.
-    let lock_path = std::env::temp_dir().join("aac-g4-parity.lock");
+    // The TypeScript corpus hashes this exact path. All runs lock the same root, regardless of
+    // TMPDIR, so concurrent processes cannot share coordinator state.
+    let fixture_root = PathBuf::from("/tmp/aac-g4-parity");
+    let lock_path = fixture_root.with_extension("lock");
     let _lock_file = std::fs::OpenOptions::new()
         .create(true)
         .write(true)
@@ -305,7 +306,7 @@ async fn g4_corpus_matches_the_typescript_coordinator() {
     let mut diffs: Vec<String> = Vec::new();
     for scenario in scenarios {
         let name = scenario["name"].as_str().unwrap_or("?");
-        let ccs_dir = std::env::temp_dir().join("aac-g4-parity").join(name);
+        let ccs_dir = fixture_root.join(name);
         let _ = std::fs::remove_dir_all(&ccs_dir);
         std::fs::create_dir_all(&ccs_dir).expect("ccs");
         let tgt = target(&scenario["target"], ccs_dir.clone());
