@@ -223,7 +223,7 @@ fn postinstall() -> i32 {
             "AI Account Center storage could not be prepared: the package root cannot be located.",
         );
     };
-    let ccs = match install_gate::ccs_dir_from(|key| env::var(key).ok()) {
+    let ccs = match install_gate::ccs_dir_from(|key| env::var_os(key)) {
         Ok(dir) => dir,
         Err(error) => {
             return failure(&format!(

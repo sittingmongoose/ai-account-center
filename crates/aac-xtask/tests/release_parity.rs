@@ -151,6 +151,60 @@ fn deploy_refusal_and_override() {
         }
     }
 }
+
+#[test]
+fn lineage_check_refuses_an_excluded_ledger_through_dot_segments() {
+    let dir = tempfile::tempdir().expect("fixture checkout");
+    let root = dir.path();
+    fs::write(root.join("Cargo.toml"), "[workspace]\n").expect("workspace");
+    fs::create_dir_all(root.join("config/tables")).expect("tables");
+    fs::write(root.join("config/tables/providers.json"), "{}").expect("providers");
+    fs::create_dir(root.join("dist")).expect("dist");
+    let package = "a".repeat(40);
+    let deployed = "b".repeat(40);
+    fs::write(
+        root.join("dist/build-info.json"),
+        json!({"version":1,"commit":package,"branch":"main","dirty":false,"onMain":true,"lineage":[package]}).to_string(),
+    )
+    .expect("build metadata");
+    for storage in ["storage", "storage/.ccs"] {
+        fs::create_dir_all(root.join(storage)).expect("storage");
+        fs::write(
+            root.join(storage).join("deployed-build.json"),
+            json!({"version":1,"commit":deployed,"branch":"fix/retained","dirty":false})
+                .to_string(),
+        )
+        .expect("deployment ledger");
+    }
+
+    let results = [
+        ("CCS_DIR", root.join("missing/../storage")),
+        ("CCS_HOME", PathBuf::from("missing/../storage")),
+    ]
+    .map(|(key, path)| {
+        Command::new(env!("CARGO_BIN_EXE_aac-xtask"))
+            .args(["release", "lineage", "check"])
+            .current_dir(root)
+            .env_remove("CCS_DIR")
+            .env("CCS_HOME", root)
+            .env_remove("AAC_ALLOW_DEPLOY_REGRESSION")
+            .env(key, path)
+            .output()
+            .expect("lineage check")
+    });
+    assert_eq!(
+        results.each_ref().map(|output| output.status.code()),
+        [Some(1), Some(1)]
+    );
+    for output in results {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("does not contain bbbbbbbb (fix/retained)"),
+            "{stderr}"
+        );
+    }
+}
+
 #[test]
 fn private_directory_preserves_existing() {
     let dir = scratch();

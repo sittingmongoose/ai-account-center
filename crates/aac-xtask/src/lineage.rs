@@ -118,15 +118,9 @@ fn describe(v: &Value) -> String {
 }
 /// Resolve compatible account storage environment settings.
 pub fn ccs_dir() -> Result<PathBuf> {
-    let cwd = std::env::current_dir()?;
-    if let Some(v) = std::env::var_os("CCS_DIR").filter(|v| !v.is_empty()) {
-        return Ok(cwd.join(v));
-    }
-    let home = std::env::var_os("CCS_HOME")
-        .filter(|v| !v.is_empty())
-        .or_else(|| std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }))
-        .ok_or("Cannot locate home directory")?;
-    Ok(cwd.join(home).join(".ccs"))
+    Ok(aac_files::install_gate::ccs_dir_from(|key| {
+        std::env::var_os(key)
+    })?)
 }
 /// Require the exact clean landed release checkout.
 pub fn require_landed(root: &Path, v: &Value, expected: &str) -> Result<()> {

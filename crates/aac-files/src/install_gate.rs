@@ -11,6 +11,7 @@
 
 use crate::read::{self, Read, ReadPolicy};
 use serde_json::{Value, json};
+use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -219,17 +220,31 @@ pub fn home() -> Option<PathBuf> {
 }
 
 /// `CCS_DIR`, else `<CCS_HOME|home>/.ccs`, resolved against the working directory.
-pub fn ccs_dir_from(env: impl Fn(&str) -> Option<String>) -> io::Result<PathBuf> {
+pub fn ccs_dir_from(env: impl Fn(&str) -> Option<OsString>) -> io::Result<PathBuf> {
     let cwd = std::env::current_dir()?;
+    let resolve = |selected: PathBuf| {
+        // Windows drive-relative paths use the selected drive's working directory.
+        #[cfg(windows)]
+        let selected = if !selected.has_root()
+            && matches!(
+                selected.components().next(),
+                Some(std::path::Component::Prefix(_))
+            ) {
+            std::path::absolute(&selected)?
+        } else {
+            selected
+        };
+        crate::path::node::resolve(&cwd, &selected).map_err(io::Error::other)
+    };
     if let Some(dir) = env("CCS_DIR").filter(|v| !v.is_empty()) {
-        return Ok(cwd.join(dir));
+        return resolve(dir.into());
     }
     let base = env("CCS_HOME")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .or_else(home)
         .ok_or_else(|| invalid("Cannot locate home directory"))?;
-    Ok(cwd.join(base).join(".ccs"))
+    Ok(resolve(base)?.join(".ccs"))
 }
 
 /// Validate installed command metadata and required payloads; `suffix` is `.exe` on Windows.
@@ -282,6 +297,30 @@ mod tests {
     fn ledger(dir: &Path, value: Value) {
         fs::create_dir_all(dir).expect("dir");
         fs::write(dir.join(LEDGER), value.to_string()).expect("ledger");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn installer_resolves_windows_storage_path_forms() {
+        let cwd = std::env::current_dir().expect("working directory");
+        let drive_cwd = std::path::absolute("C:.").expect("drive working directory");
+        for (selected, expected) in [
+            (r"missing\..\storage", cwd.join("storage")),
+            (r"C:missing\..\storage", drive_cwd.join("storage")),
+            (r"\missing\..\storage", cwd.join(r"\storage")),
+            (r"C:\missing\..\storage", PathBuf::from(r"C:\storage")),
+            (
+                r"\\server\share\missing\..\storage",
+                PathBuf::from(r"\\server\share\storage"),
+            ),
+        ] {
+            assert_eq!(
+                ccs_dir_from(|key| (key == "CCS_DIR").then(|| selected.into()))
+                    .expect("resolved installer path"),
+                expected,
+                "{selected}"
+            );
+        }
     }
 
     #[test]
