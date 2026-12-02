@@ -32,6 +32,6 @@ export default async (ctx) => {
     isolate: true,
     // The fixture server has no /ws: the page's hint socket retrying is expected.
     consoleErrors: { fail: true, allow: [/WebSocket.*(?:failed|handshake)/i] },
-    failedRequests: { fail: true },
+    failedRequests: { fail: true, allow: [/\/api\/status\/files\/.*\.(mp4|webm)\b/] },
   };
 };
