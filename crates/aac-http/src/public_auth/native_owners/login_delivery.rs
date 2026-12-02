@@ -23,7 +23,7 @@
 //! names the action and the fingerprint the page showed. A rotating sign-in is refused by its
 //! type, and any identity mismatch (another account or kind under the id, another computer
 //! answering, a login that changed since it was confirmed) refuses that computer's write.
-use super::NativeOwners;
+use super::{LoginEventSink, NativeOwners};
 use crate::{
     account_reads::public_account_id,
     agent_transport::{LoginReply, Selector},
@@ -1666,13 +1666,13 @@ pub(super) fn attention(root: &std::path::Path, at: i64) -> LoginAttention {
 }
 
 async fn flush_activity(
-    host: &super::super::owner_host::OwnerHost,
+    sink: &LoginEventSink,
     store: &std::sync::Arc<aac_files::OwnedStore>,
     registry: &mut Registry,
     at: i64,
 ) {
     if !registry.pending_events.is_empty()
-        && host.record_login_events(&registry.pending_events).await
+        && sink.record(&registry.pending_events).await
     {
         let mut saved = registry.clone();
         saved.pending_events.clear();
@@ -1688,13 +1688,17 @@ async fn flush_activity(
     }
     let records = activity::expiry_records(registry, at);
     for batch in records.chunks(aac_store::logins::BATCH_LIMIT) {
-        if !host.record_login_events(batch).await {
+        if !sink.record(batch).await {
             break;
         }
     }
 }
 
-pub(super) async fn activity_job(native: NativeOwners, cancel: aac_transport::CancellationToken) {
+pub(super) async fn activity_job(
+    native: NativeOwners,
+    sink: LoginEventSink,
+    cancel: aac_transport::CancellationToken,
+) {
     let mut ticker = tokio::time::interval(std::time::Duration::from_secs(60));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
@@ -1702,9 +1706,6 @@ pub(super) async fn activity_job(native: NativeOwners, cancel: aac_transport::Ca
             _ = cancel.cancelled() => return,
             _ = ticker.tick() => (),
         }
-        let Some(host) = native.login_event_host.upgrade() else {
-            return;
-        };
         let root = native.agents.root().to_owned();
         let at = now();
         let due = tokio::task::spawn_blocking(move || {
@@ -1722,7 +1723,7 @@ pub(super) async fn activity_job(native: NativeOwners, cancel: aac_transport::Ca
                     if let Ok(Ok((store, mut registry))) =
                         tokio::task::spawn_blocking(move || read_registry(&owner)).await
                     {
-                        flush_activity(&host, &std::sync::Arc::new(store), &mut registry, now()).await;
+                        flush_activity(&sink, &std::sync::Arc::new(store), &mut registry, now()).await;
                     }
                 })
                 .await;
@@ -1831,12 +1832,12 @@ pub(super) async fn handle(native: &NativeOwners, action: Action, request: Reque
                         .map_err(|_| Refuse::Registry)??;
                 let store = std::sync::Arc::new(store);
                 let at = now();
-                let host = native.login_event_host.upgrade();
-                let operation = if let Some(host) = &host
+                let sink = native.login_event_sink.as_ref();
+                let operation = if let Some(sink) = sink
                     && !matches!(action, Action::View | Action::Check | Action::Trust)
                 {
                     if registry.pending_events.len() + known.len() > aac_store::logins::BATCH_LIMIT {
-                        flush_activity(host, &store, &mut registry, at).await;
+                        flush_activity(sink, &store, &mut registry, at).await;
                     }
                     if registry.pending_events.len() + known.len() > aac_store::logins::BATCH_LIMIT {
                         return Err(Refuse::Registry);
@@ -1892,8 +1893,8 @@ pub(super) async fn handle(native: &NativeOwners, action: Action, request: Reque
                 })
                 .await
                 .map_err(|_| Refuse::Registry)??;
-                if let Some(host) = host {
-                    flush_activity(&host, &store, &mut registry, at).await;
+                if let Some(sink) = sink {
+                    flush_activity(sink, &store, &mut registry, at).await;
                 }
                 native.changed();
                 Ok(match receipt {

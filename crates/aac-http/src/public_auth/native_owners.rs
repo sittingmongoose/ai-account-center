@@ -107,9 +107,29 @@ pub(crate) struct NativeOwners {
     trash: Option<Arc<lifecycle_trash::Trash>>,
     events: DashboardEvents,
     usage: Option<Arc<Usage>>,
-    login_event_host: std::sync::Weak<super::owner_host::OwnerHost>,
+    login_event_sink: Option<LoginEventSink>,
     writes: bool,
     limits: Limits,
+}
+
+#[derive(Clone)]
+enum LoginEventSink {
+    Public(std::sync::Weak<super::owner_host::OwnerHost>),
+    #[cfg(unix)]
+    Private(Arc<crate::store_host::StoreHost>),
+}
+
+impl LoginEventSink {
+    async fn record(&self, records: &[aac_store::logins::Record]) -> bool {
+        match self {
+            Self::Public(host) => match host.upgrade() {
+                Some(host) => host.record_login_events(records).await,
+                None => false,
+            },
+            #[cfg(unix)]
+            Self::Private(store) => store.submit_login_events(records).await,
+        }
+    }
 }
 
 pub(crate) struct Jobs {
@@ -408,11 +428,10 @@ impl NativeOwners {
                 cancel.clone(),
             ));
         }
-        let login_event_host = if groups.writes && !crate::store_host::disabled_for_public(&root) {
-            status.clone()
-        } else {
-            std::sync::Weak::new()
-        };
+        let login_event_sink = (groups.lifecycle
+            && status.strong_count() > 0
+            && !crate::store_host::disabled_for_public(&root))
+        .then(|| LoginEventSink::Public(status.clone()));
         let usage = if groups.collection {
             let build = env!("AAC_BUILD_COMMIT");
             let commit = build.get(..8).filter(|_| {
@@ -479,13 +498,11 @@ impl NativeOwners {
             trash,
             events,
             usage,
-            login_event_host,
+            login_event_sink,
             writes: groups.writes,
             limits: Limits::new(),
         };
-        if native.login_event_host.upgrade().is_some() {
-            jobs.login_activity = Some(tokio::spawn(login_delivery::activity_job(native.clone(), cancel)));
-        }
+        native.start_login_activity(&mut jobs);
         Ok((native, jobs))
     }
 
@@ -536,6 +553,27 @@ impl NativeOwners {
         signins: &ClaudeSignInRenewalReader,
     ) -> Option<Value> {
         self.usage.as_ref()?.share_sample(cache, signins).await
+    }
+
+    fn start_login_activity(&self, jobs: &mut Jobs) {
+        if let Some(sink) = self.login_event_sink.clone() {
+            jobs.login_activity = Some(tokio::spawn(login_delivery::activity_job(
+                self.clone(),
+                sink,
+                jobs.cancel.clone(),
+            )));
+        }
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn with_login_store(
+        mut self,
+        mut jobs: Jobs,
+        store: Option<Arc<crate::store_host::StoreHost>>,
+    ) -> (Self, Jobs) {
+        self.login_event_sink = store.map(LoginEventSink::Private);
+        self.start_login_activity(&mut jobs);
+        (self, jobs)
     }
 
     #[cfg(unix)]
@@ -603,7 +641,7 @@ impl NativeOwners {
                 trash: Some(trash),
                 events,
                 usage: Some(Arc::new(usage)),
-                login_event_host: std::sync::Weak::new(),
+                login_event_sink: None,
                 writes: true,
                 limits: Limits::new(),
             },

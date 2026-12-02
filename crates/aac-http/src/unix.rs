@@ -2138,7 +2138,7 @@ async fn serve_inner(
         .zip(native.as_ref())
         .filter(|_| boot.native_lifecycle)
         .map(|(producer, native)| {
-            crate::public_auth::native_owners::NativeOwners::for_private_lifecycle(
+            let (owner, jobs) = crate::public_auth::native_owners::NativeOwners::for_private_lifecycle(
                 agents.clone(),
                 owners.clone(),
                 cache.clone(),
@@ -2146,7 +2146,8 @@ async fn serve_inner(
                 approvals.clone(),
                 feeds.clone(),
                 Arc::clone(&native.published),
-            )
+            );
+            owner.with_login_store(jobs, store.clone())
         });
     let (lifecycle, lifecycle_jobs) = lifecycle.unzip();
     crate::reset_source_route::reclaim_orphaned_codex_homes_from_env(&boot.ccs_dir);

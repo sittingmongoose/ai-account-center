@@ -670,6 +670,13 @@ impl StoreHost {
         serde_json::to_string(&result).map_err(|_| "invalid: dashboard sample reply".to_string())
     }
 
+    pub(crate) async fn submit_login_events(&self, records: &[aac_store::logins::Record]) -> bool {
+        let Ok(body) = serde_json::to_string(records) else {
+            return false;
+        };
+        self.call("recordLoginEvents".into(), body).await.is_ok()
+    }
+
     fn record_login_events(&self, args: &str) -> Result<String, String> {
         if args.len() > 128 * 1024 {
             return Err("too_large: login event request too large".into());

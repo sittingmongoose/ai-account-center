@@ -362,11 +362,11 @@ impl OwnerHost {
     }
 
     pub(super) async fn record_login_events(&self, records: &[aac_store::logins::Record]) -> bool {
-        let Ok(body) = serde_json::to_string(records) else {
-            return false;
-        };
         #[cfg(unix)]
         {
+            let Ok(body) = serde_json::to_string(records) else {
+                return false;
+            };
             let principal = r#"{"kind":"session","id":"front-door","role":"service"}"#;
             self.request(
                 "POST",
@@ -383,7 +383,7 @@ impl OwnerHost {
             let Some(store) = self.local().await.and_then(|owners| owners.store.clone()) else {
                 return false;
             };
-            store.call("recordLoginEvents".into(), body).await.is_ok()
+            store.submit_login_events(records).await
         }
     }
 
