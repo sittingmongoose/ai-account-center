@@ -1212,27 +1212,29 @@ fn read_claude_target(
     db: &Path,
     account: &str,
     target: &Target,
-) -> Res<Value> {
+    fallback: bool,
+    expected: Option<&aac_status::reset_claude_source::CapturedIdentity>,
+) -> Result<Value, aac_status::reset_claude_source::ReadFailure> {
+    let before = |code: &'static str| aac_status::reset_claude_source::ReadFailure {
+        code,
+        captured: None,
+    };
     let Target::Claude {
         platform, ssh_host, ..
     } = target
     else {
-        return Err("credential-host-unavailable");
+        return Err(before("credential-host-unavailable"));
     };
-    let agent = claude_agent(ctx, *platform)?;
+    let agent = claude_agent(ctx, *platform).map_err(before)?;
     let command = claude_command(
         ctx,
         *platform,
         ssh_host.as_deref(),
         &agent,
         claude_input(target, None),
-    )?;
-    let body = json!({
-        "op": "sourceClaudeRead",
-        "routeAccount": account,
-        "command": {"executable": command.executable, "args": command.args, "payload": command.payload},
-    });
-    aac_status::reset::service_call(db, body.to_string().as_bytes())
+    )
+    .map_err(before)?;
+    aac_status::reset_claude_source::read_target(db, account, &command, fallback, expected)
 }
 
 fn claude_read_fallback_allowed(err: &str) -> bool {
@@ -1817,10 +1819,15 @@ pub(crate) fn read(ctx: &SourceContext, db: &Path, account: &str) -> Res<Value> 
     if account.starts_with("claude:") {
         let targets = claude_targets(&ctx.ccs, account)?;
         let mut last_err: Option<&'static str> = None;
-        for target in targets {
-            match read_claude_target(ctx, db, account, &target) {
+        let mut captured: Option<aac_status::reset_claude_source::CapturedIdentity> = None;
+        for (index, target) in targets.iter().enumerate() {
+            match read_claude_target(ctx, db, account, target, index > 0, captured.as_ref()) {
                 Ok(snapshot) => return Ok(snapshot),
-                Err(err) => {
+                Err(failure) => {
+                    if let Some(id) = failure.captured {
+                        captured = Some(id);
+                    }
+                    let err = failure.code;
                     if !claude_read_fallback_allowed(err) {
                         return Err(err);
                     }
@@ -2350,6 +2357,420 @@ elif action == 'claim':
             json!({"outcome": "not-sent"})
         );
         assert!(!log_file.exists());
+    }
+
+    #[cfg(unix)]
+    struct DualClaudeFixture {
+        _root: tempfile::TempDir,
+        ctx: SourceContext,
+        db: PathBuf,
+        log_file: PathBuf,
+        state_file: PathBuf,
+    }
+
+    #[cfg(unix)]
+    impl DualClaudeFixture {
+        fn new(initial_state: Value) -> Self {
+            use std::os::unix::fs::PermissionsExt;
+            let root = tempfile::tempdir().unwrap();
+            std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+            let bin = root.path().join("bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            let log_file = root.path().join("calls.jsonl");
+            let state_file = root.path().join("state.json");
+            std::fs::write(&state_file, initial_state.to_string()).unwrap();
+
+            std::fs::write(
+                root.path().join("claude-desktop-profiles.json"),
+                json!({
+                    "version": 1,
+                    "profiles": [{
+                        "id": "dual",
+                        "email": "fixture@example.com",
+                        "windows": {
+                            "launcherName": "Claude (dual)",
+                            "profilePath": "C:\\Users\\fixture\\AppData\\Roaming\\Claude-dual",
+                            "sshHost": "fixture-win"
+                        },
+                        "mac": {
+                            "launcherName": "Claude (dual)",
+                            "profilePath": "/Users/fixture/Library/Application Support/Claude-dual",
+                            "sshHost": "fixture-mac"
+                        }
+                    }]
+                })
+                .to_string(),
+            )
+            .unwrap();
+
+            let fake_ssh = format!(
+                r#"import json, sys
+from pathlib import Path
+argv = sys.argv[1:]
+if '-G' in argv:
+    sys.exit(0)
+sep = argv.index('--')
+alias = argv[sep + 1]
+payload = json.loads(sys.stdin.buffer.read().decode('utf-8'))
+req = payload['request']
+action = req.get('action')
+with Path({log:?}).open('a', encoding='utf-8') as f:
+    f.write(json.dumps({{'alias': alias, 'action': action, 'host': req.get('host')}}) + '\n')
+state = json.loads(Path({state:?}).read_text(encoding='utf-8'))
+cfg = state['win' if alias == 'fixture-win' else 'mac']
+mode = cfg['mode']
+acct = cfg['account']
+org = cfg['org']
+binding = cfg['binding']
+grant_id = cfg['grantId']
+resets_left = cfg['resetsLeft']
+if action == 'capture':
+    if mode == 'capture-down':
+        sys.exit(255)
+    if mode == 'capture-unavailable':
+        print(json.dumps({{'unavailable': True}}))
+        sys.exit(0)
+    print(json.dumps({{
+        'account': acct,
+        'organization': org,
+        'savedLoginBinding': binding,
+        'observedAtMs': 1700000000000,
+    }}))
+    sys.exit(0)
+if action == 'read':
+    if mode == 'read-unavailable':
+        print(json.dumps({{'unavailable': True}}))
+        sys.exit(0)
+    if mode == 'read-ambiguous':
+        print(json.dumps({{'unavailable': True, 'outcome': 'ambiguous'}}))
+        sys.exit(0)
+    if mode == 'read-down':
+        sys.exit(255)
+    if mode == 'read-signed-out':
+        print(json.dumps({{'unavailable': True, 'reason': 'signed-out'}}))
+        sys.exit(0)
+    if mode == 'read-no-matching-code':
+        print(json.dumps({{'unavailable': True, 'reason': 'no-matching-code-login'}}))
+        sys.exit(0)
+    print(json.dumps({{
+        'identity': {{
+            'provider': 'claude',
+            'account': acct,
+            'organization': org,
+            'profile': 'dual',
+            'host': req['host'],
+        }},
+        'observedAtMs': 1700000000000,
+        'savedLoginBinding': binding,
+        'raw': {{
+            'eligible': True,
+            'grants': [{{
+                'id': grant_id,
+                'resets_left': resets_left,
+                'resets_total': resets_left,
+                'paused': False,
+                'usable_now': True,
+                'clears': ['five_hour'],
+            }}]
+        }},
+        'expiries': [None],
+        'windows': {{'five_hour': 75}},
+        'sourceBinding': 'c' * 64,
+        'accountLabel': 'fixture@example.com',
+    }}))
+"#,
+                log = log_file.to_string_lossy(),
+                state = state_file.to_string_lossy(),
+            );
+            write_fake_ssh(&bin, &fake_ssh);
+            let ctx = test_context(root.path(), &bin);
+            let db = root.path().join("claims.sqlite");
+            Self {
+                _root: root,
+                ctx,
+                db,
+                log_file,
+                state_file,
+            }
+        }
+
+        fn set_state(&self, state: Value) {
+            std::fs::write(&self.state_file, state.to_string()).unwrap();
+        }
+
+        fn take_calls(&self) -> Vec<Value> {
+            let text = std::fs::read_to_string(&self.log_file).unwrap_or_default();
+            let _ = std::fs::remove_file(&self.log_file);
+            text.lines()
+                .filter(|line| !line.trim().is_empty())
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect()
+        }
+    }
+
+    #[cfg(unix)]
+    fn canonical_claude_key(account: &str, organization: &str) -> String {
+        aac_core::sha256_hex(serde_json::to_vec(&json!(["claude", account, organization])).unwrap())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dual_host_pinned_read_unavailable_returns_stale_inventory_with_zero_mac_calls() {
+        const ACCT_A: &str = "11111111-1111-1111-1111-111111111111";
+        const ORG_W: &str = "33333333-3333-3333-3333-333333333333";
+        const ORG_M: &str = "44444444-4444-4444-4444-444444444444";
+
+        for win_mode in ["read-unavailable", "read-ambiguous"] {
+            let fixture = DualClaudeFixture::new(json!({
+                "win": {
+                    "mode": win_mode,
+                    "account": ACCT_A,
+                    "org": ORG_W,
+                    "binding": "a".repeat(64),
+                    "grantId": "win_grant",
+                    "resetsLeft": 1
+                },
+                "mac": {
+                    "mode": "ok",
+                    "account": ACCT_A,
+                    "org": ORG_M,
+                    "binding": "b".repeat(64),
+                    "grantId": "mac_other_org_grant",
+                    "resetsLeft": 3
+                }
+            }));
+
+            assert_eq!(
+                read(&fixture.ctx, &fixture.db, "claude:dual"),
+                Err("stale-inventory"),
+                "mode {win_mode}"
+            );
+            let calls = fixture.take_calls();
+            assert_eq!(calls.len(), 2, "mode {win_mode}: {calls:?}");
+            assert_eq!(calls[0]["alias"], "fixture-win");
+            assert_eq!(calls[0]["action"], "capture");
+            assert_eq!(calls[1]["alias"], "fixture-win");
+            assert_eq!(calls[1]["action"], "read");
+            assert!(
+                calls.iter().all(|c| c["alias"] != "fixture-mac"),
+                "mode {win_mode} must make zero Mac calls: {calls:?}"
+            );
+
+            let store = aac_status::reset::Store::open(&fixture.db).unwrap();
+            let pending = store.pending("claude:dual", 1700000000000).unwrap();
+            assert_eq!(
+                pending["canonicalAccountKey"],
+                canonical_claude_key(ACCT_A, ORG_W),
+                "recovery must stay bound to Windows's captured organization W"
+            );
+            assert_ne!(
+                pending["canonicalAccountKey"],
+                canonical_claude_key(ACCT_A, ORG_M)
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dual_host_fallback_with_different_organization_returns_stale_inventory() {
+        const ACCT_A: &str = "11111111-1111-1111-1111-111111111111";
+        const ACCT_B: &str = "22222222-2222-2222-2222-222222222222";
+        const ORG_W: &str = "33333333-3333-3333-3333-333333333333";
+        const ORG_M: &str = "44444444-4444-4444-4444-444444444444";
+
+        // 1. Within-read fallback after Windows captured W (SSH drop, signed-out, or missing Code login on pinned read).
+        for (win_mode, mac_acct, mac_org) in [
+            ("read-down", ACCT_A, ORG_M),
+            ("read-signed-out", ACCT_A, ORG_M),
+            ("read-no-matching-code", ACCT_A, ORG_M),
+            ("read-down", ACCT_B, ORG_W),
+        ] {
+            let fixture = DualClaudeFixture::new(json!({
+                "win": {
+                    "mode": win_mode,
+                    "account": ACCT_A,
+                    "org": ORG_W,
+                    "binding": "a".repeat(64),
+                    "grantId": "win_grant",
+                    "resetsLeft": 1
+                },
+                "mac": {
+                    "mode": "ok",
+                    "account": mac_acct,
+                    "org": mac_org,
+                    "binding": "b".repeat(64),
+                    "grantId": "mac_other_org_grant",
+                    "resetsLeft": 3
+                }
+            }));
+
+            assert_eq!(
+                read(&fixture.ctx, &fixture.db, "claude:dual"),
+                Err("stale-inventory"),
+                "within-read fallback ({win_mode}, {mac_acct}, {mac_org}) must refuse mismatched host"
+            );
+            let calls = fixture.take_calls();
+            assert!(
+                !calls
+                    .iter()
+                    .any(|c| c["alias"] == "fixture-mac" && c["action"] == "read"),
+                "Mac must never run a provider read after mismatched capture: {calls:?}"
+            );
+            let store = aac_status::reset::Store::open(&fixture.db).unwrap();
+            let pending = store.pending("claude:dual", 1700000000000).unwrap();
+            assert_eq!(
+                pending["canonicalAccountKey"],
+                canonical_claude_key(ACCT_A, ORG_W),
+                "mismatched fallback must not overwrite the route binding"
+            );
+        }
+
+        // 2. Prior-read binding on Windows followed by genuine Windows loss on capture, with Mac on another org.
+        let fixture = DualClaudeFixture::new(json!({
+            "win": {
+                "mode": "ok",
+                "account": ACCT_A,
+                "org": ORG_W,
+                "binding": "a".repeat(64),
+                "grantId": "win_grant",
+                "resetsLeft": 1
+            },
+            "mac": {
+                "mode": "ok",
+                "account": ACCT_A,
+                "org": ORG_M,
+                "binding": "b".repeat(64),
+                "grantId": "mac_other_org_grant",
+                "resetsLeft": 3
+            }
+        }));
+        let initial = read(&fixture.ctx, &fixture.db, "claude:dual").unwrap();
+        let initial_snap: aac_status::reset::Snapshot = serde_json::from_value(initial).unwrap();
+        let mut store = aac_status::reset::Store::open(&fixture.db).unwrap();
+        let inv = store
+            .inventory("claude:dual", &initial_snap, 1700000000000, &"1".repeat(64))
+            .unwrap();
+        assert_eq!(inv["status"], "ok");
+        assert_eq!(
+            inv["canonicalAccountKey"],
+            canonical_claude_key(ACCT_A, ORG_W)
+        );
+        let _ = fixture.take_calls();
+
+        fixture.set_state(json!({
+            "win": {
+                "mode": "capture-down",
+                "account": ACCT_A,
+                "org": ORG_W,
+                "binding": "a".repeat(64),
+                "grantId": "win_grant",
+                "resetsLeft": 1
+            },
+            "mac": {
+                "mode": "ok",
+                "account": ACCT_A,
+                "org": ORG_M,
+                "binding": "b".repeat(64),
+                "grantId": "mac_other_org_grant",
+                "resetsLeft": 3
+            }
+        }));
+        assert_eq!(
+            read(&fixture.ctx, &fixture.db, "claude:dual"),
+            Err("stale-inventory")
+        );
+        let calls = fixture.take_calls();
+        assert_eq!(calls.len(), 2, "{calls:?}");
+        assert_eq!(calls[0]["alias"], "fixture-win");
+        assert_eq!(calls[0]["action"], "capture");
+        assert_eq!(calls[1]["alias"], "fixture-mac");
+        assert_eq!(calls[1]["action"], "capture");
+        let pending = store.pending("claude:dual", 1700000000000).unwrap();
+        assert_eq!(
+            pending["canonicalAccountKey"],
+            canonical_claude_key(ACCT_A, ORG_W)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dual_host_genuine_host_loss_falls_back_when_mac_matches_account_and_org() {
+        const ACCT_A: &str = "11111111-1111-1111-1111-111111111111";
+        const ORG_W: &str = "33333333-3333-3333-3333-333333333333";
+
+        let fixture = DualClaudeFixture::new(json!({
+            "win": {
+                "mode": "ok",
+                "account": ACCT_A,
+                "org": ORG_W,
+                "binding": "a".repeat(64),
+                "grantId": "win_grant",
+                "resetsLeft": 1
+            },
+            "mac": {
+                "mode": "ok",
+                "account": ACCT_A,
+                "org": ORG_W,
+                "binding": "b".repeat(64),
+                "grantId": "mac_same_org_grant",
+                "resetsLeft": 2
+            }
+        }));
+
+        let first = read(&fixture.ctx, &fixture.db, "claude:dual").unwrap();
+        let first_snap: aac_status::reset::Snapshot = serde_json::from_value(first).unwrap();
+        let mut store = aac_status::reset::Store::open(&fixture.db).unwrap();
+        let inv1 = store
+            .inventory("claude:dual", &first_snap, 1700000000000, &"1".repeat(64))
+            .unwrap();
+        assert_eq!(inv1["status"], "ok");
+        assert_eq!(
+            inv1["canonicalAccountKey"],
+            canonical_claude_key(ACCT_A, ORG_W)
+        );
+        let _ = fixture.take_calls();
+
+        for (step, win_mode) in [
+            ("2", "capture-down"),
+            ("3", "capture-unavailable"),
+            ("4", "read-down"),
+        ] {
+            fixture.set_state(json!({
+                "win": {
+                    "mode": win_mode,
+                    "account": ACCT_A,
+                    "org": ORG_W,
+                    "binding": "a".repeat(64),
+                    "grantId": "win_grant",
+                    "resetsLeft": 1
+                },
+                "mac": {
+                    "mode": "ok",
+                    "account": ACCT_A,
+                    "org": ORG_W,
+                    "binding": "b".repeat(64),
+                    "grantId": "mac_same_org_grant",
+                    "resetsLeft": 2
+                }
+            }));
+            let fallback = read(&fixture.ctx, &fixture.db, "claude:dual").unwrap_or_else(|e| {
+                panic!("mode {win_mode} should fall back to matching Mac: {e}")
+            });
+            assert_eq!(fallback["identity"]["host"], "mac:fixture-mac");
+            assert_eq!(fallback["identity"]["account"], ACCT_A);
+            assert_eq!(fallback["identity"]["organization"], ORG_W);
+            let snap: aac_status::reset::Snapshot = serde_json::from_value(fallback).unwrap();
+            let inv = store
+                .inventory("claude:dual", &snap, 1700000000000, &step.repeat(64))
+                .unwrap();
+            assert_eq!(inv["status"], "ok");
+            assert_eq!(
+                inv["canonicalAccountKey"],
+                canonical_claude_key(ACCT_A, ORG_W)
+            );
+            assert_eq!(inv["grants"][0]["resetsLeft"], 2);
+            let _ = fixture.take_calls();
+        }
     }
     /// A synthetic Codex `auth.json`: an id_token naming `account` and `email`, an access token
     /// expiring at `expires_s` and the `last_refresh` stamp (omitted when `None`).

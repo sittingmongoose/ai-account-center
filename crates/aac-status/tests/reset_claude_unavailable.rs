@@ -1,10 +1,11 @@
-//! A Claude read that loses its credential host between capture and read (review finding 2):
-//! the agent's plain `{"unavailable":true}` envelope is the unavailable-host outcome, never
-//! `stale-inventory`. Successful envelopes keep the exact identity/binding comparison.
+//! A Claude read whose pinned read answers unavailable after a successful capture must
+//! stop as `stale-inventory` (never falling over to another computer), while genuine
+//! unavailable replies during capture remain `credential-host-unavailable`.
 //! Offline only: a fake helper process, synthetic identities, no provider calls.
 #![cfg(unix)]
 #![allow(clippy::unwrap_used)]
-use aac_status::reset_claude_source::{HelperCommand, read};
+use aac_status::reset::Store;
+use aac_status::reset_claude_source::{CapturedIdentity, HelperCommand, ReadFailure, read, read_target};
 use serde_json::json;
 use std::{os::unix::fs::PermissionsExt, path::PathBuf};
 
@@ -29,12 +30,17 @@ impl Fixture {
 import json,sys
 payload=json.loads(sys.stdin.buffer.read().decode('utf-8'))
 req=payload['request']
+mode=open({mode:?}).read().strip()
 if req.get('action')=='capture':
- print(json.dumps({{'account':'fixture-account','organization':'fixture-organization','savedLoginBinding':'a'*64,'observedAtMs':1700000000000}}))
+ if mode=='capture-unavailable':
+  print(json.dumps({{'unavailable':True}}))
+ else:
+  print(json.dumps({{'account':'fixture-account','organization':'fixture-organization','savedLoginBinding':'a'*64,'observedAtMs':1700000000000}}))
 else:
- mode=open({mode:?}).read().strip()
  if mode=='unavailable':
   print(json.dumps({{'unavailable':True}}))
+ elif mode=='ambiguous':
+  print(json.dumps({{'unavailable':True,'outcome':'ambiguous'}}))
  else:
   print(json.dumps({{'savedLoginBinding':'b'*64,'identity':{{'provider':'claude','account':'fixture-account','organization':'fixture-organization','profile':'fixture-profile','host':'mac:fixture'}}}}))
 "##,
@@ -58,9 +64,22 @@ else:
 }
 
 #[test]
-fn unavailable_after_capture_is_the_unavailable_host_outcome() {
+fn unavailable_after_capture_is_stale_inventory() {
+    for mode in ["unavailable", "ambiguous"] {
+        let fixture = Fixture::new();
+        std::fs::write(&fixture.mode, mode).unwrap();
+        assert_eq!(
+            read(&fixture.db, "claude:fixture", &fixture.command),
+            Err("stale-inventory"),
+            "mode {mode}"
+        );
+    }
+}
+
+#[test]
+fn unavailable_during_capture_is_credential_host_unavailable() {
     let fixture = Fixture::new();
-    std::fs::write(&fixture.mode, "unavailable").unwrap();
+    std::fs::write(&fixture.mode, "capture-unavailable").unwrap();
     assert_eq!(
         read(&fixture.db, "claude:fixture", &fixture.command),
         Err("credential-host-unavailable")
@@ -74,5 +93,125 @@ fn a_successful_envelope_still_faces_the_binding_comparison() {
     assert_eq!(
         read(&fixture.db, "claude:fixture", &fixture.command),
         Err("stale-inventory")
+    );
+}
+
+#[test]
+fn fallback_read_requires_matching_account_and_organization() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let db = dir.path().join("claims.sqlite");
+    let log = dir.path().join("calls.log");
+    let cfg = dir.path().join("cfg.json");
+    let script = dir.path().join("fake-helper");
+    std::fs::write(
+        &script,
+        format!(
+            r##"#!/usr/bin/python3
+import json,sys
+from pathlib import Path
+payload=json.loads(sys.stdin.buffer.read().decode('utf-8'))
+req=payload['request']
+action=req.get('action')
+with Path({log:?}).open('a',encoding='utf-8') as f:
+ f.write(f"{{req.get('host')}}:{{action}}\n")
+c=json.loads(Path({cfg:?}).read_text(encoding='utf-8'))
+if action=='capture':
+ print(json.dumps({{'account':c['account'],'organization':c['org'],'savedLoginBinding':c['binding'],'observedAtMs':1700000000000}}))
+elif c.get('failRead'):
+ sys.exit(1)
+else:
+ print(json.dumps({{'identity':{{'provider':'claude','account':c['account'],'organization':c['org'],'profile':'fixture-profile','host':req['host']}},'observedAtMs':1700000000000,'savedLoginBinding':c['binding'],'raw':{{'eligible':True,'grants':[{{'id':'g1','resets_left':2,'resets_total':2,'paused':False,'usable_now':True,'clears':['five_hour']}}]}},'expiries':[None],'windows':{{'five_hour':50}},'sourceBinding':'c'*64,'accountLabel':'fixture@example.test'}}))
+"##,
+            log = log.to_string_lossy(),
+            cfg = cfg.to_string_lossy(),
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let cmd = |host: &str| HelperCommand {
+        executable: script.to_string_lossy().into_owned(),
+        args: vec![],
+        payload: json!({"request":{"profile":"fixture-profile","host":host,"expectedEmail":"fixture@example.test"}}),
+    };
+
+    // Primary captures (acct-a, org-w), then loses transport on its pinned read.
+    std::fs::write(
+        &cfg,
+        json!({"account":"acct-a","org":"org-w","binding":"a".repeat(64),"failRead":true}).to_string(),
+    )
+    .unwrap();
+    let first_err = read_target(&db, "claude:fixture", &cmd("windows:fixture-win"), false, None).unwrap_err();
+    assert_eq!(
+        first_err,
+        ReadFailure {
+            code: "credential-host-unavailable",
+            captured: Some(CapturedIdentity {
+                account: "acct-a".into(),
+                organization: "org-w".into(),
+            }),
+        }
+    );
+    let expected = first_err.captured.as_ref();
+    let baseline_key = Store::open(&db)
+        .unwrap()
+        .pending("claude:fixture", 1700000000000)
+        .unwrap()["canonicalAccountKey"]
+        .clone();
+
+    // Fallback host with same account but different org is refused before its read phase,
+    // both with explicit expected identity and when relying on the route's existing binding.
+    for (acct, org, pass_expected) in [
+        ("acct-a", "org-m", true),
+        ("acct-a", "org-m", false),
+        ("acct-b", "org-w", true),
+        ("acct-b", "org-w", false),
+    ] {
+        let _ = std::fs::remove_file(&log);
+        std::fs::write(
+            &cfg,
+            json!({"account":acct,"org":org,"binding":"b".repeat(64),"failRead":false}).to_string(),
+        )
+        .unwrap();
+        let err = read_target(
+            &db,
+            "claude:fixture",
+            &cmd("mac:fixture-mac"),
+            true,
+            if pass_expected { expected } else { None },
+        )
+        .unwrap_err();
+        assert_eq!(
+            err,
+            ReadFailure {
+                code: "stale-inventory",
+                captured: None,
+            },
+            "({acct}, {org}, pass_expected={pass_expected})"
+        );
+        let calls = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(calls, "mac:fixture-mac:capture\n");
+        let after_key = Store::open(&db)
+            .unwrap()
+            .pending("claude:fixture", 1700000000000)
+            .unwrap()["canonicalAccountKey"]
+            .clone();
+        assert_eq!(after_key, baseline_key);
+    }
+
+    // Fallback host matching both account and organization succeeds cleanly.
+    let _ = std::fs::remove_file(&log);
+    std::fs::write(
+        &cfg,
+        json!({"account":"acct-a","org":"org-w","binding":"b".repeat(64),"failRead":false}).to_string(),
+    )
+    .unwrap();
+    let snap = read_target(&db, "claude:fixture", &cmd("mac:fixture-mac"), true, expected).unwrap();
+    assert_eq!(snap["identity"]["host"], "mac:fixture-mac");
+    assert_eq!(snap["identity"]["account"], "acct-a");
+    assert_eq!(snap["identity"]["organization"], "org-w");
+    assert_eq!(
+        std::fs::read_to_string(&log).unwrap(),
+        "mac:fixture-mac:capture\nmac:fixture-mac:read\n"
     );
 }

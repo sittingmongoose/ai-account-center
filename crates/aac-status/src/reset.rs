@@ -145,6 +145,12 @@ fn fingerprint(s: &Snapshot, g: &Grant) -> Result<String> {
     ))?))
 }
 
+#[derive(Clone, Copy)]
+enum CapturePolicy<'a> {
+    Primary,
+    Fallback { expected: Option<(&'a str, &'a str)> },
+}
+
 /// Entropy comes only from the trusted Node crypto adapter, never request parameters.
 /// Each call must supply fresh 32-byte CSPRNG hex. It is not written to audit history.
 pub struct Store {
@@ -366,7 +372,7 @@ impl Store {
     /// Process exit or unwinding still rolls an open transaction back, and the
     /// kernel releases the lease with the process.
     pub fn capture_read<T>(&mut self, account: &str, capture: impl FnOnce() -> Result<T>) -> Result<(T, ReadTicket)> {
-        self.capture_inner(account, || Ok((capture()?, None)))
+        self.capture_inner(account, CapturePolicy::Primary, || Ok((capture()?, None)))
     }
 
     /// Saved-login identity is authoritative before quotas are available. A failed
@@ -376,7 +382,23 @@ impl Store {
         account: &str,
         capture: impl FnOnce() -> Result<(T, Identity)>,
     ) -> Result<(T, ReadTicket)> {
-        self.capture_inner(account, || {
+        self.capture_inner(account, CapturePolicy::Primary, || {
+            let (value, identity) = capture()?;
+            Ok((value, Some(identity)))
+        })
+    }
+
+    /// Fallback-host capture: once a route already has a captured identity (either earlier in
+    /// the same read via `expected` or already bound on the route), the fallback host must
+    /// match that exact account and organization or fail closed as `stale-inventory` without
+    /// issuing a ticket or replacing the route binding.
+    pub fn capture_fallback_identity_read<T>(
+        &mut self,
+        account: &str,
+        expected: Option<(&str, &str)>,
+        capture: impl FnOnce() -> Result<(T, Identity)>,
+    ) -> Result<(T, ReadTicket)> {
+        self.capture_inner(account, CapturePolicy::Fallback { expected }, || {
             let (value, identity) = capture()?;
             Ok((value, Some(identity)))
         })
@@ -410,6 +432,7 @@ impl Store {
     fn capture_inner<T>(
         &mut self,
         account: &str,
+        policy: CapturePolicy<'_>,
         capture: impl FnOnce() -> Result<(T, Option<Identity>)>,
     ) -> Result<(T, ReadTicket)> {
         let _lease = Self::capture_lease(&self.path, account)?;
@@ -432,7 +455,7 @@ impl Store {
             params![account, sequence],
         ))?;
         if let Some(identity) = identity {
-            Self::bind_capture(&tx, account, &identity, sequence, since_before)?;
+            Self::bind_capture(&tx, account, &identity, sequence, since_before, policy)?;
         }
         let ticket = ReadTicket {
             capture_version: 1,
@@ -462,7 +485,7 @@ impl Store {
             return Err("stale-inventory");
         }
         let since = Self::capture_since_from(&tx, account)?;
-        Self::bind_capture(&tx, account, identity, sequence, since)?;
+        Self::bind_capture(&tx, account, identity, sequence, since, CapturePolicy::Primary)?;
         sql(tx.commit())
     }
 
@@ -504,6 +527,7 @@ impl Store {
         identity: &Identity,
         sequence: i64,
         since_before: Option<i64>,
+        policy: CapturePolicy<'_>,
     ) -> Result<()> {
         if rules(&identity.provider).is_none()
             || identity.account.is_empty()
@@ -515,6 +539,16 @@ impl Store {
         }
         let canonical = Self::canonical_identity(identity)?;
         let previous = Self::account_canonical_from(db, account)?;
+        if let CapturePolicy::Fallback { expected } = policy {
+            if let Some((expected_account, expected_organization)) = expected
+                && (identity.account != expected_account || identity.organization != expected_organization)
+            {
+                return Err("stale-inventory");
+            }
+            if previous.as_ref().is_some_and(|prev| prev != &canonical) {
+                return Err("stale-inventory");
+            }
+        }
         let captured: Option<(String, i64, bool)> = sql(db
             .query_row(
                 "SELECT lock_key,since_ticket,account_changed FROM route_capture_bindings WHERE account=?",

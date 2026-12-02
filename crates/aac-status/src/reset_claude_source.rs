@@ -142,13 +142,39 @@ fn login_reason(raw: &Value) -> Option<&'static str> {
     }
 }
 
+/// The account and organization proven by a successful capture phase.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CapturedIdentity {
+    pub account: String,
+    pub organization: String,
+}
+
+/// Failure from a Claude source read, carrying the identity captured in this read when
+/// capture succeeded before the pinned read failed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReadFailure {
+    pub code: &'static str,
+    pub captured: Option<CapturedIdentity>,
+}
+
 pub fn read(db_path: &Path, account: &str, command: &HelperCommand) -> Result<Value> {
+    read_target(db_path, account, command, false, None).map_err(|err| err.code)
+}
+
+pub fn read_target(
+    db_path: &Path,
+    account: &str,
+    command: &HelperCommand,
+    fallback: bool,
+    expected: Option<&CapturedIdentity>,
+) -> std::result::Result<Value, ReadFailure> {
+    let before_capture = |code: &'static str| ReadFailure { code, captured: None };
     let request = command.payload["request"].clone();
     if !request.is_object() {
-        return Err("shape");
+        return Err(before_capture("shape"));
     }
-    let mut store = Store::open(db_path)?;
-    let (capture, ticket) = store.capture_identity_read(account, || {
+    let mut store = Store::open(db_path).map_err(before_capture)?;
+    let capture_fn = || {
         let mut capture_request = request.clone();
         capture_request["action"] = json!("capture");
         capture_request
@@ -181,24 +207,40 @@ pub fn read(db_path: &Path, account: &str, command: &HelperCommand) -> Result<Va
             host: request["host"].as_str().ok_or("shape")?.into(),
         };
         Ok((captured, identity))
-    })?;
+    };
+    let (capture, ticket) = if fallback {
+        let expected_pair = expected.map(|id| (id.account.as_str(), id.organization.as_str()));
+        store.capture_fallback_identity_read(account, expected_pair, capture_fn)
+    } else {
+        store.capture_identity_read(account, capture_fn)
+    }
+    .map_err(before_capture)?;
+    let after_capture = |code: &'static str| ReadFailure {
+        code,
+        captured: Some(CapturedIdentity {
+            account: capture.account.clone(),
+            organization: capture.organization.clone(),
+        }),
+    };
     // The helper pins its second process to the captured login before any OAuth request,
     // then rechecks it after usage and immediately before returning its snapshot.
     let mut read_request = request.clone();
     read_request["action"] = json!("read");
     read_request["expectedSavedBinding"] = json!(capture.saved_login_binding);
     read_request["expectedSavedOrganization"] = json!(capture.organization);
-    let mut raw = helper(command, read_request, Duration::from_secs(12), false)?;
+    let mut raw = helper(command, read_request, Duration::from_secs(12), false).map_err(after_capture)?;
     if let Some(reason) = login_reason(&raw) {
-        return Err(reason);
+        return Err(after_capture(reason));
     }
     if raw["unavailable"] == true && raw["reason"].as_str() == Some("rate-limited") {
-        return Err("rate-limited");
+        return Err(after_capture("rate-limited"));
     }
-    // The host can vanish between capture and this second invocation: its plain
-    // unavailable envelope is the unavailable-host outcome, never a binding drift.
+    // After capture succeeds on this host, a plain unavailable envelope on the pinned
+    // read can come from a rotated or changed saved login binding (`{"unavailable":true}`).
+    // Fail closed as `stale-inventory` so the reader never falls over to another computer
+    // and shows another organization's grants.
     if raw["unavailable"] == true {
-        return Err("credential-host-unavailable");
+        return Err(after_capture("stale-inventory"));
     }
     if raw["savedLoginBinding"] != capture.saved_login_binding
         || raw["identity"]["account"] != capture.account
@@ -207,11 +249,14 @@ pub fn read(db_path: &Path, account: &str, command: &HelperCommand) -> Result<Va
         || raw["identity"]["profile"] != request["profile"]
         || raw["identity"]["host"] != request["host"]
     {
-        return Err("stale-inventory");
+        return Err(after_capture("stale-inventory"));
     }
-    raw.as_object_mut().ok_or("shape")?.remove("savedLoginBinding");
+    raw.as_object_mut()
+        .ok_or_else(|| after_capture("shape"))?
+        .remove("savedLoginBinding");
     let mut snapshot: Snapshot =
-        serde_json::from_value(crate::reset_inventory::normalize_claude(&raw.to_string())?).map_err(|_| "shape")?;
+        serde_json::from_value(crate::reset_inventory::normalize_claude(&raw.to_string()).map_err(after_capture)?)
+            .map_err(|_| after_capture("shape"))?;
     snapshot.read_ticket = Some(ticket);
     snapshot.observed_at_ms = capture.observed_at_ms;
     Ok(json!(snapshot))
