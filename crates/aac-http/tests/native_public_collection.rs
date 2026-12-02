@@ -1154,9 +1154,6 @@ async fn check_saved_quota_history(client: &Client, base: &str, cookie: &str) {
         assert_eq!(view["view"]["version"], 7);
     }
 
-    // A realistic dashboard can exceed a proxy's header buffer and the ordinary 100 KiB JSON
-    // parser's limit. The view's bounded POST body preserves the same quota data and Unicode.
-    context["dashboard"] = json!({"notes":"x".repeat(110 * 1024)});
     let url = format!(
         "{base}/api/views/analytics?platform=windows&range=7d&provider=zai&account=fixture-account&tz=UTC"
     );
@@ -1166,6 +1163,54 @@ async fn check_saved_quota_history(client: &Client, base: &str, cookie: &str) {
             .header(header::COOKIE, cookie)
             .header(header::CONTENT_TYPE, "application/json")
     };
+    let mut malformed = Vec::new();
+    let mut invalid = context.clone();
+    invalid["dashboard"] = json!("not an object");
+    malformed.push(("dashboard", invalid));
+    let mut invalid = context.clone();
+    invalid["dashboard"] = json!({"accounts": "not an array"});
+    malformed.push(("dashboard.accounts", invalid));
+    let mut invalid = context.clone();
+    invalid["zone"] = json!([0, aac_num::ecma::MAX_TIME, [[0, 0]]]);
+    malformed.push(("zone", invalid));
+    let mut failures = Vec::new();
+    for (field, invalid) in malformed {
+        let encoded = invalid.to_string();
+        let legacy = client
+            .get(&url)
+            .header(header::COOKIE, cookie)
+            .header("x-aac-analytics-context", &encoded)
+            .send()
+            .await
+            .unwrap();
+        let legacy = json_reply(legacy, StatusCode::OK, true).await;
+        assert_eq!(legacy["view"]["version"], 7, "legacy {field}");
+
+        let reply = request()
+            .header(header::ORIGIN, base)
+            .body(encoded)
+            .send()
+            .await
+            .unwrap();
+        if reply.status() == StatusCode::BAD_REQUEST {
+            let error = json_reply(reply, StatusCode::BAD_REQUEST, true).await;
+            assert_eq!(
+                error,
+                json!({
+                    "code": "analytics_context_invalid",
+                    "error": "The page context is not the shape this view needs."
+                }),
+                "{field}"
+            );
+        } else {
+            failures.push((field, reply.status()));
+        }
+    }
+    assert!(failures.is_empty(), "malformed POST contexts: {failures:?}");
+
+    // A realistic dashboard can exceed a proxy's header buffer and the ordinary 100 KiB JSON
+    // parser's limit. The view's bounded POST body preserves the same quota data and Unicode.
+    context["dashboard"] = json!({"notes":"x".repeat(110 * 1024)});
     let view = request()
         .header(header::ORIGIN, base)
         .body(context.to_string())

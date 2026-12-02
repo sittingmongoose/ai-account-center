@@ -740,7 +740,10 @@ pub(super) async fn analytics_view(request: Request, hop: Option<Hop>) -> Reply 
         )
         .await
         {
-            Ok(Ok(bytes)) => serde_json::from_slice(&bytes),
+            Ok(Ok(bytes)) if post_context_has_object_shape(&bytes) => {
+                serde_json::from_slice(&bytes)
+            }
+            Ok(Ok(_)) => return invalid_context(),
             _ => return context_too_large(),
         }
     } else {
@@ -815,6 +818,21 @@ fn invalid_context() -> Reply {
         "analytics_context_invalid",
         "The page context is not the shape this view needs.",
     )
+}
+
+fn post_context_has_object_shape(bytes: &[u8]) -> bool {
+    let Ok(shape) = serde_json::from_slice::<Value>(bytes) else {
+        return false;
+    };
+    // Serde accepts a positional sequence for ZoneFacts. A dashboard is optional, but
+    // the composer reads its object and accounts array when they are present.
+    shape["zone"].is_object()
+        && shape
+            .get("dashboard")
+            .filter(|dashboard| !dashboard.is_null())
+            .is_none_or(|dashboard| {
+                dashboard.is_object() && dashboard.get("accounts").is_none_or(Value::is_array)
+            })
 }
 
 /// The page state the composition runs on.
