@@ -343,3 +343,67 @@ fn packaging_normalizes_file_and_directory_modes() {
         .to_string();
     assert!(error.contains("0644"), "{error}");
 }
+
+#[test]
+fn the_package_records_only_its_own_checkout_commit() {
+    use std::process::Command;
+    let fixture = fixture();
+    let root = fixture.path();
+    let git = |args: &[&str]| {
+        let result = Command::new("git")
+            .current_dir(root)
+            .args(args)
+            .output()
+            .expect("git");
+        assert!(result.status.success(), "{args:?}: {result:?}");
+        String::from_utf8(result.stdout)
+            .expect("git output")
+            .trim()
+            .to_owned()
+    };
+    assert!(ui::read_build_commit(root).is_none());
+    git(&["init", "-q"]);
+    git(&[
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "commit",
+        "--no-verify",
+        "--allow-empty",
+        "-qm",
+        "fixture",
+    ]);
+    let commit = git(&["rev-parse", "--short=8", "HEAD"]);
+    assert_eq!(ui::read_build_commit(root), Some(commit.clone()));
+    assert!(ui::read_build_commit(&root.join("web-dashboard")).is_none());
+    assert_eq!(ui::package_ui(root).expect("package")["commit"], commit);
+}
+
+#[test]
+fn ui_opt_out_and_missing_manifest_stop_before_compilation() {
+    use std::process::Command;
+    let fixture = fixture();
+    let root = fixture.path();
+    write(root, "Cargo.toml", "[workspace]\n");
+    write(root, "config/tables/providers.json", "[]");
+    fs::remove_file(root.join("web-dashboard/leptos/Cargo.toml")).expect("missing manifest");
+
+    for (opt_out, diagnostic) in [
+        ("1", "not compiled here"),
+        ("0", "Missing the Leptos dashboard crate"),
+    ] {
+        let result = Command::new(env!("CARGO_BIN_EXE_aac-xtask"))
+            .args(["build", "ui"])
+            .current_dir(root)
+            .env("AAC_NO_LOCAL_RUST_BUILD", opt_out)
+            .output()
+            .expect("xtask");
+        assert_eq!(result.status.code(), Some(1));
+        assert!(
+            String::from_utf8_lossy(&result.stderr).contains(diagnostic),
+            "{result:?}"
+        );
+    }
+    assert!(!root.join("dist/ui").exists());
+}

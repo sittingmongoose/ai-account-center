@@ -440,6 +440,67 @@ fn ui_input_sort_normalizes_windows_separators() {
         );
     }
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn build_lock_releases_after_the_existing_flock_owner_dies() {
+    use std::{
+        io::{BufRead, BufReader},
+        process::{Command, Stdio},
+        time::Duration,
+    };
+    let fixture = tempfile::tempdir().expect("fixture");
+    let lock = fixture.path().join("ui-build.lock");
+    let mut child = Command::new("flock")
+        .arg("--no-fork")
+        .arg(&lock)
+        .args(["sh", "-c", "printf 'ready\\n'; read -r line"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("old builder lock");
+    let mut ready = String::new();
+    BufReader::new(child.stdout.take().expect("child stdout"))
+        .read_line(&mut ready)
+        .expect("lock notification");
+    if ready != "ready\n" {
+        let _ = child.kill();
+        let _ = child.wait();
+        panic!("old builder did not acquire the lock");
+    }
+    let refused = ui::with_build_lock(&lock, Duration::ZERO, || Ok(()));
+    child.kill().expect("stop old builder");
+    child.wait().expect("reap old builder");
+    assert!(
+        refused
+            .expect_err("live flock owner")
+            .to_string()
+            .contains("lane busy")
+    );
+    ui::with_build_lock(&lock, Duration::ZERO, || Ok(())).expect("released on owner death");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn fallback_lock_detects_a_reused_pid() {
+    let now = 7;
+    let fixture = tempfile::tempdir().expect("fixture");
+    let lock = fixture.path().join("ui-build.lock");
+    let owner = ui::try_owner_file(&lock, now)
+        .expect("lock")
+        .expect("owner");
+    let mut record = build::read_json(&lock).expect("owner record");
+    assert!(!ui::owner_is_stale(&fs::read(&lock).expect("lock"), now));
+    record["startTicks"] = json!("different-process");
+    let reused = serde_json::to_vec(&record).expect("record");
+    assert!(ui::owner_is_stale(&reused, now));
+    fs::write(&lock, &reused).expect("reused PID");
+    drop(owner);
+    assert_eq!(fs::read(&lock).expect("new record"), reused);
+    ui::try_owner_file(&lock, now)
+        .expect("lock")
+        .expect("reclaimed");
+}
 #[test]
 fn dashboard_aliases_and_package_metadata_are_staged() {
     let fixture = tempfile::tempdir().expect("fixture");
