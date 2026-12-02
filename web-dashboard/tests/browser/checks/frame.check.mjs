@@ -304,23 +304,28 @@ export const tests = {
 		await t.newContext({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' });
 		await t.app.signIn();
 		const origin = new URL(t.run.baseURL).origin;
+		const authReadPaths = ['/api/auth/session', '/api/auth/devices'];
+		const authReadPath = (request) => {
+			const url = new URL(request.url());
+			return url.origin === origin && request.method() === 'GET' ? url.pathname : null;
+		};
 		const pendingAuthReads = new Set();
 		t.page.on('request', (request) => {
-			const url = new URL(request.url());
-			if (url.origin === origin && request.method() === 'GET' &&
-				['/api/auth/session', '/api/auth/devices'].includes(url.pathname)) {
-				pendingAuthReads.add(request);
-			}
+			if (authReadPaths.includes(authReadPath(request))) pendingAuthReads.add(request);
 		});
 		const forgetRead = (request) => pendingAuthReads.delete(request);
 		t.page.on('requestfinished', forgetRead);
 		t.page.on('requestfailed', forgetRead);
-		const redirect = async (address, settleMs) => {
-			await Promise.all([...pendingAuthReads].map(async (request) => {
-				const response = await request.response();
-				await response?.finished();
-			}));
-			await t.goto(address, { settleMs });
+		const finishRead = async (request) => {
+			const response = await request.response();
+			await response?.finished();
+		};
+		const redirect = async (address, destination, settleMs) => {
+			await Promise.all([...pendingAuthReads].map(finishRead));
+			const settingsReads = destination === 'accounts' ? authReadPaths.map((path) =>
+				t.page.waitForRequest((request) => authReadPath(request) === path, { timeout: 15000 }).then(finishRead)
+			) : [];
+			await Promise.all([...settingsReads, t.goto(address, { settleMs })]);
 		};
 		await t.step('/ is the frame page itself, not a page that sends the browser on', async () => {
 			const r = await t.page.evaluate(async () => {
@@ -335,13 +340,13 @@ export const tests = {
 				// Let the page this address leaves finish starting (its own reads and modules): the browser cancels whatever
 				// is still in flight when the next document commits, and this test is about the redirect, not that race.
 				await t.page.waitForLoadState('networkidle', { timeout: 5000 }).catch(() => {});
-				await redirect(from, 200);
+				await redirect(from, page, 200);
 				await t.until(`${from} opens /app/${page}`, (p) => location.pathname === `/app/${p}` && !/[?&](view|classic|content)=/.test(location.search), page, { timeout: 15000 });
 				await routeShown(t, page);
 			}
 			// recheck L2: the #fragment survives the move to /app/<tab>; a tab change then starts without one
 			for (const [from, page, search, hash] of [['/status?e2e#kept-frag', 'status', '?e2e', '#kept-frag'], ['/?view=analytics#a%20b', 'analytics', '', '#a%20b']]) {
-				await redirect(from, 200);
+				await redirect(from, page, 200);
 				await t.until(`${from} keeps its fragment at /app/${page}`, ([p, q, h]) => location.pathname === `/app/${p}` && location.search === q && location.hash === h, [page, search, hash], { timeout: 15000 });
 				await routeShown(t, page);
 			}
@@ -352,7 +357,7 @@ export const tests = {
 		});
 		await t.step('a device that chose the classic app lands on the frame', async () => {
 			await t.page.evaluate(() => localStorage.setItem('aac-frame', 'classic'));
-			await redirect('/', 1200);
+			await redirect('/', 'home', 1200);
 			await t.until('a stored classic choice opens the frame', () => location.pathname === '/app/home' && !!document.querySelector('.shell'), null, { timeout: 15000, hard: true });
 			await t.check('no classic canvas or bridge anywhere', await t.page.evaluate(() => !document.querySelector('#canvas') && !performance.getEntriesByType('resource').some((e) => /bridge\.js|ccs_account_dashboard/.test(e.name))));
 			await t.page.click('.chrome .select-btn[aria-label="Account"]');

@@ -255,7 +255,7 @@ tests['standalone status: bootstrap failure keeps its message below the strip'] 
   let injected = 0;
   await t.page.route((url) => /^\/(?:app\/pkg|pkg\/[a-f0-9]{12})\/aac_web\.js$/.test(url.pathname), async (route) => {
     await route.fulfill({
-      body: 'export default async function(){throw new Error("fixture start failure")}',
+      body: 'export default async function(){window.__aacFixtureStartRan = true;throw new Error("fixture start failure")}',
       contentType: 'text/javascript',
     });
     injected += 1;
@@ -264,6 +264,7 @@ tests['standalone status: bootstrap failure keeps its message below the strip'] 
   const message = t.page.locator('.start-message').filter({ hasText: 'This page could not start' });
   await message.waitFor({ state: 'visible', timeout: 15000 });
   await t.equal('the failing runtime was served exactly once', injected, 1);
+  await t.check('the injected initializer ran', await t.page.evaluate(() => window.__aacFixtureStartRan === true));
   const y = await message.evaluate((element) => {
     const range = document.createRange();
     range.selectNodeContents(element);
