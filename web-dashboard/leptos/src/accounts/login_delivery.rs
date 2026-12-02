@@ -5,7 +5,7 @@
 //! second step that names what will happen and the fingerprint the page showed.
 use crate::api::{FetchError, send};
 use aac_api::login_delivery::{
-    DELIVERY_VIEW_VERSION, DeliveredLogin, DeliveryReceipt, DeliveryView,
+    DELIVERY_VIEW_VERSION, DeliveredLogin, DeliveryReceipt, DeliveryView, ProfileUse,
 };
 use leptos::prelude::*;
 use serde_json::json;
@@ -289,13 +289,107 @@ pub(crate) fn receipt_lines(receipt: &DeliveryReceipt, labels: &[(String, String
         .results
         .iter()
         .map(|r| {
+            let (computer, profile) = r
+                .computer
+                .split_once(':')
+                .map_or((r.computer.as_str(), None), |(c, p)| (c, Some(p)));
             let name = labels
                 .iter()
-                .find(|(id, _)| id == &r.computer)
-                .map_or(r.computer.as_str(), |(_, label)| label.as_str());
-            format!("{name}: {}", r.text)
+                .find(|(id, _)| id == computer)
+                .map_or(computer, |(_, label)| label.as_str());
+            match profile {
+                Some(profile) => format!("{name} · {profile}: {}", r.text),
+                None => format!("{name}: {}", r.text),
+            }
         })
         .collect()
+}
+
+pub(crate) fn profile_uses(
+    login: &DeliveredLogin,
+    computer: &aac_api::login_delivery::DeliveryComputer,
+) -> Vec<ProfileUse> {
+    if login.kind != "claude-token" || computer.state != "enrolled" {
+        return vec![];
+    }
+    let Some(holder) = login
+        .holders
+        .iter()
+        .find(|h| h.computer == computer.id && h.state == "ok")
+    else {
+        return vec![];
+    };
+    let mut uses: Vec<ProfileUse> = computer
+        .profiles
+        .iter()
+        .map(|name| ProfileUse {
+            name: name.clone(),
+            state: holder
+                .profiles
+                .iter()
+                .find(|p| &p.name == name)
+                .map_or_else(|| "not-applied".to_owned(), |p| p.state.clone()),
+        })
+        .collect();
+    for p in &holder.profiles {
+        if !uses.iter().any(|u| u.name == p.name) {
+            uses.push(p.clone());
+        }
+    }
+    uses
+}
+
+pub(crate) fn use_word(state: &str) -> &'static str {
+    match state {
+        "applied" => "uses it",
+        "not-applied" => "not using it",
+        "other-token" => "uses another token",
+        "unreadable" => "settings not readable",
+        _ => "not known",
+    }
+}
+
+pub(crate) fn use_action(state: &str) -> Option<&'static str> {
+    match state {
+        "not-applied" => Some("apply"),
+        "applied" => Some("unapply"),
+        _ => None,
+    }
+}
+
+pub(crate) fn use_body(
+    login: &DeliveredLogin,
+    computer: &str,
+    profile: &str,
+    confirm: &str,
+) -> Option<String> {
+    let holder = login
+        .holders
+        .iter()
+        .find(|h| h.computer == computer && h.state == "ok")?;
+    (login.kind == "claude-token"
+        && !login.fingerprint.is_empty()
+        && holder.fingerprint == login.fingerprint
+        && matches!(confirm, "apply" | "unapply"))
+    .then(|| {
+        json!({"loginId": login.login_id, "computer": computer, "fingerprint": login.fingerprint,
+            "profiles": [profile], "confirm": confirm})
+        .to_string()
+    })
+}
+
+pub(crate) fn use_text(confirm: &str, fp: &str, profile: &str, computer: &str) -> String {
+    if confirm == "apply" {
+        format!(
+            "Use this Claude token ({}) on the profile {profile} on {computer}. Only its token setting changes. A Claude Code already running there keeps its old sign-in until it restarts.",
+            short(fp)
+        )
+    } else {
+        format!(
+            "Stop the profile {profile} on {computer} using this Claude token ({}). The setting is removed only while it still holds this token. Claude Code there then needs another sign-in.",
+            short(fp)
+        )
+    }
 }
 
 fn kind_label(kind: &str) -> &'static str {
@@ -471,6 +565,8 @@ enum Pending {
     Copy(String, String),
     Remove(String, String),
     Trust(String, String),
+    Apply(String, String),
+    Unapply(String, String),
 }
 
 /// The static-logins section inside the Logins plate.
@@ -705,6 +801,8 @@ pub(crate) fn DeliveryPanel(ctx: crate::frame::FrameCtx) -> impl IntoView {
                     Pending::Copy(_, text) => (text.clone(), "Copy", "copy"),
                     Pending::Remove(_, text) => (text.clone(), "Remove", "remove"),
                     Pending::Trust(_, text) => (text.clone(), "Trust it", "trust"),
+                    Pending::Apply(_, text) => (text.clone(), "Use it", "apply"),
+                    Pending::Unapply(_, text) => (text.clone(), "Stop using it", "unapply"),
                 };
                 let p2 = p.clone();
                 view! {
@@ -726,6 +824,8 @@ pub(crate) fn DeliveryPanel(ctx: crate::frame::FrameCtx) -> impl IntoView {
                                         Pending::Copy(body, _) => run("copy", body.clone()),
                                         Pending::Remove(body, _) => run("remove", body.clone()),
                                         Pending::Trust(body, _) => run("trust", body.clone()),
+                                        Pending::Apply(body, _) => run("apply", body.clone()),
+                                        Pending::Unapply(body, _) => run("unapply", body.clone()),
                                     }
                                 }>{label}</button>
                         </div>
@@ -739,6 +839,7 @@ pub(crate) fn DeliveryPanel(ctx: crate::frame::FrameCtx) -> impl IntoView {
                 Some(Ok(v)) => {
                     let all: Vec<String> = writable(&v.computers);
                     let labels_now = labels.get_untracked();
+                    let computers_now = v.computers.clone();
                     view! {
                         <div class="ld-rows" role="table" aria-label="Static logins">
                             {v.logins.clone().into_iter().map(|login| {
@@ -749,6 +850,12 @@ pub(crate) fn DeliveryPanel(ctx: crate::frame::FrameCtx) -> impl IntoView {
                                 let fp = if login.fingerprint.is_empty() { "Computers disagree".to_owned() } else { login.fingerprint.clone() };
                                 let fp_short = short(&login.fingerprint).to_owned();
                                 let replace_login = login.clone();
+                                let uses: Vec<(String, String, Vec<ProfileUse>)> = computers_now
+                                    .iter()
+                                    .map(|c| (c.id.clone(), c.label.clone(), profile_uses(&login, c)))
+                                    .filter(|(_, _, u)| !u.is_empty())
+                                    .collect();
+                                let use_login = login.clone();
                                 let health = match login.health.as_str() {
                                     "ended" => "lg-h crit",
                                     "expiring" => "lg-h warn",
@@ -773,6 +880,38 @@ pub(crate) fn DeliveryPanel(ctx: crate::frame::FrameCtx) -> impl IntoView {
                                             })}
                                         </span>
                                     </div>
+                                    {(!uses.is_empty()).then(|| view! {
+                                        <div class="ld-uses" role="row" data-probe=format!("ld-uses:{}", login.login_id)>
+                                            <span class="ld-uses-cell" role="cell">
+                                                {uses.into_iter().map(|(cid, clabel, list)| {
+                                                    let use_login = use_login.clone();
+                                                    view! {
+                                                        <span class="ld-use-comp" data-probe=format!("ld-use-comp:{cid}")>
+                                                            <span class="ld-use-name">{clabel.clone()}</span>
+                                                            {list.into_iter().map(|u| {
+                                                                let action = use_action(&u.state).and_then(|confirm| {
+                                                                    use_body(&use_login, &cid, &u.name, confirm).map(|body| (confirm, body))
+                                                                });
+                                                                let text = action.as_ref().map(|(confirm, _)| use_text(confirm, &use_login.fingerprint, &u.name, &clabel)).unwrap_or_default();
+                                                                let probe = format!("ld-use:{cid}:{}", u.name);
+                                                                let tone = if u.state == "applied" { "ld-use good" } else if u.state == "not-applied" { "ld-use" } else { "ld-use warn" };
+                                                                view! {
+                                                                    <span class=tone data-probe=probe.clone()>
+                                                                        {format!("{} {}", u.name, use_word(&u.state))}
+                                                                        {action.map(|(confirm, body)| {
+                                                                            let label = if confirm == "apply" { "Use" } else { "Stop" };
+                                                                            view! { <button type="button" class="btn sm" data-probe=format!("{probe}:{confirm}")
+                                                                                on:click=move |_| pending.set(Some(if confirm == "apply" { Pending::Apply(body.clone(), text.clone()) } else { Pending::Unapply(body.clone(), text.clone()) }))>{label}</button> }
+                                                                        })}
+                                                                    </span>
+                                                                }
+                                                            }).collect_view()}
+                                                        </span>
+                                                    }
+                                                }).collect_view()}
+                                            </span>
+                                        </div>
+                                    })}
                                 }
                             }).collect_view()}
                         </div>
@@ -798,6 +937,7 @@ mod tests {
             delivered_at: String::new(),
             fingerprint: fingerprint.into(),
             state: state.into(),
+            profiles: Vec::new(),
         }
     }
 
@@ -1008,6 +1148,87 @@ mod tests {
     }
 
     #[test]
+    fn piece7_each_profile_reads_in_words_and_one_action_names_one_profile() {
+        let mut l = login();
+        l.holders[0].profiles = vec![
+            ProfileUse {
+                name: "default".into(),
+                state: "applied".into(),
+            },
+            ProfileUse {
+                name: "spare".into(),
+                state: "other-token".into(),
+            },
+        ];
+        let mut ubuntu = computer("ubuntu", "enrolled", "ubuntu-test");
+        ubuntu.profiles = vec!["default".into(), "party".into()];
+        let uses = profile_uses(&l, &ubuntu);
+        let read: Vec<(String, &str)> = uses
+            .iter()
+            .map(|u| (u.name.clone(), use_word(&u.state)))
+            .collect();
+        assert_eq!(
+            read,
+            vec![
+                ("default".to_owned(), "uses it"),
+                ("party".to_owned(), "not using it"),
+                ("spare".to_owned(), "uses another token"),
+            ]
+        );
+        assert_eq!(use_action("not-applied"), Some("apply"));
+        assert_eq!(use_action("applied"), Some("unapply"));
+        assert_eq!(use_action("other-token"), None);
+        assert_eq!(use_action("unreadable"), None);
+        let body: serde_json::Value =
+            serde_json::from_str(&use_body(&l, "ubuntu", "party", "apply").expect("test value"))
+                .expect("test value");
+        assert_eq!(
+            body,
+            serde_json::json!({"loginId": "0a1b2c3d", "computer": "ubuntu", "fingerprint": A,
+                "profiles": ["party"], "confirm": "apply"})
+        );
+        assert!(
+            use_body(&l, "ubuntu", "default", "unapply")
+                .is_some_and(|b| b.contains(r#""confirm":"unapply""#))
+        );
+        assert!(use_body(&l, "mac", "default", "apply").is_none());
+        assert!(use_body(&l, "ubuntu", "party", "remove").is_none());
+        let mut mac = computer("mac", "enrolled", "mac-test");
+        mac.profiles = vec!["default".into()];
+        assert!(profile_uses(&l, &mac).is_empty());
+        let mut key = l.clone();
+        key.kind = "api-key".into();
+        assert!(profile_uses(&key, &ubuntu).is_empty());
+        assert!(use_body(&key, "ubuntu", "party", "apply").is_none());
+        let mut other = ubuntu.clone();
+        other.state = "other".into();
+        assert!(profile_uses(&l, &other).is_empty());
+        let text = use_text("apply", A, "party", "Ubuntu");
+        assert!(
+            text.contains("00112233")
+                && text.contains("party")
+                && text.contains("until it restarts")
+        );
+        assert!(!text.contains(A));
+        assert!(
+            use_text("unapply", A, "default", "Ubuntu")
+                .contains("only while it still holds this token")
+        );
+        let receipt = DeliveryReceipt {
+            results: vec![aac_api::login_delivery::DeliveryResult {
+                computer: "ubuntu:party".into(),
+                state: "applied".into(),
+                text: "Applied".into(),
+            }],
+            ..Default::default()
+        };
+        assert_eq!(
+            receipt_lines(&receipt, &[("ubuntu".to_owned(), "Ubuntu".to_owned())]),
+            vec!["Ubuntu · party: Applied".to_owned()]
+        );
+    }
+
+    #[test]
     fn the_device_fixture_reads() {
         let view = parse_view(include_str!("../../fixtures/login-delivery-view.json"))
             .expect("test value");
@@ -1026,6 +1247,7 @@ mod tests {
             state: state.into(),
             host: host.into(),
             seen_key: String::new(),
+            profiles: Vec::new(),
         }
     }
 

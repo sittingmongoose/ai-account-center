@@ -133,7 +133,7 @@ export const tests = {
 		await t.check('a computer answering with another computer\'s key is said, with nothing to press', /Odroid: answers as ubuntu-test, already pinned to another computer/.test(await t.page.locator('[data-probe="ld-other:odroid"]').innerText()) && await t.page.locator('[data-probe="ld-other:odroid"] button').count() === 0);
 		await t.check('a long where line wraps instead of being cut', await t.page.locator(`${ROWS} .ld-where`).nth(2).evaluate((el) => el.scrollWidth <= el.clientWidth + 1 && getComputedStyle(el).whiteSpace === 'normal'));
 		await t.page.locator('.ld').scrollIntoViewIfNeeded();
-		await t.crop('delivery-desktop', '.ld', 'Static logins at 1920: three rows (account, kind, fingerprint, end, where, actions), the expiring one in amber, Copy to the rest only where a computer lacks it');
+		await t.crop('delivery-desktop', '.ld', 'Static logins at 1920: three rows (account, kind, fingerprint, end, where, actions), the expiring one in amber, Copy to the rest only where a computer lacks it; under the first token one line of its profiles per computer');
 		await noSideways(t, 'no sideways scroll at 1920');
 		// Replace on a login with an unchecked holder: that computer cannot be ticked, and says why; hosts are shown.
 		await t.page.locator(ROWS).first().locator('[data-probe="ld-replace"]').click();
@@ -171,7 +171,7 @@ export const tests = {
 		await t.page.waitForTimeout(600);
 		await noSideways(t, 'no sideways scroll at 390');
 		await t.page.locator('.ld').scrollIntoViewIfNeeded();
-		await t.crop('delivery-phone', '.ld', 'Static logins at 390: each login in short lines (account | end; kind, fingerprint; where; actions), small text, no orphaned word');
+		await t.crop('delivery-phone', '.ld', 'Static logins at 390: each login in short lines (account | end; kind, fingerprint; where; actions), the first token\'s profiles wrapped under it, small text, no orphaned word');
 		await t.audit('accounts with static logins at 390');
 	},
 
@@ -239,5 +239,40 @@ export const tests = {
 		await t.until('the receipt is shown', () => !!document.querySelector('[data-probe="ld-outcome"]'), null, { timeout: 10000, hard: true });
 		const body = JSON.parse(puts[0] || '{}');
 		await t.check('the request is exactly the reviewed Ubuntu replace', puts.length === 1 && body.confirm === 'replace' && body.targets?.length === 1 && body.targets[0].computer === 'ubuntu' && body.targets[0].expect === 'sha256:0011223344556677', puts[0] || 'no put');
+	},
+
+	async 'login delivery: a delivered Claude token is used on one profile at a time'(t) {
+		await openFixturePanel(t, true);
+		const applied = [];
+		await t.page.route((u) => ['/api/accounts/logins/delivery/apply', '/api/accounts/logins/delivery/unapply'].includes(new URL(u).pathname), async (route) => {
+			applied.push(`${new URL(route.request().url()).pathname} ${route.request().postData() || ''}`);
+			await route.fulfill({ json: { loginId: '0a1b2c3d', fingerprint: 'sha256:0011223344556677', results: [{ computer: 'ubuntu:party', state: 'applied', text: 'Applied' }] } });
+		});
+		const uses = t.page.locator('[data-probe="ld-uses:0a1b2c3d"]');
+		await t.check('only the Claude token with profiles lists them', await t.page.locator('[data-probe^="ld-uses:"]').count() === 1 && await uses.count() === 1);
+		const line = await uses.innerText();
+		await t.check('each profile reads in words', /Mac/.test(line) && /default uses it/.test(line) && /work uses another token/.test(line) && /Ubuntu/.test(line) && /party not using it/.test(line), line);
+		await t.check('a computer not read at the last check lists no profile', await t.page.locator('[data-probe="ld-use-comp:nas1"]').count() === 0);
+		await t.check('a profile on another token offers nothing to press', await t.page.locator('[data-probe="ld-use:mac:work"] button').count() === 0);
+		await t.check('a profile using it offers Stop only', await t.page.locator('[data-probe="ld-use:mac:default:unapply"]').count() === 1 && await t.page.locator('[data-probe="ld-use:mac:default:apply"]').count() === 0);
+		await t.page.locator('[data-probe="ld-use:ubuntu:party:apply"]').click();
+		await t.until('the use confirmation is shown', () => !!document.querySelector('[data-probe="ld-confirm"]'), null, { hard: true });
+		const text = await t.page.locator('[data-probe="ld-confirm"]').innerText();
+		await t.check('the confirmation names the profile, the computer and the short fingerprint', /profile party on Ubuntu/.test(text) && text.includes('00112233') && /until it restarts/.test(text), text);
+		await t.check('nothing was sent before confirming', applied.length === 0);
+		await t.page.locator('[data-probe="ld-confirm-go"]').click();
+		await t.until('the receipt is shown', () => !!document.querySelector('[data-probe="ld-outcome"]'), null, { timeout: 10000, hard: true });
+		const [route, raw] = (applied[0] || ' {}').split(' ');
+		const body = JSON.parse(raw || '{}');
+		await t.check('one apply request names one profile and the fingerprint shown', applied.length === 1 && route === '/api/accounts/logins/delivery/apply' && body.loginId === '0a1b2c3d' && body.computer === 'ubuntu' && body.fingerprint === 'sha256:0011223344556677' && JSON.stringify(body.profiles) === '["party"]' && body.confirm === 'apply' && Object.keys(body).length === 5, applied[0] || 'none');
+		await t.check('the receipt names the computer and the profile', /Ubuntu · party: Applied/.test(await t.page.locator('[data-probe="ld-outcome"]').innerText()));
+		await t.check('no page text holds a secret', !LEAK.test(await t.page.locator('.ld').innerText()));
+		await t.page.locator('.ld').scrollIntoViewIfNeeded();
+		await t.crop('delivery-use-on-profiles', '.ld', 'Use on profiles at 1360: under the first token, Mac (default uses it, Stop; work uses another token, no button) and Ubuntu (party not using it, Use); after Use, the receipt line Ubuntu · party: Applied');
+		await t.viewport(390, 844);
+		await t.page.waitForTimeout(600);
+		await noSideways(t, 'no sideways scroll at 390 with profiles listed');
+		const cut = await t.page.locator('[data-probe^="ld-use:"]').evaluateAll((els) => els.filter((e) => e.getBoundingClientRect().right > innerWidth + 1).map((e) => e.textContent));
+		await t.check('no profile runs past the screen at 390', cut.length === 0, cut);
 	},
 };

@@ -964,6 +964,13 @@ textarea.note::placeholder { color: var(--ink-4); }
 /* The where line is never cut: it wraps (no hidden text). */
 .ld-row > .ld-where { white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; }
 .ld-row > .ld-row-acts { display: flex; gap: 4px; justify-content: flex-end; overflow: visible; }
+.ld-uses { padding: 0 0 6px 12px; border-bottom: 1px solid var(--rule-2); font-size: var(--fs-tiny); color: var(--ink-2); }
+.ld-uses-cell { display: flex; flex-wrap: wrap; gap: 3px 16px; }
+.ld-use-comp { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 3px 10px; }
+.ld-use-name { font-weight: 600; font-variation-settings: 'wght' 600; color: var(--ink); }
+.ld-use { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.ld-use.good { color: var(--good-text); }
+.ld-use.warn { color: var(--warn-text); }
 @container logins (max-width: 719px) {
   .ld-form { grid-template-columns: minmax(0, 1fr); }
   .ld-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; gap: 1px 8px; font-size: var(--fs-tiny); line-height: 1.3;

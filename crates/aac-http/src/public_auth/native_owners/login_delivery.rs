@@ -1379,6 +1379,7 @@ pub(super) fn view(
                         delivered_at: h.delivered_at.clone(),
                         fingerprint: h.fingerprint.clone().unwrap_or_default(),
                         state: e.state(h).into(),
+                        profiles: Vec::new(),
                     })
                     .collect(),
             }
@@ -1406,6 +1407,7 @@ pub(super) fn view(
                             note.host.clone()
                         },
                         seen_key: String::new(),
+                        profiles: Vec::new(),
                     };
                 }
                 DeliveryComputer {
@@ -1419,6 +1421,7 @@ pub(super) fn view(
                     .into(),
                     host: seen.as_ref().map(|s| s.host.clone()).unwrap_or(pinned),
                     seen_key: seen.map(|s| s.key).unwrap_or_default(),
+                    profiles: Vec::new(),
                 }
             })
             .collect(),

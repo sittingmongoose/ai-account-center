@@ -56,6 +56,9 @@ pub struct DeliveryComputer {
     /// For `other`: the key of the computer that answered, which a trust confirmation names.
     #[serde(deserialize_with = "nullable")]
     pub seen_key: String,
+    #[allow(missing_docs)]
+    #[serde(deserialize_with = "nullable")]
+    pub profiles: Vec<String>,
 }
 
 /// One account a static login can belong to.
@@ -143,6 +146,19 @@ pub struct LoginHolder {
     /// `wrong-computer` (another computer answered).
     #[serde(deserialize_with = "nullable")]
     pub state: String,
+    #[allow(missing_docs)]
+    #[serde(deserialize_with = "nullable")]
+    pub profiles: Vec<ProfileUse>,
+}
+
+#[allow(missing_docs)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ProfileUse {
+    #[serde(deserialize_with = "nullable")]
+    pub name: String,
+    #[serde(deserialize_with = "nullable")]
+    pub state: String,
 }
 
 /// The answer to one delivery, copy or removal: one result per computer. Never a secret.
@@ -187,5 +203,24 @@ mod tests {
                 .expect("test value");
         assert!(view.computers.is_empty());
         assert!(view.logins[0].holders.is_empty());
+    }
+
+    #[test]
+    fn profiles_read_empty_when_null_or_missing_and_carry_names_and_states() {
+        let view: DeliveryView = serde_json::from_str(
+            r#"{"computers":[{"id":"mac","profiles":null},{"id":"nas1","profiles":["default"]}],
+                "logins":[{"holders":[{"computer":"mac"},{"computer":"nas1","profiles":[{"name":"default","state":"applied"}]}]}]}"#,
+        )
+        .expect("test value");
+        assert!(view.computers[0].profiles.is_empty());
+        assert_eq!(view.computers[1].profiles, vec!["default".to_owned()]);
+        assert!(view.logins[0].holders[0].profiles.is_empty());
+        assert_eq!(
+            view.logins[0].holders[1].profiles,
+            vec![ProfileUse {
+                name: "default".into(),
+                state: "applied".into()
+            }]
+        );
     }
 }

@@ -8,21 +8,31 @@
    "label": "Ubuntu",
    "state": "enrolled",
    "host": "ubuntu-test",
-   "seenKey": ""
+   "seenKey": "",
+   "profiles": [
+    "party"
+   ]
   },
   {
    "id": "mac",
    "label": "Mac",
    "state": "enrolled",
    "host": "mac-test",
-   "seenKey": ""
+   "seenKey": "",
+   "profiles": [
+    "default",
+    "work"
+   ]
   },
   {
    "id": "nas1",
    "label": "Nas1",
    "state": "enrolled",
    "host": "nas1-test",
-   "seenKey": ""
+   "seenKey": "",
+   "profiles": [
+    "default"
+   ]
   },
   {
    "id": "windows",
@@ -95,7 +105,17 @@
      "computer": "mac",
      "deliveredAt": "2026-11-27T11:00:00Z",
      "fingerprint": "sha256:0011223344556677",
-     "state": "ok"
+     "state": "ok",
+     "profiles": [
+      {
+       "name": "default",
+       "state": "applied"
+      },
+      {
+       "name": "work",
+       "state": "other-token"
+      }
+     ]
     },
     {
      "computer": "nas1",
