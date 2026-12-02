@@ -328,7 +328,11 @@ fn zcode_capped_store_continues_on_the_next_scan() {
     assert_eq!(first["messagesCut"], true, "{first}");
     let second = scan(home.path(), &["zcode"], Some(&first), true);
     let rest = messages(&second);
-    assert!(rest.len() <= 2, "the mark row may repeat, nothing else may: {}", rest.len());
+    assert!(
+        rest.len() <= 2,
+        "the mark row may repeat, nothing else may: {}",
+        rest.len()
+    );
     assert!(
         rest.iter().any(|m| m["at"] == 1_794_430_880_000u64),
         "row 20,001 arrives: {rest:?}"

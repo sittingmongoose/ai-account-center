@@ -1116,8 +1116,7 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
             } else {
                 group.id.clone()
             };
-            let key =
-                util::sha256_hex(format!("aac-msg-v1:antigravity:{unit}").as_bytes())[..16].to_string();
+            let key = util::sha256_hex(format!("aac-msg-v1:antigravity:{unit}").as_bytes())[..16].to_string();
             pending.push((epoch_ms, key, session_key, model, tokens));
         }
     }

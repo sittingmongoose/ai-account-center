@@ -1348,8 +1348,7 @@ impl Collector {
     /// sent row's time, in the reader's own unit) its next send starts at. None before the
     /// first send.
     pub fn store_message_mark(&self, kind: &str, key: &str) -> Option<u64> {
-        self.prior_print(kind, key)
-            .and_then(|prior| prior.msg_through())
+        self.prior_print(kind, key).and_then(|prior| prior.msg_through())
     }
 
     /// Whether a whole-store reader's messages still owe a send: messages are asked for, an
@@ -1358,9 +1357,9 @@ impl Collector {
     /// is read again even when it did not change, and the send resumes at the mark.
     pub fn store_messages_unsent(&self, kind: &str, key: &str) -> bool {
         self.messages_wanted
-            && self.prior_print(kind, key).is_some_and(|prior| {
-                prior.msg_through().is_none() || prior.msg_head().is_none()
-            })
+            && self
+                .prior_print(kind, key)
+                .is_some_and(|prior| prior.msg_through().is_none() || prior.msg_head().is_none())
     }
 
     /// Record a whole-store send's resume mark on its pending print. A complete send also
