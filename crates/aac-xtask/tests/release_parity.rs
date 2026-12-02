@@ -250,7 +250,82 @@ fn personal_scanner_finds_words_and_both_address_forms() {
         {"line":2,"hash":prefix,"kind":"ipv4"},
         {"line":3,"hash":sha(b"192.168.10"),"kind":"ipv4"}
     ]);
+    let js = node(
+        "const guard = require('./scripts/personal-detail-guard.js');
+         const [text, words, ipv4] = process.argv.slice(1);
+         console.log(JSON.stringify(guard.scanText(text, {
+           words: new Set(JSON.parse(words)), ipv4: new Set(JSON.parse(ipv4))
+         })));",
+        &[text, &json!(words).to_string(), &json!(ips).to_string()],
+    );
+    assert_eq!(js, expected);
     assert_eq!(json!(guards::scan_text(text, &words, &ips)), expected);
+}
+
+#[test]
+fn personal_guard_policy_matches_the_pre_push_guard() {
+    let rust: Value =
+        serde_json::from_str(include_str!("../src/guard-policy.json")).expect("guard policy");
+    let js = node(
+        "const {blockedWords, blockedIpv4Prefixes, allowed} =
+           require('./scripts/personal-detail-guard.js');
+         console.log(JSON.stringify({
+           words: [...blockedWords].sort(), ipv4: [...blockedIpv4Prefixes].sort(), allowed
+         }));",
+        &[],
+    );
+    for (key, minimum) in [("words", 5), ("ipv4", 1)] {
+        let hashes: BTreeSet<String> =
+            serde_json::from_value(rust[key].clone()).expect("blocked hashes");
+        assert!(hashes.len() >= minimum, "blocked {key}");
+        assert_eq!(json!(hashes), js[key], "blocked {key}");
+    }
+    assert_eq!(rust["allowed"], js["allowed"], "path and count allowlist");
+    let allowed = rust["allowed"].as_object().expect("allowlist");
+    assert!(!allowed.is_empty());
+    for (file, allowances) in allowed {
+        for hash in allowances.as_object().expect("file allowlist").keys() {
+            let hash = json!(hash);
+            assert!(
+                ["words", "ipv4"].into_iter().any(|key| {
+                    rust[key]
+                        .as_array()
+                        .expect("blocked hashes")
+                        .contains(&hash)
+                }),
+                "{file} has an allowance for an unblocked hash"
+            );
+        }
+    }
+}
+
+#[test]
+fn personal_guard_refuses_a_blocked_line_in_the_retired_bridge() {
+    let dir = tempfile::tempdir().expect("fixture checkout");
+    let fixture = dir.path().to_str().expect("fixture path");
+    let bridge = "scripts/claude-history/history_index_node_bridge_v2.cjs";
+    let js = node(
+        r"const fs = require('node:fs');
+         const path = require('node:path');
+         const {execFileSync} = require('node:child_process');
+         const {scanText, scanRepository} = require('./scripts/personal-detail-guard.js');
+         const [root, bridge] = process.argv.slice(1);
+         const history = fs.readFileSync('crates/aac-agent/src/history.rs', 'utf8');
+         const hit = scanText(history).find(({kind}) => kind === 'word');
+         if (!hit) throw new Error('The allowlisted fixture has no blocked word');
+         const planted = path.join(root, bridge);
+         fs.mkdirSync(path.dirname(planted), {recursive: true});
+         fs.writeFileSync(planted, history.split('\n')[hit.line - 1] + '\n');
+         execFileSync('git', ['init', '-q'], {cwd: root});
+         execFileSync('git', ['add', '--', bridge], {cwd: root});
+         console.log(JSON.stringify(scanRepository(root)));",
+        &[fixture, bridge],
+    );
+    assert_eq!(
+        js,
+        json!([{"file":bridge,"kind":"word","lines":[1],"count":1}])
+    );
+    assert_eq!(json!(guards::personal(dir.path()).expect("Rust guard")), js);
 }
 #[test]
 fn inventory_matches_node_bytes() {
