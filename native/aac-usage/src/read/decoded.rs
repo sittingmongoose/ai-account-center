@@ -389,6 +389,20 @@ mod tests {
     }
 
     #[test]
+    fn an_exhausted_allowance_prepares_no_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rollout.jsonl.zst");
+        fs::write(&path, zstd::bulk::compress(&[b'a'; 8192], 1).unwrap()).unwrap();
+        let mut cache = Cache::beside(&dir.path().join("scan"));
+        cache.remaining = Duration::ZERO;
+        let mut source = fsx::open_regular(&path).unwrap();
+        let (copy, spent) = cache.open(&mut source, &path, KEY);
+        assert!(copy.is_none(), "the per-scan allowance is spent");
+        assert_eq!(spent, Duration::ZERO);
+        assert_eq!(fs::read_dir(&cache.root).unwrap().count(), 0);
+    }
+
+    #[test]
     fn an_archive_over_the_decoded_cap_leaves_no_seekable_copy() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("rollout.jsonl.zst");
