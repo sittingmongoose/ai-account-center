@@ -2596,7 +2596,7 @@ mod tests {
         let fingerprints = Fingerprints::from_value(&json!({
             "codex":{"settled":print,"too-large-active":{"extra":"a".repeat(REQUEST_BYTES)}},
         }));
-        let args = super::super::scan_request(&kinds, 0, json!({}), false, None, false);
+        let args = super::super::scan_request(&kinds, 0, json!({}), false, None);
         let batches = requests(
             args,
             &kinds,
@@ -2673,7 +2673,7 @@ mod tests {
         drop(file);
         let kinds = ["codex".to_owned()];
         let scan = |cache: &Cache, line_budget: Option<u64>| {
-            let args = super::super::scan_request(&kinds, 0, json!({}), false, None, false);
+            let args = super::super::scan_request(&kinds, 0, json!({}), false, None);
             let [(batch, request)] =
                 requests(args, &kinds, &cache.fingerprints, &HashMap::new(), 0)
                     .try_into()
@@ -2760,7 +2760,7 @@ mod tests {
             .collect();
         let cutoff = now - 31 * DAY;
         let pass = |cache: &mut Cache| {
-            let args = super::super::scan_request(&kinds, cutoff, json!({}), false, None, false);
+            let args = super::super::scan_request(&kinds, cutoff, json!({}), false, None);
             let [(batch, request)] =
                 requests(args, &kinds, &cache.fingerprints, &settled_before, now)
                     .try_into()
@@ -3068,7 +3068,7 @@ mod tests {
         let kinds: Vec<String> = PARK_KINDS.iter().map(|kind| (*kind).to_owned()).collect();
         let settled = HashMap::from([("codex".to_owned(), 1_000u64)]);
         let cache = Cache::load(&store, "fixture").expect("load");
-        let args = super::super::scan_request(&kinds, 0, json!({}), false, None, false);
+        let args = super::super::scan_request(&kinds, 0, json!({}), false, None);
         let whole = Requests::new(args.clone(), &kinds, &cache.fingerprints, &settled, 600_000);
         let mut checkpoint = Checkpoint::load(&store, "fixture").expect("checkpoint");
         let sized = checkpoint
@@ -3123,7 +3123,7 @@ mod tests {
         seed_parts(&[&store]);
         let kinds: Vec<String> = PARK_KINDS.iter().map(|kind| (*kind).to_owned()).collect();
         let request = |checkpoint: &mut Checkpoint| {
-            let args = super::super::scan_request(&kinds, 0, json!({}), false, None, false);
+            let args = super::super::scan_request(&kinds, 0, json!({}), false, None);
             let requests = checkpoint
                 .requests(&store, "fixture", args, &kinds, &HashMap::new(), 600_000)
                 .expect("requests");

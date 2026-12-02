@@ -1,11 +1,10 @@
 //! The scanner's answer (version 2), typed as the writers read it: each tool's read with its prints
 //! as text, the rows as typed rows sharing the cache's strings, and the small discovery parts as
-//! values. The identity evidence, which the writers do not read here, is skipped unparsed; the
-//! per-message records are read typed (`messages`), for the reports' `messages[]`. A
-//! `serde_json::Value` tree of a busy computer's answer (up to 16 MiB of text) was several times
-//! its size, and the transport cloned it once more.
+//! values. The identity evidence and messages, which the writers do not read, are skipped
+//! unparsed. A `serde_json::Value` tree of a busy computer's answer (up to 16 MiB of text) was
+//! several times its size, and the transport cloned it once more.
 use super::scan_print::{Prints, PrintsVisitor};
-use aac_store::scan_row::{Interner, ScanMessage, ScanRow, with_interner};
+use aac_store::scan_row::{Interner, ScanRow, with_interner};
 use indexmap::IndexMap;
 use serde::Deserialize;
 use serde::de::{self, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
@@ -24,10 +23,6 @@ pub(super) struct Answer {
     pub kinds: Option<IndexMap<String, KindRead>>,
     pub rows: Vec<ScanRow>,
     pub srows: Vec<ScanRow>,
-    /// Per-message records, when the request asked for them (the scanner caps them per answer).
-    pub messages: Vec<ScanMessage>,
-    /// The scanner's message cap cut this answer's messages; the rest ride the next scan.
-    pub messages_cut: bool,
     pub discovery: Value,
     /// The tools with rows or session rows in the answer as it was read (applying a tool moves
     /// its rows into the cache).
@@ -123,15 +118,6 @@ impl Answer {
         };
         (split(&mut self.rows), split(&mut self.srows))
     }
-
-    /// Move out the per-message records of `kind`.
-    pub fn take_messages(&mut self, kind: &str) -> Vec<ScanMessage> {
-        let (taken, kept) = std::mem::take(&mut self.messages)
-            .into_iter()
-            .partition(|msg| &*msg.kind == kind);
-        self.messages = kept;
-        taken
-    }
 }
 
 impl<'de> Deserialize<'de> for Answer {
@@ -153,11 +139,6 @@ impl<'de> Deserialize<'de> for Answer {
                         "kinds" => answer.kinds = map.next_value::<Kinds>()?.0,
                         "rows" => answer.rows = map.next_value::<Rows>()?.0,
                         "srows" => answer.srows = map.next_value::<Rows>()?.0,
-                        "messages" => answer.messages = map.next_value::<Msgs>()?.0,
-                        "messagesCut" => {
-                            answer.messages_cut =
-                                matches!(map.next_value::<Value>()?, Value::Bool(true))
-                        }
                         _ => {
                             map.next_value::<IgnoredAny>()?;
                         }
@@ -347,82 +328,10 @@ impl<'de> Deserialize<'de> for Rows {
     }
 }
 
-/// The messages of an array (anything else has none).
-struct Msgs(Vec<ScanMessage>);
-
-impl<'de> Deserialize<'de> for Msgs {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct V;
-        impl<'de> Visitor<'de> for V {
-            type Value = Msgs;
-            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-                f.write_str("scanner messages")
-            }
-            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Msgs, A::Error> {
-                let mut msgs = Vec::with_capacity(seq.size_hint().unwrap_or(0).min(1 << 16));
-                while let Some(msg) = seq.next_element::<ScanMessage>()? {
-                    msgs.push(msg);
-                }
-                Ok(Msgs(msgs))
-            }
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Msgs, A::Error> {
-                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
-                Ok(Msgs(Vec::new()))
-            }
-            fn visit_bool<E: de::Error>(self, _: bool) -> Result<Msgs, E> {
-                Ok(Msgs(Vec::new()))
-            }
-            fn visit_i64<E: de::Error>(self, _: i64) -> Result<Msgs, E> {
-                Ok(Msgs(Vec::new()))
-            }
-            fn visit_u64<E: de::Error>(self, _: u64) -> Result<Msgs, E> {
-                Ok(Msgs(Vec::new()))
-            }
-            fn visit_f64<E: de::Error>(self, _: f64) -> Result<Msgs, E> {
-                Ok(Msgs(Vec::new()))
-            }
-            fn visit_str<E: de::Error>(self, _: &str) -> Result<Msgs, E> {
-                Ok(Msgs(Vec::new()))
-            }
-            fn visit_unit<E: de::Error>(self) -> Result<Msgs, E> {
-                Ok(Msgs(Vec::new()))
-            }
-        }
-        deserializer.deserialize_any(V)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
-
-    #[test]
-    fn messages_are_read_typed_and_taken_by_kind() {
-        let value = json!({
-            "version":2,
-            "kinds":{"codex":{"state":"ok","fingerprints":{}}},
-            "messages":[
-                {"k":"codex","f":"f","key":"0123456789abcdef","at":1794578400500i64,
-                 "s":"fedcba9876543210","m":"gpt-6","p":null,"i":10,"o":5,"cr":3,"cw":0,"c":0.0},
-                {"k":"claude","f":"g","key":"aaaaaaaaaaaaaaaa","at":1794578400600i64,
-                 "s":null,"m":"opus","p":null,"i":1,"o":1,"cr":0,"cw":0,"c":0.0},
-                [1]
-            ],
-            "messagesCut":true,
-        });
-        let mut answer = Answer::from_value(&value);
-        assert!(answer.messages_cut);
-        let taken = answer.take_messages("codex");
-        assert_eq!(taken.len(), 1);
-        assert_eq!(&*taken[0].key, "0123456789abcdef");
-        assert_eq!(taken[0].at, Some(1_794_578_400_500));
-        assert_eq!(
-            answer.messages.len(),
-            2,
-            "the other kind and the damaged entry stay"
-        );
-    }
 
     /// discovery-fable-L8 residual: one bad part never drops the whole answer. A print whose
     /// fields are the wrong types, a row that is not an object, and a kind that is not an object

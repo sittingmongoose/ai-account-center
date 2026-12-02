@@ -381,7 +381,6 @@ impl Job {
                 experiments
                     .map(experiment_roots::Snapshot::scanner_roots)
                     .as_ref(),
-                false,
             );
             request["deadlineMs"] = Value::from(TRANSPORT_MS - 5_000);
             let batches =
@@ -652,7 +651,7 @@ mod tests {
         std::fs::write(log, text).expect("write surviving historical rollout");
         let kinds = ["codex".to_owned()];
         let scan = |cutoff, cache: &scan_state::Cache, budget| {
-            let request = super::super::scan_request(&kinds, cutoff, json!({}), false, None, false);
+            let request = super::super::scan_request(&kinds, cutoff, json!({}), false, None);
             let (_, request) =
                 scan_state::requests(request, &kinds, &cache.fingerprints, &HashMap::new(), now)
                     .into_iter()
