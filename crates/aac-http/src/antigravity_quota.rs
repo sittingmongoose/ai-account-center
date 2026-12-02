@@ -99,6 +99,7 @@ struct Snapshot {
     identity_verified: bool,
     identity_validation: String,
     source: String,
+    quota_method: Option<String>,
 }
 
 fn text(value: Option<&Value>) -> Option<String> {
@@ -129,6 +130,13 @@ impl Snapshot {
             identity_verified: value.get("identityVerified").and_then(Value::as_bool) == Some(true),
             identity_validation: text(value.get("identityValidation")).unwrap_or_default(),
             source: text(value.get("source")).unwrap_or_default(),
+            quota_method: text(value.get("quotaMethod")).filter(|m| {
+                matches!(
+                    m.as_str(),
+                    aac_agent::agy_usage::METHOD_AGY_USAGE
+                        | aac_agent::agy_usage::METHOD_HTTP_FALLBACK
+                )
+            }),
         }
     }
 
@@ -382,6 +390,9 @@ fn worker_value(snapshot: &Snapshot) -> Value {
     if let Some(reported) = &snapshot.reported_plan {
         out["reportedPlan"] = reported.clone();
     }
+    if let Some(method) = &snapshot.quota_method {
+        out["quotaMethod"] = json!(method);
+    }
     out
 }
 
@@ -525,6 +536,9 @@ fn apply_sample(profile: &Profile, sample: Option<&Value>, cache: &mut Cache, no
         result["status"] = json!(status);
         result["fetchedAt"] = timestamp_value(snapshot.fetched_at.as_deref());
         result["sampledAt"] = timestamp_value(snapshot.sampled_at.as_deref());
+        if let Some(method) = &snapshot.quota_method {
+            result["quotaMethod"] = json!(method);
+        }
         let sampled = result["sampledAt"].clone();
         let fetched = result["fetchedAt"].clone();
         let observed = if sampled.is_null() { fetched } else { sampled };

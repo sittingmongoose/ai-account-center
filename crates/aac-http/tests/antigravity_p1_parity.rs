@@ -7,7 +7,7 @@
 
 use aac_files::antigravity_store::{PrivateCredential, ProviderCallError, sha256_hex};
 use aac_http::antigravity_worker::{
-    JsonRequester, QuotaDeps, QuotaTransportError, SavedProfile, antigravity_load,
+    CollectorDeps, JsonRequester, QuotaDeps, QuotaTransportError, SavedProfile, antigravity_load,
     antigravity_reported_plan, antigravity_service_label, antigravity_services,
     antigravity_summary_has_gemini, collect_snapshot, handle_worker_bytes, normalize_antigravity,
     normalize_antigravity_credits, normalize_antigravity_gemini, request_json_http,
@@ -379,4 +379,532 @@ fn cli_antigravity_signin_runs_natively_without_node_or_ts() {
     // Invalid profile name must fail natively without delegating to Node/TS.
     let code = aac_http::cli::antigravity::run(&["signin".into(), "Bad Name".into()], dir.path());
     assert_eq!(code, 1);
+}
+
+#[cfg(target_os = "linux")]
+mod agy_usage_cli_red_green {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::{Path, PathBuf};
+
+    fn fixture_root() -> Value {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../aac-agent/tests/fixtures/agy-usage.json");
+        let raw = std::fs::read_to_string(path).unwrap();
+        serde_json::from_str(&raw).unwrap()
+    }
+
+    fn write_fake_agy(home: &Path, script: &str, mode: u32) -> PathBuf {
+        let bin_dir = home.join(".local").join("bin");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        std::fs::set_permissions(&bin_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let agy = bin_dir.join("agy");
+        std::fs::write(&agy, script).unwrap();
+        std::fs::set_permissions(&agy, std::fs::Permissions::from_mode(mode)).unwrap();
+        agy
+    }
+
+    fn write_fixture_agy(home: &Path, case_name: &str, check_env: bool) -> PathBuf {
+        let fixtures = fixture_root();
+        let case = &fixtures[case_name];
+        let exit_code = case["exitCode"].as_i64().unwrap();
+        let stdout_text = match &case["stdout"] {
+            Value::String(s) => s.clone(),
+            other => other.to_string(),
+        };
+        let stderr_text = case["stderr"].as_str().unwrap_or("");
+        let out_file = home.join(format!("fixture-{case_name}.out"));
+        let err_file = home.join(format!("fixture-{case_name}.err"));
+        std::fs::write(&out_file, stdout_text).unwrap();
+        std::fs::write(&err_file, stderr_text).unwrap();
+        let env_check = if check_env {
+            format!(
+                "if [ \"$#\" -ne 2 ] || [ \"$1\" != \"usage\" ] || [ \"$2\" != \"--json\" ]; then echo 'bad args' >&2; exit 99; fi\n\
+                 if [ \"$HOME\" = \"{outer}\" ]; then echo 'unisolated home' >&2; exit 98; fi\n\
+                 case \"$HOME\" in\n\
+                   /tmp/aac-agy-usage-*) echo 'staged directly in /tmp' >&2; exit 93 ;;\n\
+                 esac\n\
+                 if [ -n \"${{DBUS_SESSION_BUS_ADDRESS:-}}\" ] || [ -n \"${{GEMINI_API_KEY:-}}\" ]; then echo 'leaked env' >&2; exit 97; fi\n\
+                 tok=\"$HOME/.gemini/antigravity-cli/antigravity-oauth-token\"\n\
+                 if [ ! -f \"$tok\" ]; then echo 'missing token' >&2; exit 96; fi\n\
+                 if grep -q 'fixture-real-refresh-secret' \"$tok\"; then echo 'leaked refresh' >&2; exit 95; fi\n\
+                 if ! grep -q 'fixture-access-token' \"$tok\"; then echo 'missing access' >&2; exit 94; fi\n\
+                 printf '%s' \"$HOME\" > \"{outer}/last-staged-home.txt\"\n",
+                outer = home.display()
+            )
+        } else {
+            String::new()
+        };
+        let script = format!(
+            "#!/bin/sh\n{env_check}cat \"{out}\"\ncat \"{err}\" >&2\nexit {exit_code}\n",
+            out = out_file.display(),
+            err = err_file.display(),
+        );
+        write_fake_agy(home, &script, 0o700)
+    }
+
+    fn fixture_profile() -> SavedProfile {
+        let raw = sample_cred(
+            "fixture-access-token",
+            "fixture-real-refresh-secret",
+            "2099-01-01T00:00:00Z",
+        );
+        let rev = sha256_hex(&raw);
+        let id_key = sha256_hex(br#"["antigravity","alice@example.com","10001"]"#);
+        SavedProfile {
+            id: "work".into(),
+            email: "alice@example.com".into(),
+            identity_key: id_key,
+            credential_revision: rev,
+            credential: PrivateCredential::new(raw).unwrap(),
+        }
+    }
+
+    fn userinfo_ok() -> Value {
+        json!({"email": "alice@example.com", "id": "10001", "verified_email": true})
+    }
+
+    fn load_pro() -> Value {
+        json!({
+            "cloudaicompanionProject": "fixture-project",
+            "planInfo": {"planType": "Google AI Pro"},
+            "paidTier": {
+                "id": "g1-pro-tier",
+                "name": "Google AI Pro",
+                "availableCredits": [{"creditAmount": "500"}]
+            }
+        })
+    }
+
+    fn load_no_quota() -> Value {
+        json!({
+            "cloudaicompanionProject": "fixture-project",
+            "planInfo": {"planType": "Gemini Enterprise Business"},
+            "currentTier": {"id": "enterprise-business", "name": "Gemini Enterprise Business"}
+        })
+    }
+
+    fn http_cli_summary() -> Value {
+        json!({
+            "groups": [{
+                "displayName": "Gemini Models",
+                "buckets": [{
+                    "bucketId": "gemini-weekly",
+                    "window": "weekly",
+                    "remainingFraction": 0.42,
+                    "resetTime": "2026-12-10T00:00:00Z"
+                }]
+            }]
+        })
+    }
+
+    fn http_app_summary() -> Value {
+        json!({
+            "groups": [{
+                "displayName": "Gemini Models",
+                "buckets": [{
+                    "bucketId": "gemini-weekly",
+                    "window": "weekly",
+                    "remainingFraction": 0.99,
+                    "resetTime": "2026-12-10T00:00:00Z"
+                }]
+            }]
+        })
+    }
+
+    #[test]
+    fn agy_usage_ok_reads_cli_windows_and_plan_facts_without_cli_http() {
+        let dir = tempfile::tempdir().unwrap();
+        write_fixture_agy(dir.path(), "ok", true);
+
+        let mut map = HashMap::new();
+        map.insert(
+            "https://www.googleapis.com/oauth2/v2/userinfo".into(),
+            Ok(userinfo_ok()),
+        );
+        map.insert(
+            "https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist".into(),
+            Ok(load_pro()),
+        );
+        map.insert(
+            "https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary".into(),
+            Ok(http_app_summary()),
+        );
+        let req = MockReq {
+            responses: Mutex::new(map),
+            calls: Mutex::new(Vec::new()),
+        };
+        let deps = CollectorDeps::new(dir.path(), req, || 1_795_728_000_000);
+        let snap = collect_snapshot(&fixture_profile(), &deps);
+
+        assert_eq!(snap["status"], "fresh");
+        assert_eq!(snap["quotaMethod"], "agy-usage");
+        assert_eq!(snap["plan"], "Google AI Pro");
+        assert_eq!(snap["reportedPlan"]["planType"], "Google AI Pro");
+        let windows = snap["windows"].as_array().unwrap();
+        let by_key: HashMap<&str, &Value> = windows
+            .iter()
+            .filter_map(|w| w["key"].as_str().map(|k| (k, w)))
+            .collect();
+        assert_eq!(by_key["cli-gemini-weekly"]["remainingPercent"], 91.52);
+        assert_eq!(by_key["cli-gemini-weekly"]["usedPercent"], 8.48);
+        assert_eq!(by_key["cli-gemini-weekly"]["windowMinutes"], 10080.0);
+        assert_eq!(
+            by_key["cli-gemini-weekly"]["resetAt"],
+            "2026-12-09T23:00:00Z"
+        );
+        assert_eq!(
+            by_key["cli-gemini-weekly"]["label"],
+            "Gemini Models · Weekly · In T3 (Antigravity CLI)"
+        );
+        assert_eq!(by_key["cli-gemini-5h"]["remainingPercent"], 70.32);
+        assert_eq!(by_key["cli-3p-weekly"]["remainingPercent"], 85.0);
+        assert_eq!(by_key["cli-3p-5h"]["remainingPercent"], 60.0);
+        assert_eq!(by_key["gemini-weekly"]["remainingPercent"], 99.0);
+        assert_eq!(by_key["google-ai-credits"]["remaining"], 500.0);
+        assert!(!snap["pools"].as_array().unwrap().is_empty());
+        let staged_path = std::fs::read_to_string(dir.path().join("last-staged-home.txt")).unwrap();
+        assert!(!Path::new(&staged_path).exists());
+        assert!(!dir.path().join(".gemini").exists());
+
+        let mut map_no_load = HashMap::new();
+        map_no_load.insert(
+            "https://www.googleapis.com/oauth2/v2/userinfo".into(),
+            Ok(userinfo_ok()),
+        );
+        let req_no_load = MockReq {
+            responses: Mutex::new(map_no_load),
+            calls: Mutex::new(Vec::new()),
+        };
+        let deps_no_load = CollectorDeps::new(dir.path(), req_no_load, || 1_795_728_000_000);
+        let snap_no_load = collect_snapshot(&fixture_profile(), &deps_no_load);
+        assert_eq!(snap_no_load["status"], "fresh");
+        assert_eq!(snap_no_load["quotaMethod"], "agy-usage");
+        assert!(snap_no_load["plan"].is_null());
+        assert!(snap_no_load.get("reportedPlan").is_none());
+        assert_eq!(snap_no_load["windows"].as_array().unwrap().len(), 4);
+
+        let dir_partial = tempfile::tempdir().unwrap();
+        write_fixture_agy(dir_partial.path(), "ok_missing_fields", false);
+        let mut map_partial = HashMap::new();
+        map_partial.insert(
+            "https://www.googleapis.com/oauth2/v2/userinfo".into(),
+            Ok(userinfo_ok()),
+        );
+        let req_partial = MockReq {
+            responses: Mutex::new(map_partial),
+            calls: Mutex::new(Vec::new()),
+        };
+        let deps_partial =
+            CollectorDeps::new(dir_partial.path(), req_partial, || 1_795_728_000_000);
+        let snap_partial = collect_snapshot(&fixture_profile(), &deps_partial);
+        assert_eq!(snap_partial["status"], "fresh");
+        assert_eq!(snap_partial["quotaMethod"], "agy-usage");
+        let pw = snap_partial["windows"].as_array().unwrap();
+        assert_eq!(pw[0]["key"], "cli-gemini-weekly");
+        assert_eq!(pw[0]["remainingPercent"], 50.0);
+        assert!(pw[0]["resetAt"].is_null());
+        assert_eq!(pw[1]["key"], "cli-gemini-5h");
+        assert!(pw[1]["remainingPercent"].is_null());
+        assert!(pw[1]["usedPercent"].is_null());
+        assert_eq!(pw[1]["resetAt"], "2026-12-03T04:00:00Z");
+    }
+
+    #[test]
+    fn agy_usage_not_signed_in_falls_back_or_fails_honestly() {
+        let dir = tempfile::tempdir().unwrap();
+        write_fixture_agy(dir.path(), "not_signed_in", false);
+
+        let mut map_fail = HashMap::new();
+        map_fail.insert(
+            "https://www.googleapis.com/oauth2/v2/userinfo".into(),
+            Ok(userinfo_ok()),
+        );
+        map_fail.insert(
+            "https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist".into(),
+            Err(QuotaTransportError::new("needs_sign_in", "Sign in again.")),
+        );
+        let req_fail = MockReq {
+            responses: Mutex::new(map_fail),
+            calls: Mutex::new(Vec::new()),
+        };
+        let deps_fail = CollectorDeps::new(dir.path(), req_fail, || 1_795_728_000_000);
+        let snap_fail = collect_snapshot(&fixture_profile(), &deps_fail);
+        assert_ne!(snap_fail["status"], "fresh");
+        assert!(snap_fail["windows"].as_array().unwrap().is_empty());
+
+        let mut map_ok = HashMap::new();
+        map_ok.insert(
+            "https://www.googleapis.com/oauth2/v2/userinfo".into(),
+            Ok(userinfo_ok()),
+        );
+        map_ok.insert(
+            "https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist".into(),
+            Ok(load_pro()),
+        );
+        map_ok.insert(
+            "https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary".into(),
+            Ok(http_cli_summary()),
+        );
+        map_ok.insert(
+            "https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary".into(),
+            Ok(http_app_summary()),
+        );
+        let req_ok = MockReq {
+            responses: Mutex::new(map_ok),
+            calls: Mutex::new(Vec::new()),
+        };
+        let deps_ok = CollectorDeps::new(dir.path(), req_ok, || 1_795_728_000_000);
+        let snap_ok = collect_snapshot(&fixture_profile(), &deps_ok);
+        assert_eq!(snap_ok["status"], "fresh");
+        assert_eq!(snap_ok["quotaMethod"], "http-fallback");
+        assert_eq!(snap_ok["windows"][0]["remainingPercent"], 42.0);
+    }
+
+    #[test]
+    fn agy_usage_unavailable_falls_back_to_http_or_fails_honestly() {
+        let dir = tempfile::tempdir().unwrap();
+        write_fixture_agy(dir.path(), "unavailable", false);
+
+        let mut map_ok = HashMap::new();
+        map_ok.insert(
+            "https://www.googleapis.com/oauth2/v2/userinfo".into(),
+            Ok(userinfo_ok()),
+        );
+        map_ok.insert(
+            "https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist".into(),
+            Ok(load_pro()),
+        );
+        map_ok.insert(
+            "https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary".into(),
+            Ok(http_cli_summary()),
+        );
+        map_ok.insert(
+            "https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary".into(),
+            Ok(http_app_summary()),
+        );
+        let req_ok = MockReq {
+            responses: Mutex::new(map_ok),
+            calls: Mutex::new(Vec::new()),
+        };
+        let deps_ok = CollectorDeps::new(dir.path(), req_ok, || 1_795_728_000_000);
+        let snap_ok = collect_snapshot(&fixture_profile(), &deps_ok);
+        assert_eq!(snap_ok["status"], "fresh");
+        assert_eq!(snap_ok["quotaMethod"], "http-fallback");
+
+        let mut map_down = HashMap::new();
+        map_down.insert(
+            "https://www.googleapis.com/oauth2/v2/userinfo".into(),
+            Ok(userinfo_ok()),
+        );
+        map_down.insert(
+            "https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist".into(),
+            Err(QuotaTransportError::new("unavailable", "down")),
+        );
+        map_down.insert(
+            "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist".into(),
+            Err(QuotaTransportError::new("unavailable", "down")),
+        );
+        let req_down = MockReq {
+            responses: Mutex::new(map_down),
+            calls: Mutex::new(Vec::new()),
+        };
+        let deps_down = CollectorDeps::new(dir.path(), req_down, || 1_795_728_000_000);
+        let snap_down = collect_snapshot(&fixture_profile(), &deps_down);
+        assert_eq!(snap_down["status"], "unavailable");
+        assert!(snap_down["windows"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn agy_usage_no_quota_plan_returns_empty_windows_without_inventing() {
+        for case_name in ["no_quota_plan_empty", "no_quota_plan_api_key"] {
+            let dir = tempfile::tempdir().unwrap();
+            write_fixture_agy(dir.path(), case_name, false);
+
+            let mut map = HashMap::new();
+            map.insert(
+                "https://www.googleapis.com/oauth2/v2/userinfo".into(),
+                Ok(userinfo_ok()),
+            );
+            map.insert(
+                "https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist".into(),
+                Ok(load_no_quota()),
+            );
+            let req = MockReq {
+                responses: Mutex::new(map),
+                calls: Mutex::new(Vec::new()),
+            };
+            let deps = CollectorDeps::new(dir.path(), req, || 1_795_728_000_000);
+            let snap = collect_snapshot(&fixture_profile(), &deps);
+            assert_eq!(snap["status"], "fresh", "{case_name}");
+            assert_eq!(snap["quotaMethod"], "agy-usage", "{case_name}");
+            assert_eq!(snap["plan"], "Gemini Enterprise Business", "{case_name}");
+            assert!(
+                snap["windows"].as_array().unwrap().is_empty(),
+                "{case_name}"
+            );
+        }
+    }
+
+    #[test]
+    fn agy_usage_old_agy_without_subcommand_falls_back_to_http() {
+        let dir = tempfile::tempdir().unwrap();
+        write_fixture_agy(dir.path(), "old_agy", false);
+
+        let mut map = HashMap::new();
+        map.insert(
+            "https://www.googleapis.com/oauth2/v2/userinfo".into(),
+            Ok(userinfo_ok()),
+        );
+        map.insert(
+            "https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist".into(),
+            Ok(load_pro()),
+        );
+        map.insert(
+            "https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary".into(),
+            Ok(http_cli_summary()),
+        );
+        map.insert(
+            "https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary".into(),
+            Ok(http_app_summary()),
+        );
+        let req = MockReq {
+            responses: Mutex::new(map),
+            calls: Mutex::new(Vec::new()),
+        };
+        let deps = CollectorDeps::new(dir.path(), req, || 1_795_728_000_000);
+        let snap = collect_snapshot(&fixture_profile(), &deps);
+        assert_eq!(snap["status"], "fresh");
+        assert_eq!(snap["quotaMethod"], "http-fallback");
+        assert_eq!(snap["windows"][0]["key"], "cli-gemini-weekly");
+        assert_eq!(snap["windows"][0]["remainingPercent"], 42.0);
+    }
+
+    #[test]
+    fn agy_usage_malformed_json_falls_back_to_http() {
+        for case_name in ["malformed_json", "wrong_command_json", "duplicate_key_json"] {
+            let dir = tempfile::tempdir().unwrap();
+            write_fixture_agy(dir.path(), case_name, false);
+
+            let mut map = HashMap::new();
+            map.insert(
+                "https://www.googleapis.com/oauth2/v2/userinfo".into(),
+                Ok(userinfo_ok()),
+            );
+            map.insert(
+                "https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist".into(),
+                Ok(load_pro()),
+            );
+            map.insert(
+                "https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary"
+                    .into(),
+                Ok(http_cli_summary()),
+            );
+            map.insert(
+                "https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary".into(),
+                Ok(http_app_summary()),
+            );
+            let req = MockReq {
+                responses: Mutex::new(map),
+                calls: Mutex::new(Vec::new()),
+            };
+            let deps = CollectorDeps::new(dir.path(), req, || 1_795_728_000_000);
+            let snap = collect_snapshot(&fixture_profile(), &deps);
+            assert_eq!(snap["status"], "fresh", "{case_name}");
+            assert_eq!(snap["quotaMethod"], "http-fallback", "{case_name}");
+            assert_eq!(snap["windows"][0]["remainingPercent"], 42.0, "{case_name}");
+        }
+    }
+
+    #[test]
+    fn agy_usage_oversized_output_falls_back_to_http() {
+        let dir = tempfile::tempdir().unwrap();
+        let big = dir.path().join("oversized.out");
+        std::fs::write(&big, "x".repeat(70 * 1024)).unwrap();
+        let script = format!("#!/bin/sh\ncat \"{}\"\nexit 0\n", big.display());
+        write_fake_agy(dir.path(), &script, 0o700);
+
+        let mut map = HashMap::new();
+        map.insert(
+            "https://www.googleapis.com/oauth2/v2/userinfo".into(),
+            Ok(userinfo_ok()),
+        );
+        map.insert(
+            "https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist".into(),
+            Ok(load_pro()),
+        );
+        map.insert(
+            "https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary".into(),
+            Ok(http_cli_summary()),
+        );
+        map.insert(
+            "https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary".into(),
+            Ok(http_app_summary()),
+        );
+        let req = MockReq {
+            responses: Mutex::new(map),
+            calls: Mutex::new(Vec::new()),
+        };
+        let deps = CollectorDeps::new(dir.path(), req, || 1_795_728_000_000);
+        let snap = collect_snapshot(&fixture_profile(), &deps);
+        assert_eq!(snap["status"], "fresh");
+        assert_eq!(snap["quotaMethod"], "http-fallback");
+        assert_eq!(snap["windows"][0]["remainingPercent"], 42.0);
+    }
+
+    #[test]
+    fn agy_usage_rejects_unsafe_binary_without_executing() {
+        let cases = ["symlink", "world-writable", "non-exec"];
+        for kind in cases {
+            let dir = tempfile::tempdir().unwrap();
+            let sentinel = dir.path().join("executed.sentinel");
+            let script = format!("#!/bin/sh\necho ran > \"{}\"\nexit 0\n", sentinel.display());
+            match kind {
+                "symlink" => {
+                    let target = dir.path().join("real-agy");
+                    std::fs::write(&target, &script).unwrap();
+                    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o700))
+                        .unwrap();
+                    let bin_dir = dir.path().join(".local").join("bin");
+                    std::fs::create_dir_all(&bin_dir).unwrap();
+                    std::os::unix::fs::symlink(&target, bin_dir.join("agy")).unwrap();
+                }
+                "world-writable" => {
+                    write_fake_agy(dir.path(), &script, 0o777);
+                }
+                "non-exec" => {
+                    write_fake_agy(dir.path(), &script, 0o600);
+                }
+                _ => unreachable!(),
+            }
+
+            let mut map = HashMap::new();
+            map.insert(
+                "https://www.googleapis.com/oauth2/v2/userinfo".into(),
+                Ok(userinfo_ok()),
+            );
+            map.insert(
+                "https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist".into(),
+                Ok(load_pro()),
+            );
+            map.insert(
+                "https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary"
+                    .into(),
+                Ok(http_cli_summary()),
+            );
+            map.insert(
+                "https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary".into(),
+                Ok(http_app_summary()),
+            );
+            let req = MockReq {
+                responses: Mutex::new(map),
+                calls: Mutex::new(Vec::new()),
+            };
+            let deps = CollectorDeps::new(dir.path(), req, || 1_795_728_000_000);
+            let snap = collect_snapshot(&fixture_profile(), &deps);
+            assert!(!sentinel.exists(), "{kind} must never be executed");
+            assert_eq!(snap["status"], "fresh", "{kind}");
+            assert_eq!(snap["quotaMethod"], "http-fallback", "{kind}");
+        }
+    }
 }

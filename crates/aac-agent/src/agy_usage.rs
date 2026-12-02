@@ -1,0 +1,759 @@
+use crate::failover_additional::desktop::normalize_antigravity;
+use aac_files::antigravity_store::parse_strict_json_object;
+use serde_json::{Map, Value, json};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+use std::time::{Duration, Instant, SystemTime};
+
+pub const OUTPUT_LIMIT: usize = 64 * 1024;
+pub const STDERR_LIMIT: usize = 16 * 1024;
+pub const DEFAULT_TIMEOUT_MS: u64 = 12_000;
+pub const METHOD_AGY_USAGE: &str = "agy-usage";
+pub const METHOD_HTTP_FALLBACK: &str = "http-fallback";
+
+const STAGED_PREFIX: &str = "aac-agy-usage-";
+const STALE_PID_FALLBACK_AGE: Duration = Duration::from_secs(3600);
+const STALE_UNTAGGED_AGE: Duration = Duration::from_secs(120);
+const MAX_ACCESS_TOKEN_BYTES: usize = 16_384;
+const MIN_USAGE_VERSION: (u64, u64, u64) = (1, 5, 22);
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum AgyUsageOutcome {
+    Ok { summary: Value },
+    Empty { summary: Value },
+    NoQuotaPlan,
+    NotSignedIn,
+    Unavailable,
+    UnsupportedVersion,
+    InvalidOutput,
+    OversizedOutput,
+    Timeout,
+    UnsafeBinary,
+    UnsupportedPlatform,
+}
+
+pub fn agy_version_supports_usage(version_output: &str) -> bool {
+    for token in version_output.split_whitespace() {
+        let trimmed = token
+            .trim_start_matches('v')
+            .trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '.' && c != '-' && c != '+');
+        let core = trimmed.split(['-', '+']).next().unwrap_or("");
+        let mut parts = core.split('.');
+        let (Some(a), Some(b), Some(c), None) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+        else {
+            continue;
+        };
+        if let (Ok(major), Ok(minor), Ok(patch)) =
+            (a.parse::<u64>(), b.parse::<u64>(), c.parse::<u64>())
+        {
+            return (major, minor, patch) >= MIN_USAGE_VERSION;
+        }
+    }
+    false
+}
+
+pub fn default_agy_binary(home: &Path) -> Option<PathBuf> {
+    #[cfg(target_os = "linux")]
+    {
+        Some(home.join(".local").join("bin").join("agy"))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = home;
+        None
+    }
+}
+
+pub fn validate_agy_binary(path: &Path) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() || meta.file_type().is_symlink() {
+        return false;
+    }
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    let Ok(parent_meta) = std::fs::symlink_metadata(parent) else {
+        return false;
+    };
+    if !parent_meta.is_dir() || parent_meta.file_type().is_symlink() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let uid = aac_files::path::uid();
+        if meta.uid() != uid || parent_meta.uid() != uid {
+            return false;
+        }
+        if meta.mode() & 0o022 != 0 || meta.mode() & 0o100 == 0 {
+            return false;
+        }
+        if parent_meta.mode() & 0o002 != 0 {
+            return false;
+        }
+    }
+    true
+}
+
+fn is_owner_private_dir(path: &Path) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        meta.uid() == aac_files::path::uid() && (meta.permissions().mode() & 0o077) == 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+fn is_owned_real_dir(path: &Path) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        meta.uid() == aac_files::path::uid()
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+fn ensure_owner_private_dir(path: &Path) -> Result<(), ()> {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => {
+            if !is_owner_private_dir(path) {
+                return Err(());
+            }
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            #[cfg(unix)]
+            let created = {
+                use std::os::unix::fs::DirBuilderExt;
+                let mut builder = std::fs::DirBuilder::new();
+                builder.mode(0o700);
+                builder.create(path)
+            };
+            #[cfg(not(unix))]
+            let created = std::fs::create_dir(path);
+            match created {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(_) => return Err(()),
+            }
+            if !is_owner_private_dir(path) {
+                return Err(());
+            }
+        }
+        Err(_) => return Err(()),
+    }
+    Ok(())
+}
+
+fn ensure_owned_dir(path: &Path) -> Result<(), ()> {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => {
+            if !is_owned_real_dir(path) {
+                return Err(());
+            }
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            ensure_owner_private_dir(path)?;
+        }
+        Err(_) => return Err(()),
+    }
+    Ok(())
+}
+
+fn remove_owned_tree_no_follow(path: &Path, depth: u8) {
+    if depth > 12 {
+        return;
+    }
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if meta.uid() != aac_files::path::uid() {
+            return;
+        }
+    }
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        let _ = std::fs::remove_file(path);
+        return;
+    }
+    if let Ok(entries) = std::fs::read_dir(path) {
+        for entry in entries.flatten() {
+            remove_owned_tree_no_follow(&entry.path(), depth + 1);
+        }
+    }
+    let _ = std::fs::remove_dir(path);
+}
+
+fn entry_pid(name: &str) -> Option<u32> {
+    let rest = name.strip_prefix(STAGED_PREFIX)?;
+    let (pid_text, _) = rest.split_once('-')?;
+    if pid_text.is_empty() || !pid_text.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    pid_text.parse::<u32>().ok().filter(|pid| *pid > 0)
+}
+
+fn reclaim_stale_staged_dirs(parent: &Path) {
+    if !is_owner_private_dir(parent) {
+        return;
+    }
+    let self_pid = std::process::id();
+    let now = SystemTime::now();
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if !name.starts_with(STAGED_PREFIX) {
+            continue;
+        }
+        let child = entry.path();
+        let Ok(meta) = std::fs::symlink_metadata(&child) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            continue;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if meta.uid() != aac_files::path::uid() {
+                continue;
+            }
+        }
+        let age = meta
+            .modified()
+            .ok()
+            .and_then(|mtime| now.duration_since(mtime).ok());
+        let dead = match entry_pid(&name) {
+            Some(pid) if pid == self_pid => false,
+            Some(pid) => {
+                aac_files::process::is_dead(pid) || age.is_some_and(|d| d >= STALE_PID_FALLBACK_AGE)
+            }
+            None => age.is_some_and(|d| d >= STALE_UNTAGGED_AGE),
+        };
+        if dead {
+            remove_owned_tree_no_follow(&child, 0);
+        }
+    }
+}
+
+fn is_tmp_root(path: &Path) -> bool {
+    path == Path::new("/tmp") || path == Path::new("/var/tmp")
+}
+
+fn staged_parent_dir(home: &Path, runtime_dir: Option<&Path>) -> Result<PathBuf, ()> {
+    if let Some(rt) = runtime_dir
+        && rt.is_absolute()
+        && !is_tmp_root(rt)
+        && is_owner_private_dir(rt)
+    {
+        let candidate = rt.join("aac-agy-usage");
+        if ensure_owner_private_dir(&candidate).is_ok() {
+            return Ok(candidate);
+        }
+    }
+    if home.is_absolute() && is_owned_real_dir(home) {
+        let cache = home.join(".cache");
+        if ensure_owned_dir(&cache).is_ok() {
+            let aac_cache = cache.join("ai-account-center");
+            if ensure_owned_dir(&aac_cache).is_ok() {
+                let candidate = aac_cache.join("agy-usage");
+                if ensure_owner_private_dir(&candidate).is_ok() {
+                    return Ok(candidate);
+                }
+            }
+        }
+    }
+    Err(())
+}
+
+struct StagedAgyHome {
+    path: PathBuf,
+    _guard: tempfile::TempDir,
+}
+
+impl StagedAgyHome {
+    fn create(
+        home: &Path,
+        runtime_dir: Option<&Path>,
+        access_token: &str,
+        expiry_ms: Option<i64>,
+        now_ms: i64,
+    ) -> Result<Self, ()> {
+        if access_token.is_empty()
+            || access_token.len() > MAX_ACCESS_TOKEN_BYTES
+            || access_token.bytes().any(|b| b < 0x20 || b == 0x7f)
+        {
+            return Err(());
+        }
+        let parent = staged_parent_dir(home, runtime_dir)?;
+        reclaim_stale_staged_dirs(&parent);
+        let prefix = format!("{STAGED_PREFIX}{}-", std::process::id());
+        let dir = tempfile::Builder::new()
+            .prefix(&prefix)
+            .tempdir_in(&parent)
+            .map_err(|_| ())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700))
+                .map_err(|_| ())?;
+        }
+        let root = dir.path().to_path_buf();
+        let gemini = root.join(".gemini");
+        let cli_dir = gemini.join("antigravity-cli");
+        let config_dir = root.join(".config");
+        let local_dir = root.join(".local");
+        let share_dir = local_dir.join("share");
+        let cache_dir = root.join(".cache");
+        let tmp_dir = root.join("tmp");
+        for sub in [
+            &gemini,
+            &cli_dir,
+            &config_dir,
+            &local_dir,
+            &share_dir,
+            &cache_dir,
+            &tmp_dir,
+        ] {
+            ensure_owner_private_dir(sub)?;
+        }
+        let future_ms = expiry_ms.unwrap_or(0).max(now_ms.saturating_add(300_000));
+        let expiry_iso = aac_num::py::iso_seconds(future_ms.div_euclid(1000)).ok_or(())?;
+        let token_doc = json!({
+            "access_token": access_token,
+            "refresh_token": "aac-staged-no-refresh",
+            "token_type": "Bearer",
+            "expiry": expiry_iso,
+        });
+        let token_text = serde_json::to_string(&token_doc).map_err(|_| ())?;
+        aac_files::share::write_atomically(&cli_dir, "antigravity-oauth-token", &token_text, 0o600)
+            .map_err(|_| ())?;
+        Ok(Self {
+            path: root,
+            _guard: dir,
+        })
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for StagedAgyHome {
+    fn drop(&mut self) {
+        remove_owned_tree_no_follow(&self.path, 0);
+    }
+}
+
+fn classify_error_text(exit_code: Option<i32>, text: &str) -> AgyUsageOutcome {
+    let lower = text.to_ascii_lowercase();
+    if exit_code == Some(2)
+        && (lower.contains("not available with a gemini api key")
+            || lower.contains("does not include quota")
+            || lower.contains("plan without quota"))
+    {
+        return AgyUsageOutcome::NoQuotaPlan;
+    }
+    if (exit_code == Some(2)
+        && (lower.contains("unexpected argument")
+            || lower.contains("unknown command")
+            || lower.contains("unknown subcommand")
+            || lower.contains("flags provided but not defined")))
+        || lower.contains("unknown command \"usage\"")
+    {
+        return AgyUsageOutcome::UnsupportedVersion;
+    }
+    if lower.contains("please sign in")
+        || lower.contains("sign in to view account usage")
+        || lower.contains("not signed in")
+        || lower.contains("authentication required")
+        || lower.contains("unauthenticated")
+    {
+        return AgyUsageOutcome::NotSignedIn;
+    }
+    if lower.contains("not available with a gemini api key") {
+        return AgyUsageOutcome::NoQuotaPlan;
+    }
+    AgyUsageOutcome::Unavailable
+}
+
+fn map_bucket(raw: &Map<String, Value>) -> Result<Value, ()> {
+    let mut out = Map::new();
+    if let Some(id) = raw
+        .get("id")
+        .or_else(|| raw.get("bucketId"))
+        .and_then(Value::as_str)
+    {
+        out.insert("bucketId".into(), Value::String(id.to_owned()));
+    }
+    if let Some(name) = raw
+        .get("name")
+        .or_else(|| raw.get("displayName"))
+        .and_then(Value::as_str)
+    {
+        out.insert("displayName".into(), Value::String(name.to_owned()));
+    }
+    if let Some(window) = raw.get("window").and_then(Value::as_str) {
+        out.insert("window".into(), Value::String(window.to_owned()));
+    }
+    if let Some(frac) = raw
+        .get("remaining_fraction")
+        .or_else(|| raw.get("remainingFraction"))
+        && !frac.is_null()
+    {
+        if frac.is_boolean() {
+            return Err(());
+        }
+        let Some(num) = frac
+            .as_f64()
+            .filter(|n| n.is_finite() && (0.0..=1.0).contains(n))
+        else {
+            return Err(());
+        };
+        out.insert("remainingFraction".into(), json!(num));
+    }
+    if let Some(amt) = raw
+        .get("remaining_amount")
+        .or_else(|| raw.get("remainingAmount"))
+        && !amt.is_null()
+    {
+        out.insert("remainingAmount".into(), amt.clone());
+    }
+    if let Some(reset) = raw
+        .get("reset_time")
+        .or_else(|| raw.get("resetTime"))
+        .and_then(Value::as_str)
+    {
+        out.insert("resetTime".into(), Value::String(reset.to_owned()));
+    }
+    if let Some(unit) = raw.get("unit").and_then(Value::as_str) {
+        out.insert("unit".into(), Value::String(unit.to_owned()));
+    }
+    if let Some(disabled) = raw.get("disabled")
+        && !disabled.is_null()
+    {
+        let Some(b) = disabled.as_bool() else {
+            return Err(());
+        };
+        out.insert("disabled".into(), Value::Bool(b));
+    }
+    if let Some(unlimited) = raw.get("unlimited")
+        && !unlimited.is_null()
+    {
+        let Some(b) = unlimited.as_bool() else {
+            return Err(());
+        };
+        out.insert("unlimited".into(), Value::Bool(b));
+    }
+    Ok(Value::Object(out))
+}
+
+pub fn parse_agy_usage_output(
+    exit_code: Option<i32>,
+    stdout: &[u8],
+    stderr: &[u8],
+) -> AgyUsageOutcome {
+    if stdout.len() > OUTPUT_LIMIT {
+        return AgyUsageOutcome::OversizedOutput;
+    }
+    if exit_code != Some(0) {
+        let diag = if !stderr.is_empty() {
+            String::from_utf8_lossy(stderr)
+        } else {
+            String::from_utf8_lossy(stdout)
+        };
+        return classify_error_text(exit_code, &diag);
+    }
+    if stdout.is_empty() {
+        return AgyUsageOutcome::InvalidOutput;
+    }
+    let Ok(root) = parse_strict_json_object(stdout) else {
+        return AgyUsageOutcome::InvalidOutput;
+    };
+    match root.get("status").and_then(Value::as_str) {
+        Some("SUCCESS") => {}
+        Some("ERROR" | "FAILED") => {
+            let msg = root
+                .get("error")
+                .and_then(Value::as_str)
+                .or_else(|| root.get("response").and_then(Value::as_str))
+                .unwrap_or("");
+            return classify_error_text(Some(1), msg);
+        }
+        _ => return AgyUsageOutcome::InvalidOutput,
+    }
+    let Some(cmd) = root.get("command").and_then(Value::as_object) else {
+        return AgyUsageOutcome::InvalidOutput;
+    };
+    if cmd.get("name").and_then(Value::as_str) != Some("usage") {
+        return AgyUsageOutcome::InvalidOutput;
+    }
+    let Some(data) = cmd.get("data").and_then(Value::as_object) else {
+        return AgyUsageOutcome::InvalidOutput;
+    };
+    let raw_groups = match data.get("groups") {
+        None | Some(Value::Null) => {
+            return AgyUsageOutcome::Empty {
+                summary: json!({ "groups": [] }),
+            };
+        }
+        Some(Value::Array(groups)) => groups,
+        Some(_) => return AgyUsageOutcome::InvalidOutput,
+    };
+
+    let mut mapped_groups = Vec::new();
+    let mut raw_bucket_count = 0usize;
+    for group in raw_groups.iter().take(32) {
+        let Some(g_obj) = group.as_object() else {
+            return AgyUsageOutcome::InvalidOutput;
+        };
+        let mut mapped_group = Map::new();
+        if let Some(name) = g_obj
+            .get("name")
+            .or_else(|| g_obj.get("displayName"))
+            .and_then(Value::as_str)
+        {
+            mapped_group.insert("displayName".into(), Value::String(name.to_owned()));
+        }
+        if let Some(models) = g_obj
+            .get("model_ids")
+            .or_else(|| g_obj.get("modelIds"))
+            .and_then(Value::as_array)
+        {
+            let ids: Vec<Value> = models
+                .iter()
+                .filter_map(|v| v.as_str().map(|s| Value::String(s.to_owned())))
+                .collect();
+            if !ids.is_empty() {
+                mapped_group.insert("modelIds".into(), Value::Array(ids));
+            }
+        }
+        let mut mapped_buckets = Vec::new();
+        match g_obj.get("buckets") {
+            None | Some(Value::Null) => {}
+            Some(Value::Array(buckets)) => {
+                for bucket in buckets.iter().take(32) {
+                    let Some(b_obj) = bucket.as_object() else {
+                        return AgyUsageOutcome::InvalidOutput;
+                    };
+                    raw_bucket_count += 1;
+                    let Ok(mapped) = map_bucket(b_obj) else {
+                        return AgyUsageOutcome::InvalidOutput;
+                    };
+                    mapped_buckets.push(mapped);
+                }
+            }
+            Some(_) => return AgyUsageOutcome::InvalidOutput,
+        }
+        mapped_group.insert("buckets".into(), Value::Array(mapped_buckets));
+        mapped_groups.push(Value::Object(mapped_group));
+    }
+
+    let summary = json!({ "groups": mapped_groups });
+    if raw_bucket_count == 0 {
+        return AgyUsageOutcome::Empty { summary };
+    }
+    if normalize_antigravity(&summary).is_empty() {
+        return AgyUsageOutcome::InvalidOutput;
+    }
+    AgyUsageOutcome::Ok { summary }
+}
+
+pub fn run_agy_usage_binary(
+    binary: &Path,
+    home: &Path,
+    access_token: &str,
+    expiry_ms: Option<i64>,
+    now_ms: i64,
+    timeout_ms: u64,
+) -> AgyUsageOutcome {
+    let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
+    run_agy_usage_binary_with_runtime_dir(
+        binary,
+        home,
+        runtime_dir.as_deref(),
+        access_token,
+        expiry_ms,
+        now_ms,
+        timeout_ms,
+    )
+}
+
+pub fn run_agy_usage_binary_with_runtime_dir(
+    binary: &Path,
+    home: &Path,
+    runtime_dir: Option<&Path>,
+    access_token: &str,
+    expiry_ms: Option<i64>,
+    now_ms: i64,
+    timeout_ms: u64,
+) -> AgyUsageOutcome {
+    if !validate_agy_binary(binary) {
+        return AgyUsageOutcome::UnsafeBinary;
+    }
+    let Ok(staged) = StagedAgyHome::create(home, runtime_dir, access_token, expiry_ms, now_ms)
+    else {
+        return AgyUsageOutcome::UnsafeBinary;
+    };
+
+    let mut cmd = Command::new(binary);
+    cmd.args(["usage", "--json"])
+        .env_clear()
+        .env("HOME", staged.path())
+        .env("XDG_CONFIG_HOME", staged.path().join(".config"))
+        .env("XDG_DATA_HOME", staged.path().join(".local").join("share"))
+        .env("XDG_CACHE_HOME", staged.path().join(".cache"))
+        .env("TMPDIR", staged.path().join("tmp"))
+        .env("NO_COLOR", "1")
+        .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
+        .env("PATH", "/usr/local/bin:/usr/bin:/bin")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let Ok(mut child) = cmd.spawn() else {
+        return AgyUsageOutcome::Unavailable;
+    };
+    let Some(mut stdout_pipe) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return AgyUsageOutcome::Unavailable;
+    };
+    let Some(mut stderr_pipe) = child.stderr.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return AgyUsageOutcome::Unavailable;
+    };
+
+    let oversized = Arc::new(AtomicBool::new(false));
+    let oversized_reader = Arc::clone(&oversized);
+    let stdout_handle = std::thread::spawn(move || {
+        let mut body = Vec::new();
+        let mut chunk = [0u8; 8192];
+        loop {
+            match stdout_pipe.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => {
+                    let take = n.min((OUTPUT_LIMIT + 1).saturating_sub(body.len()));
+                    body.extend_from_slice(&chunk[..take]);
+                    if body.len() > OUTPUT_LIMIT {
+                        oversized_reader.store(true, Ordering::Relaxed);
+                        break;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+        drop(stdout_pipe);
+        body
+    });
+    let stderr_handle = std::thread::spawn(move || {
+        let mut body = Vec::new();
+        let mut chunk = [0u8; 4096];
+        loop {
+            match stderr_pipe.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if body.len() < STDERR_LIMIT {
+                        let take = n.min(STDERR_LIMIT.saturating_sub(body.len()));
+                        body.extend_from_slice(&chunk[..take]);
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+        drop(stderr_pipe);
+        body
+    });
+
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms.max(50));
+    enum WaitResult {
+        Exited(Option<i32>),
+        Oversized,
+        TimedOut,
+    }
+    let wait_result = loop {
+        if oversized.load(Ordering::Relaxed) {
+            let _ = child.kill();
+            let _ = child.wait();
+            break WaitResult::Oversized;
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => break WaitResult::Exited(status.code()),
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break WaitResult::TimedOut;
+            }
+        }
+    };
+
+    match wait_result {
+        WaitResult::Oversized => {
+            drop(staged);
+            AgyUsageOutcome::OversizedOutput
+        }
+        WaitResult::TimedOut => {
+            drop(staged);
+            AgyUsageOutcome::Timeout
+        }
+        WaitResult::Exited(code) => {
+            let stdout_bytes = stdout_handle.join().unwrap_or_default();
+            let stderr_bytes = stderr_handle.join().unwrap_or_default();
+            drop(staged);
+            parse_agy_usage_output(code, &stdout_bytes, &stderr_bytes)
+        }
+    }
+}
+
+pub fn run_agy_usage_for_home(
+    home: &Path,
+    binary_override: Option<&Path>,
+    access_token: &str,
+    expiry_ms: Option<i64>,
+    now_ms: i64,
+    timeout_ms: u64,
+) -> AgyUsageOutcome {
+    let binary = match binary_override {
+        Some(path) => path.to_path_buf(),
+        None => match default_agy_binary(home) {
+            Some(path) => path,
+            None => return AgyUsageOutcome::UnsupportedPlatform,
+        },
+    };
+    run_agy_usage_binary(&binary, home, access_token, expiry_ms, now_ms, timeout_ms)
+}

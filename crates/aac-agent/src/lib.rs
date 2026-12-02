@@ -1,4 +1,6 @@
 //! Host agent with bounded, deadline-controlled NDJSON requests.
+#[allow(missing_docs)]
+pub mod agy_usage;
 pub mod allocator;
 mod antigravity;
 mod apps;

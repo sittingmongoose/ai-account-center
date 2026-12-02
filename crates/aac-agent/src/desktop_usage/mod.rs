@@ -169,6 +169,8 @@ pub struct DesktopEnv<'a> {
     pub credential: Option<Credential>,
     /// Override Antigravity services list (e.g. legacy single-service fixtures).
     pub agy_services: Option<&'a [(&'static str, &'static str)]>,
+    #[allow(missing_docs)]
+    pub agy_binary: Option<PathBuf>,
 }
 
 /// Parse a finite JSON number (rejecting booleans, NaN, Inf).

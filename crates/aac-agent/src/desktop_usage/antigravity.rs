@@ -460,12 +460,56 @@ pub async fn antigravity_services<'a>(
     Ok(results)
 }
 
+async fn fetch_antigravity_app_only<'a>(
+    transport: &dyn DesktopTransport,
+    headers: &[(String, String)],
+    project: &str,
+    elapsed: &'a ElapsedClock<'a>,
+    cli_windows: &[Value],
+) -> (Vec<Value>, Option<u64>) {
+    if elapsed() > AGY_REQUIRED_BUDGET_SECONDS {
+        return (antigravity_unavailable_windows(cli_windows), None);
+    }
+    let body = json!({ "project": project });
+    let url = format!("{AGY_BASE}retrieveUserQuotaSummary");
+    match transport
+        .request_json(&url, headers, Some(&body), false)
+        .await
+    {
+        Ok(summary) => {
+            let mut windows = normalize_antigravity(&summary);
+            let mut retry_after = None;
+            if !antigravity_summary_has_gemini(&windows) && elapsed() <= AGY_OPTIONAL_BUDGET_SECONDS
+            {
+                let per_model_url = format!("{AGY_BASE}retrieveUserQuota");
+                match transport
+                    .request_json(&per_model_url, headers, Some(&body), false)
+                    .await
+                {
+                    Ok(reply) => {
+                        windows.extend(normalize_antigravity_gemini(&reply, &windows));
+                    }
+                    Err(error) => {
+                        retry_after = antigravity_retry_after(&error);
+                    }
+                }
+            }
+            (windows, retry_after)
+        }
+        Err(error) => (
+            antigravity_unavailable_windows(cli_windows),
+            antigravity_retry_after(&error),
+        ),
+    }
+}
+
 async fn fetch_antigravity_quota_with_budget<'a>(
     credential: &Credential,
     result: &mut Value,
     transport: &dyn DesktopTransport,
     elapsed: &'a ElapsedClock<'a>,
-    services_override: Option<&[(&'static str, &'static str)]>,
+    agy_home: Option<&Path>,
+    env: &DesktopEnv<'_>,
 ) -> Result<(), UsageError> {
     let headers = vec![
         (
@@ -474,6 +518,73 @@ async fn fetch_antigravity_quota_with_budget<'a>(
         ),
         ("User-Agent".to_owned(), AGY_USER_AGENT.to_owned()),
     ];
+
+    if env.agy_services.is_none()
+        && let Some(home) = agy_home
+    {
+        let home_owned = home.to_path_buf();
+        let bin_owned = env.agy_binary.clone();
+        let access_owned = credential.access.clone();
+        let expiry_ms = credential
+            .expires
+            .filter(|v| v.is_finite())
+            .map(|v| v as i64);
+        let now_ms = (now_unix_secs(env.now_secs) * 1000.0) as i64;
+        let rem_ms = ((AGY_REQUIRED_BUDGET_SECONDS - elapsed()).max(0.2) * 1000.0) as u64;
+        let timeout_ms = rem_ms.min(crate::agy_usage::DEFAULT_TIMEOUT_MS);
+        let outcome = tokio::task::spawn_blocking(move || {
+            crate::agy_usage::run_agy_usage_for_home(
+                &home_owned,
+                bin_owned.as_deref(),
+                &access_owned,
+                expiry_ms,
+                now_ms,
+                timeout_ms,
+            )
+        })
+        .await
+        .unwrap_or(crate::agy_usage::AgyUsageOutcome::Unavailable);
+
+        if let crate::agy_usage::AgyUsageOutcome::Ok { summary } = outcome {
+            let cli_windows = normalize_antigravity(&summary);
+            let mut windows = antigravity_service_label(cli_windows.clone(), "cli");
+            if let Ok(load) = antigravity_load(transport, &headers).await {
+                let (plan, reported) = antigravity_reported_plan(&load);
+                result["plan"] = json!(plan);
+                if let Some(rep) = reported {
+                    result["reportedPlan"] = rep;
+                }
+                let project_raw = match load.get("cloudaicompanionProject") {
+                    Some(Value::Object(obj)) => obj.get("id").or_else(|| obj.get("projectId")),
+                    other => other,
+                };
+                if let Some(project) = project_raw
+                    .and_then(|v| safe_text(v, 160))
+                    .or_else(|| credential.project.clone())
+                {
+                    let (app_windows, retry) = fetch_antigravity_app_only(
+                        transport,
+                        &headers,
+                        &project,
+                        elapsed,
+                        &cli_windows,
+                    )
+                    .await;
+                    windows.extend(antigravity_service_label(app_windows, "app"));
+                    if let Some(retry) = retry
+                        && result.get("retryAfterSeconds").is_none()
+                    {
+                        result["retryAfterSeconds"] = json!(retry);
+                    }
+                }
+                windows.extend(normalize_antigravity_credits(&load));
+            }
+            result["windows"] = Value::Array(windows);
+            result["quotaMethod"] = json!(crate::agy_usage::METHOD_AGY_USAGE);
+            return Ok(());
+        }
+    }
+
     let load = antigravity_load(transport, &headers).await?;
     let project_raw = match load.get("cloudaicompanionProject") {
         Some(Value::Object(obj)) => obj.get("id").or_else(|| obj.get("projectId")),
@@ -499,7 +610,7 @@ async fn fetch_antigravity_quota_with_budget<'a>(
         &project,
         elapsed,
         true,
-        services_override,
+        env.agy_services,
     )
     .await?;
     let mut windows = Vec::new();
@@ -513,6 +624,7 @@ async fn fetch_antigravity_quota_with_budget<'a>(
     }
     windows.extend(normalize_antigravity_credits(&load));
     result["windows"] = Value::Array(windows);
+    result["quotaMethod"] = json!(crate::agy_usage::METHOD_HTTP_FALLBACK);
     Ok(())
 }
 
@@ -533,8 +645,7 @@ pub async fn fetch_antigravity_quota(
     let started = Instant::now();
     let default_elapsed = || started.elapsed().as_secs_f64();
     let elapsed: &ElapsedClock<'_> = env.elapsed.unwrap_or(&default_elapsed);
-    fetch_antigravity_quota_with_budget(credential, result, transport, elapsed, env.agy_services)
-        .await
+    fetch_antigravity_quota_with_budget(credential, result, transport, elapsed, None, env).await
 }
 
 /// Fetch Antigravity quota with 30 s proactive expiry refresh and at-most-once 401 retry
@@ -565,14 +676,8 @@ pub async fn fetch_antigravity(
         current = refresh_antigravity(&current, home, transport, env.windows_acl).await?;
         refreshed = true;
     }
-    match fetch_antigravity_quota_with_budget(
-        &current,
-        result,
-        transport,
-        elapsed,
-        env.agy_services,
-    )
-    .await
+    match fetch_antigravity_quota_with_budget(&current, result, transport, elapsed, Some(home), env)
+        .await
     {
         Ok(()) => Ok(()),
         Err(error)
@@ -584,7 +689,8 @@ pub async fn fetch_antigravity(
                 result,
                 transport,
                 elapsed,
-                env.agy_services,
+                Some(home),
+                env,
             )
             .await
         }

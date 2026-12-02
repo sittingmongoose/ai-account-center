@@ -1,0 +1,171 @@
+{
+  "ok": {
+    "exitCode": 0,
+    "stdout": {
+      "conversation_id": "",
+      "status": "SUCCESS",
+      "response": "Gemini Models\tWeekly Limit Remaining\t92%\t2026-12-09T23:00:00Z\nGemini Models\t5-Hour Limit Remaining\t70%\t2026-12-03T04:00:00Z\nThird-Party Models\tWeekly Limit Remaining\t85%\t2026-12-09T23:00:00Z\nThird-Party Models\t5-Hour Limit Remaining\t60%\t2026-12-03T04:00:00Z\n",
+      "duration_seconds": 0,
+      "num_turns": 0,
+      "usage": {
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "thinking_tokens": 0,
+        "cache_read_tokens": 0,
+        "total_tokens": 0
+      },
+      "command": {
+        "name": "usage",
+        "data": {
+          "description": "Within each group, models share a weekly limit. To provide more equitable access, an additional 5-hour limit applies if usage is concentrated within a short period.",
+          "groups": [
+            {
+              "name": "Gemini Models",
+              "description": "Models within this group: Gemini Fixture Model",
+              "buckets": [
+                {
+                  "id": "gemini-weekly",
+                  "name": "Weekly Limit Remaining",
+                  "window": "weekly",
+                  "remaining_fraction": 0.9152,
+                  "reset_time": "2026-12-09T23:00:00Z"
+                },
+                {
+                  "id": "gemini-5h",
+                  "name": "5-Hour Limit Remaining",
+                  "window": "5h",
+                  "remaining_fraction": 0.7032,
+                  "reset_time": "2026-12-03T04:00:00Z"
+                }
+              ]
+            },
+            {
+              "name": "Third-Party Models",
+              "description": "Models within this group: Partner Fixture Model",
+              "buckets": [
+                {
+                  "id": "3p-weekly",
+                  "name": "Weekly Limit Remaining",
+                  "window": "weekly",
+                  "remaining_fraction": 0.85,
+                  "reset_time": "2026-12-09T23:00:00Z"
+                },
+                {
+                  "id": "3p-5h",
+                  "name": "5-Hour Limit Remaining",
+                  "window": "5h",
+                  "remaining_fraction": 0.6,
+                  "reset_time": "2026-12-03T04:00:00Z"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "stderr": ""
+  },
+  "ok_missing_fields": {
+    "exitCode": 0,
+    "stdout": {
+      "conversation_id": "",
+      "status": "SUCCESS",
+      "response": "",
+      "duration_seconds": 0,
+      "num_turns": 0,
+      "usage": {
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "thinking_tokens": 0,
+        "cache_read_tokens": 0,
+        "total_tokens": 0
+      },
+      "command": {
+        "name": "usage",
+        "data": {
+          "description": "Synthetic partial fields fixture.",
+          "groups": [
+            {
+              "name": "Gemini Models",
+              "buckets": [
+                {
+                  "id": "gemini-weekly",
+                  "name": "Weekly Limit Remaining",
+                  "window": "weekly",
+                  "remaining_fraction": 0.5
+                },
+                {
+                  "id": "gemini-5h",
+                  "name": "5-Hour Limit Remaining",
+                  "window": "5h",
+                  "reset_time": "2026-12-03T04:00:00Z"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "stderr": ""
+  },
+  "not_signed_in": {
+    "exitCode": 1,
+    "stdout": "",
+    "stderr": "Error: Please sign in to view account usage. Launch the CLI without arguments to sign in.\n"
+  },
+  "unavailable": {
+    "exitCode": 1,
+    "stdout": "",
+    "stderr": "Error: retrieving quota summary: failed to retrieve user quota summary: failed to get load code assist response: Post \"https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist\": dial tcp 192.0.2.1:443: connect: connection refused\n"
+  },
+  "no_quota_plan_empty": {
+    "exitCode": 0,
+    "stdout": {
+      "conversation_id": "",
+      "status": "SUCCESS",
+      "response": "",
+      "duration_seconds": 0,
+      "num_turns": 0,
+      "usage": {
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "thinking_tokens": 0,
+        "cache_read_tokens": 0,
+        "total_tokens": 0
+      },
+      "command": {
+        "name": "usage",
+        "data": {
+          "description": "This plan does not include bundled coding quota.",
+          "groups": []
+        }
+      }
+    },
+    "stderr": ""
+  },
+  "no_quota_plan_api_key": {
+    "exitCode": 2,
+    "stdout": "",
+    "stderr": "error: usage is not available with a Gemini API key; see https://aistudio.google.com/usage for the key's usage\n"
+  },
+  "old_agy": {
+    "exitCode": 2,
+    "stdout": "",
+    "stderr": "Error: unexpected argument \"usage\". Prompts are read only from -p/--print, -i/--prompt-interactive, or stdin, so this argument would have been ignored.\n"
+  },
+  "malformed_json": {
+    "exitCode": 0,
+    "stdout": "{\"conversation_id\":\"\",\"status\":\"SUCCESS\",\"command\":{\"name\":\"usage\",",
+    "stderr": ""
+  },
+  "wrong_command_json": {
+    "exitCode": 0,
+    "stdout": "{\"conversation_id\":\"\",\"status\":\"SUCCESS\",\"command\":{\"name\":\"models\",\"data\":{\"groups\":[]}}}",
+    "stderr": ""
+  },
+  "duplicate_key_json": {
+    "exitCode": 0,
+    "stdout": "{\"status\":\"SUCCESS\",\"status\":\"SUCCESS\",\"command\":{\"name\":\"usage\",\"data\":{\"groups\":[]}}}",
+    "stderr": ""
+  }
+}

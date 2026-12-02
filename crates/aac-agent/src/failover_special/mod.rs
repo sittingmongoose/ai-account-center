@@ -114,6 +114,8 @@ pub struct SpecialEnv<'a> {
     /// Optional hook run immediately after provider collection and before the post-collection
     /// local inventory race check (for deterministic race/rotation tests).
     pub post_collect_hook: Option<&'a (dyn Fn() + Send + Sync)>,
+    #[allow(missing_docs)]
+    pub agy_binary: Option<PathBuf>,
 }
 
 /// Stateful adapter entrypoint aligned with `failover::Adapter`.
@@ -1131,10 +1133,32 @@ async fn antigravity_services_summary_only(
     Ok(results)
 }
 
+async fn collect_antigravity_app_only(
+    client: &dyn GoogleTransport,
+    headers: &[(String, String)],
+    project: &str,
+    cli_windows: &[Value],
+) -> Result<Vec<Value>, GoogleHttpError> {
+    let url = format!("{AGY_BASE}retrieveUserQuotaSummary");
+    let body = json!({ "project": project });
+    match client.request_json(&url, headers, Some(&body), false).await {
+        Ok(summary) => {
+            let _groups = agy_groups(&summary);
+            Ok(normalize_antigravity(&summary))
+        }
+        Err(err @ GoogleHttpError::RateLimited(_)) => Err(err),
+        Err(_) => Ok(antigravity_unavailable_windows(cli_windows)),
+    }
+}
+
 async fn collect_antigravity_quota(
     credential: &Credential,
     sample: &mut Value,
     client: &dyn GoogleTransport,
+    home: &Path,
+    platform: &str,
+    now_secs: Option<f64>,
+    agy_binary: Option<&Path>,
 ) -> Result<(), GoogleHttpError> {
     let headers = vec![
         (
@@ -1143,6 +1167,59 @@ async fn collect_antigravity_quota(
         ),
         ("User-Agent".to_owned(), AGY_USER_AGENT.to_owned()),
     ];
+
+    if platform == "ubuntu" || agy_binary.is_some() {
+        let home_owned = home.to_path_buf();
+        let bin_owned = agy_binary.map(Path::to_path_buf);
+        let access_owned = credential.access.clone();
+        let expiry_ms = credential
+            .expires
+            .filter(|v| v.is_finite())
+            .map(|v| v as i64);
+        let now_ms = (now_unix_secs(now_secs) * 1000.0) as i64;
+        let outcome = tokio::task::spawn_blocking(move || {
+            crate::agy_usage::run_agy_usage_for_home(
+                &home_owned,
+                bin_owned.as_deref(),
+                &access_owned,
+                expiry_ms,
+                now_ms,
+                crate::agy_usage::DEFAULT_TIMEOUT_MS,
+            )
+        })
+        .await
+        .unwrap_or(crate::agy_usage::AgyUsageOutcome::Unavailable);
+
+        if let crate::agy_usage::AgyUsageOutcome::Ok { summary } = outcome {
+            let cli_windows = normalize_antigravity(&summary);
+            let mut windows = antigravity_service_label(cli_windows.clone(), "cli");
+            if let Ok(load) = antigravity_load(client, &headers).await {
+                let (plan, reported) = antigravity_reported_plan(&load);
+                sample["plan"] = json!(plan);
+                if let Some(rep) = reported {
+                    sample["reportedPlan"] = rep;
+                }
+                let project_raw = match load.get("cloudaicompanionProject") {
+                    Some(Value::Object(obj)) => obj.get("id").or_else(|| obj.get("projectId")),
+                    other => other,
+                };
+                if let Some(project) = project_raw
+                    .and_then(|v| safe_text(v, 160))
+                    .or_else(|| credential.project.clone())
+                {
+                    let app_windows =
+                        collect_antigravity_app_only(client, &headers, &project, &cli_windows)
+                            .await?;
+                    windows.extend(antigravity_service_label(app_windows, "app"));
+                }
+                windows.extend(normalize_antigravity_credits(&load));
+            }
+            sample["windows"] = Value::Array(windows);
+            sample["quotaMethod"] = json!(crate::agy_usage::METHOD_AGY_USAGE);
+            return Ok(());
+        }
+    }
+
     let load = antigravity_load(client, &headers).await?;
     let project_raw = match load.get("cloudaicompanionProject") {
         Some(Value::Object(obj)) => obj.get("id").or_else(|| obj.get("projectId")),
@@ -1169,6 +1246,7 @@ async fn collect_antigravity_quota(
     }
     windows.extend(normalize_antigravity_credits(&load));
     sample["windows"] = Value::Array(windows);
+    sample["quotaMethod"] = json!(crate::agy_usage::METHOD_HTTP_FALLBACK);
     Ok(())
 }
 
@@ -1225,7 +1303,16 @@ async fn collect_antigravity(
     sample["status"] = json!("ok");
     sample["message"] = Value::Null;
     sample["source"] = json!(format!("Verified Antigravity account on {host_label}"));
-    collect_antigravity_quota(&credential, &mut sample, client).await?;
+    collect_antigravity_quota(
+        &credential,
+        &mut sample,
+        client,
+        home,
+        platform,
+        env.now_secs,
+        env.agy_binary.as_deref(),
+    )
+    .await?;
     if sample
         .get("windows")
         .and_then(Value::as_array)

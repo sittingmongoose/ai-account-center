@@ -324,6 +324,15 @@ pub(super) fn sample(v: &Value, provider: &str, platform: &str, now: i64) -> Opt
             out["reportedPlan"] = report;
         }
     }
+    if provider == "antigravity"
+        && let Some(method) = v["quotaMethod"].as_str()
+        && matches!(
+            method,
+            crate::agy_usage::METHOD_AGY_USAGE | crate::agy_usage::METHOD_HTTP_FALLBACK
+        )
+    {
+        out["quotaMethod"] = json!(method);
+    }
     Some(out)
 }
 const FAILURES: &[&str] = &[

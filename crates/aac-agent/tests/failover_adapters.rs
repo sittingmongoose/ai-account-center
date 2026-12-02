@@ -3317,3 +3317,403 @@ async fn additional_plans_kimi_zai_go_qwen_edge_cases() {
     assert_eq!(qw[1]["key"], "weekly");
     assert_eq!(qw[1]["usedPercent"], 10.0);
 }
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn agy_usage_failover_reads_native_and_saved_profiles_via_cli_and_falls_back() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/agy-usage.json");
+    let fixtures: Value = serde_json::from_str(&fs::read_to_string(fixture_path).unwrap()).unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().canonicalize().unwrap();
+    let ccs = home.join(".ccs");
+    let token_bytes = agy_native_json(
+        "fixture-private-access",
+        "2099-01-01T00:00:00Z",
+        &fake_jwt(EMAIL, SUBJECT, "sig"),
+    )
+    .to_string();
+    write_private(
+        &home,
+        ".gemini/antigravity-cli/antigravity-oauth-token",
+        token_bytes.as_bytes(),
+    );
+
+    let bin_dir = home.join(".local/bin");
+    fs::create_dir_all(&bin_dir).unwrap();
+    fs::set_permissions(&bin_dir, fs::Permissions::from_mode(0o700)).unwrap();
+    let ok_out = home.join("agy-ok.json");
+    fs::write(&ok_out, fixtures["ok"]["stdout"].to_string()).unwrap();
+    let agy_bin = bin_dir.join("agy");
+    fs::write(
+        &agy_bin,
+        format!(
+            "#!/bin/sh\nif [ \"$1\" != \"usage\" ] || [ \"$2\" != \"--json\" ]; then exit 99; fi\ncat \"{}\"\nexit 0\n",
+            ok_out.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&agy_bin, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let candidate =
+        special::inventory("antigravity", &home, "ubuntu", Some(&ccs)).candidates[0].clone();
+    let google = MockGoogle::new(vec![
+        Ok(json!({"email": EMAIL, "id": SUBJECT, "verified_email": true})),
+        Ok(json!({
+            "cloudaicompanionProject": "fixture-project",
+            "planInfo": {"planType": "Google AI Pro"}
+        })),
+        Ok(agy_summary(1.0, 0.99)),
+    ]);
+    let res = special::collect_with(
+        &candidate,
+        &home,
+        "ubuntu",
+        Some(&ccs),
+        &SpecialEnv {
+            google: Some(&google),
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(res["failureCode"], Value::Null);
+    assert_eq!(res["sample"]["quotaMethod"], "agy-usage");
+    assert_eq!(res["sample"]["plan"], "Google AI Pro");
+    let windows = res["sample"]["windows"].as_array().unwrap();
+    let cli_weekly = windows
+        .iter()
+        .find(|w| w["key"] == "cli-gemini-weekly")
+        .unwrap();
+    assert_eq!(cli_weekly["remainingPercent"], 91.52);
+    assert_eq!(cli_weekly["resetAt"], "2026-12-09T23:00:00Z");
+    assert!(
+        !google
+            .call_urls()
+            .iter()
+            .any(|u| u == &format!("{AGY_CLI_BASE}retrieveUserQuotaSummary"))
+    );
+
+    let old_err = fixtures["old_agy"]["stderr"].as_str().unwrap();
+    let old_err_path = home.join("agy-old.err");
+    fs::write(&old_err_path, old_err).unwrap();
+    fs::write(
+        &agy_bin,
+        format!(
+            "#!/bin/sh\ncat \"{}\" >&2\nexit 2\n",
+            old_err_path.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&agy_bin, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let google_fb = MockGoogle::new(vec![
+        Ok(json!({"email": EMAIL, "id": SUBJECT, "verified_email": true})),
+        Ok(json!({"cloudaicompanionProject": "fixture-project"})),
+        Ok(agy_summary(0.7032202, 0.9152058)),
+        Ok(agy_summary(1.0, 0.9991121)),
+    ]);
+    let res_fb = special::collect_with(
+        &candidate,
+        &home,
+        "ubuntu",
+        Some(&ccs),
+        &SpecialEnv {
+            google: Some(&google_fb),
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(res_fb["failureCode"], Value::Null);
+    assert_eq!(res_fb["sample"]["quotaMethod"], "http-fallback");
+    assert!(
+        google_fb
+            .call_urls()
+            .iter()
+            .any(|u| u == &format!("{AGY_CLI_BASE}retrieveUserQuotaSummary"))
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn agy_usage_failover_saved_profile_and_omp_read_via_cli() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/agy-usage.json");
+    let fixtures: Value = serde_json::from_str(&fs::read_to_string(fixture_path).unwrap()).unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().canonicalize().unwrap();
+    let ccs = home.join(".ccs");
+    write_saved_agy_profile(&ccs, "work", EMAIL, SUBJECT, 1);
+
+    let bin_dir = home.join(".local/bin");
+    fs::create_dir_all(&bin_dir).unwrap();
+    fs::set_permissions(&bin_dir, fs::Permissions::from_mode(0o700)).unwrap();
+    let ok_out = home.join("agy-ok.json");
+    fs::write(&ok_out, fixtures["ok"]["stdout"].to_string()).unwrap();
+    let agy_bin = bin_dir.join("agy");
+    fs::write(
+        &agy_bin,
+        format!(
+            "#!/bin/sh\nif ! grep -q 'fixture-private-access' \"$HOME/.gemini/antigravity-cli/antigravity-oauth-token\"; then exit 91; fi\ncat \"{}\"\nexit 0\n",
+            ok_out.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&agy_bin, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let saved_cand = special::inventory("antigravity", &home, "ubuntu", Some(&ccs))
+        .candidates
+        .into_iter()
+        .find(|c| c["selectors"] == json!(["antigravity-profile:work"]))
+        .unwrap();
+    let google_saved = MockGoogle::new(vec![
+        Ok(json!({"email": EMAIL, "id": SUBJECT, "verified_email": true})),
+        Ok(json!({"cloudaicompanionProject": "fixture-project"})),
+        Ok(agy_summary(1.0, 0.99)),
+    ]);
+    let res_saved = special::collect_with(
+        &saved_cand,
+        &home,
+        "ubuntu",
+        Some(&ccs),
+        &SpecialEnv {
+            google: Some(&google_saved),
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(res_saved["failureCode"], Value::Null);
+    assert_eq!(res_saved["sample"]["quotaMethod"], "agy-usage");
+
+    let omp_dir = tempfile::tempdir().unwrap();
+    let omp_home = omp_dir.path().canonicalize().unwrap();
+    let omp_data = json!({
+        "type": "oauth",
+        "access": "fixture-omp-access",
+        "refresh": "fixture-omp-refresh",
+        "expires": 4_102_444_800_000_i64,
+        "email": EMAIL,
+        "id_token": fake_jwt(EMAIL, SUBJECT, "sig"),
+        "projectId": "fixture-project"
+    })
+    .to_string();
+    write_omp_db(
+        &omp_home,
+        &[(1, "google-antigravity", "oauth", Some(&omp_data), None)],
+    );
+    let omp_bin_dir = omp_home.join(".local/bin");
+    fs::create_dir_all(&omp_bin_dir).unwrap();
+    fs::set_permissions(&omp_bin_dir, fs::Permissions::from_mode(0o700)).unwrap();
+    let omp_agy = omp_bin_dir.join("agy");
+    fs::write(
+        &omp_agy,
+        format!(
+            "#!/bin/sh\nif ! grep -q 'fixture-omp-access' \"$HOME/.gemini/antigravity-cli/antigravity-oauth-token\"; then exit 92; fi\ncat \"{}\"\nexit 0\n",
+            ok_out.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&omp_agy, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let omp_cand = special::inventory("antigravity", &omp_home, "ubuntu", None)
+        .candidates
+        .into_iter()
+        .next()
+        .unwrap();
+    let google_omp = MockGoogle::new(vec![
+        Ok(json!({"email": EMAIL, "id": SUBJECT, "verified_email": true})),
+        Ok(json!({"cloudaicompanionProject": "fixture-project"})),
+        Ok(agy_summary(1.0, 0.99)),
+    ]);
+    let res_omp = special::collect_with(
+        &omp_cand,
+        &omp_home,
+        "ubuntu",
+        None,
+        &SpecialEnv {
+            google: Some(&google_omp),
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(res_omp["failureCode"], Value::Null);
+    assert_eq!(res_omp["sample"]["quotaMethod"], "agy-usage");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn agy_usage_staged_home_policy_timeout_and_version_checks() {
+    use aac_agent::agy_usage::{
+        AgyUsageOutcome, agy_version_supports_usage, parse_agy_usage_output,
+        run_agy_usage_binary_with_runtime_dir,
+    };
+    use std::os::unix::fs::PermissionsExt;
+
+    assert!(!agy_version_supports_usage("1.5.21"));
+    assert!(agy_version_supports_usage("1.5.22"));
+    assert!(agy_version_supports_usage("agy 1.5.23\n"));
+    assert!(agy_version_supports_usage("v1.6.0-beta.1"));
+    assert!(agy_version_supports_usage("2.0.0"));
+    assert!(!agy_version_supports_usage("invalid"));
+
+    let fixture_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/agy-usage.json");
+    let fixtures: Value = serde_json::from_str(&fs::read_to_string(fixture_path).unwrap()).unwrap();
+
+    assert_eq!(
+        parse_agy_usage_output(
+            Some(1),
+            b"",
+            fixtures["not_signed_in"]["stderr"]
+                .as_str()
+                .unwrap()
+                .as_bytes()
+        ),
+        AgyUsageOutcome::NotSignedIn
+    );
+    assert_eq!(
+        parse_agy_usage_output(
+            Some(1),
+            b"",
+            fixtures["unavailable"]["stderr"]
+                .as_str()
+                .unwrap()
+                .as_bytes()
+        ),
+        AgyUsageOutcome::Unavailable
+    );
+    assert_eq!(
+        parse_agy_usage_output(
+            Some(2),
+            b"",
+            fixtures["no_quota_plan_api_key"]["stderr"]
+                .as_str()
+                .unwrap()
+                .as_bytes()
+        ),
+        AgyUsageOutcome::NoQuotaPlan
+    );
+    assert_eq!(
+        parse_agy_usage_output(
+            Some(2),
+            b"",
+            fixtures["old_agy"]["stderr"].as_str().unwrap().as_bytes()
+        ),
+        AgyUsageOutcome::UnsupportedVersion
+    );
+    assert_eq!(
+        parse_agy_usage_output(
+            Some(0),
+            fixtures["malformed_json"]["stdout"]
+                .as_str()
+                .unwrap()
+                .as_bytes(),
+            b""
+        ),
+        AgyUsageOutcome::InvalidOutput
+    );
+    assert_eq!(
+        parse_agy_usage_output(
+            Some(0),
+            fixtures["duplicate_key_json"]["stdout"]
+                .as_str()
+                .unwrap()
+                .as_bytes(),
+            b""
+        ),
+        AgyUsageOutcome::InvalidOutput
+    );
+    assert_eq!(
+        parse_agy_usage_output(Some(0), &"a".repeat(70 * 1024).into_bytes(), b""),
+        AgyUsageOutcome::OversizedOutput
+    );
+    assert!(matches!(
+        parse_agy_usage_output(
+            Some(0),
+            fixtures["no_quota_plan_empty"]["stdout"]
+                .to_string()
+                .as_bytes(),
+            b""
+        ),
+        AgyUsageOutcome::Empty { .. }
+    ));
+
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().canonicalize().unwrap();
+    let bin_dir = home.join(".local/bin");
+    fs::create_dir_all(&bin_dir).unwrap();
+    fs::set_permissions(&bin_dir, fs::Permissions::from_mode(0o700)).unwrap();
+    let ok_out = home.join("agy-ok.json");
+    fs::write(&ok_out, fixtures["ok"]["stdout"].to_string()).unwrap();
+    let record_file = home.join("recorded-home.txt");
+    let agy_bin = bin_dir.join("agy");
+    fs::write(
+        &agy_bin,
+        format!(
+            "#!/bin/sh\nprintf '%s' \"$HOME\" > \"{}\"\ncat \"{}\"\nexit 0\n",
+            record_file.display(),
+            ok_out.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&agy_bin, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let out_tmp_rt = run_agy_usage_binary_with_runtime_dir(
+        &agy_bin,
+        &home,
+        Some(Path::new("/tmp")),
+        "fixture-access",
+        None,
+        1_795_728_000_000,
+        5_000,
+    );
+    assert!(matches!(out_tmp_rt, AgyUsageOutcome::Ok { .. }));
+    let staged_cache = fs::read_to_string(&record_file).unwrap();
+    let expected_cache_parent = home.join(".cache/ai-account-center/agy-usage");
+    assert!(Path::new(&staged_cache).starts_with(&expected_cache_parent));
+    assert!(!Path::new(&staged_cache).exists());
+
+    let rt_dir = tempfile::tempdir().unwrap();
+    fs::set_permissions(rt_dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let out_private_rt = run_agy_usage_binary_with_runtime_dir(
+        &agy_bin,
+        &home,
+        Some(rt_dir.path()),
+        "fixture-access",
+        None,
+        1_795_728_000_000,
+        5_000,
+    );
+    assert!(matches!(out_private_rt, AgyUsageOutcome::Ok { .. }));
+    let staged_rt = fs::read_to_string(&record_file).unwrap();
+    assert!(Path::new(&staged_rt).starts_with(rt_dir.path().join("aac-agy-usage")));
+    assert!(!Path::new(&staged_rt).exists());
+
+    let slow_record = home.join("slow-home.txt");
+    let slow_bin = bin_dir.join("agy-slow");
+    fs::write(
+        &slow_bin,
+        format!(
+            "#!/bin/sh\nprintf '%s' \"$HOME\" > \"{}\"\nexec sleep 30\n",
+            slow_record.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&slow_bin, fs::Permissions::from_mode(0o700)).unwrap();
+    let start = std::time::Instant::now();
+    let timeout_out = run_agy_usage_binary_with_runtime_dir(
+        &slow_bin,
+        &home,
+        Some(rt_dir.path()),
+        "fixture-access",
+        None,
+        1_795_728_000_000,
+        250,
+    );
+    assert_eq!(timeout_out, AgyUsageOutcome::Timeout);
+    assert!(start.elapsed() < std::time::Duration::from_secs(5));
+    let staged_slow = fs::read_to_string(&slow_record).unwrap();
+    assert!(!Path::new(&staged_slow).exists());
+}

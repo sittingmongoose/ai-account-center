@@ -123,6 +123,15 @@ pub trait QuotaDeps {
     fn refresh(&self, refresh_token: &str) -> Result<Value, QuotaTransportError>;
     /// Collect normalized quota windows, pools, plan, and optional retryAfterSeconds.
     fn quota(&self, access: &str, email: &str) -> Result<Value, QuotaTransportError>;
+    #[allow(missing_docs)]
+    fn quota_with_credential(
+        &self,
+        _credential: &PrivateCredential,
+        access: &str,
+        email: &str,
+    ) -> Result<Value, QuotaTransportError> {
+        self.quota(access, email)
+    }
     /// Current UTC epoch milliseconds.
     fn now_ms(&self) -> i64;
 }
@@ -1437,7 +1446,7 @@ pub fn collect_snapshot(profile: &SavedProfile, deps: &dyn QuotaDeps) -> Value {
         base["identityValidation"] = json!("verified");
 
         let access = parse_credential(current.raw())?.access_token;
-        let data = deps.quota(&access, &identity.email)?;
+        let data = deps.quota_with_credential(&current, &access, &identity.email)?;
         let Some(data_obj) = data.as_object() else {
             return Err(
                 AuthError::auth("Antigravity did not return a usable quota sample.").into(),
@@ -1486,6 +1495,14 @@ pub fn collect_snapshot(profile: &SavedProfile, deps: &dyn QuotaDeps) -> Value {
             .get("pools")
             .cloned()
             .unwrap_or_else(|| Value::Array(Vec::new()));
+        if let Some(method) = data_obj.get("quotaMethod").and_then(Value::as_str)
+            && matches!(
+                method,
+                aac_agent::agy_usage::METHOD_AGY_USAGE | aac_agent::agy_usage::METHOD_HTTP_FALLBACK
+            )
+        {
+            base["quotaMethod"] = json!(method);
+        }
         if let Some(throttled) = data_obj.get("retryAfterSeconds")
             && let Some(n) = throttled.as_i64()
             && !throttled.is_boolean()
@@ -1573,6 +1590,133 @@ impl<R: JsonRequester, C: Fn() -> i64> CollectorDeps<R, C> {
             started_ms,
         }
     }
+    fn elapsed_seconds(&self) -> f64 {
+        ((self.clock)() - self.started_ms) as f64 / 1000.0
+    }
+
+    fn app_service_only(
+        &self,
+        headers: &[(&str, &str)],
+        project: &str,
+        cli_windows: &[Value],
+    ) -> ServiceResult {
+        let mut res = ServiceResult {
+            service: "app",
+            base: AGY_BASE,
+            status: "unavailable",
+            groups: Vec::new(),
+            windows: Vec::new(),
+            retry_after: None,
+        };
+        if self.elapsed_seconds() > AGY_REQUIRED_BUDGET_SECONDS {
+            res.windows = antigravity_unavailable_windows(cli_windows);
+            return res;
+        }
+        let project_body = json!({"project": project});
+        match self.requester.request_json(
+            &format!("{AGY_BASE}retrieveUserQuotaSummary"),
+            headers,
+            Some(&project_body),
+            false,
+        ) {
+            Ok(summary) => {
+                res.status = "ok";
+                res.groups = agy_groups(&summary);
+                res.windows = normalize_antigravity(&summary);
+                if !antigravity_summary_has_gemini(&res.windows)
+                    && self.elapsed_seconds() <= AGY_OPTIONAL_BUDGET_SECONDS
+                {
+                    let per_model_reply = match self.requester.request_json(
+                        &format!("{AGY_BASE}retrieveUserQuota"),
+                        headers,
+                        Some(&project_body),
+                        false,
+                    ) {
+                        Ok(reply) => Some(reply),
+                        Err(err) => {
+                            if res.retry_after.is_none() {
+                                res.retry_after = err.valid_retry_after();
+                            }
+                            None
+                        }
+                    };
+                    res.windows.extend(normalize_antigravity_gemini(
+                        per_model_reply.as_ref(),
+                        &res.windows,
+                    ));
+                }
+            }
+            Err(err) => {
+                if err.is_rate_limited() {
+                    res.status = "rate_limited";
+                    res.retry_after = err.valid_retry_after();
+                }
+                res.windows = antigravity_unavailable_windows(cli_windows);
+            }
+        }
+        res
+    }
+
+    fn quota_http(&self, access: &str, email: &str) -> Result<Value, QuotaTransportError> {
+        let auth = format!("Bearer {access}");
+        let headers = [
+            ("Authorization", auth.as_str()),
+            ("User-Agent", AGY_USER_AGENT),
+        ];
+        let load = antigravity_load(&self.requester, &headers)?;
+        let project_raw = match load.get("cloudaicompanionProject") {
+            Some(Value::Object(obj)) => obj.get("id").or_else(|| obj.get("projectId")),
+            other => other,
+        };
+        let Some(project) = safe_text(project_raw, 160) else {
+            return Err(QuotaTransportError::new(
+                "unavailable",
+                "Antigravity did not return a usable quota project.",
+            ));
+        };
+        let (plan, reported) = antigravity_reported_plan(&load);
+        let mut windows = Vec::new();
+        let mut pools = Vec::new();
+        let mut throttled: Option<u64> = None;
+        let services = antigravity_services(
+            &self.requester,
+            &headers,
+            &project,
+            || self.elapsed_seconds(),
+            true,
+        )?;
+        for mut svc in services {
+            if svc.status == "ok" {
+                let mut svc_pools = structural_pools(&svc.groups, &mut svc.windows, svc.service);
+                for pool in &mut svc_pools {
+                    if let Some(pw) = pool.get_mut("windows").and_then(Value::as_array_mut) {
+                        antigravity_service_label(pw, svc.service);
+                    }
+                }
+                pools.extend(svc_pools);
+            }
+            antigravity_service_label(&mut svc.windows, svc.service);
+            windows.extend(svc.windows);
+            if svc.retry_after.is_some() && throttled.is_none() {
+                throttled = svc.retry_after;
+            }
+        }
+        windows.extend(normalize_antigravity_credits(&load));
+        let mut result = json!({
+            "email": email,
+            "plan": plan,
+            "windows": windows,
+            "pools": pools,
+            "quotaMethod": aac_agent::agy_usage::METHOD_HTTP_FALLBACK,
+        });
+        if let Some(rep) = reported {
+            result["reportedPlan"] = rep;
+        }
+        if let Some(retry) = throttled {
+            result["retryAfterSeconds"] = json!(retry);
+        }
+        Ok(result)
+    }
 }
 
 impl<R: JsonRequester, C: Fn() -> i64> QuotaDeps for CollectorDeps<R, C> {
@@ -1600,64 +1744,133 @@ impl<R: JsonRequester, C: Fn() -> i64> QuotaDeps for CollectorDeps<R, C> {
     }
 
     fn quota(&self, access: &str, email: &str) -> Result<Value, QuotaTransportError> {
+        self.quota_http(access, email)
+    }
+
+    fn quota_with_credential(
+        &self,
+        credential: &PrivateCredential,
+        access: &str,
+        email: &str,
+    ) -> Result<Value, QuotaTransportError> {
+        let expiry_ms = parse_credential(credential.raw()).ok().map(|c| c.expiry_ms);
+        let rem_ms =
+            ((AGY_REQUIRED_BUDGET_SECONDS - self.elapsed_seconds()).max(0.2) * 1000.0) as u64;
+        let timeout_ms = rem_ms.min(aac_agent::agy_usage::DEFAULT_TIMEOUT_MS);
+        let outcome = aac_agent::agy_usage::run_agy_usage_for_home(
+            &self.home,
+            None,
+            access,
+            expiry_ms,
+            self.now_ms(),
+            timeout_ms,
+        );
         let auth = format!("Bearer {access}");
         let headers = [
             ("Authorization", auth.as_str()),
             ("User-Agent", AGY_USER_AGENT),
         ];
-        let load = antigravity_load(&self.requester, &headers)?;
-        let project_raw = match load.get("cloudaicompanionProject") {
-            Some(Value::Object(obj)) => obj.get("id").or_else(|| obj.get("projectId")),
-            other => other,
-        };
-        let Some(project) = safe_text(project_raw, 160) else {
-            return Err(QuotaTransportError::new(
-                "unavailable",
-                "Antigravity did not return a usable quota project.",
-            ));
-        };
-        let (plan, reported) = antigravity_reported_plan(&load);
-        let mut windows = Vec::new();
-        let mut pools = Vec::new();
-        let mut throttled: Option<u64> = None;
-        let services = antigravity_services(
-            &self.requester,
-            &headers,
-            &project,
-            || ((self.clock)() - self.started_ms) as f64 / 1000.0,
-            true,
-        )?;
-        for mut svc in services {
-            if svc.status == "ok" {
-                let mut svc_pools = structural_pools(&svc.groups, &mut svc.windows, svc.service);
-                // Replicate Python's in-place dict mutation so pool windows share labelled keys/labels.
-                for pool in &mut svc_pools {
-                    if let Some(pw) = pool.get_mut("windows").and_then(Value::as_array_mut) {
-                        antigravity_service_label(pw, svc.service);
+
+        match outcome {
+            aac_agent::agy_usage::AgyUsageOutcome::Ok { summary } => {
+                let cli_groups = agy_groups(&summary);
+                let cli_windows = normalize_antigravity(&summary);
+                let mut services = vec![ServiceResult {
+                    service: "cli",
+                    base: AGY_CLI_BASE,
+                    status: "ok",
+                    groups: cli_groups,
+                    windows: cli_windows.clone(),
+                    retry_after: None,
+                }];
+                let load = antigravity_load(&self.requester, &headers).ok();
+                let (plan, reported, credits) = match &load {
+                    Some(load_val) => {
+                        let (p, rep) = antigravity_reported_plan(load_val);
+                        let project_raw = match load_val.get("cloudaicompanionProject") {
+                            Some(Value::Object(obj)) => {
+                                obj.get("id").or_else(|| obj.get("projectId"))
+                            }
+                            other => other,
+                        };
+                        if let Some(project) = safe_text(project_raw, 160) {
+                            services.push(self.app_service_only(&headers, &project, &cli_windows));
+                        }
+                        (p, rep, normalize_antigravity_credits(load_val))
+                    }
+                    None => (None, None, Vec::new()),
+                };
+                let mut windows = Vec::new();
+                let mut pools = Vec::new();
+                let mut throttled: Option<u64> = None;
+                for mut svc in services {
+                    if svc.status == "ok" {
+                        let mut svc_pools =
+                            structural_pools(&svc.groups, &mut svc.windows, svc.service);
+                        for pool in &mut svc_pools {
+                            if let Some(pw) = pool.get_mut("windows").and_then(Value::as_array_mut)
+                            {
+                                antigravity_service_label(pw, svc.service);
+                            }
+                        }
+                        pools.extend(svc_pools);
+                    }
+                    antigravity_service_label(&mut svc.windows, svc.service);
+                    windows.extend(svc.windows);
+                    if svc.retry_after.is_some() && throttled.is_none() {
+                        throttled = svc.retry_after;
                     }
                 }
-                pools.extend(svc_pools);
+                windows.extend(credits);
+                let mut result = json!({
+                    "email": email,
+                    "plan": plan,
+                    "windows": windows,
+                    "pools": pools,
+                    "quotaMethod": aac_agent::agy_usage::METHOD_AGY_USAGE,
+                });
+                if let Some(rep) = reported {
+                    result["reportedPlan"] = rep;
+                }
+                if let Some(retry) = throttled {
+                    result["retryAfterSeconds"] = json!(retry);
+                }
+                Ok(result)
             }
-            antigravity_service_label(&mut svc.windows, svc.service);
-            windows.extend(svc.windows);
-            if svc.retry_after.is_some() && throttled.is_none() {
-                throttled = svc.retry_after;
+            aac_agent::agy_usage::AgyUsageOutcome::Empty { .. }
+            | aac_agent::agy_usage::AgyUsageOutcome::NoQuotaPlan => {
+                if let Ok(load) = antigravity_load(&self.requester, &headers) {
+                    let (plan, reported) = antigravity_reported_plan(&load);
+                    let no_quota_plan =
+                        matches!(outcome, aac_agent::agy_usage::AgyUsageOutcome::NoQuotaPlan)
+                            || aac_views::antigravity::plan_at(
+                                plan.as_deref(),
+                                None,
+                                reported.as_ref(),
+                                self.now_ms() as f64,
+                            )
+                            .1
+                            .as_ref()
+                            .and_then(|d| d["quotaPolicy"].as_str())
+                                == Some("none");
+                    if no_quota_plan {
+                        let mut result = json!({
+                            "email": email,
+                            "plan": plan,
+                            "windows": normalize_antigravity_credits(&load),
+                            "pools": [],
+                            "quotaMethod": aac_agent::agy_usage::METHOD_AGY_USAGE,
+                        });
+                        if let Some(rep) = reported {
+                            result["reportedPlan"] = rep;
+                        }
+                        return Ok(result);
+                    }
+                }
+                self.quota_http(access, email)
             }
+            _ => self.quota_http(access, email),
         }
-        windows.extend(normalize_antigravity_credits(&load));
-        let mut result = json!({
-            "email": email,
-            "plan": plan,
-            "windows": windows,
-            "pools": pools,
-        });
-        if let Some(rep) = reported {
-            result["reportedPlan"] = rep;
-        }
-        if let Some(retry) = throttled {
-            result["retryAfterSeconds"] = json!(retry);
-        }
-        Ok(result)
     }
 
     fn now_ms(&self) -> i64 {

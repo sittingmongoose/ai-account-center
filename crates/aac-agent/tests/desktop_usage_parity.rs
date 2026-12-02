@@ -2129,3 +2129,114 @@ async fn antigravity_budget_spans_token_refresh_and_muse_mismatch_inactive_contr
     assert_eq!(inactive["failureCode"], "inactive_subscription");
     assert_eq!(inactive["windows"], json!([]));
 }
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn agy_usage_desktop_reads_via_cli_and_falls_back_on_failure() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/agy-usage.json");
+    let fixtures: Value = serde_json::from_str(&fs::read_to_string(fixture_path).unwrap()).unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let bin_dir = home.join(".local/bin");
+    fs::create_dir_all(&bin_dir).unwrap();
+    fs::set_permissions(&bin_dir, fs::Permissions::from_mode(0o700)).unwrap();
+    let ok_out = home.join("agy-ok.json");
+    fs::write(&ok_out, fixtures["ok"]["stdout"].to_string()).unwrap();
+    let agy_bin = bin_dir.join("agy");
+    fs::write(
+        &agy_bin,
+        format!(
+            "#!/bin/sh\nif [ \"$1\" != \"usage\" ] || [ \"$2\" != \"--json\" ]; then exit 99; fi\ncat \"{}\"\nexit 0\n",
+            ok_out.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&agy_bin, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let cred = Credential {
+        access: "fixture-access".into(),
+        source: "Antigravity CLI".into(),
+        refresh: String::new(),
+        expires: None,
+        email: None,
+        project: None,
+        plan: None,
+        google_client: None,
+    };
+
+    let router = RouterDesktopTransport::new(vec![
+        (format!("{AGY_BASE}loadCodeAssist"), Ok(load_pro())),
+        (
+            format!("{AGY_BASE}retrieveUserQuotaSummary"),
+            Ok(app_summary_pro()),
+        ),
+    ]);
+    let mut sample = du::account("antigravity", "ubuntu");
+    du::fetch_antigravity(
+        &cred,
+        &mut sample,
+        home,
+        &DesktopEnv {
+            desktop_transport: Some(&router),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(sample["quotaMethod"], "agy-usage");
+    assert_eq!(sample["plan"], "Google AI Pro");
+    let windows = sample["windows"].as_array().unwrap();
+    let cli_weekly = windows
+        .iter()
+        .find(|w| w["key"] == "cli-gemini-weekly")
+        .unwrap();
+    assert_eq!(cli_weekly["remainingPercent"], 91.52);
+
+    let bad_out = home.join("agy-bad.json");
+    fs::write(
+        &bad_out,
+        fixtures["malformed_json"]["stdout"].as_str().unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        &agy_bin,
+        format!("#!/bin/sh\ncat \"{}\"\nexit 0\n", bad_out.display()),
+    )
+    .unwrap();
+    fs::set_permissions(&agy_bin, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let router_fb = RouterDesktopTransport::new(vec![
+        (format!("{AGY_BASE}loadCodeAssist"), Ok(load_pro())),
+        (
+            format!("{AGY_CLI_BASE}retrieveUserQuotaSummary"),
+            Ok(cli_summary_pro()),
+        ),
+        (
+            format!("{AGY_BASE}retrieveUserQuotaSummary"),
+            Ok(app_summary_pro()),
+        ),
+    ]);
+    let mut sample_fb = du::account("antigravity", "ubuntu");
+    du::fetch_antigravity(
+        &cred,
+        &mut sample_fb,
+        home,
+        &DesktopEnv {
+            desktop_transport: Some(&router_fb),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(sample_fb["quotaMethod"], "http-fallback");
+    assert!(
+        sample_fb["windows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w["key"] == "cli-gemini-5h")
+    );
+}
