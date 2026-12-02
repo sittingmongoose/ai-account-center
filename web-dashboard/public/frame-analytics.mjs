@@ -640,17 +640,20 @@ export function createFrameAnalytics({
     }
     // Superseded (or gone) while the dashboard read was in flight: this refresh's view request
     // would only be discarded by the generation check below, so it is never sent (Neon L2).
+    // `fetching` is cleared only when this generation still owns it (gone, not superseded):
+    // the newer refresh set it for its own read (R25 L2).
     const stale = () => gen !== generation || gone();
+    const dropStale = () => { if (gen === generation) fetching = false; };
     let result;
     if (force) {
       await readSide(true, true);
-      if (stale()) { fetching = false; return; }
+      if (stale()) { dropStale(); return; }
       result = await analytics();
     } else if (side) {
       // The view is composed with the dashboard (its hidden accounts and providers), so its read lands
       // first: composing beside it would send the previous dashboard and draw its rows (M4).
       await readSide(false, announce);
-      if (stale()) { fetching = false; return; }
+      if (stale()) { dropStale(); return; }
       result = await analytics();
     } else {
       result = await analytics();
