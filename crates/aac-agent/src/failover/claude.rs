@@ -318,6 +318,25 @@ fn desktop_candidates(home: &Path, ccs: &Path, claude_profile: Option<&Value>) -
     }
     out
 }
+/// Which state a readable Desktop cache is in for the account it names, matching
+/// capture's `live_login_entries`: a live login, only expired logins (sign-in needed),
+/// or none at all (unavailable: another account's entries, never signed out).
+#[derive(PartialEq, Eq, Debug)]
+enum DesktopCacheState {
+    Live,
+    Expired,
+    Absent,
+}
+fn desktop_cache_state(account: &str, cache: &serde_json::Map<String, Value>) -> DesktopCacheState {
+    let now = crate::claude_usage::now_ms() as f64;
+    if !desktop::eligible_entries(account, cache, false, None, now).is_empty() {
+        DesktopCacheState::Live
+    } else if desktop::eligible_entries(account, cache, true, None, 0.0).is_empty() {
+        DesktopCacheState::Absent
+    } else {
+        DesktopCacheState::Expired
+    }
+}
 fn desktop_root(
     home: &Path,
     root: &Path,
@@ -355,8 +374,12 @@ fn desktop_root(
             if path_key(&desktop::resolve_windows_profile_root(&root, home)) != path_key(&root) {
                 return;
             }
-            if entries.is_empty() {
-                needed(out);
+            match desktop_cache_state(&account, &cache) {
+                DesktopCacheState::Expired => needed(out),
+                // A cache with no login for its own account (another account's entries
+                // only) is unavailable, as capture reports it, never signed out.
+                DesktopCacheState::Absent => out.incomplete.extend(selectors.iter().cloned()),
+                DesktopCacheState::Live => {}
             }
             for entry in entries {
                 let (Some(account_id), Some(org_id)) = (
@@ -667,6 +690,42 @@ mod tests {
         assert_eq!(candidates.len(), 1);
         assert_eq!(candidates[0]["email"], "user@example.test");
         assert!(!out.to_string().contains("synthetic-token"));
+    }
+
+    /// The Desktop cache's own account decides: another account's live login is
+    /// unavailable (never "sign in"), while an expired login of this account is.
+    #[test]
+    fn desktop_cache_state_separates_expired_from_another_accounts_login() {
+        let a = "11111111-1111-1111-1111-111111111111";
+        let b = "22222222-2222-2222-2222-222222222222";
+        let c = "55555555-5555-5555-5555-555555555555";
+        let o = "33333333-3333-3333-3333-333333333333";
+        let key = |account: &str| {
+            format!("acct:{account}|{c}:{o}:https://api.anthropic.com:user:profile")
+        };
+        let cache = |account: &str, expires: i64| {
+            json!({key(account): {"token":"synthetic-token","expiresAt":expires}})
+                .as_object()
+                .unwrap()
+                .clone()
+        };
+        let live = 9_000_000_000_000_i64;
+        assert_eq!(
+            desktop_cache_state(a, &cache(a, live)),
+            DesktopCacheState::Live
+        );
+        assert_eq!(
+            desktop_cache_state(a, &cache(a, 1)),
+            DesktopCacheState::Expired
+        );
+        assert_eq!(
+            desktop_cache_state(a, &cache(b, live)),
+            DesktopCacheState::Absent
+        );
+        assert_eq!(
+            desktop_cache_state(a, &serde_json::Map::new()),
+            DesktopCacheState::Absent
+        );
     }
 
     /// LIVE r34: Claude Code's own `.claude.json` carries floats, non-ASCII text and a
