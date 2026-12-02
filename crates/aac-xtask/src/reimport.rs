@@ -292,7 +292,8 @@ pub fn run(args: &[String]) -> Result<()> {
             store_dir.display()
         )
     })?;
-    let result = activity::reimport_hours(&engine, &report, from_h, to_h, o.dry_run)?;
+    let result = activity::reimport_hours(&engine, &report, from_h, to_h, o.dry_run)
+        .map_err(|e| e.to_string())?;
     println!(
         "{} {} hours {}..={} ({}): cells {} -> {}, tokens {} -> {}, messages {} -> {}",
         if o.dry_run {
