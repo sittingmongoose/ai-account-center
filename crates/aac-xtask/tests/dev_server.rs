@@ -401,6 +401,14 @@ fn serves_reads_and_the_analytics_head_only_view() {
 
     let path = "/api/views/analytics";
     let full = server.get(path).json();
+    let post = server.request(
+        "POST",
+        path,
+        "content-type: application/json\r\n",
+        "{\"page\":{\"range\":\"7d\"}}",
+    );
+    assert_eq!(post.status, 200);
+    assert_eq!(post.json()["view"], full["view"]);
     let head = server.request(
         "GET",
         path,

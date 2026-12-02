@@ -80,6 +80,16 @@ async fn serve_request(State(fixtures): State<Arc<Fixtures>>, request: Request) 
             analytics::empty(request.uri().query().unwrap_or_default(), now)
         }
         (&Method::GET, "/api/views/analytics") => fixtures.analytics_view(request.headers(), now),
+        (&Method::POST, "/api/views/analytics") => {
+            // The dev view is a recorded fixture, so it does not use the browser's context.
+            if to_bytes(request.into_body(), 4 * 1024 * 1024)
+                .await
+                .is_err()
+            {
+                return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+            }
+            fixtures.analytics_view(&HeaderMap::new(), now)
+        }
         (&Method::GET, "/api/scoreboard") => fixtures.scoreboard(),
         (&Method::GET, "/api/status") => status::view(&fixtures, now),
         (&Method::POST, "/api/status/answers") => {
