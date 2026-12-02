@@ -136,6 +136,8 @@ pub struct Discovered {
     pub unread: Vec<String>,
 }
 
+type CachedInventory = (f64, Option<Vec<UsageCandidate>>);
+
 /// The native failover coordinator.
 pub struct FailoverCoordinator {
     deps: Arc<dyn FailoverDeps>,
@@ -143,7 +145,7 @@ pub struct FailoverCoordinator {
     dashboard_hosts: Vec<&'static str>,
     states: Mutex<HashMap<String, State>>,
     cooldowns: Mutex<HashMap<String, Cooldown>>,
-    inventories: Mutex<HashMap<String, (f64, Vec<UsageCandidate>)>>,
+    inventories: Mutex<HashMap<String, CachedInventory>>,
     sign_in_selectors: Mutex<HashMap<String, Vec<String>>>,
     unread_selectors: Mutex<HashMap<String, Vec<String>>>,
     slots: tokio::sync::Semaphore,
@@ -710,7 +712,7 @@ impl FailoverCoordinator {
             if let Some((expires, candidates)) = cached.get(&key)
                 && *expires > self.now()
             {
-                return Some(candidates.clone());
+                return candidates.clone();
             }
         }
         let mut request = json!({"version":1,"action":"inventory","provider":target.provider});
@@ -722,56 +724,71 @@ impl FailoverCoordinator {
         }
         let response = self.request(host, &request).await.ok();
         let result = match response {
-            Some(value) if value.get("action").and_then(Value::as_str) == Some("inventory") => {
-                if target.provider == "claude" {
-                    let sign_in = value
-                        .get("signInNeededSelectors")
+            Some(value)
+                if value.get("action").and_then(Value::as_str) == Some("inventory")
+                    && value.get("failed").and_then(Value::as_bool) != Some(true) =>
+            {
+                let parsed = value
+                    .get("candidates")
+                    .and_then(Value::as_array)
+                    .map(|a| a.iter().filter_map(parse_candidate).collect::<Vec<_>>());
+                if parsed.is_some() {
+                    if target.provider == "claude" {
+                        let sign_in = value
+                            .get("signInNeededSelectors")
+                            .and_then(Value::as_array)
+                            .map(|a| {
+                                a.iter()
+                                    .filter_map(|s| s.as_str().map(str::to_owned))
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        self.sign_in_selectors
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .insert(key.clone(), sign_in);
+                    }
+                    let incomplete = value
+                        .get("incompleteSelectors")
                         .and_then(Value::as_array)
                         .map(|a| {
                             a.iter()
                                 .filter_map(|s| s.as_str().map(str::to_owned))
-                                .collect()
+                                .collect::<Vec<_>>()
                         })
                         .unwrap_or_default();
-                    self.sign_in_selectors
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .insert(key.clone(), sign_in);
+                    if !incomplete.is_empty() {
+                        self.unread_selectors
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .insert(key.clone(), incomplete);
+                    } else {
+                        self.unread_selectors
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .remove(&key);
+                    }
                 }
-                let incomplete = value
-                    .get("incompleteSelectors")
-                    .and_then(Value::as_array)
-                    .map(|a| {
-                        a.iter()
-                            .filter_map(|s| s.as_str().map(str::to_owned))
-                            .collect::<Vec<_>>()
-                    })
-                    .unwrap_or_default();
-                if !incomplete.is_empty() {
-                    self.unread_selectors
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .insert(key.clone(), incomplete);
-                } else {
-                    self.unread_selectors
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .remove(&key);
-                }
-                value
-                    .get("candidates")
-                    .and_then(Value::as_array)
-                    .map(|a| a.iter().filter_map(parse_candidate).collect())
+                parsed
             }
             _ => None,
         };
+        if result.is_none() {
+            if target.provider == "claude" {
+                self.sign_in_selectors
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&key);
+            }
+            self.unread_selectors
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&key);
+        }
         self.inventories
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(
-                key,
-                (self.now() + 15_000.0, result.clone().unwrap_or_default()),
-            );
+            .insert(key, (self.now() + 15_000.0, result.clone()));
         result
     }
 
@@ -1275,9 +1292,6 @@ impl FailoverCoordinator {
                     matched = Some((host, candidate));
                     break;
                 }
-                if !selected.is_empty() {
-                    saw_selected_mismatch = true;
-                }
                 let unread = self
                     .unread_selectors
                     .lock()
@@ -1293,6 +1307,9 @@ impl FailoverCoordinator {
                     && !unread.iter().any(|u| u == "*")
                     && !unread.contains(&source.selector)
                     && !family.as_ref().is_some_and(|f| unread.contains(f));
+                if !selected.is_empty() && host_cleanly_empty {
+                    saw_selected_mismatch = true;
+                }
                 if !host_cleanly_empty {
                     all_hosts_cleanly_empty = false;
                 }
@@ -2759,5 +2776,805 @@ mod tests {
                 .inventory_calls,
             [("kimi-code".to_owned(), Some("fixture-mac".to_owned()))]
         );
+    }
+
+    /// R67 M1 + L2: `failed: true` inventory replies never wipe cached usage or `resetAt`,
+    /// still consult peer hosts for failover, and never poison the 15 s inventory cache as
+    /// cleanly empty (`Some(vec![])`).
+    #[tokio::test]
+    async fn failed_inventory_preserves_cached_usage_and_reset_at_and_fails_over_to_peer() {
+        type InventoryKey = (String, Option<String>, Option<String>);
+        #[derive(Default)]
+        struct Fixture {
+            now: f64,
+            hosts: Vec<UsageHost>,
+            inventories: HashMap<InventoryKey, Result<Value, ()>>,
+            collects: HashMap<(String, String), Result<Value, ()>>,
+            inventory_calls: Vec<(Option<String>, Option<String>)>,
+            collect_calls: Vec<(Option<String>, String)>,
+        }
+        struct Deps(Arc<Mutex<Fixture>>);
+        impl FailoverDeps for Deps {
+            fn transport<'a>(
+                &'a self,
+                host: &'a UsageHost,
+                request: &'a Value,
+            ) -> Pin<Box<dyn Future<Output = Result<Value, ()>> + Send + 'a>> {
+                let state = Arc::clone(&self.0);
+                let host = host.clone();
+                let request = request.clone();
+                Box::pin(async move {
+                    let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
+                    let provider = request["provider"].as_str().unwrap_or("").to_owned();
+                    let profile_id = request
+                        .get("claudeProfile")
+                        .and_then(|p| p.get("id"))
+                        .and_then(Value::as_str)
+                        .map(str::to_owned);
+                    if request["action"] == "inventory" {
+                        s.inventory_calls
+                            .push((host.ssh_host.clone(), profile_id.clone()));
+                        return s
+                            .inventories
+                            .get(&(provider, host.ssh_host.clone(), profile_id))
+                            .cloned()
+                            .unwrap_or_else(|| {
+                                Ok(json!({"version":1,"action":"inventory","candidates":[]}))
+                            });
+                    }
+                    let locator = request["candidate"]["locator"]
+                        .as_str()
+                        .unwrap_or("")
+                        .to_owned();
+                    s.collect_calls
+                        .push((host.ssh_host.clone(), locator.clone()));
+                    match s.collects.get(&(host.host.clone(), locator)).cloned() {
+                        Some(Ok(mut reply)) => {
+                            if reply.get("candidate").is_none() {
+                                reply["candidate"] = request["candidate"].clone();
+                            }
+                            Ok(reply)
+                        }
+                        Some(Err(())) => Err(()),
+                        None => Ok(json!({
+                            "version":1,"action":"collect","candidate":request["candidate"],
+                            "sample":Value::Null,"failureCode":"unavailable"
+                        })),
+                    }
+                })
+            }
+            fn hosts<'a>(&'a self) -> Pin<Box<dyn Future<Output = Vec<UsageHost>> + Send + 'a>> {
+                let state = Arc::clone(&self.0);
+                Box::pin(async move {
+                    state
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .hosts
+                        .clone()
+                })
+            }
+            fn now(&self) -> f64 {
+                self.0.lock().unwrap_or_else(|e| e.into_inner()).now
+            }
+        }
+
+        let cand = |locator: &str, selectors: &[&str], key: &str, email: &str| {
+            json!({
+                "locator": locator.repeat(64),
+                "selectors": selectors,
+                "revision": "2".repeat(64),
+                "identity": {"kind": "claude-account-org-v1", "key": key.repeat(64)},
+                "email": email,
+                "plan": "Max"
+            })
+        };
+        let ok_collect = |at: &str, email: &str, used: f64, reset_at: &str| {
+            json!({
+                "version": 1,
+                "action": "collect",
+                "failureCode": null,
+                "sample": {
+                    "status": "ok",
+                    "email": email,
+                    "plan": "Max",
+                    "sampledAt": at,
+                    "fetchedAt": at,
+                    "windows": [{
+                        "key": "five_hour",
+                        "label": "5-hour limit",
+                        "usedPercent": used,
+                        "resetAt": reset_at
+                    }]
+                }
+            })
+        };
+
+        let dir = tempfile::tempdir().expect("ccs");
+        let start = 1_796_220_000_000_i64;
+        let state = Arc::new(Mutex::new(Fixture {
+            now: start as f64,
+            hosts: vec![
+                UsageHost {
+                    host: "windows".into(),
+                    platform: "windows".into(),
+                    ssh_host: Some("fixture-windows".into()),
+                },
+                UsageHost {
+                    host: "mac".into(),
+                    platform: "mac".into(),
+                    ssh_host: Some("fixture-mac".into()),
+                },
+            ],
+            ..Default::default()
+        }));
+        let coordinator =
+            FailoverCoordinator::new(Arc::new(Deps(state.clone())), collection_owners());
+
+        let desktop_target = |id: &str, email: &str, is_default: bool| {
+            let selector = if is_default {
+                "claude-desktop-profile:default".to_owned()
+            } else {
+                format!("claude-desktop-profile:{id}")
+            };
+            UsageFailoverTarget {
+                account_id: format!("claude:{id}"),
+                provider: "claude".into(),
+                ccs_dir: dir.path().to_owned(),
+                binding: format!(r#"{{"id":"{id}","email":"{email}"}}"#),
+                primary_sources: vec![PrimarySource {
+                    host: UsageHost {
+                        host: "windows".into(),
+                        platform: "windows".into(),
+                        ssh_host: Some("fixture-windows".into()),
+                    },
+                    selector,
+                    claude_profile: Some(
+                        json!({"id": id, "email": email, "isDefault": is_default}),
+                    ),
+                }],
+                claude_desktop_cadence: true,
+                expected_email: Some(email.into()),
+                expected_identity: None,
+            }
+        };
+        let template_for = |id: &str, email: &str| {
+            json!({
+                "id": format!("claude:{id}"),
+                "provider": "claude",
+                "platform": "windows",
+                "source": "Claude desktop on Windows",
+                "status": "unavailable",
+                "email": email,
+                "windows": []
+            })
+        };
+
+        let personal_target = desktop_target("personal", "personal@example.test", true);
+        let work_target = desktop_target("work", "work@example.test", false);
+        let fresh_target = desktop_target("fresh", "fresh@example.test", false);
+        let personal_template = template_for("personal", "personal@example.test");
+        let work_template = template_for("work", "work@example.test");
+        let fresh_template = template_for("fresh", "fresh@example.test");
+        let personal_id = UsageIdentity {
+            kind: "claude-account-org-v1".into(),
+            key: "a".repeat(64),
+        };
+        let work_id = UsageIdentity {
+            kind: "claude-account-org-v1".into(),
+            key: "b".repeat(64),
+        };
+        let personal_reset = "2026-12-02T21:00:00.000Z";
+        let work_reset = "2026-12-02T22:30:00.000Z";
+
+        // 1. Healthy baseline for both Windows Desktop profiles.
+        {
+            let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
+            let at = aac_num::ecma::to_iso_string(start).expect("iso");
+            let p_cand = cand(
+                "1",
+                &[
+                    "claude-desktop-profile:default",
+                    "claude-profile:default",
+                    "discover",
+                ],
+                "a",
+                "personal@example.test",
+            );
+            let w_cand = cand(
+                "2",
+                &["claude-desktop-profile:work", "claude-profile:work"],
+                "b",
+                "work@example.test",
+            );
+            s.inventories.insert(
+                ("claude".into(), Some("fixture-windows".into()), Some("personal".into())),
+                Ok(json!({"version":1,"action":"inventory","candidates":[p_cand.clone(), w_cand.clone()]})),
+            );
+            s.inventories.insert(
+                (
+                    "claude".into(),
+                    Some("fixture-windows".into()),
+                    Some("work".into()),
+                ),
+                Ok(json!({"version":1,"action":"inventory","candidates":[p_cand, w_cand]})),
+            );
+            s.collects.insert(
+                ("windows".into(), "1".repeat(64)),
+                Ok(ok_collect(
+                    &at,
+                    "personal@example.test",
+                    42.0,
+                    personal_reset,
+                )),
+            );
+            s.collects.insert(
+                ("windows".into(), "2".repeat(64)),
+                Ok(ok_collect(&at, "work@example.test", 17.0, work_reset)),
+            );
+        }
+        let p_row = coordinator
+            .collect(&personal_target, &personal_template)
+            .await;
+        let w_row = coordinator.collect(&work_target, &work_template).await;
+        assert_eq!(p_row["status"], "ok", "{p_row}");
+        assert_eq!(p_row["windows"][0]["usedPercent"], 42.0);
+        assert_eq!(p_row["windows"][0]["resetAt"], personal_reset);
+        assert_eq!(w_row["status"], "ok", "{w_row}");
+        assert_eq!(w_row["windows"][0]["usedPercent"], 17.0);
+        assert_eq!(w_row["windows"][0]["resetAt"], work_reset);
+        assert_eq!(
+            coordinator.reading_identity(&personal_target),
+            Some(personal_id.clone())
+        );
+        assert_eq!(
+            coordinator.reading_identity(&work_target),
+            Some(work_id.clone())
+        );
+
+        // 2. Windows returns `failed: true`: `personal` (no Mac match) keeps cached usage + resetAt
+        //    and still probes Mac; `work` fails over to its healthy Mac peer.
+        {
+            let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
+            s.now += 600_000.0;
+            let at = aac_num::ecma::to_iso_string(s.now as i64).expect("iso");
+            s.inventory_calls.clear();
+            s.collect_calls.clear();
+            let failed_reply =
+                json!({"version":1,"action":"inventory","candidates":[],"failed":true});
+            for profile in ["personal", "work", "fresh"] {
+                s.inventories.insert(
+                    (
+                        "claude".into(),
+                        Some("fixture-windows".into()),
+                        Some(profile.into()),
+                    ),
+                    Ok(failed_reply.clone()),
+                );
+            }
+            let mac_work = cand(
+                "3",
+                &["discover", "claude-profile:default"],
+                "b",
+                "work@example.test",
+            );
+            s.inventories.insert(
+                ("claude".into(), Some("fixture-mac".into()), None),
+                Ok(json!({"version":1,"action":"inventory","candidates":[mac_work]})),
+            );
+            s.collects.insert(
+                ("mac".into(), "3".repeat(64)),
+                Ok(ok_collect(&at, "work@example.test", 19.0, work_reset)),
+            );
+        }
+        let p_cached = coordinator
+            .collect(&personal_target, &personal_template)
+            .await;
+        assert_eq!(
+            p_cached["status"], "cached",
+            "failed:true must keep cached reading instead of wiping: {p_cached}"
+        );
+        assert_eq!(p_cached["windows"][0]["usedPercent"], 42.0, "{p_cached}");
+        assert_eq!(
+            p_cached["windows"][0]["resetAt"], personal_reset,
+            "{p_cached}"
+        );
+        assert_eq!(
+            coordinator.reading_identity(&personal_target),
+            Some(personal_id.clone()),
+            "on-disk identity/cache must not be wiped on failed:true"
+        );
+        assert!(
+            state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .inventory_calls
+                .iter()
+                .any(|(host, _)| host.as_deref() == Some("fixture-mac")),
+            "failed:true must still consult peer host for failover"
+        );
+
+        let w_failover = coordinator.collect(&work_target, &work_template).await;
+        assert_eq!(
+            w_failover["status"], "ok",
+            "work must fail over to Mac peer when Windows inventory fails: {w_failover}"
+        );
+        assert_eq!(
+            w_failover["source"], "Verified quota on Mac (fallback)",
+            "{w_failover}"
+        );
+        assert_eq!(w_failover["windows"][0]["usedPercent"], 19.0);
+        assert_eq!(w_failover["windows"][0]["resetAt"], work_reset);
+
+        // 3. Brand-new profile with no cached reading stays unavailable with no invented numbers.
+        let fresh_row = coordinator.collect(&fresh_target, &fresh_template).await;
+        assert_eq!(fresh_row["status"], "unavailable", "{fresh_row}");
+        assert_eq!(fresh_row["windows"], json!([]), "{fresh_row}");
+
+        // 4. Low 2: two targets sharing one inventory_key (claudeProfile = None) must not treat a
+        //    cached failed/error lookup within 15 s as cleanly empty (`Some(vec![])`).
+        let shared_target = |id: &str, selector: &str, email: &str| UsageFailoverTarget {
+            account_id: format!("claude:{id}"),
+            provider: "claude".into(),
+            ccs_dir: dir.path().to_owned(),
+            binding: format!(r#"{{"id":"{id}","selector":"{selector}"}}"#),
+            primary_sources: vec![PrimarySource {
+                host: UsageHost {
+                    host: "windows".into(),
+                    platform: "windows".into(),
+                    ssh_host: Some("fixture-windows".into()),
+                },
+                selector: selector.into(),
+                claude_profile: None,
+            }],
+            claude_desktop_cadence: false,
+            expected_email: Some(email.into()),
+            expected_identity: None,
+        };
+        let code_a = shared_target("code-a", "claude-profile:default", "code-a@example.test");
+        let code_b = shared_target("code-b", "claude-profile:alt", "code-b@example.test");
+        let code_a_tmpl = template_for("code-a", "code-a@example.test");
+        let code_b_tmpl = template_for("code-b", "code-b@example.test");
+        let code_b_id = UsageIdentity {
+            kind: "claude-account-org-v1".into(),
+            key: "d".repeat(64),
+        };
+        let code_b_reset = "2026-12-02T23:45:00.000Z";
+        {
+            let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
+            s.now += 600_000.0;
+            let at = aac_num::ecma::to_iso_string(s.now as i64).expect("iso");
+            let ca = cand(
+                "4",
+                &["claude-profile:default", "discover"],
+                "c",
+                "code-a@example.test",
+            );
+            let cb = cand("5", &["claude-profile:alt"], "d", "code-b@example.test");
+            s.inventories.insert(
+                ("claude".into(), Some("fixture-windows".into()), None),
+                Ok(json!({"version":1,"action":"inventory","candidates":[ca, cb]})),
+            );
+            s.collects.insert(
+                ("windows".into(), "4".repeat(64)),
+                Ok(ok_collect(&at, "code-a@example.test", 25.0, personal_reset)),
+            );
+            s.collects.insert(
+                ("windows".into(), "5".repeat(64)),
+                Ok(ok_collect(&at, "code-b@example.test", 61.0, code_b_reset)),
+            );
+        }
+        assert_eq!(
+            coordinator.collect(&code_a, &code_a_tmpl).await["status"],
+            "ok"
+        );
+        assert_eq!(
+            coordinator.collect(&code_b, &code_b_tmpl).await["status"],
+            "ok"
+        );
+
+        for (label, failure_reply) in [
+            (
+                "failed-true",
+                Ok(json!({"version":1,"action":"inventory","candidates":[],"failed":true})),
+            ),
+            ("transport-err", Err(())),
+        ] {
+            {
+                let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
+                s.now += 600_000.0;
+                s.inventories.insert(
+                    ("claude".into(), Some("fixture-windows".into()), None),
+                    failure_reply,
+                );
+            }
+            let row_a = coordinator.collect(&code_a, &code_a_tmpl).await;
+            assert_eq!(row_a["status"], "cached", "{label} first lookup: {row_a}");
+            // 5 s later (within the 15 s inventory cache window): second lookup must STILL see
+            // None (unread), never a cached empty list that wipes `code_b`.
+            {
+                let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
+                s.now += 5_000.0;
+            }
+            let row_b = coordinator.collect(&code_b, &code_b_tmpl).await;
+            assert_eq!(
+                row_b["status"], "cached",
+                "{label} second lookup within 15 s must not wipe cache: {row_b}"
+            );
+            assert_eq!(row_b["windows"][0]["usedPercent"], 61.0, "{label}: {row_b}");
+            assert_eq!(
+                row_b["windows"][0]["resetAt"], code_b_reset,
+                "{label}: {row_b}"
+            );
+            assert_eq!(
+                coordinator.reading_identity(&code_b),
+                Some(code_b_id.clone()),
+                "{label}: code_b identity must survive"
+            );
+        }
+
+        // 5. Control: a genuinely empty inventory (no `failed`, no `incompleteSelectors`) clears.
+        {
+            let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
+            s.now += 600_000.0;
+            s.inventories.insert(
+                (
+                    "claude".into(),
+                    Some("fixture-windows".into()),
+                    Some("personal".into()),
+                ),
+                Ok(json!({"version":1,"action":"inventory","candidates":[]})),
+            );
+        }
+        let cleared = coordinator
+            .collect(&personal_target, &personal_template)
+            .await;
+        assert_eq!(cleared["status"], "unavailable", "{cleared}");
+        assert_eq!(coordinator.reading_identity(&personal_target), None);
+    }
+
+    /// R67 M1 partial inventory: when a selector is listed in `incompleteSelectors` alongside a
+    /// healthy Desktop profile sharing `"claude-profile:default"`, the healthy Desktop profile
+    /// keeps live readings and the broken profile keeps its cached usage + `resetAt` instead of
+    /// being wiped as a selected mismatch.
+    #[tokio::test]
+    async fn partial_incomplete_selector_preserves_broken_profile_and_keeps_healthy_desktop_live() {
+        #[derive(Default)]
+        struct Fixture {
+            now: f64,
+            hosts: Vec<UsageHost>,
+            windows_inventory: Value,
+            mac_inventory: Value,
+            collects: HashMap<(String, String), Value>,
+        }
+        struct Deps(Arc<Mutex<Fixture>>);
+        impl FailoverDeps for Deps {
+            fn transport<'a>(
+                &'a self,
+                host: &'a UsageHost,
+                request: &'a Value,
+            ) -> Pin<Box<dyn Future<Output = Result<Value, ()>> + Send + 'a>> {
+                let state = Arc::clone(&self.0);
+                let host = host.clone();
+                let request = request.clone();
+                Box::pin(async move {
+                    let s = state.lock().unwrap_or_else(|e| e.into_inner());
+                    if request["action"] == "inventory" {
+                        return Ok(if host.host == "windows" {
+                            s.windows_inventory.clone()
+                        } else {
+                            s.mac_inventory.clone()
+                        });
+                    }
+                    let locator = request["candidate"]["locator"]
+                        .as_str()
+                        .unwrap_or("")
+                        .to_owned();
+                    let mut reply = s
+                        .collects
+                        .get(&(host.host.clone(), locator))
+                        .cloned()
+                        .unwrap_or_else(|| {
+                            json!({
+                                "version": 1,
+                                "action": "collect",
+                                "sample": Value::Null,
+                                "failureCode": "unavailable"
+                            })
+                        });
+                    if reply.get("candidate").is_none() {
+                        reply["candidate"] = request["candidate"].clone();
+                    }
+                    Ok(reply)
+                })
+            }
+            fn hosts<'a>(&'a self) -> Pin<Box<dyn Future<Output = Vec<UsageHost>> + Send + 'a>> {
+                let state = Arc::clone(&self.0);
+                Box::pin(async move {
+                    state
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .hosts
+                        .clone()
+                })
+            }
+            fn now(&self) -> f64 {
+                self.0.lock().unwrap_or_else(|e| e.into_inner()).now
+            }
+        }
+
+        let cand = |locator: &str, selectors: &[&str], key: &str, email: &str| {
+            json!({
+                "locator": locator.repeat(64),
+                "selectors": selectors,
+                "revision": "2".repeat(64),
+                "identity": {"kind": "claude-account-org-v1", "key": key.repeat(64)},
+                "email": email,
+                "plan": "Max"
+            })
+        };
+        let ok_collect = |at: &str, email: &str, used: f64, reset_at: &str| {
+            json!({
+                "version": 1,
+                "action": "collect",
+                "failureCode": null,
+                "sample": {
+                    "status": "ok",
+                    "email": email,
+                    "plan": "Max",
+                    "sampledAt": at,
+                    "fetchedAt": at,
+                    "windows": [{
+                        "key": "five_hour",
+                        "label": "5-hour limit",
+                        "usedPercent": used,
+                        "resetAt": reset_at
+                    }]
+                }
+            })
+        };
+
+        let dir = tempfile::tempdir().expect("ccs");
+        let start = 1_796_220_000_000_i64;
+        let desktop_cand = cand(
+            "1",
+            &[
+                "claude-desktop-profile:default",
+                "claude-profile:default",
+                "discover",
+            ],
+            "a",
+            "owner@example.test",
+        );
+        let work_cand = cand(
+            "3",
+            &["claude-desktop-profile:work", "claude-profile:work"],
+            "c",
+            "work@example.test",
+        );
+        let code_cand = cand(
+            "2",
+            &["claude-profile:default", "discover"],
+            "b",
+            "code@example.test",
+        );
+        let desktop_reset = "2026-12-02T21:00:00.000Z";
+        let work_reset = "2026-12-02T22:00:00.000Z";
+        let code_reset = "2026-12-02T23:00:00.000Z";
+        let at0 = aac_num::ecma::to_iso_string(start).expect("iso");
+        let state = Arc::new(Mutex::new(Fixture {
+            now: start as f64,
+            hosts: vec![
+                UsageHost {
+                    host: "windows".into(),
+                    platform: "windows".into(),
+                    ssh_host: Some("fixture-windows".into()),
+                },
+                UsageHost {
+                    host: "mac".into(),
+                    platform: "mac".into(),
+                    ssh_host: Some("fixture-mac".into()),
+                },
+            ],
+            windows_inventory: json!({
+                "version": 1,
+                "action": "inventory",
+                "candidates": [desktop_cand.clone(), work_cand.clone(), code_cand]
+            }),
+            mac_inventory: json!({"version": 1, "action": "inventory", "candidates": []}),
+            collects: HashMap::from([
+                (
+                    ("windows".into(), "1".repeat(64)),
+                    ok_collect(&at0, "owner@example.test", 30.0, desktop_reset),
+                ),
+                (
+                    ("windows".into(), "3".repeat(64)),
+                    ok_collect(&at0, "work@example.test", 48.0, work_reset),
+                ),
+                (
+                    ("windows".into(), "2".repeat(64)),
+                    ok_collect(&at0, "code@example.test", 55.0, code_reset),
+                ),
+            ]),
+        }));
+        let coordinator =
+            FailoverCoordinator::new(Arc::new(Deps(state.clone())), collection_owners());
+
+        let desktop_target = UsageFailoverTarget {
+            account_id: "claude:default".into(),
+            provider: "claude".into(),
+            ccs_dir: dir.path().to_owned(),
+            binding: r#"{"id":"default","email":"owner@example.test"}"#.into(),
+            primary_sources: vec![PrimarySource {
+                host: UsageHost {
+                    host: "windows".into(),
+                    platform: "windows".into(),
+                    ssh_host: Some("fixture-windows".into()),
+                },
+                selector: "claude-desktop-profile:default".into(),
+                claude_profile: Some(
+                    json!({"id":"default","email":"owner@example.test","isDefault":true}),
+                ),
+            }],
+            claude_desktop_cadence: true,
+            expected_email: Some("owner@example.test".into()),
+            expected_identity: None,
+        };
+        let work_target = UsageFailoverTarget {
+            account_id: "claude:work".into(),
+            provider: "claude".into(),
+            ccs_dir: dir.path().to_owned(),
+            binding: r#"{"id":"work","email":"work@example.test"}"#.into(),
+            primary_sources: vec![PrimarySource {
+                host: UsageHost {
+                    host: "windows".into(),
+                    platform: "windows".into(),
+                    ssh_host: Some("fixture-windows".into()),
+                },
+                selector: "claude-desktop-profile:work".into(),
+                claude_profile: Some(
+                    json!({"id":"work","email":"work@example.test","isDefault":false}),
+                ),
+            }],
+            claude_desktop_cadence: true,
+            expected_email: Some("work@example.test".into()),
+            expected_identity: None,
+        };
+        let code_target = UsageFailoverTarget {
+            account_id: "claude:code-default".into(),
+            provider: "claude".into(),
+            ccs_dir: dir.path().to_owned(),
+            binding: r#"{"id":"code-default","email":"code@example.test"}"#.into(),
+            primary_sources: vec![PrimarySource {
+                host: UsageHost {
+                    host: "windows".into(),
+                    platform: "windows".into(),
+                    ssh_host: Some("fixture-windows".into()),
+                },
+                selector: "claude-profile:default".into(),
+                claude_profile: None,
+            }],
+            claude_desktop_cadence: false,
+            expected_email: Some("code@example.test".into()),
+            expected_identity: None,
+        };
+        let desktop_tmpl = json!({
+            "id":"claude:default","provider":"claude","platform":"windows",
+            "status":"unavailable","email":"owner@example.test","windows":[]
+        });
+        let work_tmpl = json!({
+            "id":"claude:work","provider":"claude","platform":"windows",
+            "status":"unavailable","email":"work@example.test","windows":[]
+        });
+        let code_tmpl = json!({
+            "id":"claude:code-default","provider":"claude","platform":"windows",
+            "status":"unavailable","email":"code@example.test","windows":[]
+        });
+
+        assert_eq!(
+            coordinator.collect(&desktop_target, &desktop_tmpl).await["status"],
+            "ok"
+        );
+        assert_eq!(
+            coordinator.collect(&work_target, &work_tmpl).await["status"],
+            "ok"
+        );
+        assert_eq!(
+            coordinator.collect(&code_target, &code_tmpl).await["status"],
+            "ok"
+        );
+
+        // Now `~/.claude` is corrupt: Windows returns both healthy Desktop candidates plus
+        // `incompleteSelectors: ["claude-profile:default", "discover"]`.
+        {
+            let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
+            s.now += 600_000.0;
+            let at1 = aac_num::ecma::to_iso_string(s.now as i64).expect("iso");
+            s.windows_inventory = json!({
+                "version": 1,
+                "action": "inventory",
+                "candidates": [desktop_cand.clone(), work_cand],
+                "incompleteSelectors": ["claude-profile:default", "discover"]
+            });
+            s.collects.insert(
+                ("windows".into(), "1".repeat(64)),
+                ok_collect(&at1, "owner@example.test", 35.0, desktop_reset),
+            );
+            s.collects.insert(
+                ("windows".into(), "3".repeat(64)),
+                ok_collect(&at1, "work@example.test", 50.0, work_reset),
+            );
+        }
+        let d_row = coordinator.collect(&desktop_target, &desktop_tmpl).await;
+        assert_eq!(d_row["status"], "ok", "{d_row}");
+        assert_eq!(d_row["windows"][0]["usedPercent"], 35.0);
+        assert_eq!(d_row["windows"][0]["resetAt"], desktop_reset);
+
+        let w_row = coordinator.collect(&work_target, &work_tmpl).await;
+        assert_eq!(w_row["status"], "ok", "{w_row}");
+        assert_eq!(w_row["windows"][0]["usedPercent"], 50.0);
+        assert_eq!(w_row["windows"][0]["resetAt"], work_reset);
+
+        let c_row = coordinator.collect(&code_target, &code_tmpl).await;
+        assert_eq!(
+            c_row["status"], "cached",
+            "incomplete selector must not treat another account sharing the selector as a mismatch: {c_row}"
+        );
+        assert_eq!(c_row["windows"][0]["usedPercent"], 55.0, "{c_row}");
+        assert_eq!(c_row["windows"][0]["resetAt"], code_reset, "{c_row}");
+
+        // Now `work` Desktop profile is damaged while `default` Desktop stays healthy: `default`
+        // collects fresh Windows usage, and `work` keeps its cached reading + resetAt.
+        {
+            let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
+            s.now += 600_000.0;
+            let at2 = aac_num::ecma::to_iso_string(s.now as i64).expect("iso");
+            s.windows_inventory = json!({
+                "version": 1,
+                "action": "inventory",
+                "candidates": [desktop_cand.clone()],
+                "incompleteSelectors": ["claude-desktop-profile:work", "claude-profile:work"]
+            });
+            s.collects.insert(
+                ("windows".into(), "1".repeat(64)),
+                ok_collect(&at2, "owner@example.test", 38.0, desktop_reset),
+            );
+        }
+        let d_row2 = coordinator.collect(&desktop_target, &desktop_tmpl).await;
+        assert_eq!(d_row2["status"], "ok", "{d_row2}");
+        assert_eq!(d_row2["windows"][0]["usedPercent"], 38.0);
+        let w_cached = coordinator.collect(&work_target, &work_tmpl).await;
+        assert_eq!(w_cached["status"], "cached", "{w_cached}");
+        assert_eq!(w_cached["windows"][0]["usedPercent"], 50.0, "{w_cached}");
+        assert_eq!(w_cached["windows"][0]["resetAt"], work_reset, "{w_cached}");
+
+        // With a healthy Mac peer for `work`, `work` fails over while `default` stays on Windows.
+        {
+            let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
+            s.now += 600_000.0;
+            let at3 = aac_num::ecma::to_iso_string(s.now as i64).expect("iso");
+            let mac_work = cand(
+                "4",
+                &["discover", "claude-profile:default"],
+                "c",
+                "work@example.test",
+            );
+            s.mac_inventory = json!({
+                "version": 1,
+                "action": "inventory",
+                "candidates": [mac_work]
+            });
+            s.collects.insert(
+                ("mac".into(), "4".repeat(64)),
+                ok_collect(&at3, "work@example.test", 52.0, work_reset),
+            );
+        }
+        let w_peer = coordinator.collect(&work_target, &work_tmpl).await;
+        assert_eq!(w_peer["status"], "ok", "{w_peer}");
+        assert_eq!(
+            w_peer["source"], "Verified quota on Mac (fallback)",
+            "{w_peer}"
+        );
+        assert_eq!(w_peer["windows"][0]["usedPercent"], 52.0);
+        assert_eq!(w_peer["windows"][0]["resetAt"], work_reset);
     }
 }
