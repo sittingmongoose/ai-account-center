@@ -37,39 +37,49 @@ impl Cache {
         }
     }
 
-    /// The time spent preparing a copy belongs to a separate per-scan allowance. The returned
-    /// reader is positioned at the first decoded byte, past the cache file's header.
+    /// The time spent on a copy belongs to a separate per-scan allowance: validating a
+    /// saved copy and preparing a new one both hash compressed bytes, so every pass stops
+    /// at the allowance deadline and the elapsed time is charged to it. Past the deadline
+    /// (or with the allowance already spent) the caller falls back to streaming. The
+    /// returned reader is positioned at the first decoded byte, past the cache header.
     pub(crate) fn open(&mut self, source: &mut File, path: &Path, key: &str) -> (Option<Copy>, Duration) {
-        let mut spent = Duration::ZERO;
+        if !valid_key(key) || decoded_files::directory(&self.root).is_err() {
+            return (None, Duration::ZERO);
+        }
+        if self.remaining.is_zero() {
+            return (None, Duration::ZERO);
+        }
+        let start = Instant::now();
+        let deadline = start + self.remaining;
+        let saved = self.root.join(format!("{key}.bin"));
         let copy = (|| {
-            decoded_files::directory(&self.root).ok()?;
-            if !valid_key(key) {
-                return None;
-            }
-            let saved = self.root.join(format!("{key}.bin"));
-            let fingerprint = match fingerprint(source, path) {
-                Ok(fingerprint) => fingerprint,
-                Err(_) => {
-                    let _ = decoded_files::remove(&saved);
-                    return None;
+            // A saved copy can only be judged against a fresh whole-archive fingerprint.
+            // A cold miss skips that pass: preparation hashes the bytes it consumes.
+            let mut known = None;
+            if fs::symlink_metadata(&saved).is_ok_and(|meta| meta.is_file()) {
+                match fingerprint(source, path, deadline) {
+                    Ok(fingerprint) => {
+                        if let Ok(copy) = open_copy(&saved, &fingerprint, self.max_decoded) {
+                            return Some(copy);
+                        }
+                        let _ = decoded_files::remove(&saved);
+                        known = Some(fingerprint);
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::TimedOut => return None,
+                    Err(_) => {
+                        let _ = decoded_files::remove(&saved);
+                        return None;
+                    }
                 }
-            };
-            if let Ok(copy) = open_copy(&saved, &fingerprint, self.max_decoded) {
-                return Some(copy);
             }
-            let _ = decoded_files::remove(&saved);
-            if self.remaining.is_zero() {
+            if Instant::now() >= deadline {
                 return None;
             }
-            let start = Instant::now();
-            let copy = self
-                .make_room()
-                .and_then(|()| self.prepare(source, path, &saved, &fingerprint, start + self.remaining));
-            let elapsed = start.elapsed();
-            spent = elapsed;
-            self.remaining = self.remaining.saturating_sub(elapsed);
-            copy.ok()
+            self.make_room().ok()?;
+            self.prepare(source, path, &saved, known.as_deref(), deadline).ok()
         })();
+        let spent = start.elapsed();
+        self.remaining = self.remaining.saturating_sub(spent);
         (copy, spent)
     }
 
@@ -113,9 +123,10 @@ impl Cache {
         source: &mut File,
         path: &Path,
         saved: &Path,
-        signature: &str,
+        signature: Option<&str>,
         deadline: Instant,
     ) -> io::Result<Copy> {
+        let parts = source_parts(source)?;
         source.seek(SeekFrom::Start(0))?;
         let mut header = [0; 18];
         let read = source.read(&mut header)?;
@@ -137,37 +148,62 @@ impl Cache {
         ));
         let mut output = decoded_files::create(&temp)?;
         let result = (|| {
-            let mut decoder = zstd::stream::read::Decoder::new(&mut *source)?;
-            decoder.window_log_max(28)?;
             output.write_all(MAGIC)?;
-            output.write_all(signature.as_bytes())?;
+            match signature {
+                Some(signature) => output.write_all(signature.as_bytes())?,
+                None => output.write_all(&[b'0'; 64])?,
+            }
             output.write_all(&0u64.to_le_bytes())?;
             let mut decoded = 0;
-            let mut buffer = vec![0; 64 * 1024];
-            loop {
-                if Instant::now() >= deadline {
-                    return Err(io::Error::new(io::ErrorKind::TimedOut, "archive preparation deadline"));
+            // One pass over the compressed bytes: the decoder's reader hashes and counts
+            // every byte it pulls, still under the preparation deadline, so the published
+            // fingerprint covers the exact source that was decoded (no second hash pass).
+            let content = {
+                let mut hashing = HashReader {
+                    inner: &mut *source,
+                    digest: Sha256::new(),
+                    bytes: 0,
+                    deadline,
+                };
+                let mut decoder = zstd::stream::read::Decoder::new(&mut hashing)?;
+                decoder.window_log_max(28)?;
+                let mut buffer = vec![0; 64 * 1024];
+                loop {
+                    if Instant::now() >= deadline {
+                        return Err(io::Error::new(io::ErrorKind::TimedOut, "archive preparation deadline"));
+                    }
+                    let read = decoder.read(&mut buffer)?;
+                    if read == 0 {
+                        break;
+                    }
+                    decoded += read as u64;
+                    if decoded > self.max_decoded {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "archive exceeds cache bound",
+                        ));
+                    }
+                    output.write_all(&buffer[..read])?;
                 }
-                let read = decoder.read(&mut buffer)?;
-                if read == 0 {
-                    break;
-                }
-                decoded += read as u64;
-                if decoded > self.max_decoded {
+                drop(decoder);
+                if hashing.bytes != parts.len {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,
-                        "archive exceeds cache bound",
+                        "archive changed during preparation",
                     ));
                 }
-                output.write_all(&buffer[..read])?;
-            }
-            drop(decoder);
-            if fingerprint(source, path)? != signature {
+                hex_digest(&hashing.digest.finalize())
+            };
+            check_source_parts(source, path, &parts)?;
+            let fingerprint = fingerprint_parts(&parts, &content);
+            if signature.is_some_and(|known| known != fingerprint) {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     "archive changed during preparation",
                 ));
             }
+            output.seek(SeekFrom::Start(8))?;
+            output.write_all(fingerprint.as_bytes())?;
             output.seek(SeekFrom::Start(HEADER - 8))?;
             output.write_all(&decoded.to_le_bytes())?;
             output.sync_data()?;
@@ -190,45 +226,99 @@ fn valid_key(key: &str) -> bool {
     key.len() == 64 && key.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
-/// SHA-256 of every compressed byte of the already-open file. A copy is reused only for the
-/// exact archive it was decoded from: an in-place rewrite that keeps the size and mtime (and
-/// so slips past an edge sample, REVIEW-r20 R20-3) still changes this digest.
-fn hash_whole(source: &mut File, size: u64) -> io::Result<String> {
-    source.seek(SeekFrom::Start(0))?;
-    let mut digest = Sha256::new();
-    let mut left = size;
-    let mut buffer = [0u8; 64 * 1024];
-    while left > 0 {
-        let take = left.min(buffer.len() as u64) as usize;
-        source.read_exact(&mut buffer[..take])?;
-        digest.update(&buffer[..take]);
-        left -= take as u64;
-    }
-    let digest = digest.finalize();
+fn hex_digest(digest: &[u8]) -> String {
     let mut text = String::with_capacity(64);
-    for byte in digest.iter() {
+    for byte in digest {
         text.push_str(&format!("{byte:02x}"));
     }
-    Ok(text)
+    text
 }
 
-fn fingerprint(source: &mut File, path: &Path) -> io::Result<String> {
+/// Hashes and counts every byte the decoder pulls, refusing to read past the deadline.
+struct HashReader<'a> {
+    inner: &'a mut File,
+    digest: Sha256,
+    bytes: u64,
+    deadline: Instant,
+}
+
+impl Read for HashReader<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if Instant::now() >= self.deadline {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "archive hash deadline"));
+        }
+        let read = self.inner.read(buffer)?;
+        self.digest.update(&buffer[..read]);
+        self.bytes += read as u64;
+        Ok(read)
+    }
+}
+
+/// The parts of an archive's identity a fingerprint binds, beside its content hash.
+struct SourceParts {
+    dev: u64,
+    ino: u64,
+    len: u64,
+    mtime_ns: i128,
+}
+
+fn source_parts(source: &mut File) -> io::Result<SourceParts> {
     let meta = source.metadata()?;
     let (dev, ino) = fsx::opened_identity(source, &meta).ok_or_else(|| io::Error::other("missing archive identity"))?;
-    let content = hash_whole(source, meta.len())?;
+    Ok(SourceParts {
+        dev,
+        ino,
+        len: meta.len(),
+        mtime_ns: util::mtime_ns(&meta),
+    })
+}
+
+fn check_source_parts(source: &mut File, path: &Path, parts: &SourceParts) -> io::Result<()> {
     let after = source.metadata()?;
-    if meta.len() != after.len()
-        || util::mtime_ns(&meta) != util::mtime_ns(&after)
-        || fsx::identity(path) != Some((dev, ino))
+    if after.len() != parts.len
+        || util::mtime_ns(&after) != parts.mtime_ns
+        || fsx::identity(path) != Some((parts.dev, parts.ino))
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "archive changed while fingerprinting",
         ));
     }
-    Ok(util::sha256_hex(
-        format!("{dev}:{ino}:{}:{}:{content}", meta.len(), util::mtime_ns(&meta)).as_bytes(),
-    ))
+    Ok(())
+}
+
+fn fingerprint_parts(parts: &SourceParts, content: &str) -> String {
+    util::sha256_hex(
+        format!("{}:{}:{}:{}:{content}", parts.dev, parts.ino, parts.len, parts.mtime_ns).as_bytes(),
+    )
+}
+
+/// SHA-256 of every compressed byte of the already-open file, stopping at the deadline
+/// between chunks. A copy is reused only for the exact archive it was decoded from: an
+/// in-place rewrite that keeps the size and mtime (and so slips past an edge sample,
+/// REVIEW-r20 R20-3) still changes this digest.
+fn hash_whole(source: &mut File, size: u64, deadline: Instant) -> io::Result<String> {
+    source.seek(SeekFrom::Start(0))?;
+    let mut digest = Sha256::new();
+    let mut left = size;
+    let mut buffer = [0u8; 64 * 1024];
+    while left > 0 {
+        if Instant::now() >= deadline {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "archive hash deadline"));
+        }
+        let take = left.min(buffer.len() as u64) as usize;
+        source.read_exact(&mut buffer[..take])?;
+        digest.update(&buffer[..take]);
+        left -= take as u64;
+    }
+    Ok(hex_digest(&digest.finalize()))
+}
+
+fn fingerprint(source: &mut File, path: &Path, deadline: Instant) -> io::Result<String> {
+    let parts = source_parts(source)?;
+    let content = hash_whole(source, parts.len, deadline)?;
+    check_source_parts(source, path, &parts)?;
+    Ok(fingerprint_parts(&parts, &content))
 }
 
 fn open_copy(path: &Path, fingerprint: &str, max_decoded: u64) -> io::Result<Copy> {
@@ -274,6 +364,15 @@ mod tests {
             .unwrap();
     }
 
+    fn saved_identity(cache: &Cache) -> Option<(u64, u64)> {
+        fsx::identity(&cache.root.join(format!("{KEY}.bin")))
+    }
+
+    fn saved_signature(cache: &Cache) -> String {
+        let bytes = fs::read(cache.root.join(format!("{KEY}.bin"))).unwrap();
+        String::from_utf8(bytes[8..72].to_vec()).unwrap()
+    }
+
     #[test]
     fn a_complete_copy_is_reused_and_a_changed_prefix_invalidates_it() {
         let dir = tempfile::tempdir().unwrap();
@@ -284,14 +383,17 @@ mod tests {
         fs::write(&path, compressed_a).unwrap();
         let mut cache = Cache::beside(&dir.path().join("scan"));
         assert_ne!(open_first(&mut cache, &path).1, Duration::ZERO);
-        assert_eq!(open_first(&mut cache, &path), (b'a', Duration::ZERO));
+        let prepared = saved_identity(&cache);
+        assert_eq!(open_first(&mut cache, &path).0, b'a');
+        assert_eq!(saved_identity(&cache), prepared, "an unchanged archive reuses its copy");
+        let signature_a = saved_signature(&cache);
 
         let stamp = fs::metadata(&path).unwrap().modified().unwrap();
         fs::write(&path, compressed_b).unwrap();
         restore_mtime(&path, stamp);
         let rebuilt = open_first(&mut cache, &path);
         assert_eq!(rebuilt.0, b'b');
-        assert_ne!(rebuilt.1, Duration::ZERO);
+        assert_ne!(saved_signature(&cache), signature_a, "a changed archive is decoded again");
     }
 
     /// One zstd skippable frame holding `fill` bytes: magic, little-endian size, payload.
@@ -334,11 +436,10 @@ mod tests {
         fs::write(&path, &archive_a).unwrap();
         let mut cache = Cache::beside(&dir.path().join("scan"));
         assert_eq!(open_first(&mut cache, &path).0, b'a');
-        assert_eq!(
-            open_first(&mut cache, &path),
-            (b'a', Duration::ZERO),
-            "unchanged file reuses"
-        );
+        let prepared = saved_identity(&cache);
+        assert_eq!(open_first(&mut cache, &path).0, b'a');
+        assert_eq!(saved_identity(&cache), prepared, "unchanged file reuses");
+        let signature_a = saved_signature(&cache);
 
         let stamp = fs::metadata(&path).unwrap().modified().unwrap();
         fs::write(&path, &archive_b).unwrap();
@@ -346,7 +447,7 @@ mod tests {
         assert_eq!(fs::metadata(&path).unwrap().len(), archive_a.len() as u64);
         let rebuilt = open_first(&mut cache, &path);
         assert_eq!(rebuilt.0, b'b', "the copy must not serve the old decoded bytes");
-        assert_ne!(rebuilt.1, Duration::ZERO, "a changed archive is decoded again");
+        assert_ne!(saved_signature(&cache), signature_a, "a changed archive is decoded again");
     }
 
     #[test]
@@ -386,6 +487,19 @@ mod tests {
             "a copy decoded from half an archive must never be served as complete"
         );
         assert_eq!(fs::read_dir(&cache.root).unwrap().count(), 0);
+    }
+
+    /// REVIEW-aac-agent16 Medium 2: the whole-archive hash stops at its deadline between
+    /// chunks instead of reading a huge source to the end.
+    #[test]
+    fn a_hash_past_its_deadline_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rollout.jsonl.zst");
+        fs::write(&path, vec![0u8; 1 << 20]).unwrap();
+        let mut source = fsx::open_regular(&path).unwrap();
+        let error = hash_whole(&mut source, 1 << 20, Instant::now()).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert_eq!(source.stream_position().unwrap(), 0, "no chunk is read past the deadline");
     }
 
     /// REVIEW-aac-agent16 Medium 2: validating a saved copy hashes every compressed byte,
