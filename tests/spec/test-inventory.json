@@ -2547,6 +2547,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "crates/aac-sw/src/policy.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "crates/aac-transport/src/process.rs",
       "kind": "helper",
       "evidence": [
@@ -2854,24 +2860,6 @@
       "behaviourTest": "uncovered"
     },
     {
-      "file": "crates/aac-xtask/src/scratch.rs",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
-    },
-    {
-      "file": "crates/aac-xtask/src/sw_route.rs",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
-    },
-    {
-      "file": "crates/aac-xtask/src/test_run.rs",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
-    },
-    {
       "file": "crates/aac-xtask/src/ui.rs",
       "kind": "internal",
       "evidence": [],
@@ -2905,18 +2893,18 @@
       ]
     },
     {
-      "file": "crates/aac-xtask/tests/pre_commit.rs",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
-    },
-    {
       "file": "crates/aac-xtask/tests/release_parity.rs",
       "kind": "HTTP",
       "evidence": [
         "HTTP",
         "table"
       ]
+    },
+    {
+      "file": "crates/aac-xtask/tests/sw_shell_stamp.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
     },
     {
       "file": "crates/aac-xtask/tests/ui_stamps.rs",
@@ -3263,6 +3251,27 @@
       "kind": "safety",
       "evidence": [
         "safety"
+      ]
+    },
+    {
+      "file": "tests/unit/scripts/pre-commit.test.js",
+      "kind": "helper",
+      "evidence": [
+        "helper"
+      ]
+    },
+    {
+      "file": "tests/unit/scripts/run-test-bucket.test.js",
+      "kind": "helper",
+      "evidence": [
+        "helper"
+      ]
+    },
+    {
+      "file": "tests/unit/scripts/scratch-space.test.ts",
+      "kind": "helper",
+      "evidence": [
+        "helper"
       ]
     },
     {
@@ -4111,18 +4120,6 @@
       "evidence": [
         "HTTP"
       ]
-    },
-    {
-      "file": "web-dashboard/tests/sw-route.test.mjs",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
-    },
-    {
-      "file": "web-dashboard/tests/sw-shell-stamp.test.mjs",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
     },
     {
       "file": "web-dashboard/tests/sw-update.test.mjs",

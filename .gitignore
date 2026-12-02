@@ -80,3 +80,7 @@ native/aac-cursor-account/prebuilt/
 
 # Bun package cache that CI keeps inside the checkout (BUN_INSTALL_CACHE_DIR)
 .bun/
+
+# The service worker build: wasm-pack output and the runtime package_ui writes from it (crates/aac-sw).
+crates/aac-sw/pkg/
+web-dashboard/public/sw-runtime.js

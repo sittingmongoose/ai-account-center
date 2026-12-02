@@ -1,8 +1,8 @@
 {
   "fixture": "release_parity::bundle_complete_fixture_oracle",
   "compressionLevel": 6,
-  "rustGzipBytes": 2819,
-  "legacyNodeGzipBytes": 2808,
+  "rustGzipBytes": 2821,
+  "legacyNodeGzipBytes": 2809,
   "wholeBundleLimitBytes": 4194304,
   "firstLoadLimitBytes": {
     "html": 65536,

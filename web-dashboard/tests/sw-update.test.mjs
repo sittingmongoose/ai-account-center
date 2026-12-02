@@ -1,30 +1,25 @@
 // A new build's service worker replaces the installed app only with a whole one (review M1, Sol): it downloads every
 // address of its precache list while installing, fails the install if any part fails, and drops the older build's
-// cache at activation only once its own copy is complete. The real sw.js and sw-route.js run against fake
-// fetch/caches (the browser kit blocks service workers); the fixture stamps the worker as the packager does.
+// cache at activation only once its own copy is complete. The real sw.js and the built worker (crates/aac-sw) run against fake
+// fetch/caches (the browser kit blocks service workers); the stamp is build-ui.js's own.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
-// The test's expected page list and stamping harness mirror the packaged worker contract;
-// aac-xtask owns the production build implementation.
-const PAGE_ADDRESSES = Object.freeze([
-  '/',
-  '/app/home',
-  '/app/analytics',
-  '/app/accounts',
-  '/app/status',
-  '/app/scoreboard',
-]);
+import { runtimeSource, workerGlobals } from './fixtures/sw-runtime.mjs';
 
-function stampedSwSource(source, buildId, precache = null) {
-  const stamped = source.replace('__AAC_BUILD_ID__', buildId);
-  return precache === null
-    ? stamped
-    : stamped.replace('[/*__AAC_PRECACHE__*/]', () => JSON.stringify(precache));
+/** The frame page's own addresses, first in every precache list (aac-xtask ui.rs `precache_list`). */
+const PAGE_ADDRESSES = ['/', '/app/home', '/app/analytics', '/app/accounts', '/app/status', '/app/scoreboard'];
+
+/** sw.js stamped as `build ui` stamps it (ui.rs `stamped_sw`): each placeholder exactly once, replaced whole. */
+function stampedSwSource(source, buildId, precache) {
+	const token = '[/*__AAC_PRECACHE__*/]';
+	assert.equal(source.split('__AAC_BUILD_ID__').length, 2, 'sw.js names the build id placeholder exactly once');
+	assert.equal(source.split(token).length, 2, 'sw.js names the precache placeholder exactly once');
+	return source.split('__AAC_BUILD_ID__').join(buildId).split(token).join(JSON.stringify(precache));
 }
 const publicDir = new URL('../public/', import.meta.url);
-const routeSource = fs.readFileSync(new URL('sw-route.js', publicDir), 'utf8');
+const routeSource = runtimeSource();
 const ORIGIN = 'http://test';
 const OLD = 'aac-shell-000000000001';
 const NEW_ID = '00000000000a';
@@ -113,6 +108,7 @@ function loadWorker(fetchImpl, storage, precache = PRECACHE, buildId = NEW_ID) {
 	const claimed = { count: 0 };
 	const skipped = { count: 0 };
 	const sandbox = {
+		...workerGlobals(),
 		URL, URLSearchParams, Headers, Promise, Error, setTimeout, clearTimeout,
 		Request: FakeRequest,
 		Response: class { constructor(body, init) { this.body = body; this.status = init?.status ?? 200; this.headers = new Headers(init?.headers); } },
@@ -416,12 +412,16 @@ test('a plain fetch or reload never activates a waiting worker', async () => {
 	assert.ok(storage.named.has(OLD), 'and the installed copy stays');
 });
 
-test('sw.js calls skipWaiting in one place: the activate-now message', () => {
-	const source = fs.readFileSync(new URL('sw.js', publicDir), 'utf8');
-	const code = source.replace(/\/\/.*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, '');
-	const calls = code.match(/skipWaiting\s*\(/g) ?? [];
+test('the worker calls skipWaiting in one place: the activate-now message', () => {
+	// The worker is Rust now (crates/aac-sw/src/worker.rs); sw.js only loads it and never calls skipWaiting itself.
+	const strip = (text) => text.replace(/\/\/.*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, '');
+	const entry = strip(fs.readFileSync(new URL('sw.js', publicDir), 'utf8'));
+	assert.equal((entry.match(/skipWaiting/g) ?? []).length, 0);
+	const code = strip(fs.readFileSync(new URL('../../crates/aac-sw/src/worker.rs', import.meta.url), 'utf8'));
+	const calls = code.match(/skip_waiting\s*\(/g) ?? [];
 	assert.equal(calls.length, 1);
-	const handler = code.slice(code.indexOf("addEventListener('message'"));
-	assert.ok(code.indexOf("addEventListener('message'") >= 0 && handler.indexOf('skipWaiting(') < handler.indexOf('addEventListener(', 1));
-	assert.match(handler, /data\.type !== 'activate-now'/);
+	const handler = code.slice(code.indexOf('fn on_message('));
+	const end = handler.search(/\n {4}(async )?fn |\n}\n/);
+	assert.ok(code.indexOf('fn on_message(') >= 0 && end > 0 && handler.indexOf('skip_waiting(') < end);
+	assert.match(handler.slice(0, handler.indexOf('skip_waiting(')), /policy::ACTIVATE_NOW/);
 });

@@ -444,7 +444,7 @@ fn modes(dir: &Path) {
 }
 /// A complete packaged dashboard the release verifier accepts, written under `dir`.
 fn ui_fixture(dir: &Path, id: &str, shell: &str) -> Value {
-    let assets=[("bridge.js",fs::read(root().join("web-dashboard/public/bridge.js")).expect("fixture")),("app/index.html",format!("<html>/pkg/{id}/aac_web.js /pkg/{id}/aac_web_bg.wasm</html>").into_bytes()),("app/app.css",b"body{}".to_vec()),("app/MartianMono.ttf",b"font".to_vec()),("app/OFL-MartianMono.txt",b"license".to_vec()),("sw-route.js",b"route".to_vec()),("status-bar.css",b"body{}".to_vec()),("icon.png",b"png".to_vec()),("manifest.webmanifest",json!({"name":"AI Account Center","short_name":"AAC","start_url":"/","display":"standalone","icons":[{"src":"/icon.png","sizes":"192x192"}]}).to_string().into_bytes())];
+    let assets=[("bridge.js",fs::read(root().join("web-dashboard/public/bridge.js")).expect("fixture")),("app/index.html",format!("<html>/pkg/{id}/aac_web.js /pkg/{id}/aac_web_bg.wasm</html>").into_bytes()),("app/app.css",b"body{}".to_vec()),("app/MartianMono.ttf",b"font".to_vec()),("app/OFL-MartianMono.txt",b"license".to_vec()),("sw-runtime.js",b"route".to_vec()),("status-bar.css",b"body{}".to_vec()),("icon.png",b"png".to_vec()),("manifest.webmanifest",json!({"name":"AI Account Center","short_name":"AAC","start_url":"/","display":"standalone","icons":[{"src":"/icon.png","sizes":"192x192"}]}).to_string().into_bytes())];
     for (f, b) in assets {
         let p = dir.join(f);
         fs::create_dir_all(p.parent().expect("fixture")).expect("fixture");
@@ -723,15 +723,15 @@ fn bundle_complete_fixture_oracle() {
     assert!(bundle::verify(&dir).is_ok());
     // One word changed inside a file under the precompression floor: no precompressed row covers
     // it, so the file table is the only check that sees it, and it names the file.
-    fs::write(dir.join("sw-route.js"), b"router!").expect("fixture");
-    let drift = "A packaged dashboard file does not match its build manifest: sw-route.js.";
+    fs::write(dir.join("sw-runtime.js"), b"router!").expect("fixture");
+    let drift = "A packaged dashboard file does not match its build manifest: sw-runtime.js.";
     assert_eq!(
         bundle::verify(&dir)
             .expect_err("a drifted packaged file must be refused")
             .to_string(),
         drift
     );
-    fs::write(dir.join("sw-route.js"), b"route").expect("fixture");
+    fs::write(dir.join("sw-runtime.js"), b"route").expect("fixture");
     assert!(bundle::verify(&dir).is_ok());
     let variant = variants[0]["file"].as_str().expect("fixture");
     fs::write(dir.join(variant), b"corrupt").expect("fixture");
@@ -988,18 +988,18 @@ fn staging_verifies_the_packaged_dashboard() {
     )
     .expect("fixture");
     let m = stamped_dashboard(&root, &ui);
-    fs::write(ui.join("sw-route.js"), b"router!").expect("fixture");
+    fs::write(ui.join("sw-runtime.js"), b"router!").expect("fixture");
     assert_eq!(
         aac_xtask::release::stage(&root, &dir.join("stage"), None)
             .expect_err("a drifted packaged file may not be staged")
             .to_string(),
-        "A packaged dashboard file does not match its build manifest: sw-route.js."
+        "A packaged dashboard file does not match its build manifest: sw-runtime.js."
     );
     assert!(
         !dir.join("stage").exists(),
         "a refused staging left a package behind"
     );
-    fs::write(ui.join("sw-route.js"), b"route").expect("fixture");
+    fs::write(ui.join("sw-runtime.js"), b"route").expect("fixture");
     // A file the manifest no longer names is the same hole from the other side.
     let mut missing = m.clone();
     let rows = missing["files"]

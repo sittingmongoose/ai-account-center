@@ -1,12 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import vm from 'node:vm';
+import { offlinePage } from './fixtures/sw-runtime.mjs';
 
 const publicDir = new URL('../public/', import.meta.url);
 const read = (url) => readFileSync(url, 'utf8');
-const sw = read(new URL('sw.js', publicDir));
-const offline = vm.runInNewContext(sw.match(/var OFFLINE_PAGE =([\s\S]*?);\r?\n/)[1]);
+// The worker's offline page lives in its Rust source (crates/aac-sw/src/policy.rs).
+const offline = offlinePage();
 // The Home Screen start (/) and every tab answer with the frame page since the classic page was retired.
 const documents = [
   ['Home Screen start and frame page', read(new URL('../leptos/index.html', publicDir))],

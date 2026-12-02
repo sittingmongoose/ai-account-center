@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 
 const ID: &str = "0123456789ab";
 
-/// A checkout shaped like the ones `build ui` packages: the Leptos crate, the public files with the
-/// generated service-worker policy, and a `dist/ui` manifest whose source and shell stamps are current.
+/// A checkout shaped like the ones `build ui` packages: the Leptos crate, the public files, and a
+/// `dist/ui` manifest whose source and shell stamps are current.
 fn fixture() -> (tempfile::TempDir, PathBuf) {
     let tmp = tempfile::tempdir().expect("fixture");
     let root = tmp.path().to_path_buf();
@@ -18,7 +18,6 @@ fn fixture() -> (tempfile::TempDir, PathBuf) {
         fs::create_dir_all(leptos.join(dir)).expect("dirs");
     }
     fs::create_dir_all(root.join("web-dashboard/public")).expect("public");
-    aac_xtask::sw_route::write(&root).expect("generated routing policy");
     fs::write(
         leptos.join("index.html"),
         "<link href='{{CSS}}'><script src='{{PKG}}/aac_web.js'></script><p>{{PKG}}/aac_web_bg.wasm</p>",

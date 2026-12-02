@@ -893,13 +893,12 @@ fn build_native(root: &Path, kind: Kind) -> Result<()> {
     }
     Ok(())
 }
-/// `build {ui|sw-route|dashboard|agent|usage-scan|cursor-account}` dispatch.
+/// `build {ui|dashboard|agent|usage-scan|cursor-account}` dispatch.
 pub fn run(root: &Path, args: &[String]) -> Result<()> {
     let sub = args.first().map(String::as_str).unwrap_or("ui");
     let copy = args.iter().any(|a| a == "--copy-only");
     match sub {
         "ui" => crate::ui::build_ui(root).map(|_| ()),
-        "sw-route" => crate::sw_route::write(root),
         "dashboard" | "dashboard-native" => {
             if let Some(i) = args.iter().position(|a| a == "--manifest") {
                 return stage_manifest(Path::new(args.get(i + 1).ok_or("Missing staging root")?));

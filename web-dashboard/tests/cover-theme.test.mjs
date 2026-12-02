@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { offlinePage } from './fixtures/sw-runtime.mjs';
 
 const publicDir = new URL('../public/', import.meta.url);
 const read = (name) => readFileSync(new URL(name, publicDir), 'utf8');
@@ -18,7 +19,7 @@ test('the frame page paints the cover colour of each scheme first; the frame fol
 });
 
 test('the service-worker offline page follows the OS theme', () => {
-  const sw = read('sw.js');
+  const sw = offlinePage();
   assert.match(
     sw,
     /<meta name="theme-color" media="\(prefers-color-scheme: light\)" content="#ECF0F3">/

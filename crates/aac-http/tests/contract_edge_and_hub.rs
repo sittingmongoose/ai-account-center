@@ -573,7 +573,7 @@ async fn static_ui_precompressed_pwa_traversal_dot_root_and_api_compression() {
     let app_css = b"body { color: #eee; }";
     let bridge_js = b"console.log('bridge');";
     let sw_js = b"self.addEventListener('fetch', () => {});";
-    let sw_route_js = b"export const route = 1;";
+    let sw_runtime_js = b"function aacSwModule() {}";
     let manifest_web = br#"{"name":"AI Account Center","icons":[{"src":"/icons/aac-192.png"}]}"#;
     let icon_png = b"\x89PNG\r\n\x1a\nfixture-icon";
     let apple_icon = b"\x89PNG\r\n\x1a\nfixture-apple-icon";
@@ -590,7 +590,7 @@ async fn static_ui_precompressed_pwa_traversal_dot_root_and_api_compression() {
     fs::write(ui_root.join("app/app.css"), app_css).unwrap();
     fs::write(ui_root.join("bridge.js"), bridge_js).unwrap();
     fs::write(ui_root.join("sw.js"), sw_js).unwrap();
-    fs::write(ui_root.join("sw-route.js"), sw_route_js).unwrap();
+    fs::write(ui_root.join("sw-runtime.js"), sw_runtime_js).unwrap();
     fs::write(ui_root.join("manifest.webmanifest"), manifest_web).unwrap();
     fs::write(ui_root.join("icons/aac-192.png"), icon_png).unwrap();
     fs::write(
@@ -694,7 +694,7 @@ async fn static_ui_precompressed_pwa_traversal_dot_root_and_api_compression() {
     assert_eq!(head_page.status(), StatusCode::OK);
     assert!(head_page.bytes().await.unwrap().is_empty());
 
-    // 2. /bridge.js served as JavaScript, never HTML; PWA manifest, sw.js, sw-route.js, icons & /favicon.ico public.
+    // 2. /bridge.js served as JavaScript, never HTML; PWA manifest, sw.js, sw-runtime.js, icons & /favicon.ico public.
     let bridge = srv.req(Method::GET, "/bridge.js").send().await.unwrap();
     assert_eq!(bridge.status(), StatusCode::OK);
     assert_eq!(
@@ -723,14 +723,14 @@ async fn static_ui_precompressed_pwa_traversal_dot_root_and_api_compression() {
         "text/javascript; charset=utf-8"
     );
 
-    let sw_route = srv.req(Method::GET, "/sw-route.js").send().await.unwrap();
-    assert_eq!(sw_route.status(), StatusCode::OK);
+    let sw_runtime = srv.req(Method::GET, "/sw-runtime.js").send().await.unwrap();
+    assert_eq!(sw_runtime.status(), StatusCode::OK);
     assert_eq!(
-        sw_route.headers().get(header::CACHE_CONTROL).unwrap(),
+        sw_runtime.headers().get(header::CACHE_CONTROL).unwrap(),
         "no-cache"
     );
     assert_eq!(
-        sw_route.headers().get(header::CONTENT_TYPE).unwrap(),
+        sw_runtime.headers().get(header::CONTENT_TYPE).unwrap(),
         "text/javascript; charset=utf-8"
     );
 

@@ -1,14 +1,16 @@
 // The build check (frame.rs watch_build) fetches its own page with cache: 'no-store' and
 // compares the served build id. The service worker must never answer that check from the
 // cache, or an offline / 5xx server reads as a new version (review M1). Loading the real
-// sw.js against fake fetch/caches: the kit blocks service workers, so nothing else runs it.
+// sw.js and the built worker (crates/aac-sw) against fake fetch/caches: the kit blocks service
+// workers, so nothing else runs it.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
+import { runtimeSource, workerGlobals } from './fixtures/sw-runtime.mjs';
 
 const publicDir = new URL('../public/', import.meta.url);
-const routeSource = fs.readFileSync(new URL('sw-route.js', publicDir), 'utf8');
+const routeSource = runtimeSource();
 const swSource = fs
 	.readFileSync(new URL('sw.js', publicDir), 'utf8')
 	.replace('__AAC_BUILD_ID__', '0123456789ab');
@@ -51,6 +53,7 @@ function fakeResponse(status, { type = 'basic', contentType = 'text/html', cache
 function loadWorker(fetchImpl, cache = new FakeCache()) {
 	const handlers = {};
 	const sandbox = {
+		...workerGlobals(),
 		URL,
 		URLSearchParams,
 		Headers,
@@ -87,8 +90,9 @@ const get = (path, { mode = 'cors', cache } = {}) => {
 	return r;
 };
 
-async function respond(handlers, request) {
-	const event = { request, waitUntil() {}, promise: null, respondWith(p) { this.promise = p; } };
+/** Dispatches a fetch; `waits` collects what the worker passed to waitUntil (the browser keeps it alive for those). */
+async function respond(handlers, request, waits = []) {
+	const event = { request, waitUntil(p) { waits.push(p); }, promise: null, respondWith(p) { this.promise = p; } };
 	handlers.fetch(event);
 	return event.promise;
 }
@@ -136,7 +140,10 @@ test('the warmed runtime caches cache-first, so a cached page keeps its runtime'
 	// stores them, so the cached HTML can start offline (review M1-b).
 	const { handlers, cache } = loadWorker(async () => fakeResponse(200, { contentType: 'text/javascript' }));
 	const req = get('/pkg/deadbeefcafe/aac_web.js');
-	const first = await respond(handlers, req);
+	const waits = [];
+	const first = await respond(handlers, req, waits);
+	// The worker stays alive until its copy is stored (waitUntil), so the store has finished once those settle.
+	await Promise.all(waits);
 	assert.equal(first.status, 200);
 	assert.equal(cache.store.size, 1, 'the runtime fetch is stored');
 	const cached = await cache.match(req);

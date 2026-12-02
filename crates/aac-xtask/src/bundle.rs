@@ -166,7 +166,7 @@ pub fn verify(dir: &Path) -> Result<Value> {
             && !page.contains("{{CSS}}"),
         "The packaged app/index.html must start the versioned WebAssembly runtime.",
     )?;
-    for f in ["sw.js", "sw-route.js"] {
+    for f in ["sw.js", ui::SW_RUNTIME] {
         require(
             dir.join(f).exists(),
             &format!("Missing browser asset: {f}."),

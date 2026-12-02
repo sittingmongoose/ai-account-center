@@ -11,7 +11,6 @@ pub mod perf;
 mod pins;
 pub mod release;
 pub mod scratch;
-pub mod sw_route;
 pub mod test_run;
 pub mod ui;
 pub mod wire_words;

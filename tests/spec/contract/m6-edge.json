@@ -832,15 +832,15 @@
       }
     },
     {
-      "case": "service worker routing module",
+      "case": "service worker runtime",
       "request": {
         "headers": {},
         "method": "GET",
-        "path": "/sw-route.js"
+        "path": "/sw-runtime.js"
       },
       "response": {
         "body": {
-          "disk": "sw-route.js"
+          "disk": "sw-runtime.js"
         },
         "headers": {
           "cache-control": "no-cache",
