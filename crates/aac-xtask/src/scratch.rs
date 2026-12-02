@@ -105,7 +105,7 @@ pub fn check(dir: &Path, require_gb: f64, top: usize) -> Result<(f64, Vec<Scratc
         })
         .filter(|e| e.bytes > 0)
         .collect();
-    entries.sort_by(|a, b| b.bytes.cmp(&a.bytes));
+    entries.sort_by_key(|a| std::cmp::Reverse(a.bytes));
     entries.truncate(top);
     Ok((free, entries, free >= require_gb))
 }

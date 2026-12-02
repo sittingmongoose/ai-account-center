@@ -31,7 +31,8 @@ const SLOW_TESTS: &[&str] = &[
     "tests/unit/docker/docker-hygiene.test.ts",
     // Reads package.json at the repo root.
     "tests/unit/foundation/npm-rust-files.test.ts",
-    // Runs the memory measurement process and its fixture phases.
+    // Runs the memory measurement process and its fixture phases. (Deleted with
+    // its script by dec02-aac-js-perf; selection below drops missing files.)
     "tests/unit/scripts/memory-budget.test.ts",
     // Spawns a node copy of tests/spec/inventory.mjs outside a checkout.
     "tests/unit/spec/inventory-needs-git.test.ts",
@@ -119,14 +120,23 @@ fn uses_bun_test_runner(root: &Path, relative: &str) -> Result<bool> {
         return Ok(true);
     }
     // JS: /(^|[^\w.])(?:describe|it)\s*\(/m
-    let re = regex::Regex::new(r"(?m)(^|[^\w.])(describe|it)\s*\(")?;
+    // The workspace regex has no unicode-perl, so classes are spelled out.
+    let re = regex::Regex::new(r"(?m)(^|[^A-Za-z0-9_.])(describe|it)[ \t\r\n]*[(]")?;
     Ok(re.is_match(&source))
 }
 
 /// The full slow set: the manual list plus every force-slow discovered file.
+/// Manual entries naming a file that is no longer on disk are dropped, so a
+/// bucket never selects a missing path (a sibling bundle may delete the
+/// suite, as dec02-aac-js-perf did with memory-budget.test.ts).
 pub fn slow_set(root: &Path) -> Result<BTreeSet<String>> {
-    let mut set: BTreeSet<String> = SLOW_TESTS.iter().map(|s| (*s).to_owned()).collect();
-    for file in discovered_tests(root)? {
+    let discovered = discovered_tests(root)?;
+    let mut set: BTreeSet<String> = SLOW_TESTS
+        .iter()
+        .map(|s| (*s).to_owned())
+        .filter(|s| discovered.contains(s))
+        .collect();
+    for file in discovered {
         if should_force_slow(root, &file)? {
             set.insert(file);
         }
@@ -258,7 +268,8 @@ fn strip_ansi(value: &str) -> String {
 
 /// File count from Bun's `Ran N tests across M files` summary, colors removed.
 pub fn parse_bun_file_count(output: &str) -> Option<u64> {
-    let re = regex::Regex::new(r"(?i)Ran\s+\d+\s+tests?\s+across\s+(\d+)\s+files?").ok()?;
+    let re = regex::Regex::new(r"(?i)Ran[ \t\r\n]+[0-9]+[ \t\r\n]+tests?[ \t\r\n]+across[ \t\r\n]+([0-9]+)[ \t\r\n]+files?")
+        .ok()?;
     re.captures(&strip_ansi(output))?.get(1)?.as_str().parse().ok()
 }
 
@@ -364,9 +375,9 @@ fn describe_run_failure(run: &BunRun, error: Option<&str>, signal: Option<&str>,
 fn fast_file_budget_failure(selected: &[String], junit: &str) -> Option<String> {
     // Bun's outer testsuite records the time for the whole source file. Nested
     // suites and test cases cover only part of that time.
-    let suite_re = regex::Regex::new(r#"(?m)^ {2}<testsuite\b([^>]+)>"#).ok()?;
-    let file_re = regex::Regex::new(r#"(?:^|\s)file="([^"]+)""#).ok()?;
-    let time_re = regex::Regex::new(r#"(?i)(?:^|\s)time="(\d+(?:\.\d+)?(?:e[+-]?\d+)?)""#).ok()?;
+    let suite_re = regex::Regex::new(r#"(?m)^ {2}<testsuite( [^>]+)>"#).ok()?;
+    let file_re = regex::Regex::new(r#"(?:^|[ \t])file="([^"]+)""#).ok()?;
+    let time_re = regex::Regex::new(r#"(?i)(?:^|[ \t])time="([0-9]+(?:[.][0-9]+)?(?:e[+-]?[0-9]+)?)""#).ok()?;
     let mut times: std::collections::HashMap<String, f64> = std::collections::HashMap::new();
     for caps in suite_re.captures_iter(junit) {
         let attrs = &caps[1];
@@ -732,10 +743,21 @@ mod tests {
     }
 
     #[test]
-    fn declared_slow_tests_still_exist_on_disk() {
+    fn selection_never_names_a_missing_file() {
+        // On any tree (including one where a sibling change deleted a declared
+        // slow suite), every selected path must exist on disk.
         let root = crate::find_repo_root().expect("repo root");
+        for bucket in ["fast", "slow"] {
+            for rel in select_bucket(&root, bucket).expect("selection") {
+                assert!(root.join(&rel).is_file(), "bucket {bucket} selects missing file: {rel}");
+            }
+        }
+        // Manual entries that do exist stay slow if declared.
+        let slow = slow_set(&root).expect("slow set");
         for rel in SLOW_TESTS.iter().chain(ISOLATED_TESTS) {
-            assert!(root.join(rel).is_file(), "declared slow test missing: {rel}");
+            if root.join(rel).is_file() {
+                assert!(slow.contains(*rel), "declared slow test not in slow set: {rel}");
+            }
         }
     }
 }
