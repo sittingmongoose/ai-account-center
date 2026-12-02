@@ -659,8 +659,11 @@ impl Collector {
             self.read_failure(kind, key);
             return None;
         };
+        let plain_codex = crate::read::codex::is_plain(kind, path);
         if self.store_incremental && matches!(kind, "claude" | "codex" | "muse" | "omp" | "vibe") {
             current.path_key = Some(util::filekey(kind, path));
+        }
+        if current.path_key.is_some() || plain_codex {
             current.file_identity = crate::fsx::identity(path).map(|(device, inode)| format!("{device:x}:{inode:x}"));
         }
         if self.optional_roots.get(kind).is_some_and(|roots| {
@@ -717,14 +720,20 @@ impl Collector {
         };
         let needs_checkpoint = current.path_key.is_some() && prior.is_some_and(|p| !p.has_path_key());
         let resuming = resume.is_some();
-        if let Some(point) = resume {
-            self.resume.insert((kind.to_string(), key.clone()), point);
-        }
         let compressed = util::path_text(path).ends_with(".zst");
         // Messages already sent stay sent while the file only grew: its first sent bytes unchanged.
         // A compressed log's `msgThrough` is a decoded offset, so its head digest covers the
         // compressed file prefix and stands only while the compressed file itself is unchanged.
-        if let Some(prior) = self.prior_print(kind, &key)
+        if plain_codex {
+            if same
+                && !resuming
+                && let Some(prior) = prior
+                && (!self.messages_wanted || prior.msg_head().is_some())
+                && let Ok(mut file) = crate::fsx::open_regular(path)
+            {
+                crate::read::codex::restore_message_cursor(&mut file, prior, &mut current, true, self.deadline);
+            }
+        } else if let Some(prior) = prior
             && let Some(through) = prior.msg_through()
         {
             if let Some(head) = prior.msg_head()
@@ -746,6 +755,9 @@ impl Collector {
                 current.msg_through = Some(through);
             }
         }
+        if let Some(point) = resume {
+            self.resume.insert((kind.to_string(), key.clone()), point);
+        }
         // A file whose messages were not all sent yet (a cut answer, or prints from before messages
         // were asked for) is read again, even when it did not change. A capped send carries its
         // cursor with no head; a whole send carries both.
@@ -759,6 +771,28 @@ impl Collector {
         } else {
             Some(key)
         }
+    }
+
+    pub(crate) fn restore_plain_codex_messages(&mut self, key: &str, file: &mut std::fs::File) {
+        let Some(prior) = self.prior.get("codex", key) else {
+            return;
+        };
+        if let Some(current) = self.pending.get_mut("codex").and_then(|prints| prints.get_mut(key)) {
+            crate::read::codex::restore_message_cursor(file, prior, current, false, self.deadline);
+        }
+    }
+
+    pub(crate) fn save_plain_codex_messages(
+        &mut self,
+        key: &str,
+        through: u64,
+        prefix: util::CodexMessagePrefix,
+        complete: bool,
+    ) {
+        self.msg_cursor.remove(&("codex".to_owned(), key.to_owned()));
+        self.set_pending("codex", key, |print| {
+            print.set_codex_message_cursor(through, prefix, complete);
+        });
     }
 
     /// Where a resumed read of this file starts (0 for a whole read), and the state to restore.
@@ -780,7 +814,7 @@ impl Collector {
         let Some(mut print) = self.pending.get(kind).and_then(|m| m.get(key)).cloned() else {
             return;
         };
-        if self.messages_wanted {
+        if self.messages_wanted && !crate::read::codex::is_plain(kind, path) {
             if self.messages_cut {
                 if let Some(last) = self.msg_cursor.remove(&(kind.to_owned(), key.to_owned())) {
                     print.msg_through = Some(last.saturating_add(1));
@@ -1362,13 +1396,13 @@ impl Collector {
         tokens: Tokens,
         cost: f64,
         offset: Option<u64>,
-    ) {
+    ) -> bool {
         if !self.messages_wanted || self.capture.is_some() {
-            return;
+            return false;
         }
         if self.messages.len() >= MAX_MESSAGES {
             self.messages_cut = true;
-            return;
+            return false;
         }
         self.messages.push(Message {
             kind: kind.to_string(),
@@ -1387,6 +1421,7 @@ impl Collector {
         if let Some(offset) = offset {
             self.msg_cursor.insert((kind.to_string(), filekey.to_string()), offset);
         }
+        true
     }
 
     /// Bounded lookback on a completed changed-store resume so overlapping turns, streaming

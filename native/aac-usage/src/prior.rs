@@ -941,6 +941,7 @@ pub struct PriorRare {
     pub wal_mtime_ms: Option<i64>,
     pub msg_through: Option<u64>,
     pub msg_head: Option<CompactHash>,
+    codex_message_prefix: Option<crate::util::CodexMessagePrefix>,
     pub read_through: Option<u64>,
     pub read_from: Option<u64>,
     pub read_state: Option<Box<RawValue>>,
@@ -1244,6 +1245,10 @@ impl PriorPrint {
         self.rare.as_deref().and_then(|r| r.msg_head.as_ref())
     }
 
+    pub(crate) fn codex_message_prefix(&self) -> Option<&crate::util::CodexMessagePrefix> {
+        self.rare.as_deref()?.codex_message_prefix.as_ref()
+    }
+
     pub fn has_read_through_key(&self) -> bool {
         self.flags & FLAG_HAS_READ_THROUGH_KEY != 0
     }
@@ -1342,6 +1347,8 @@ impl PriorPrint {
             }
             if let Some(head) = &rare.msg_head {
                 map.insert("msgHead".into(), Value::from(head.to_hex_string()));
+            } else if let Some(prefix) = &rare.codex_message_prefix {
+                map.insert("msgHead".into(), json!(prefix));
             }
             if let Some(count) = rare.unreadable_records {
                 map.insert("unreadableRecords".into(), Value::from(count));
@@ -1639,6 +1646,8 @@ impl PriorPrint {
             "msgHead" => {
                 if let Some(s) = v.as_str() {
                     self.rare_mut().msg_head = Some(CompactHash::from_text(s));
+                } else if let Ok(prefix) = serde_json::from_value(v.clone()) {
+                    self.rare_mut().codex_message_prefix = Some(prefix);
                 }
             }
             "readThrough" => {
@@ -2073,8 +2082,11 @@ impl<'de> DeserializeSeed<'de> for OptionPriorPrintSeed<'_> {
                             }
                         }
                         "msgHead" => {
-                            if let Some(h) = map.next_value::<LenientHash>()?.0 {
-                                print.rare_mut().msg_head = Some(h);
+                            let head = map.next_value::<Box<RawValue>>()?;
+                            if let Ok(text) = serde_json::from_str::<String>(head.get()) {
+                                print.rare_mut().msg_head = Some(CompactHash::from_text(&text));
+                            } else if let Ok(prefix) = serde_json::from_str(head.get()) {
+                                print.rare_mut().codex_message_prefix = Some(prefix);
                             }
                         }
                         "readThrough" => {

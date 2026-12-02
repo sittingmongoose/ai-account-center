@@ -14,9 +14,12 @@ pub const SESSION_MAX_LEN: usize = 160;
 pub const SESSION_KEY_PREFIX: &str = "aac-session-v1:";
 
 pub fn sha256_hex(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
-    let mut text = String::with_capacity(64);
-    for byte in digest.iter() {
+    digest_hex(&Sha256::digest(bytes))
+}
+
+pub(crate) fn digest_hex(digest: &[u8]) -> String {
+    let mut text = String::with_capacity(2 * digest.len());
+    for byte in digest {
         text.push_str(&format!("{byte:02x}"));
     }
     text
@@ -160,6 +163,21 @@ pub fn mtime_ns(meta: &fs::Metadata) -> i128 {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
+pub(crate) struct CodexMessagePrefix(pub u64, pub String);
+
+impl CodexMessagePrefix {
+    const SHA256_TAG: &str = "codex-message-prefix-sha256-v1:";
+
+    pub fn from_complete(through: u64, head: &str) -> Option<Self> {
+        Some(Self(through, head.strip_prefix(Self::SHA256_TAG)?.to_owned()))
+    }
+
+    pub fn complete_head(&self) -> String {
+        format!("{}{}", Self::SHA256_TAG, self.1)
+    }
+}
+
 /// A file's fingerprint: size, mtime and digests of its first and last 256 bytes.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Print {
@@ -178,6 +196,7 @@ pub struct Print {
     /// Digest of the file's first min(msgThrough, 256) bytes when they were sent: a file that only
     /// grew keeps them, a rewritten one does not.
     pub msg_head: Option<String>,
+    pub(crate) codex_message_prefix: Option<CodexMessagePrefix>,
     /// How far a read that the deadline cut got, and where this answer's rows for the file start
     /// (DESIGN 16.1). None for a file read whole in one call.
     pub progress: Option<ReadProgress>,
@@ -273,6 +292,7 @@ impl Print {
             wal_mtime_ms: None,
             msg_through: None,
             msg_head: None,
+            codex_message_prefix: None,
             progress: None,
             unreadable_records: None,
             oldest_unreadable_ms: None,
@@ -287,6 +307,25 @@ impl Print {
             append_state: None,
             optional_root: None,
         }
+    }
+
+    pub(crate) fn set_codex_message_cursor(&mut self, through: u64, prefix: CodexMessagePrefix, complete: bool) {
+        self.msg_through = Some(through);
+        if complete {
+            self.msg_head = Some(prefix.complete_head());
+            self.codex_message_prefix = None;
+        } else {
+            self.msg_head = None;
+            self.codex_message_prefix = Some(prefix);
+        }
+    }
+
+    pub(crate) fn defer_messages_to(&mut self, through: u64) {
+        if let Some((cursor, head)) = self.msg_through.zip(self.msg_head.as_deref()) {
+            self.codex_message_prefix = CodexMessagePrefix::from_complete(cursor, head);
+        }
+        self.msg_through = Some(through);
+        self.msg_head = None;
     }
 
     pub fn to_json(&self) -> Value {
@@ -326,6 +365,8 @@ impl Print {
         }
         if let Some(head) = &self.msg_head {
             map.insert("msgHead".into(), Value::from(head.clone()));
+        } else if let Some(prefix) = &self.codex_message_prefix {
+            map.insert("msgHead".into(), json!(prefix));
         }
         if let Some(count) = self.unreadable_records {
             map.insert("unreadableRecords".into(), Value::from(count));
@@ -442,6 +483,8 @@ impl serde::Serialize for Print {
         }
         if let Some(head) = &self.msg_head {
             map.serialize_entry("msgHead", head)?;
+        } else if let Some(prefix) = &self.codex_message_prefix {
+            map.serialize_entry("msgHead", prefix)?;
         }
         if let Some(count) = self.unreadable_records {
             map.serialize_entry("unreadableRecords", &count)?;

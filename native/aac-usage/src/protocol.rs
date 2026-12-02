@@ -744,8 +744,7 @@ impl ScanAnswer {
                 if let Some(offset) = omitted.get(&(kind.as_str(), file.as_str())) {
                     // Offset-based readers resume inclusively. A headless cursor also tells
                     // the scanner to revisit this file when its bytes have not changed.
-                    print.msg_through = Some(offset.unwrap_or(0));
-                    print.msg_head = None;
+                    print.defer_messages_to(offset.unwrap_or(0));
                 }
             }
         }
@@ -763,6 +762,7 @@ impl ScanAnswer {
             for print in data.fingerprints.fresh.values_mut() {
                 print.msg_through = Some(0);
                 print.msg_head = None;
+                print.codex_message_prefix = None;
             }
         }
         encode(&self)

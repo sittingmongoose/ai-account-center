@@ -907,7 +907,7 @@ fn half_paged_file_does_not_settle_before_messages_finish() {
 }
 
 #[test]
-fn messages_false_growth_clears_msg_head_so_next_messages_scan_delivers_new_turn() {
+fn messages_false_growth_preserves_a_partial_prefix_for_the_next_messages_scan() {
     let home = tempfile::tempdir().expect("temp home");
     let path = fixture(home.path());
     let turn1 = rollout(1, 100);
@@ -951,8 +951,8 @@ fn messages_false_growth_clears_msg_head_so_next_messages_scan_delivers_new_turn
     let p2_print = print(&pass2);
     assert_eq!(p2_print["msgThrough"], json!(turn1.len() as u64));
     assert!(
-        p2_print["msgHead"].is_null(),
-        "grown file under messages=false must clear msgHead so next messages=true visits it: {p2_print}"
+        p2_print["msgHead"].is_array(),
+        "the previous cursor needs a verified prefix for the next message scan: {p2_print}"
     );
 
     // File stops changing; back-pressure clears and messages=true resumes.
@@ -1627,4 +1627,164 @@ fn bounded_bytes_hours_only_fallback_keeps_old_files_unsettled_until_messages_se
         print(&answer2)["msgHead"].is_string(),
         "pass 2 must seal msgHead after delivering messages"
     );
+}
+
+fn scan_codex_messages(home: &Path, previous: Option<&Value>) -> Value {
+    let mut prints = json!({"_store":{"settledBefore":{"codex":0},"settledSlot":1}});
+    if let Some(previous) = previous {
+        prints["codex"] = previous["kinds"]["codex"]["fingerprints"].clone();
+    }
+    let request = protocol::parse_request(
+        json!({"kinds":["codex"], "minDateMs":0, "messages":true, "fingerprints":prints})
+            .to_string()
+            .as_bytes(),
+    )
+    .unwrap();
+    let env = Env::from([
+        ("HOME".into(), home.to_string_lossy().into_owned()),
+        ("CCS_HOME".into(), home.join("ccs").to_string_lossy().into_owned()),
+        ("PATH".into(), String::new()),
+    ]);
+    protocol::scan(&request, home, &env)
+}
+
+fn codex_cursor_event(second: usize, input: usize, output: usize) -> String {
+    let time = format!("2026-11-03T03:38:{:02}.{:03}Z", second / 1000, second % 1000);
+    format!(
+        "{}\n",
+        json!({"timestamp":time,"type":"event_msg","payload":{
+            "type":"token_count","info":{"total_token_usage":{"input_tokens":input,"output_tokens":output}}
+        }})
+    )
+}
+
+fn append_rollout(path: &Path, data: &str) {
+    use std::io::Write;
+
+    fs::OpenOptions::new()
+        .append(true)
+        .open(path)
+        .unwrap()
+        .write_all(data.as_bytes())
+        .unwrap();
+}
+
+#[test]
+fn plain_codex_cursor_replays_a_line_split_at_the_update_21_position() {
+    let home = tempfile::tempdir().unwrap();
+    let path = fixture(home.path());
+    let first_turn = format!("{HEADER}\n{}", codex_cursor_event(0, 10, 1));
+    let first_turn = format!("{:299}\n", first_turn.trim_end());
+    assert_eq!(first_turn.len(), 300);
+    let second_turn = codex_cursor_event(1000, 20, 2);
+    fs::write(&path, format!("{first_turn}{}", &second_turn[..80])).unwrap();
+    let mut first = scan_codex_messages(home.path(), None);
+    assert_eq!(first["messages"].as_array().unwrap().len(), 1);
+    let old_head = aac_usage::util::head_digest(&path, 380).unwrap();
+    let fingerprint = first["kinds"]["codex"]["fingerprints"]
+        .as_object_mut()
+        .unwrap()
+        .values_mut()
+        .next()
+        .unwrap();
+    fingerprint["msgThrough"] = json!(380);
+    fingerprint["msgHead"] = json!(old_head);
+
+    append_rollout(&path, &second_turn[80..]);
+    let next = scan_codex_messages(home.path(), Some(&first));
+    let fresh = scan_codex_messages(home.path(), None);
+    assert_eq!(fresh["messages"].as_array().unwrap().len(), 2);
+    assert_eq!(first["messages"][0]["key"], fresh["messages"][0]["key"]);
+    assert_eq!(next["messages"], json!([fresh["messages"][1]]));
+    let quiet = scan_codex_messages(home.path(), Some(&next));
+    assert_eq!(quiet["messages"], json!([]));
+}
+
+#[test]
+fn plain_codex_cursor_replays_an_atomic_replacement_with_the_same_head() {
+    let home = tempfile::tempdir().unwrap();
+    let path = fixture(home.path());
+    let event = |second: u8, input: u8| {
+        let payload = json!({"type":"token_count","info":{"total_token_usage":{"input_tokens":input}}});
+        format!(r#"{{"timestamp":"2026-11-03T03:38:{second:02}Z","type":"event_msg","payload":{payload}}}"#)
+    };
+    let prefix = format!("{HEADER}\n{}", event(0, 10));
+    let prefix = format!("{prefix:292}\n");
+    let rollout = |second, third| {
+        let body = format!("{prefix}{}\n{}", event(second, 20), event(third, 30));
+        format!("{body:607}\n")
+    };
+    let first = rollout(1, 2);
+    let second = rollout(3, 4);
+    assert_eq!(first.len(), 608);
+    assert_eq!(first.len(), second.len());
+    let first_change = first
+        .bytes()
+        .zip(second.bytes())
+        .position(|(left, right)| left != right);
+    assert_eq!(first_change, Some(325));
+    fs::write(&path, first).unwrap();
+    let original = scan_codex_messages(home.path(), None);
+    assert_eq!(original["messages"].as_array().unwrap().len(), 3);
+    let replacement = path.with_extension("replacement");
+    fs::write(&replacement, second).unwrap();
+    fs::rename(replacement, &path).unwrap();
+
+    let replay = scan_codex_messages(home.path(), Some(&original));
+    let fresh = scan_codex_messages(home.path(), None);
+    assert_eq!(replay["messages"], fresh["messages"]);
+    assert_eq!(fresh["messages"][0]["key"], original["messages"][0]["key"]);
+    assert_ne!(fresh["messages"][1]["key"], original["messages"][1]["key"]);
+    assert_ne!(fresh["messages"][2]["key"], original["messages"][2]["key"]);
+    let quiet = scan_codex_messages(home.path(), Some(&replay));
+    assert_eq!(quiet["messages"], json!([]));
+
+    let mtime = fs::metadata(&path).unwrap().modified().unwrap();
+    let fingerprint = aac_usage::util::fingerprint(&path).unwrap();
+    fs::write(&path, rollout(5, 4)).unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(mtime)
+        .unwrap();
+    assert_eq!(aac_usage::util::fingerprint(&path).unwrap(), fingerprint);
+    let rewritten = scan_codex_messages(home.path(), Some(&quiet));
+    let fresh = scan_codex_messages(home.path(), None);
+    assert_eq!(rewritten["messages"], fresh["messages"]);
+    assert_eq!(rewritten["messages"][0]["key"], replay["messages"][0]["key"]);
+    assert_ne!(rewritten["messages"][1]["key"], replay["messages"][1]["key"]);
+    assert_eq!(rewritten["messages"][2]["key"], replay["messages"][2]["key"]);
+}
+
+#[test]
+fn plain_codex_cursor_advances_past_the_message_cap_as_the_log_grows() {
+    let home = tempfile::tempdir().unwrap();
+    let path = fixture(home.path());
+    let mut body = format!("{HEADER}\n");
+    for n in 1..=20_001 {
+        body.push_str(&codex_cursor_event(n, n * 10, n));
+    }
+    fs::write(&path, body).unwrap();
+    let mut previous = scan_codex_messages(home.path(), None);
+    assert_eq!(previous["messagesCut"], true);
+    assert_eq!(previous["messages"].as_array().unwrap().len(), 20_000);
+    let mut seen: std::collections::HashSet<Value> = previous["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|message| message["key"].clone())
+        .collect();
+    for n in 20_002..=20_004 {
+        append_rollout(&path, &codex_cursor_event(n, n * 10, n));
+        let next = scan_codex_messages(home.path(), Some(&previous));
+        assert_ne!(next["messagesCut"], true);
+        let messages = next["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), if n == 20_002 { 2 } else { 1 });
+        assert!(messages.iter().all(|message| seen.insert(message["key"].clone())));
+        previous = next;
+    }
+    assert_eq!(seen.len(), 20_004);
+    let quiet = scan_codex_messages(home.path(), Some(&previous));
+    assert_eq!(quiet["messages"], json!([]));
 }

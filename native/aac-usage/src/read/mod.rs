@@ -19,6 +19,7 @@ use crate::fsx;
 use crate::util::{self, path_text};
 use fast_hash::DualXxh64;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
@@ -37,6 +38,8 @@ pub struct LineBox {
     /// Running digest of the decoded bytes up to `through` in a compressed Codex read:
     /// the archive version a cut checkpoint binds its saved offset and parser state to.
     pub(crate) codex_prefix: Option<DualXxh64>,
+    plain_message_prefix: Option<Sha256>,
+    plain_message_cut: Option<u64>,
     /// That version as restored with the saved parser state (at `through`), before the
     /// resumed read revalidates the prefix and takes over the running hash.
     pub codex_prefix_saved: Option<String>,
@@ -68,6 +71,28 @@ pub struct LineBox {
 }
 
 impl LineBox {
+    fn complete_line(&mut self, through: u64, bytes: &[u8]) {
+        if let Some(hasher) = self.codex_prefix.as_mut() {
+            hasher.update(bytes);
+        }
+        if let Some(hasher) = self.plain_message_prefix.as_mut() {
+            hasher.update(bytes);
+        }
+        self.through = through;
+    }
+
+    fn save_plain_codex_messages(&self, collector: &mut Collector, key: &str, complete: bool) {
+        if let Some(hasher) = &self.plain_message_prefix {
+            let prefix = util::CodexMessagePrefix(self.through, util::digest_hex(&hasher.clone().finalize()));
+            collector.save_plain_codex_messages(
+                key,
+                self.plain_message_cut.unwrap_or(self.through),
+                prefix,
+                complete && self.plain_message_cut.is_none(),
+            );
+        }
+    }
+
     /// Codex's carry-over between lines, for a read the deadline cut. No identifier: the session
     /// travels as a digest only, checked against the log's own first line on resume.
     pub fn codex_state(&self) -> Value {
@@ -371,6 +396,10 @@ pub fn read_lines<R: Read>(
             // Skip the oversized line without decoding content. Its bytes enter the prefix
             // hash only once the whole line is past, matching `through`.
             let mut skipped_hash = line_box.codex_prefix.clone();
+            let mut skipped_message_prefix = line_box.plain_message_prefix.clone();
+            if let Some(hasher) = skipped_message_prefix.as_mut() {
+                hasher.update(&chunk);
+            }
             if let Some(hasher) = skipped_hash.as_mut() {
                 hasher.update(&chunk);
             }
@@ -387,6 +416,9 @@ pub fn read_lines<R: Read>(
                     Ok(0) => break,
                     Ok(read) => {
                         offset += read as u64;
+                        if let Some(hasher) = skipped_message_prefix.as_mut() {
+                            hasher.update(&chunk);
+                        }
                         if let Some(hasher) = skipped_hash.as_mut() {
                             hasher.update(&chunk);
                         }
@@ -398,6 +430,7 @@ pub fn read_lines<R: Read>(
             if line_box.line_ended {
                 line_box.through = offset;
                 line_box.codex_prefix = skipped_hash;
+                line_box.plain_message_prefix = skipped_message_prefix;
             }
             continue;
         }
@@ -410,10 +443,7 @@ pub fn read_lines<R: Read>(
             Err(_) if kind == "omp" => Cow::Owned(String::from_utf8_lossy(&chunk).into_owned()),
             Err(_) => {
                 if line_box.line_ended {
-                    if let Some(hasher) = line_box.codex_prefix.as_mut() {
-                        hasher.update(&chunk);
-                    }
-                    line_box.through = offset;
+                    line_box.complete_line(offset, &chunk);
                 }
                 continue;
             }
@@ -424,10 +454,7 @@ pub fn read_lines<R: Read>(
             return Outcome::Cut;
         }
         if line_box.line_ended {
-            if let Some(hasher) = line_box.codex_prefix.as_mut() {
-                hasher.update(&chunk);
-            }
-            line_box.through = offset;
+            line_box.complete_line(offset, &chunk);
         }
         collector.count_line();
         if collector.row_cap {
@@ -613,18 +640,45 @@ fn read_into_inner(
     flush: Option<Flush>,
     line_box: &mut LineBox,
 ) -> Outcome {
+    let Ok(mut file) = fsx::open_regular(path) else {
+        return Outcome::Unreadable;
+    };
+    let plain_codex = codex::is_plain(kind, path);
+    if plain_codex {
+        collector.restore_plain_codex_messages(filekey, &mut file);
+    }
     let message_from = collector
         .pending
         .get(kind)
         .and_then(|m| m.get(filekey))
         .and_then(|p| p.msg_through)
         .unwrap_or(0);
+    if plain_codex && collector.messages_wanted && message_from < line_box.through {
+        *line_box = LineBox {
+            restarted: true,
+            ..LineBox::default()
+        };
+    }
     line_box.message_from = message_from;
-    let Ok(mut file) = fsx::open_regular(path) else {
-        return Outcome::Unreadable;
-    };
     let compressed = kind == "codex" && path_text(path).ends_with(".jsonl.zst");
     let skip = line_box.through;
+    if plain_codex {
+        if collector.messages_wanted {
+            line_box.plain_message_prefix = if skip == 0 {
+                Some(Sha256::new())
+            } else if let Some((hasher, _)) = codex::prefix_hasher(&mut file, skip, 0, collector.deadline()) {
+                Some(hasher)
+            } else if collector.expired() {
+                collector.truncated = true;
+                return Outcome::Cut;
+            } else {
+                return Outcome::Unreadable;
+            };
+        }
+        if file.seek(SeekFrom::Start(0)).is_err() {
+            return Outcome::Unreadable;
+        }
+    }
     if skip == 0 {
         if compressed {
             line_box.codex_prefix = Some(DualXxh64::new());
@@ -1345,13 +1399,18 @@ fn scan_codex_groups(collector: &mut Collector, paths: &[PathBuf], parse: Parse,
             match outcome {
                 Outcome::Cut => {
                     if !collector.row_cap && append == 0 {
+                        line_box.save_plain_codex_messages(collector, &key, false);
                         collector.cut_file("codex", &key, from, line_box.through, line_box.codex_state(), path);
                     }
                     return true;
                 }
                 Outcome::Ok => {
                     save_append(collector, "codex", path, &key, &line_box, append);
-                    collector.sent_through("codex", &key, path, Some(line_box.through));
+                    if codex::is_plain("codex", path) {
+                        line_box.save_plain_codex_messages(collector, &key, true);
+                    } else {
+                        collector.sent_through("codex", &key, path, Some(line_box.through));
+                    }
                     collector.confirm_file("codex", &key);
                     collector.finish_resumed("codex", &key, from);
                     break;

@@ -5,10 +5,14 @@ use super::LineBox;
 use crate::collector::{Collector, MAX_LINE_BYTES};
 use crate::discover::{self, Env, T3Instance};
 use crate::fsx;
-use crate::util::{self, path_text};
+use crate::prior::PriorPrint;
+use crate::util::{self, CodexMessagePrefix, path_text};
 use serde_json::Value;
-use std::io::{BufReader, Read};
+use sha2::{Digest, Sha256};
+use std::fs::File;
+use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 /// The conversation id a rollout's file name ends with (`...-<uuid>.jsonl[.zst]`), lower case.
 /// Checked on bytes, so a name with multi-byte characters is never cut inside one
@@ -125,6 +129,109 @@ pub fn session_id_of(path: &Path) -> SessionPeek {
     } else {
         header_id(file)
     }
+}
+
+pub(crate) fn is_plain(kind: &str, path: &Path) -> bool {
+    kind == "codex" && !path_text(path).ends_with(".zst")
+}
+
+pub(super) fn prefix_hasher(file: &mut File, end: u64, cursor: u64, deadline: Instant) -> Option<(Sha256, u64)> {
+    file.seek(SeekFrom::Start(0)).ok()?;
+    let mut hasher = Sha256::new();
+    let mut offset = 0;
+    let mut boundary = 0;
+    let mut buffer = [0; 64 * 1024];
+    while offset < end {
+        if Instant::now() >= deadline {
+            return None;
+        }
+        let chunk = (end - offset).min(buffer.len() as u64) as usize;
+        file.read_exact(&mut buffer[..chunk]).ok()?;
+        hasher.update(&buffer[..chunk]);
+        let before_cursor = cursor.saturating_sub(offset).min(chunk as u64) as usize;
+        if let Some(index) = buffer[..before_cursor].iter().rposition(|byte| *byte == b'\n') {
+            boundary = offset + index as u64 + 1;
+        }
+        offset += chunk as u64;
+    }
+    Some((hasher, boundary))
+}
+
+fn legacy_message_prefix(file: &mut File, prior: &PriorPrint, through: u64) -> Option<(u64, CodexMessagePrefix)> {
+    let head = prior.msg_head()?;
+    let size = if through <= 256 { through } else { prior.size()? };
+    if size > 512 || through > size {
+        return None;
+    }
+    file.seek(SeekFrom::Start(0)).ok()?;
+    let mut buffer = [0; 512];
+    let bytes = &mut buffer[..size as usize];
+    file.read_exact(bytes).ok()?;
+    if !head.eq_str(&util::sha256_hex(&bytes[..bytes.len().min(256)]))
+        || (through > 256 && !prior.tail_eq(&util::sha256_hex(&bytes[bytes.len() - 256..])))
+    {
+        return None;
+    }
+    let boundary = bytes[..through as usize]
+        .iter()
+        .rposition(|byte| *byte == b'\n')
+        .map_or(0, |index| index + 1);
+    Some((
+        boundary as u64,
+        CodexMessagePrefix(boundary as u64, util::sha256_hex(&bytes[..boundary])),
+    ))
+}
+
+pub(crate) fn restore_message_cursor(
+    file: &mut File,
+    prior: &PriorPrint,
+    current: &mut util::Print,
+    allow_complete: bool,
+    deadline: Instant,
+) {
+    current.msg_through = None;
+    current.msg_head = None;
+    current.codex_message_prefix = None;
+    let Some(through) = prior.msg_through().filter(|through| *through <= current.size) else {
+        return;
+    };
+    if prior.has_file_identity()
+        && !file
+            .metadata()
+            .ok()
+            .and_then(|meta| fsx::opened_identity(file, &meta))
+            .is_some_and(|(device, inode)| prior.file_identity_eq_pair(device, inode))
+    {
+        return;
+    }
+    let complete = prior.msg_head().is_some();
+    let prefix = prior
+        .codex_message_prefix()
+        .cloned()
+        .or_else(|| CodexMessagePrefix::from_complete(through, &prior.msg_head()?.to_hex_string()));
+    let verified = match prefix {
+        Some(prefix) => {
+            let CodexMessagePrefix(end, digest) = &prefix;
+            if through > *end || *end > current.size {
+                return;
+            }
+            let Some((hasher, boundary)) = prefix_hasher(file, *end, through, deadline) else {
+                return;
+            };
+            if util::digest_hex(&hasher.finalize()) != *digest {
+                return;
+            }
+            (boundary, prefix)
+        }
+        None => {
+            let Some(result) = legacy_message_prefix(file, prior, through) else {
+                return;
+            };
+            result
+        }
+    };
+    let (boundary, prefix) = verified;
+    current.set_codex_message_cursor(boundary, prefix, allow_complete && complete && boundary == through);
 }
 
 fn number(value: Option<&Value>) -> f64 {
@@ -298,7 +405,7 @@ pub fn parse_line(line: &str, collector: &mut Collector, kind: &str, filekey: &s
     collector.note_session(kind, &session, line_box.cwd.clone());
     if line_box.offset >= line_box.message_from {
         let key = util::sha256_hex(format!("aac-msg-v1:{kind}:{record_key}").as_bytes())[..16].to_string();
-        collector.message(
+        let sent = collector.message(
             kind,
             filekey,
             key,
@@ -310,6 +417,9 @@ pub fn parse_line(line: &str, collector: &mut Collector, kind: &str, filekey: &s
             0.0,
             Some(line_box.offset),
         );
+        if !sent && collector.messages_cut && line_box.plain_message_prefix.is_some() {
+            line_box.plain_message_cut.get_or_insert(line_box.offset);
+        }
     }
 }
 
