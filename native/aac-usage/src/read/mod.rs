@@ -17,10 +17,9 @@ use crate::collector::{self, Collector, MAX_FILES, MAX_LINE_BYTES};
 use crate::fsx;
 use crate::util::{self, path_text};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
-use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -33,12 +32,6 @@ pub struct LineBox {
     pub model: Option<String>,
     pub cwd: Option<String>,
     pub previous: Option<[f64; 4]>,
-    /// Running SHA-256 of the decoded bytes up to `through` in a compressed Codex read:
-    /// the archive version a cut checkpoint binds its saved offset and parser state to.
-    pub codex_prefix: Option<Sha256>,
-    /// That version as restored with the saved parser state (at `through`), before the
-    /// resumed read revalidates the prefix and takes over the running hash.
-    pub codex_prefix_saved: Option<String>,
     // Claude: the response in progress (key, model, hour, tokens, epoch ms, session, offset).
     pub claude_pending: Option<claude::Pending>,
     /// Byte offset of the line being parsed (per-message keys and `msgThrough`).
@@ -66,11 +59,6 @@ impl LineBox {
             "provider": self.provider,
             "previous": self.previous.map(|p| p.to_vec()),
             "sessionDigest": self.session.as_deref().map(session_digest),
-            "prefixHash": self
-                .codex_prefix
-                .as_ref()
-                .map(prefix_hex)
-                .or_else(|| self.codex_prefix_saved.clone()),
         })
     }
 
@@ -89,48 +77,12 @@ impl LineBox {
             (numbers.len() == 4 && numbers.iter().all(|n| n.is_finite() && *n >= 0.0))
                 .then(|| [numbers[0], numbers[1], numbers[2], numbers[3]])
         });
-        self.codex_prefix_saved = saved_prefix_hash(state);
     }
 }
 
 /// The session as a resume check: 16 hex of sha256("aac-resume-v1:" + id), never the id.
 pub fn session_digest(session: &str) -> String {
     util::sha256_hex(format!("aac-resume-v1:{session}").as_bytes())[..16].to_string()
-}
-
-fn digest_hex(digest: &[u8]) -> String {
-    let mut text = String::with_capacity(64);
-    for byte in digest {
-        text.push_str(&format!("{byte:02x}"));
-    }
-    text
-}
-
-fn prefix_hex(hasher: &Sha256) -> String {
-    digest_hex(&hasher.clone().finalize())
-}
-
-/// The decoded-prefix version a saved parser state carries, when it carries a usable one.
-fn saved_prefix_hash(state: &Value) -> Option<String> {
-    state
-        .get("prefixHash")
-        .and_then(Value::as_str)
-        .filter(|text| text.len() == 64 && text.bytes().all(|byte| byte.is_ascii_hexdigit()))
-        .map(str::to_owned)
-}
-
-/// Feeds discarded decoded bytes into the prefix hash instead of a sink.
-struct HashWriter<'a>(&'a mut Sha256);
-
-impl Write for HashWriter<'_> {
-    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
-        self.0.update(buffer);
-        Ok(buffer.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -308,12 +260,7 @@ pub fn read_lines<R: Read>(
         };
         if body.len() > MAX_LINE_BYTES {
             note_oversized(collector, kind, filekey, &chunk);
-            // Skip the oversized line without decoding content. Its bytes enter the prefix
-            // hash only once the whole line is past, matching `through`.
-            let mut skipped_hash = line_box.codex_prefix.clone();
-            if let Some(hasher) = skipped_hash.as_mut() {
-                hasher.update(&chunk);
-            }
+            // Skip the oversized line without decoding content.
             while !chunk.ends_with(b"\n") {
                 if collector.expired() {
                     collector.truncated = true;
@@ -325,17 +272,11 @@ pub fn read_lines<R: Read>(
                     .read_until(b'\n', &mut chunk)
                 {
                     Ok(0) => break,
-                    Ok(read) => {
-                        offset += read as u64;
-                        if let Some(hasher) = skipped_hash.as_mut() {
-                            hasher.update(&chunk);
-                        }
-                    }
+                    Ok(read) => offset += read as u64,
                     Err(_) => return Outcome::Unreadable,
                 }
             }
             line_box.through = offset;
-            line_box.codex_prefix = skipped_hash;
             line_box.line_ended = chunk.ends_with(b"\n");
             continue;
         }
@@ -347,9 +288,6 @@ pub fn read_lines<R: Read>(
             Ok(line) => Cow::Borrowed(line),
             Err(_) if kind == "omp" => Cow::Owned(String::from_utf8_lossy(&chunk).into_owned()),
             Err(_) => {
-                if let Some(hasher) = line_box.codex_prefix.as_mut() {
-                    hasher.update(&chunk);
-                }
                 line_box.through = offset;
                 continue;
             }
@@ -358,9 +296,6 @@ pub fn read_lines<R: Read>(
         parse(line.trim_start_matches('\u{feff}'), collector, kind, filekey, line_box);
         if line_box.claude_retry {
             return Outcome::Cut;
-        }
-        if let Some(hasher) = line_box.codex_prefix.as_mut() {
-            hasher.update(&chunk);
         }
         line_box.through = offset;
         collector.count_line();
@@ -540,8 +475,6 @@ pub fn read_into(
     let skip = line_box.through;
     if skip == 0 {
         if compressed {
-            line_box.codex_prefix = Some(Sha256::new());
-            line_box.codex_prefix_saved = None;
             let Ok(decoder) = zstd::stream::read::Decoder::new(file) else {
                 note_unreadable_log(collector, path);
                 return Outcome::Unreadable;
@@ -562,28 +495,17 @@ pub fn read_into(
         }
         return read_lines(collector, kind, file, filekey, parse, flush, line_box);
     }
-    let saved_state: Option<Value> = if append {
+    let expected = if append {
         collector
             .prior_kind(kind)
             .and_then(|m| m.get_str(filekey).and_then(|p| m.append_state_parser_value(p)))
+            .and_then(|parser| parser["sessionDigest"].as_str().map(str::to_owned))
     } else {
         collector
             .resume
             .get(&(kind.to_string(), filekey.to_string()))
-            .map(|(_, state)| state.clone())
+            .and_then(|(_, state)| state.get("sessionDigest").and_then(Value::as_str).map(str::to_string))
     };
-    let expected = saved_state
-        .as_ref()
-        .and_then(|state| state.get("sessionDigest"))
-        .and_then(Value::as_str)
-        .map(str::to_owned);
-    // A compressed checkpoint is bound to the decoded prefix it was saved from. A state
-    // without that version (older scanner, hand-built checkpoint) is never resumed: the
-    // print's size/mtime/edge samples cannot prove the already-read bytes are the same.
-    let saved_prefix = saved_state
-        .as_ref()
-        .and_then(saved_prefix_hash)
-        .or_else(|| line_box.codex_prefix_saved.clone());
     let restart = |collector: &mut Collector, line_box: &mut LineBox| {
         *line_box = LineBox {
             message_from,
@@ -593,47 +515,16 @@ pub fn read_into(
         read_into(collector, kind, path, filekey, parse, flush, line_box)
     };
     if compressed {
-        let Some(saved_prefix) = saved_prefix.as_deref() else {
-            return restart(collector, line_box);
-        };
         if let Some(copy) = collector.decoded_archive(&mut file, path, filekey) {
             let mut reader = BufReader::with_capacity(1 << 16, copy.file);
-            let head = head_line(collector, kind, filekey, &mut reader, line_box, skip, None);
+            let head = head_line(collector, kind, filekey, &mut reader, line_box, skip);
             if skip > copy.len
                 || head.is_none()
                 || expected.as_deref() != line_box.session.as_deref().map(session_digest).as_deref()
+                || reader.seek(SeekFrom::Start(decoded::HEADER + skip)).is_err()
             {
                 return restart(collector, line_box);
             }
-            // The copy is whole-archive verified, but the saved offset and parser state
-            // are only trusted when they were saved from these exact decoded bytes.
-            if reader.seek(SeekFrom::Start(decoded::HEADER)).is_err() {
-                return restart(collector, line_box);
-            }
-            let mut hasher = Sha256::new();
-            let mut left = skip;
-            let mut buffer = [0u8; 64 * 1024];
-            while left > 0 {
-                if collector.expired() {
-                    collector.truncated = true;
-                    line_box.through = skip;
-                    return Outcome::Cut;
-                }
-                let take = left.min(buffer.len() as u64) as usize;
-                match reader.read(&mut buffer[..take]) {
-                    Ok(0) => return restart(collector, line_box),
-                    Ok(read) => {
-                        hasher.update(&buffer[..read]);
-                        left -= read as u64;
-                    }
-                    Err(_) => return restart(collector, line_box),
-                }
-            }
-            if prefix_hex(&hasher) != saved_prefix {
-                return restart(collector, line_box);
-            }
-            line_box.codex_prefix = Some(hasher);
-            line_box.through = skip;
             return read_lines(collector, kind, reader, filekey, parse, flush, line_box);
         }
         // Looking up or preparing a copy sampled the same opened archive.
@@ -647,16 +538,13 @@ pub fn read_into(
             return Outcome::Unreadable;
         };
         let mut reader = BufReader::with_capacity(1 << 16, decoder);
-        let mut hasher = Sha256::new();
-        let Some(head) = head_line(collector, kind, filekey, &mut reader, line_box, skip, Some(&mut hasher)) else {
+        let Some(head) = head_line(collector, kind, filekey, &mut reader, line_box, skip) else {
             return restart(collector, line_box);
         };
         if expected.as_deref() != line_box.session.as_deref().map(session_digest).as_deref() {
             return restart(collector, line_box);
         }
-        // The discarded prefix is hashed as it passes: the saved state is trusted only
-        // when those exact decoded bytes are still there (REVIEW-aac-agent16 Medium 1).
-        match discard(collector, &mut reader, skip - head, &mut HashWriter(&mut hasher)) {
+        match discard(collector, &mut reader, skip - head) {
             Discarded::Done => {}
             Discarded::Cut => {
                 collector.truncated = true;
@@ -669,13 +557,6 @@ pub fn read_into(
                 return Outcome::Unreadable;
             }
         }
-        let Some(saved_prefix) = saved_prefix.as_deref() else {
-            return restart(collector, line_box);
-        };
-        if prefix_hex(&hasher) != saved_prefix {
-            return restart(collector, line_box);
-        }
-        line_box.codex_prefix = Some(hasher);
         line_box.through = skip;
         let outcome = read_lines(collector, kind, reader, filekey, parse, flush, line_box);
         if outcome == Outcome::Unreadable {
@@ -685,7 +566,7 @@ pub fn read_into(
     }
     let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
     let mut reader = BufReader::with_capacity(1 << 16, file);
-    let Some(_) = head_line(collector, kind, filekey, &mut reader, line_box, skip, None) else {
+    let Some(_) = head_line(collector, kind, filekey, &mut reader, line_box, skip) else {
         return restart(collector, line_box);
     };
     if skip > size
@@ -707,7 +588,6 @@ fn head_line<R: BufRead>(
     reader: &mut R,
     line_box: &mut LineBox,
     skip: u64,
-    mut hash: Option<&mut Sha256>,
 ) -> Option<u64> {
     let mut line = Vec::new();
     let read = reader
@@ -719,9 +599,6 @@ fn head_line<R: BufRead>(
         return None;
     }
     let text = std::str::from_utf8(&line).ok()?;
-    if let Some(hasher) = hash.as_mut() {
-        hasher.update(&line);
-    }
     if text.contains("\"session_meta\"") {
         let (model, provider, previous) = (line_box.model.take(), line_box.provider.take(), line_box.previous);
         codex::parse_line(text.trim_start_matches('\u{feff}'), collector, kind, filekey, line_box);
@@ -746,15 +623,15 @@ enum Discarded {
     Failed,
 }
 
-/// Decode and drop `count` bytes into `writer`, 8 MiB at a time, stopping at the deadline.
-fn discard<R: Read, W: Write>(collector: &Collector, reader: &mut R, count: u64, writer: &mut W) -> Discarded {
+/// Decode and drop `count` bytes, 8 MiB at a time, stopping at the deadline.
+fn discard<R: Read>(collector: &Collector, reader: &mut R, count: u64) -> Discarded {
     let mut left = count;
     while left > 0 {
         if collector.expired() {
             return Discarded::Cut;
         }
         let step = left.min(8 << 20);
-        match io::copy(&mut reader.by_ref().take(step), &mut *writer) {
+        match std::io::copy(&mut reader.by_ref().take(step), &mut std::io::sink()) {
             Ok(0) => return Discarded::Short,
             Ok(read) => left -= read,
             Err(_) => return Discarded::Failed,

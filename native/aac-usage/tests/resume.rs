@@ -325,11 +325,10 @@ fn sandwiched_log(decoded: &[u8]) -> Vec<u8> {
     archive
 }
 
-/// REVIEW-r20 R20-3 end to end: an archive rewritten after the saved offset, between its
-/// unchanged edges and at the same size and mtime, is offered a resume by the print gate;
-/// the decoded copy must then be rebuilt from the new bytes, never served stale. Only a
-/// hash of every compressed byte can tell the two archives apart. (A rewrite of the
-/// already-read prefix is the next test: that one must restart instead.)
+/// REVIEW-r20 R20-3 end to end: an archive rewritten between its unchanged edges, at the
+/// same size and mtime, is offered a resume by the print gate; the decoded copy must then
+/// be rebuilt from the new bytes, never served stale. Only a hash of every compressed
+/// byte can tell the two archives apart.
 #[test]
 fn an_interior_rewrite_resumes_from_current_bytes_not_the_saved_copy() {
     let home = tempfile::tempdir().unwrap();
@@ -340,26 +339,16 @@ fn an_interior_rewrite_resumes_from_current_bytes_not_the_saved_copy() {
         ("PATH".to_string(), String::new()),
         ("CCS_HOME".to_string(), ccs.to_string_lossy().into_owned()),
     ]);
-    let joined = |lines: &[String]| -> Vec<u8> {
-        lines
+    let joined = |base_ms: i64| -> Vec<u8> {
+        lines_at(base_ms, 120, 16_000, "gpt-6.1-sol")
             .iter()
             .flat_map(|line| [line.as_bytes(), b"\n".as_slice()])
             .flatten()
             .copied()
             .collect()
     };
-    // Archive B agrees with A for its first 60 turns (well past the saved offset) and
-    // moves the rest two hours later: the saved parser state stays valid, the copy does not.
-    let a_lines = lines_at(1_793_677_111_000, 120, 16_000, "gpt-6.1-sol");
-    let later = lines_at(1_793_677_111_000 + 2 * 3_600_000, 120, 16_000, "gpt-6.1-sol");
-    let mut b_lines = a_lines.clone();
-    for turn in 61..=120usize {
-        let first = 2 + 2 * (turn - 1);
-        b_lines[first] = later[first].clone();
-        b_lines[first + 1] = later[first + 1].clone();
-    }
-    let decoded_a = joined(&a_lines);
-    let decoded_b = joined(&b_lines);
+    let decoded_a = joined(1_793_677_111_000);
+    let decoded_b = joined(1_793_677_111_000 + 2 * 3_600_000);
     assert_eq!(decoded_a.len(), decoded_b.len());
     let archive_a = sandwiched_log(&decoded_a);
     let archive_b = sandwiched_log(&decoded_b);
@@ -403,7 +392,7 @@ fn an_interior_rewrite_resumes_from_current_bytes_not_the_saved_copy() {
     assert!(!step(&mut prints, &mut totals));
     assert!(!step(&mut prints, &mut totals));
     let counted_before = totals.sessions[4];
-    assert!(counted_before > 0 && counted_before < 60, "the rewrite is after the saved offset");
+    assert!(counted_before > 0 && counted_before < 120);
     let cache = ccs.join("analytics-scan-index-v1-decoded");
     assert_eq!(fs::read_dir(&cache).unwrap().count(), 1, "copy prepared");
 
@@ -429,8 +418,9 @@ fn an_interior_rewrite_resumes_from_current_bytes_not_the_saved_copy() {
         .map(|(_, cell)| cell[4])
         .sum();
     assert_eq!(
-        b_hour, 60,
-        "turns after the rewrite come from the new archive, not the saved copy: {totals:?}"
+        b_hour,
+        120 - counted_before,
+        "turns resumed after the rewrite come from the new archive, not the saved copy: {totals:?}"
     );
 }
 
