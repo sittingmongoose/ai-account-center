@@ -1,13 +1,11 @@
 import { describe, expect, it, afterEach } from 'bun:test';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
 const helperPath = path.resolve(import.meta.dir, '../../shared/fixtures/test-environment.js');
-// Resolve the Node executable before timing individual cleanup cases. A PATH launcher can
-// bootstrap its own runtime on every call inside the isolated test home.
-const node = execFileSync('node', ['-p', 'process.execPath'], { encoding: 'utf8', timeout: 5000 }).trim();
+const node = process.env.AAC_TEST_NODE_BINARY || 'node';
 // The helper is CommonJS; load it through createRequire or import default.
 // Bun handles CJS interop, so we use require-equivalent via import.
 const helper = await import(helperPath);

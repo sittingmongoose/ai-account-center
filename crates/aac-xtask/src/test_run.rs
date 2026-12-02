@@ -16,6 +16,7 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 const CANDIDATE_ROOTS: [&str; 3] = ["tests/unit", "tests/integration", "tests/npm"];
 const FAST_FILE_BUDGET_MS: f64 = 1500.0;
 const WINDOWS_COMMAND_LINE_CAP: usize = 7500;
+const NODE_CLEANUP_TEST: &str = "tests/unit/shared/test-environment-cleanup.test.ts";
 
 // Add a `.ts` test to `slowTests` when ANY of these apply:
 //   1. It spawns a child process (CLI, bun test, node, gh, etc.).
@@ -457,6 +458,24 @@ fn run_bun_test(
     run: &BunRun,
     failures: &mut Vec<RunFailure>,
 ) -> Result<i32> {
+    let mut command = bun_command();
+    command.current_dir(root);
+    if run.selected.iter().any(|file| file == NODE_CLEANUP_TEST) {
+        // A PATH shim can bootstrap Node each time it starts. Resolve the real
+        // executable before Bun times the cleanup suite's exit and signal tests.
+        let node = Command::new("node")
+            .args(["-p", "process.execPath"])
+            .current_dir(root)
+            .output()?;
+        let executable = std::str::from_utf8(&node.stdout)?.trim();
+        if !node.status.success() || !Path::new(executable).is_absolute() {
+            return Err(
+                format!("Could not resolve the Node executable for {NODE_CLEANUP_TEST}.").into(),
+            );
+        }
+        command.env("AAC_TEST_NODE_BINARY", executable);
+    }
+
     let verify_file_count = should_verify_run_file_count(root, run)?;
     let timed = name == "fast" && verify_file_count;
     let report_dir = if timed {
@@ -476,7 +495,7 @@ fn run_bun_test(
         ));
     }
     let started = Instant::now();
-    let output = bun_command().args(&args).current_dir(root).output();
+    let output = command.args(&args).output();
     let mut timing_failure: Option<String> = None;
     if let Ok(out) = &output
         && out.status.success()

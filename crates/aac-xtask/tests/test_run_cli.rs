@@ -69,6 +69,49 @@ fn assert_success(result: &Output) {
 }
 
 #[test]
+fn resolves_node_before_starting_the_cleanup_suite() {
+    let workspace = Workspace::new();
+    workspace.write(
+        "tests/unit/shared/test-environment-cleanup.test.ts",
+        BUN_SUITE,
+    );
+    workspace.write(
+        "bin/node",
+        "#!/bin/sh\nset -eu\ntest \"$*\" = '-p process.execPath'\necho node >> calls\necho /fixture/runtime/node\n",
+    );
+    fs::set_permissions(
+        workspace.root().join("bin/node"),
+        fs::Permissions::from_mode(0o700),
+    )
+    .expect("make fixture Node launcher executable");
+    workspace.fake_bun(
+        r#"
+test "$AAC_TEST_NODE_BINARY" = /fixture/runtime/node
+echo bun >> calls
+for arg in "$@"; do
+  case "$arg" in
+    --reporter-outfile=*)
+      cat > "${arg#*=}" <<'XML'
+<testsuites>
+  <testsuite file="tests/unit/shared/test-environment-cleanup.test.ts" time="0.05">
+  </testsuite>
+</testsuites>
+XML
+      echo "Ran 1 test across 1 file"
+      exit 0
+      ;;
+  esac
+done
+exit 42
+"#,
+    );
+
+    let result = workspace.command("fast").output().expect("run fast bucket");
+    assert_success(&result);
+    assert_eq!(workspace.calls(), "node\nbun\n");
+}
+
+#[test]
 fn groups_suites_and_runs_standalone_without_a_file_count() {
     let workspace = Workspace::new();
     for file in ["tests/npm/first.test.ts", "tests/npm/second.test.ts"] {
