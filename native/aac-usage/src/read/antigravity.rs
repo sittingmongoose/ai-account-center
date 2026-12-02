@@ -867,6 +867,9 @@ struct Group {
     stamp: f64,
     quality: u8,
     tokens: [u64; 4],
+    /// The group's smallest record identity (empty when no candidate named one): the
+    /// per-message record's identity, stable across re-reads of the same databases.
+    id: String,
 }
 
 /// Python's `_collect_antigravity`.
@@ -904,13 +907,15 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
     }
     let storekey = util::filekey("antigravity", home);
     let current = store_print(&state.files);
-    let unchanged = util::same_prior_print(collector.prior_print("antigravity", &storekey), &current);
+    let unchanged = util::same_prior_print(collector.prior_print("antigravity", &storekey), &current)
+        && !collector.store_messages_unsent("antigravity", &storekey);
     collector
         .pending
         .entry("antigravity".into())
         .or_default()
         .insert(storekey.clone(), current);
     if unchanged {
+        collector.carry_store_messages_sent("antigravity", &storekey);
         collector.confirm_file("antigravity", &storekey);
         return "ok";
     }
@@ -1013,9 +1018,15 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
             (groups[a].stamp, groups[a].quality)
         };
         let tokens: [u64; 4] = std::array::from_fn(|i| groups[a].tokens[i].max(groups[b].tokens[i]));
+        let id = [groups[a].id.clone(), groups[b].id.clone()]
+            .into_iter()
+            .filter(|id| !id.is_empty())
+            .min()
+            .unwrap_or_default();
         let source_size = groups[b].size;
         let target = &mut groups[a];
         target.tokens = tokens;
+        target.id = id;
         target.model = model;
         target.session = first_session;
         target.stamp = best_stamp;
@@ -1036,6 +1047,7 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
                 stamp: candidate.stamp,
                 quality: candidate.quality,
                 tokens: candidate.tokens,
+                id: candidate.keys.iter().min().cloned().unwrap_or_default(),
             });
             for key in &candidate.keys {
                 if let Some(existing) = identities.get(key).copied() {
@@ -1045,6 +1057,9 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
             }
         }
     }
+    // Steps whose records named no identity are told apart by their full tuple plus an
+    // ordinal, as zcode's events are.
+    let mut unnamed: HashMap<String, u64> = HashMap::new();
     for (index, group) in groups.iter().enumerate() {
         if group.parent != index || group.stamp < collector.min_date_ms as f64 {
             continue;
@@ -1086,12 +1101,38 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
             );
         }
         collector.note_session("antigravity", &group.session, None);
+        let unit = if group.id.is_empty() {
+            let base = format!(
+                "a:{}|{epoch_ms}|{model}|[{}, {}, {}, {}]",
+                group.session, tokens[0], tokens[1], tokens[2], tokens[3]
+            );
+            let ordinal = unnamed.entry(base.clone()).or_default();
+            let unit = format!("{base}|{ordinal}");
+            *ordinal += 1;
+            unit
+        } else {
+            group.id.clone()
+        };
+        let key = util::sha256_hex(format!("aac-msg-v1:antigravity:{unit}").as_bytes())[..16].to_string();
+        collector.message(
+            "antigravity",
+            &storekey,
+            key,
+            epoch_ms,
+            session_key.as_deref(),
+            &model,
+            None,
+            tokens,
+            0.0,
+            None,
+        );
     }
     collector.agy_unreadable = state.unreadable;
     if read.is_empty() {
         return "error";
     }
     if state.unreadable == 0 {
+        collector.note_store_messages_sent("antigravity", &storekey);
         collector.confirm_file("antigravity", &storekey);
     }
     "ok"

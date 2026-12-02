@@ -95,6 +95,7 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
     };
     if sqlite::note_db(collector, "devin", &filekey, current) {
         sqlite::replay(collector, "devin", &filekey);
+        collector.carry_store_messages_sent("devin", &filekey);
         collector.confirm_file("devin", &filekey);
         return "ok";
     }
@@ -219,6 +220,7 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
         unreadable.record(at);
     }
     unreadable.publish(collector, "devin", &filekey);
+    collector.note_store_messages_sent("devin", &filekey);
     collector.confirm_file("devin", &filekey);
     "ok"
 }

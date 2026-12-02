@@ -1342,6 +1342,38 @@ impl Collector {
             self.msg_cursor.insert((kind.to_string(), filekey.to_string()), offset);
         }
     }
+
+    /// Whether a whole-store reader's messages still owe their first send: messages are asked
+    /// for, an earlier read fingerprinted the store, and that print never recorded a send.
+    /// Such a store is read again even when it did not change, as a line file with unsent
+    /// messages is.
+    pub fn store_messages_unsent(&self, kind: &str, key: &str) -> bool {
+        self.messages_wanted
+            && self
+                .prior_print(kind, key)
+                .is_some_and(|prior| prior.msg_through().is_none())
+    }
+
+    /// Record that a whole-store read sent the store's messages, on its pending print (the
+    /// print's size is the mark; only its presence is read back). A read the message cap cut
+    /// records nothing, so the next scan reads the store again.
+    pub fn note_store_messages_sent(&mut self, kind: &str, key: &str) {
+        if self.messages_wanted && !self.messages_cut {
+            self.set_pending(kind, key, |print| print.msg_through = Some(print.size));
+        }
+    }
+
+    /// Keep an earlier send's mark on an unchanged store's new print, so confirming the store
+    /// as it stands does not forget that its messages were sent. Call only on the unchanged
+    /// path: a changed store's new rows have sent nothing yet.
+    pub fn carry_store_messages_sent(&mut self, kind: &str, key: &str) {
+        if self
+            .prior_print(kind, key)
+            .is_some_and(|prior| prior.msg_through().is_some())
+        {
+            self.set_pending(kind, key, |print| print.msg_through = Some(print.size));
+        }
+    }
 }
 
 fn settled_metadata_matches(path: &Path, print: &PriorPrint) -> bool {

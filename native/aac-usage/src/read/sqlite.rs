@@ -128,7 +128,10 @@ pub fn note_db(collector: &mut Collector, kind: &str, filekey: &str, mut current
                     .oldest_unreadable_ms_entry()
                     .is_some_and(|at| at.is_none_or(|ms| ms >= cutoff)))
     });
-    let unchanged = !waited && covers_window && same(prior, &current);
+    let unchanged = !waited
+        && covers_window
+        && same(prior, &current)
+        && !collector.store_messages_unsent(kind, filekey);
     current.sqlite_min_date_ms = Some(cutoff);
     collector
         .pending
