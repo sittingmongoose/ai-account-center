@@ -548,6 +548,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "crates/aac-files/src/install_gate.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "crates/aac-files/src/kernel.rs",
       "kind": "internal",
       "evidence": [],
@@ -3171,13 +3177,6 @@
       "behaviourTest": "uncovered"
     },
     {
-      "file": "tests/unit/scripts/deploy-lineage.test.ts",
-      "kind": "helper",
-      "evidence": [
-        "helper"
-      ]
-    },
-    {
       "file": "tests/unit/scripts/github/ai-review-workflow.test.ts",
       "kind": "internal",
       "evidence": [],
@@ -3231,13 +3230,6 @@
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
-    },
-    {
-      "file": "tests/unit/scripts/personal-detail-guard.test.ts",
-      "kind": "safety",
-      "evidence": [
-        "safety"
-      ]
     },
     {
       "file": "tests/unit/scripts/pre-commit.test.js",

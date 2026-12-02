@@ -1,18 +1,17 @@
 //! Deployment ancestry and private installation storage.
-use crate::build::{Result, read_json};
+use crate::build::Result;
 use serde_json::{Value, json};
 use std::{
     fs,
     path::{Path, PathBuf},
     process::Command,
 };
-const OVERRIDE: &str = "AAC_ALLOW_DEPLOY_REGRESSION";
-/// Whether a string is a full lowercase Git commit identifier.
-pub fn commit(s: &str) -> bool {
-    s.len() == 40
-        && s.bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
+const OVERRIDE: &str = aac_files::install_gate::OVERRIDE;
+/// The install gate this module's operations read and write, re-exported for the release tool.
+pub use aac_files::install_gate::{
+    build_problem, check, commit, initialize, parse_build, parse_ledger, running_problem,
+    source_checkout, verdict,
+};
 fn branch(v: &Value) -> Value {
     v.as_str()
         .filter(|s| {
@@ -110,117 +109,12 @@ pub fn record(root: &Path, out: &Path) -> Result<Value> {
     fs::write(out.join("build-info.json"), format!("{v}\n"))?;
     Ok(v)
 }
-/// Validate and normalize recorded build metadata.
-pub fn parse_build(v: &Value) -> Option<Value> {
-    if v["version"] != 1 {
-        return None;
-    }
-    if v["commit"].is_null() && v.get("commit").is_some() {
-        return Some(json!({"commit":null,"branch":null,"dirty":null,"onMain":null,"lineage":[]}));
-    }
-    let c = v["commit"].as_str()?;
-    let rows = v["lineage"].as_array()?;
-    if !commit(c)
-        || !v["dirty"].is_boolean()
-        || rows.first() != Some(&v["commit"])
-        || !rows.iter().all(|c| c.as_str().is_some_and(commit))
-    {
-        return None;
-    }
-    Some(
-        json!({"commit":c,"branch":branch(&v["branch"]),"dirty":v["dirty"],"onMain":v["onMain"]==true,"shallow":v["shallow"]==true,"lineage":rows}),
-    )
-}
-/// Validate the running dashboard deployment record.
-pub fn parse_ledger(v: &Value) -> Option<Value> {
-    (v["version"] == 1 && v["commit"].as_str().is_some_and(commit)).then(
-        || json!({"commit":v["commit"],"branch":branch(&v["branch"]),"dirty":v["dirty"]==true}),
-    )
-}
 fn describe(v: &Value) -> String {
     let sha = v["commit"].as_str().unwrap_or("");
     let short = &sha[..sha.len().min(8)];
     v["branch"]
         .as_str()
         .map_or_else(|| short.to_owned(), |b| format!("{short} ({b})"))
-}
-/// Explain why a build cannot be installed.
-pub fn build_problem(v: &Value) -> Option<String> {
-    if v["commit"].as_str().is_none() {
-        return Some("This package does not record the commit it was built from, so it cannot be shown to be a committed build of origin/main. Build it from a git checkout of main.".into());
-    }
-    if v["dirty"] == true {
-        return Some(format!(
-            "This package was built from {} with uncommitted changes. A later build could not keep them. Commit, merge into main and rebuild.",
-            describe(v)
-        ));
-    }
-    if v["onMain"] != true {
-        return Some(format!(
-            "This package was built from {}, which is not on origin/main. A fix installed before it is merged is removed by the next build of main. Merge it into main, push, then rebuild and install.",
-            describe(v)
-        ));
-    }
-    None
-}
-/// Explain whether installation would discard a deployed fix.
-pub fn running_problem(v: &Value, ledger: &Value) -> Option<String> {
-    if ledger.is_null() {
-        return None;
-    }
-    let running = describe(ledger);
-    if ledger["dirty"] == true {
-        return Some(format!(
-            "The dashboard on this computer runs {running} with uncommitted changes, which this package cannot prove it keeps."
-        ));
-    }
-    if !v["lineage"]
-        .as_array()
-        .is_some_and(|a| a.contains(&ledger["commit"]))
-    {
-        let c = ledger["commit"].as_str().unwrap_or("");
-        let b = ledger["branch"].as_str().unwrap_or(&c[..c.len().min(8)]);
-        return Some(format!(
-            "This package ({}) does not contain {running}, which the dashboard on this computer runs. Installing it would remove deployed fixes. Merge {b} into main, rebuild from main and install that package.{}",
-            describe(v),
-            if v["shallow"] == true {
-                " It was built from a shallow clone with incomplete history; build from a full clone."
-            } else {
-                ""
-            }
-        ));
-    }
-    None
-}
-/// Apply the explicit emergency rollback override to a refusal.
-pub fn verdict(problem: Option<String>, override_allowed: bool) -> Value {
-    match problem {
-        None => json!({"ok":true,"message":null}),
-        Some(p) if override_allowed => {
-            json!({"ok":true,"message":format!("{p} Installing anyway because {OVERRIDE}=1.")})
-        }
-        Some(p) => {
-            json!({"ok":false,"message":format!("{p} Only for an intentional rollback or emergency, set {OVERRIDE}=1.")})
-        }
-    }
-}
-fn bounded_json(p: &Path) -> Value {
-    fs::symlink_metadata(p)
-        .ok()
-        .filter(|m| m.is_file() && m.len() <= 8 * 1024 * 1024)
-        .and_then(|_| read_json(p).ok())
-        .unwrap_or(Value::Null)
-}
-/// Check a package against a bounded deployment ledger.
-pub fn check(root: &Path, ccs: &Path, override_allowed: bool) -> Value {
-    let v = parse_build(&bounded_json(&root.join("dist/build-info.json"))).unwrap_or(Value::Null);
-    let file = ccs.join("deployed-build.json");
-    let ledger = parse_ledger(&bounded_json(&file));
-    let unreadable = match fs::symlink_metadata(&file) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
-        _ => ledger.is_none(),
-    };
-    verdict(build_problem(&v).or_else(||unreadable.then(||format!("The running build record {} cannot be read, so this package cannot be checked against it. Restart the dashboard to rewrite it.",file.display()))).or_else(||running_problem(&v,&ledger.unwrap_or(Value::Null))),override_allowed)
 }
 /// Resolve compatible account storage environment settings.
 pub fn ccs_dir() -> Result<PathBuf> {
@@ -252,31 +146,6 @@ pub fn require_landed(root: &Path, v: &Value, expected: &str) -> Result<()> {
         return Err("Use a clean landed release checkout".into());
     }
     Ok(())
-}
-/// Create private storage while preserving existing files and symlinks.
-pub fn initialize(dir: &Path) -> Result<()> {
-    match fs::metadata(dir) {
-        Ok(m) if m.is_dir() => return Ok(()),
-        Ok(_) => return Err("Account configuration path is not a directory.".into()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e.into()),
-    }
-    if fs::symlink_metadata(dir).is_ok() {
-        return Err("Account configuration path is unavailable.".into());
-    }
-    let mut b = fs::DirBuilder::new();
-    b.recursive(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        b.mode(0o700);
-    }
-    b.create(dir)?;
-    Ok(())
-}
-/// Whether this package is a source checkout.
-pub fn source_checkout(root: &Path) -> bool {
-    root.join(".git").exists() || root.join("src/ccs.ts").exists()
 }
 /// Print a lineage result and preserve its exit status.
 pub fn print_verdict(v: Value) -> Result<()> {

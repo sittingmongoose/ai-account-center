@@ -108,6 +108,9 @@ fn root(config_dir: Option<PathBuf>) -> Option<PathBuf> {
 }
 
 fn dispatch(raw: &[String]) -> Result<i32, String> {
+    if raw.first().is_some_and(|s| s == "--postinstall") {
+        return Ok(postinstall());
+    }
     if raw.first().is_some_and(|s| s == "usage") {
         let rest = &raw[1..];
         if rest.iter().any(|s| s == "--help" || s == "-h") {
@@ -196,6 +199,66 @@ fn dispatch(raw: &[String]) -> Result<i32, String> {
         (command, _) => return Ok(retired(command)),
     }
     Ok(0)
+}
+
+/// The package install gate: npm and bun run it as `postinstall`. Every decision is
+/// [`aac_files::install_gate`]; this function only finds the package this binary ships in.
+fn postinstall() -> i32 {
+    use aac_files::install_gate;
+    let suffix = if cfg!(windows) { ".exe" } else { "" };
+    let Ok(exe) = env::current_exe() else {
+        return failure(
+            "AI Account Center storage could not be prepared: the installed command cannot be located.",
+        );
+    };
+    // <package>/dist/native/<command>: `dist/native` and `dist` above the binary.
+    let root = exe
+        .ancestors()
+        .nth(3)
+        .filter(|root| root.join("package.json").is_file())
+        .map(Path::to_path_buf)
+        .or_else(|| env::current_dir().ok());
+    let Some(root) = root else {
+        return failure(
+            "AI Account Center storage could not be prepared: the package root cannot be located.",
+        );
+    };
+    let ccs = match install_gate::ccs_dir_from(|key| env::var(key).ok()) {
+        Ok(dir) => dir,
+        Err(error) => {
+            return failure(&format!(
+                "AI Account Center storage could not be prepared: {error}"
+            ));
+        }
+    };
+    if !install_gate::source_checkout(&root) {
+        let result = install_gate::check(
+            &root,
+            &ccs,
+            env::var(install_gate::OVERRIDE).as_deref() == Ok("1"),
+        );
+        if let Some(message) = result["message"].as_str() {
+            if result["ok"] == true {
+                println!("[!] {message}");
+            } else {
+                eprintln!("[X] {message}");
+            }
+        }
+        if result["ok"] != true {
+            return 1;
+        }
+    }
+    match install_gate::installed_dashboard(&root, suffix)
+        .and_then(|()| install_gate::initialize(&ccs))
+    {
+        Ok(()) => {
+            println!("[OK] AI Account Center storage is ready.");
+            0
+        }
+        Err(error) => failure(&format!(
+            "AI Account Center storage could not be prepared: {error}"
+        )),
+    }
 }
 
 /// CUT1 = A (2026-11-19): these admin families are managed in the dashboard's Settings

@@ -58,63 +58,94 @@ fn node_failure(code: &str, args: &[&str]) -> String {
     String::from_utf8_lossy(&o.stderr).into_owned()
 }
 #[test]
-fn lineage_parser_oracle() {
-    for v in [
-        Value::Null,
-        json!({"version":1,"commit":null}),
-        json!({"version":1,"commit":"a".repeat(40),"dirty":false,"onMain":true,"branch":"topic/x","lineage":["a".repeat(40)]}),
-        json!({"version":1,"commit":"a".repeat(40),"dirty":false,"lineage":["b".repeat(40)]}),
-    ] {
-        let input = v.to_string();
-        let expected = node(
-            "console.log(JSON.stringify(require('./scripts/deploy-lineage').parseBuildInfo(JSON.parse(process.argv[1]))))",
-            &[&input],
-        );
-        assert_eq!(lineage::parse_build(&v).unwrap_or(Value::Null), expected);
-    }
+fn lineage_parser_normalizes_and_refuses() {
+    let a = "a".repeat(40);
+    let b = "b".repeat(40);
+    assert_eq!(lineage::parse_build(&Value::Null), None);
+    assert_eq!(
+        lineage::parse_build(&json!({"version":1,"commit":null})),
+        Some(json!({"commit":null,"branch":null,"dirty":null,"onMain":null,"lineage":[]}))
+    );
+    assert_eq!(
+        lineage::parse_build(
+            &json!({"version":1,"commit":a,"dirty":false,"onMain":true,"branch":"topic/x","lineage":[a.clone()]})
+        ),
+        Some(
+            json!({"commit":a,"branch":"topic/x","dirty":false,"onMain":true,"shallow":false,"lineage":[a.clone()]})
+        )
+    );
+    // A record whose first commit is not its HEAD proves nothing.
+    assert_eq!(
+        lineage::parse_build(&json!({"version":1,"commit":a,"dirty":false,"lineage":[b]})),
+        None
+    );
+    // A branch name that is not an identifier is dropped, not echoed.
+    assert_eq!(
+        lineage::parse_build(&json!({"version":1,"commit":a,"dirty":false,"onMain":true,"branch":"bad branch","lineage":[a.clone()]})).expect("parse")["branch"],
+        Value::Null
+    );
 }
 #[test]
-fn lineage_problem_oracle() {
-    for dirty in [false, true] {
-        for main in [false, true] {
-            let v = json!({"commit":"a".repeat(40),"branch":"topic/x","dirty":dirty,"onMain":main,"lineage":["a".repeat(40)]});
-            let expected = node(
-                "console.log(JSON.stringify(require('./scripts/deploy-lineage').buildProblem(JSON.parse(process.argv[1]))))",
-                &[&v.to_string()],
-            );
-            assert_eq!(
-                lineage::build_problem(&v).map_or(Value::Null, Value::String),
-                expected
-            );
-        }
-    }
+fn lineage_problem_explains_dirty_and_unmerged_builds() {
+    let a = "a".repeat(40);
+    let build = |dirty: bool, main: bool| json!({"commit":a,"branch":"topic/x","dirty":dirty,"onMain":main,"lineage":[a.clone()]});
+    assert_eq!(lineage::build_problem(&build(false, true)), None);
+    assert_eq!(
+        lineage::build_problem(&build(true, true)).expect("problem"),
+        format!(
+            "This package was built from {} (topic/x) with uncommitted changes. A later build could not keep them. Commit, merge into main and rebuild.",
+            &a[..8]
+        )
+    );
+    assert_eq!(
+        lineage::build_problem(&build(false, false)).expect("problem"),
+        format!(
+            "This package was built from {} (topic/x), which is not on origin/main. A fix installed before it is merged is removed by the next build of main. Merge it into main, push, then rebuild and install.",
+            &a[..8]
+        )
+    );
 }
 #[test]
-fn deploy_refusal_and_override_oracle() {
+fn deploy_refusal_and_override() {
     let dir = scratch();
     let ccs = dir.join("ccs");
     fs::create_dir_all(dir.join("dist")).expect("fixture");
     fs::create_dir(&ccs).expect("fixture");
+    let a = "a".repeat(40);
+    let b = "b".repeat(40);
+    let install =
+        " Only for an intentional rollback or emergency, set AAC_ALLOW_DEPLOY_REGRESSION=1.";
     for missing in [false, true] {
         for dirty in [false, true] {
-            let c = "a".repeat(40);
-            let v = json!({"version":1,"commit":c,"branch":"main","dirty":false,"onMain":true,"lineage":if missing{vec!["a".repeat(40)]}else{vec!["a".repeat(40),"b".repeat(40)]}});
+            let v = json!({"version":1,"commit":a,"branch":"main","dirty":false,"onMain":true,"lineage":if missing{vec![a.clone()]}else{vec![a.clone(),b.clone()]}});
             fs::write(dir.join("dist/build-info.json"), v.to_string()).expect("fixture");
             fs::write(
                 ccs.join("deployed-build.json"),
-                json!({"version":1,"commit":"b".repeat(40),"branch":"fix/retained","dirty":dirty})
-                    .to_string(),
+                json!({"version":1,"commit":b,"branch":"fix/retained","dirty":dirty}).to_string(),
             )
             .expect("fixture");
+            let running = format!("{} (fix/retained)", &b[..8]);
+            // A dirty running build is refused before the package's own commits are compared.
+            let problem = if dirty {
+                Some(format!(
+                    "The dashboard on this computer runs {running} with uncommitted changes, which this package cannot prove it keeps."
+                ))
+            } else if missing {
+                Some(format!(
+                    "This package ({} (main)) does not contain {running}, which the dashboard on this computer runs. Installing it would remove deployed fixes. Merge fix/retained into main, rebuild from main and install that package.",
+                    &a[..8]
+                ))
+            } else {
+                None
+            };
             for override_allowed in [false, true] {
-                let expected = node(
-                    "console.log(JSON.stringify(require('./scripts/deploy-lineage').checkDeployLineage({packageRoot:process.argv[1],env:{CCS_DIR:process.argv[2],AAC_ALLOW_DEPLOY_REGRESSION:process.argv[3]}})))",
-                    &[
-                        dir.to_str().expect("fixture"),
-                        ccs.to_str().expect("fixture"),
-                        if override_allowed { "1" } else { "0" },
-                    ],
-                );
+                let expected = match &problem {
+                    None => json!({"ok":true,"message":null}),
+                    Some(p) if override_allowed => {
+                        json!({"ok":true,"message":format!("{p} Installing anyway because AAC_ALLOW_DEPLOY_REGRESSION=1.")})
+                    }
+                    Some(p) => json!({"ok":false,"message":format!("{p}{install}")}),
+                };
                 assert_eq!(lineage::check(&dir, &ccs, override_allowed), expected);
             }
         }
@@ -145,24 +176,27 @@ fn private_directory_preserves_existing() {
     }
 }
 #[test]
-fn personal_scanner_oracle() {
+fn personal_scanner_finds_words_and_both_address_forms() {
     let text =
         "workMac2 workMac2\n192.168.10.20 ::ffff:c0a8:0a14\nabc192.168.10.20 1.192.168.10.20\n";
     let words: BTreeSet<_> = ["workmac2", "work", "mac", "2"]
         .map(|s| sha(s.as_bytes()))
         .into_iter()
         .collect();
-    let ips: BTreeSet<_> = [sha(b"192.168.10")].into_iter().collect();
-    let expected = node(
-        "const g=require('./scripts/personal-detail-guard');console.log(JSON.stringify(g.scanText(process.argv[1],{words:new Set(JSON.parse(process.argv[2])),ipv4:new Set(JSON.parse(process.argv[3]))})))",
-        &[
-            text,
-            &serde_json::to_string(&words).expect("fixture"),
-            &serde_json::to_string(&ips).expect("fixture"),
-        ],
-    );
-    let actual = guards::scan_text(text, &words, &ips);
-    assert_eq!(json!(actual), expected);
+    let prefix = sha(b"192.168.10");
+    let ips: BTreeSet<_> = [prefix.clone()].into_iter().collect();
+    let expected = json!([
+        {"line":1,"hash":sha(b"workmac2"),"kind":"word"},
+        // One hit per unique word per line; the identifier splits into work, mac and 2.
+        {"line":1,"hash":sha(b"work"),"kind":"word"},
+        {"line":1,"hash":sha(b"mac"),"kind":"word"},
+        {"line":1,"hash":sha(b"2"),"kind":"word"},
+        // Dotted and IPv4-mapped hex forms are both read; a prefix inside another address is not.
+        {"line":2,"hash":prefix,"kind":"ipv4"},
+        {"line":2,"hash":prefix,"kind":"ipv4"},
+        {"line":3,"hash":sha(b"192.168.10"),"kind":"ipv4"}
+    ]);
+    assert_eq!(json!(guards::scan_text(text, &words, &ips)), expected);
 }
 #[test]
 fn inventory_matches_node_bytes() {
@@ -635,12 +669,11 @@ fn repository_file_policy_matches_node() {
 }
 
 #[test]
-fn repository_personal_guard_matches_node() {
-    let expected = node(
-        "console.log(JSON.stringify(require('./scripts/personal-detail-guard').scanRepository(process.argv[1])))",
-        &[root().to_str().expect("fixture")],
+fn the_repository_carries_no_blocked_personal_detail() {
+    assert_eq!(
+        guards::personal(&root()).expect("fixture"),
+        Vec::<Value>::new()
     );
-    assert_eq!(json!(guards::personal(&root()).expect("fixture")), expected);
 }
 #[test]
 fn repository_docs_guard_matches_node() {
@@ -679,7 +712,7 @@ fn docs_rejects_a_returning_typescript_tree() {
     );
 }
 #[test]
-fn installed_dashboard_matches_postinstall_oracle() {
+fn installed_dashboard_accepts_a_complete_package_and_names_each_gap() {
     let dir = scratch();
     let suffix = if cfg!(windows) { ".exe" } else { "" };
     let mut bin = serde_json::Map::new();
@@ -701,40 +734,31 @@ fn installed_dashboard_matches_postinstall_oracle() {
         fs::write(file, "payload").expect("fixture");
     }
     fs::write(dir.join("package.json"), json!({ "bin": bin }).to_string()).expect("fixture");
-    let code = "const p=require('./scripts/postinstall');try{p.checkInstalledDashboard(process.argv[1]);console.log(JSON.stringify('ok'))}catch(e){console.log(JSON.stringify(e.message))}";
     // The retired terminal sign-in entry is no longer a required payload.
-    let expected = node(code, &[dir.to_str().expect("fixture")]);
-    assert_eq!(expected, json!("ok"));
-    aac_xtask::release::installed_dashboard(&dir).expect("fixture");
-    // A present but empty payload is reported the same way by both.
+    aac_xtask::release::installed_dashboard(&dir).expect("complete package");
+    // A present but empty payload is named.
     fs::write(dir.join("dist/ui/app/index.html"), "").expect("fixture");
-    let expected = node(code, &[dir.to_str().expect("fixture")]);
-    assert_eq!(
-        expected,
-        json!("Incomplete dashboard package: dist/ui/app/index.html")
-    );
     assert_eq!(
         aac_xtask::release::installed_dashboard(&dir)
             .expect_err("fixture")
             .to_string(),
         "Incomplete dashboard package: dist/ui/app/index.html"
     );
-    // A missing payload fails both; the old check lets the stat error through.
+    // A missing payload fails; the error is the stat's.
     fs::remove_file(dir.join("dist/ui/app/index.html")).expect("fixture");
-    let o = Command::new("node")
-        .current_dir(root())
-        .arg("-e")
-        .arg(code.replace(
-            "console.log(JSON.stringify(e.message))",
-            "console.error(e.code);process.exit(1)",
-        ))
-        .arg(&dir)
-        .output()
-        .expect("fixture");
-    assert_eq!(String::from_utf8_lossy(&o.stdout), "");
-    assert_eq!(String::from_utf8_lossy(&o.stderr).trim(), "ENOENT");
-    assert_eq!(o.status.code(), Some(1));
     assert!(aac_xtask::release::installed_dashboard(&dir).is_err());
+    // Metadata naming another path stops before any payload is read.
+    fs::write(
+        dir.join("package.json"),
+        json!({"bin":{"ai-account-center":"dist/native/elsewhere"}}).to_string(),
+    )
+    .expect("fixture");
+    assert_eq!(
+        aac_xtask::release::installed_dashboard(&dir)
+            .expect_err("fixture")
+            .to_string(),
+        "Dashboard command metadata is invalid for this platform: ai-account-center"
+    );
 }
 /// A scanner an earlier build left at another target's path has no manifest entry, so staging skips
 /// it; a listed scanner whose bytes changed stops the copy by name.
@@ -947,6 +971,126 @@ fn staging_refuses_a_build_output_link_that_resolves_outside_the_checkout() {
     );
     assert!(!dir.join("stage/dist/ui/asset.css").exists());
 }
+fn git_in(dir: &Path, args: &[&str]) -> String {
+    let o = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .expect("git runs");
+    assert!(
+        o.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    String::from_utf8_lossy(&o.stdout).trim().to_owned()
+}
+
+#[test]
+fn source_lineage_records_commits_main_membership_and_untracked_inputs() {
+    let scope = scratch();
+    let origin = scope.join("origin.git");
+    let repo = scope.join("repo");
+    let other = scope.join("other");
+    git_in(
+        &scope,
+        &[
+            "init",
+            "-q",
+            "--bare",
+            "-b",
+            "main",
+            origin.to_str().expect("fixture"),
+        ],
+    );
+    fs::create_dir_all(repo.join("crates")).expect("fixture");
+    fs::create_dir_all(repo.join("scripts")).expect("fixture");
+    git_in(&repo, &["init", "-q", "-b", "main"]);
+    git_in(&repo, &["config", "user.name", "fixture"]);
+    git_in(&repo, &["config", "user.email", "fixture@example.invalid"]);
+    git_in(
+        &repo,
+        &["remote", "add", "origin", origin.to_str().expect("fixture")],
+    );
+    fs::write(repo.join("crates/a.rs"), "pub const A: u8 = 1;\n").expect("fixture");
+    fs::write(repo.join("scripts/build.js"), "module.exports = 1;\n").expect("fixture");
+    git_in(&repo, &["add", "."]);
+    git_in(&repo, &["commit", "-q", "-m", "first"]);
+    let first = git_in(&repo, &["rev-parse", "HEAD"]);
+    git_in(&repo, &["push", "-q", "origin", "main"]);
+    assert_eq!(lineage::read_source(&repo).expect("source")["onMain"], true);
+
+    git_in(&repo, &["checkout", "-q", "-b", "fix/branch"]);
+    fs::write(repo.join("crates/b.rs"), "pub const B: u8 = 2;\n").expect("fixture");
+    git_in(&repo, &["add", "."]);
+    git_in(&repo, &["commit", "-q", "-m", "second"]);
+    let second = git_in(&repo, &["rev-parse", "HEAD"]);
+    // An untracked file outside the package inputs is not an uncommitted change.
+    fs::write(repo.join("notes.txt"), "scratch\n").expect("fixture");
+    let mut source = lineage::read_source(&repo).expect("source");
+    source.as_object_mut().expect("object").remove("builtAt");
+    assert_eq!(
+        source,
+        json!({"version":1,"commit":second,"branch":"fix/branch","dirty":false,"onMain":false,"shallow":false,"lineage":[second.clone(),first.clone()]})
+    );
+    let require_landed = |expected: &str| {
+        lineage::require_landed(
+            &repo,
+            &lineage::read_source(&repo).expect("source"),
+            expected,
+        )
+    };
+    assert_eq!(
+        require_landed(&second).expect_err("landed").to_string(),
+        "Wait for origin/main to contain the release before staging"
+    );
+    // Merged and pushed from another clone: the stale origin/main ref is refreshed once, even
+    // when this clone's fetch mapping does not include main.
+    git_in(
+        &repo,
+        &[
+            "config",
+            "remote.origin.fetch",
+            "+refs/heads/other:refs/remotes/origin/other",
+        ],
+    );
+    git_in(
+        &scope,
+        &[
+            "clone",
+            "-q",
+            origin.to_str().expect("fixture"),
+            other.to_str().expect("fixture"),
+        ],
+    );
+    git_in(
+        &other,
+        &["fetch", "-q", repo.to_str().expect("fixture"), "fix/branch"],
+    );
+    git_in(&other, &["merge", "-q", "--ff-only", "FETCH_HEAD"]);
+    git_in(&other, &["push", "-q", "origin", "main"]);
+    assert_eq!(lineage::read_source(&repo).expect("source")["onMain"], true);
+    assert_eq!(
+        require_landed(&second).expect_err("landed").to_string(),
+        "Use a clean landed release checkout"
+    );
+    fs::rename(repo.join("notes.txt"), scope.join("notes.txt")).expect("fixture");
+    require_landed(&second).expect("clean landed");
+    assert_eq!(
+        require_landed(&first).expect_err("landed").to_string(),
+        "Check out the exact landed release commit"
+    );
+    fs::write(repo.join("crates/c.rs"), "pub const C: u8 = 3;\n").expect("fixture");
+    assert_eq!(lineage::read_source(&repo).expect("source")["dirty"], true);
+    // Only the top of the checkout reads as its source.
+    assert_eq!(lineage::read_source(&repo.join("crates")), None);
+    // Deleting a whole tracked input directory is an uncommitted change too.
+    fs::remove_file(repo.join("crates/c.rs")).expect("fixture");
+    assert_eq!(lineage::read_source(&repo).expect("source")["dirty"], false);
+    fs::remove_dir_all(repo.join("crates")).expect("fixture");
+    assert_eq!(lineage::read_source(&repo).expect("source")["dirty"], true);
+}
+
 #[test]
 fn source_dirty_follows_only_package_inputs() {
     let dir = scratch();

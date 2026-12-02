@@ -103,7 +103,7 @@ That install is an intentional rollback, and it needs the override: the running 
 keeps its own commit in `~/.ccs/deployed-build.json`
 (`crates/aac-files/src/deployed_build.rs`), and `postinstall` refuses a package whose
 recorded lineage does not contain that commit (the `running_problem` rule in
-`crates/aac-xtask/src/lineage.rs` and `scripts/deploy-lineage.js`). An older tarball never
+`crates/aac-files/src/install_gate.rs`, which `ai-account-center --postinstall` runs). An older tarball never
 contains it, so a plain install fails and npm keeps the current installation. Set
 `AAC_ALLOW_DEPLOY_REGRESSION=1` for that one install; the refusal message names the same
 switch, and [CONTRIBUTING.md](../CONTRIBUTING.md#deployment-lineage) documents it for an

@@ -1,6 +1,6 @@
 //! Deploy lineage (cut gap G20): the build an installed dashboard runs, recorded so the next
-//! installation can refuse a package that would remove it (`scripts/deploy-lineage.js`,
-//! `scripts/postinstall.js`). Source checkouts record nothing. The Rust port of
+//! installation can refuse a package that would remove it ([`crate::install_gate`], run by
+//! `ai-account-center --postinstall`). Source checkouts record nothing. The Rust port of
 //! `src/web-server/services/deployed-build.ts`: same validation, same directories, same record
 //! bytes, same unchanged-record shortcut.
 

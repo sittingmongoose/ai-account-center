@@ -19,8 +19,10 @@ X2 adds these commands; `scripts/dev-install.sh` now stages through `release sta
 
 The `check` commands accept `--root <directory>` for offline fixtures. Release
 APIs also accept explicit roots, installation directories and ledger directories.
-The existing npm lifecycle hooks remain in place until the lead switches callers.
-`ui-validate` uses the Rust bundle verifier.
+The lineage, postinstall and personal-detail JavaScript originals are deleted; the
+npm `postinstall` entry is a wrapper that runs the shipped
+`ai-account-center --postinstall`, and `crates/aac-files/src/install_gate.rs` is the
+one implementation of the refusal. `ui-validate` uses the Rust bundle verifier.
 
 The frozen hashed personal-detail policy, documentation contracts, one-file
 allowlist reasons and counted receipts live beside the Rust modules as JSON.

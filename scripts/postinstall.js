@@ -1,88 +1,40 @@
 #!/usr/bin/env node
 'use strict';
 
+// npm and bun run this as `postinstall`. Every check and the storage rules live in the shipped
+// command (`ai-account-center --postinstall`, aac_files::install_gate); this entry only finds it.
+// A checkout that has not been built yet has no command, and only prepares private storage.
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { spawnSync } = require('child_process');
 
-/** Installation prepares private storage; account imports remain explicit CLI actions. */
-function initializeAccountDirectory(env = process.env) {
-  const directory = env.CCS_DIR
-    ? path.resolve(env.CCS_DIR)
-    : path.join(path.resolve(env.CCS_HOME || os.homedir()), '.ccs');
+const root = path.resolve(__dirname, '..');
+const binary = path.join(
+  root,
+  'dist',
+  'native',
+  'ai-account-center' + (process.platform === 'win32' ? '.exe' : '')
+);
 
-  // Preserve existing configuration, permissions, symlinks and authentication.
-  // The current config loader supplies defaults until a setting is saved.
-  try {
-    if (!fs.statSync(directory).isDirectory()) {
-      throw new Error('Account configuration path is not a directory.');
-    }
-    return directory;
-  } catch (error) {
-    if (error.code !== 'ENOENT') throw error;
-  }
+if (fs.existsSync(binary)) {
+  const child = spawnSync(binary, ['--postinstall'], { stdio: 'inherit' });
+  process.exit(child.status ?? 1);
+}
 
-  // Never repair or replace a dangling link during installation.
-  try {
-    fs.lstatSync(directory);
-    throw new Error('Account configuration path is unavailable.');
-  } catch (error) {
-    if (error.code !== 'ENOENT') throw error;
-  }
+const checkout = fs.existsSync(path.join(root, '.git')) || fs.existsSync(path.join(root, 'src', 'ccs.ts'));
+if (!checkout) {
+  console.error('[X] AI Account Center storage could not be prepared: the package has no command.');
+  process.exit(1);
+}
 
+const directory = process.env.CCS_DIR
+  ? path.resolve(process.env.CCS_DIR)
+  : path.join(path.resolve(process.env.CCS_HOME || os.homedir()), '.ccs');
+try {
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
-  return directory;
+  console.log('[OK] AI Account Center storage is ready.');
+} catch (error) {
+  console.error(`[X] AI Account Center storage could not be prepared: ${error.message}`);
+  process.exit(1);
 }
-
-/**
- * Refuse a package that would remove the build this computer's dashboard runs. The failed
- * lifecycle script makes npm keep the previous installation (see deploy-lineage.js).
- */
-function checkInstalledLineage(packageRoot = path.resolve(__dirname, '..'), env = process.env) {
-  const { checkDeployLineage, isSourceCheckout } = require('./deploy-lineage');
-  if (isSourceCheckout(packageRoot)) return true;
-  const result = checkDeployLineage({ packageRoot, env });
-  if (result.message) {
-    console[result.ok ? 'log' : 'error'](`[${result.ok ? '!' : 'X'}] ${result.message}`);
-  }
-  return result.ok;
-}
-
-function checkInstalledDashboard(packageRoot, platform = process.platform) {
-  const { isSourceCheckout } = require('./deploy-lineage');
-  if (isSourceCheckout(packageRoot)) return;
-  const { bin } = JSON.parse(fs.readFileSync(path.join(packageRoot, 'package.json'), 'utf8'));
-  const names = ['ai-account-center', 'ccs', 'ccs-droid', 'ccsd', 'ccs-codex', 'ccsx', 'ccsxp'];
-  const suffix = platform === 'win32' ? '.exe' : '';
-  for (const name of names) {
-    if (bin?.[name] !== 'dist/native/' + name + suffix) {
-      throw new Error('Dashboard command metadata is invalid for this platform: ' + name);
-    }
-  }
-  for (const relative of [
-    ...Object.values(bin),
-    'dist/native/aac-http' + suffix,
-    'dist/ui/app/index.html',
-  ]) {
-    const file = fs.statSync(path.join(packageRoot, relative));
-    if (!file.isFile() || file.size === 0)
-      throw new Error('Incomplete dashboard package: ' + relative);
-  }
-}
-
-if (require.main === module) {
-  if (!checkInstalledLineage()) {
-    process.exitCode = 1;
-  } else {
-    try {
-      checkInstalledDashboard(path.resolve(__dirname, '..'));
-      initializeAccountDirectory();
-      console.log('[OK] AI Account Center storage is ready.');
-    } catch (error) {
-      console.error(`[X] AI Account Center storage could not be prepared: ${error.message}`);
-      process.exitCode = 1;
-    }
-  }
-}
-
-module.exports = { initializeAccountDirectory, checkInstalledLineage, checkInstalledDashboard };

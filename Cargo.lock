@@ -342,6 +342,7 @@ name = "aac-xtask"
 version = "0.1.0"
 dependencies = [
  "aac-core",
+ "aac-files",
  "aac-num",
  "aac-store",
  "base64 0.22.1",

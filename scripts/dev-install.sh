@@ -44,7 +44,7 @@ if [ "$PKG_MANAGER" = npm ] && [ -n "$PRODUCT_PATH" ]; then
 fi
 
 # Only committed builds of origin/main may be installed; refuse before the long build.
-node scripts/deploy-lineage.js preflight
+cargo run --locked -q -p aac-xtask -- release lineage preflight
 
 echo "[i] Building AI Account Center and the pinned Leptos dashboard..."
 bun run build:all
@@ -54,7 +54,7 @@ if [ "$SKIP_VALIDATE" = false ]; then
 fi
 
 # The installed postinstall repeats this check; bun may not run it for a global add.
-node scripts/deploy-lineage.js check
+cargo run --locked -q -p aac-xtask -- release lineage check
 
 # The build above is complete; do not invoke prepack a second time.
 # npm's JSON lists every packed file (about 290 KB), past Linux's 128 KB limit for

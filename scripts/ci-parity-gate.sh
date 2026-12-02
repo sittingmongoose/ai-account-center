@@ -51,10 +51,6 @@ if git show-ref --verify --quiet "refs/remotes/origin/$BASE_BRANCH"; then
   fi
 fi
 
-# Personal details (owner account names, computer names, home-network
-# prefixes) must not come back into tracked files. Hash-based, about 2 s.
-node scripts/personal-detail-guard.js
-
 
 # Rust never compiles on the VM (ubuntuserver), nor on any machine that sets
 # AAC_NO_LOCAL_RUST_BUILD=1. Every later step runs cargo there: build:server and
@@ -64,14 +60,17 @@ node scripts/personal-detail-guard.js
 # The full gate runs on the Nas1/1070ti landing host, and Push CI runs it plus
 # `cargo test --workspace` on every push.
 if [[ "$(hostname)" == "ubuntuserver" || "${AAC_NO_LOCAL_RUST_BUILD:-}" == "1" ]]; then
-  echo "[!] No local Rust builds on this machine ($(hostname)): the build, cargo and test steps are NOT CHECKED here."
-  echo "    Checked: branch ancestry, plans/ and the personal-detail guard."
+  echo "[!] No local Rust builds on this machine ($(hostname)): the build, cargo, guard and test steps are NOT CHECKED here."
+  echo "    Checked: branch ancestry and plans/."
   echo "    Run the full gate on the landing host (bun run validate:ci-parity on Nas1 or the 1070ti);"
   echo "    Push CI also runs it and cargo test --workspace after this push."
   echo "[OK] CI parity gate: source guards passed; the build and test steps belong to the landing gate."
   exit 0
 fi
 echo "[i] Running CI-parity local checks..."
+# Personal details (owner account names, computer names, home-network prefixes) must not
+# come back into tracked files. Hash-based, about 2 s; the policy is Rust (`check personal`).
+cargo run --locked -q -p aac-xtask -- check personal
 # `set -euo pipefail` above makes every step fail fast. Keep these commands
 # explicit so parity drift is visible when CI changes.
 bun run build:all

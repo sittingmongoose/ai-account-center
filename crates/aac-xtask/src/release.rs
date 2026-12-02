@@ -11,49 +11,16 @@ use std::{
     process::Command,
 };
 /// Current CLI name and retained migration command names.
-pub const COMMANDS: &[&str] = &[
-    "ai-account-center",
-    "ccs",
-    "ccs-droid",
-    "ccsd",
-    "ccs-codex",
-    "ccsx",
-    "ccsxp",
-];
+pub const COMMANDS: &[&str] = aac_files::install_gate::COMMANDS;
 fn suffix() -> &'static str {
     if cfg!(windows) { ".exe" } else { "" }
 }
 /// Validate native command metadata and required installed payloads.
 pub fn installed_dashboard(root: &Path) -> Result<()> {
-    if lineage::source_checkout(root) {
-        return Ok(());
-    }
-    let m = read_json(&root.join("package.json"))?;
-    for name in COMMANDS {
-        if m["bin"][name] != format!("dist/native/{name}{}", suffix()) {
-            return Err(
-                format!("Dashboard command metadata is invalid for this platform: {name}").into(),
-            );
-        }
-    }
-    let mut paths = m["bin"]
-        .as_object()
-        .ok_or("Invalid command metadata")?
-        .values()
-        .filter_map(Value::as_str)
-        .map(str::to_owned)
-        .collect::<Vec<_>>();
-    paths.extend([
-        format!("dist/native/aac-http{}", suffix()),
-        "dist/ui/app/index.html".into(),
-    ]);
-    for p in paths {
-        let m = fs::metadata(root.join(&p))?;
-        if !m.is_file() || m.len() == 0 {
-            return Err(format!("Incomplete dashboard package: {p}").into());
-        }
-    }
-    Ok(())
+    Ok(aac_files::install_gate::installed_dashboard(
+        root,
+        suffix(),
+    )?)
 }
 /// Verify installed agents and Cursor readers against release source and pins.
 pub fn verify_artifacts(root: &Path, installed: &Path) -> Result<Vec<String>> {
@@ -322,7 +289,7 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
             if !lineage::source_checkout(root) { lineage::print_verdict(lineage::check(root, &lineage::ccs_dir()?, std::env::var("AAC_ALLOW_DEPLOY_REGRESSION").as_deref() == Ok("1")))?; }
             (|| -> Result<()> {
                 installed_dashboard(root)?;
-                lineage::initialize(&lineage::ccs_dir()?)
+                Ok(lineage::initialize(&lineage::ccs_dir()?)?)
             })().map_err(|e| format!("AI Account Center storage could not be prepared: {e}"))?;
             println!("[OK] AI Account Center storage is ready."); Ok(())
         }

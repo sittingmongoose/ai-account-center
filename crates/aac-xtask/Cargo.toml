@@ -13,6 +13,7 @@ workspace = true
 
 [dependencies]
 aac-core.workspace = true
+aac-files.workspace = true
 aac-num.workspace = true
 aac-store.workspace = true
 base64 = "0.22"
