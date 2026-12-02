@@ -113,6 +113,13 @@
     ]
   },
   {
+    "word": "already-running",
+    "cause": null,
+    "sources": [
+      "crates/aac-http/src/public_auth/reset_routes.rs:SAFE_REASONS"
+    ]
+  },
+  {
     "word": "ambiguous_code_login",
     "cause": "signin_needed",
     "sources": [
