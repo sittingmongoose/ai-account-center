@@ -471,6 +471,23 @@ pub(crate) fn eligible_entries(
     found
 }
 
+/// The live saved logins a usage or reset read can use, or the login failure it reports.
+pub(crate) fn live_login_entries(
+    account: &str,
+    cache: &Map<String, Value>,
+    organization: Option<&str>,
+    now_ms: f64,
+) -> Result<Vec<Entry>, Unavailable> {
+    let found = eligible_entries(account, cache, false, organization, now_ms);
+    if !found.is_empty() {
+        return Ok(found);
+    }
+    if organization.is_some() && !eligible_entries(account, cache, false, None, now_ms).is_empty() {
+        return Err(Unavailable::new("unavailable"));
+    }
+    Err(Unavailable::new("needs_sign_in"))
+}
+
 // ---- Claude Code logins ---------------------------------------------------------------------
 
 const MAX_CODE_LOGIN_ROOTS: usize = 32;
@@ -649,6 +666,64 @@ mod tests {
             ["t1", "t3"]
         );
         assert!(eligible_entries(a, cache, true, Some(c), 0.0).is_empty());
+    }
+
+    #[test]
+    fn live_login_entries_call_only_an_expired_matching_login_sign_in() {
+        let account = "11111111-1111-1111-1111-111111111111";
+        let client = "22222222-2222-2222-2222-222222222222";
+        let organization = "33333333-3333-3333-3333-333333333333";
+        let key = |org: &str, scopes: &str| {
+            format!("acct:{account}|{client}:{org}:https://api.anthropic.com:{scopes}")
+        };
+        let expired = json!({
+            key(organization, "user:profile"): {"token":"expired","expiresAt": 1_000_000},
+        });
+        let expired = expired.as_object().unwrap();
+        let err = match live_login_entries(account, expired, Some(organization), 2_000_000.0) {
+            Ok(_) => panic!("an expired matching login is a sign-in failure"),
+            Err(err) => err,
+        };
+        assert_eq!(err.status, "needs_sign_in");
+
+        let foreign_or_malformed = json!({
+            key(organization, "user:inference"): {"token":"scopeless","expiresAt": 1_000_000},
+            format!("x{}", key(organization, "user:profile")): {"token":"malformed","expiresAt": 1_000_000},
+            key("44444444-4444-4444-4444-444444444444", "user:profile"): {"token":"other-org","expiresAt": 1_000_000},
+        });
+        let foreign_or_malformed = foreign_or_malformed.as_object().unwrap();
+        let err = match live_login_entries(account, foreign_or_malformed, Some(organization), 2_000_000.0) {
+            Ok(_) => panic!("a cache with no matching login is not signed out"),
+            Err(err) => err,
+        };
+        assert_eq!(err.status, "unavailable");
+    }
+
+    #[test]
+    fn live_login_entries_filter_the_organization_before_the_four_entry_cap() {
+        let account = "11111111-1111-1111-1111-111111111111";
+        let client = "22222222-2222-2222-2222-222222222222";
+        let target = "33333333-3333-3333-3333-333333333333";
+        let other = "44444444-4444-4444-4444-444444444444";
+        let key = |client: &str, org: &str| {
+            format!("acct:{account}|{client}:{org}:https://api.anthropic.com:user:profile")
+        };
+        let mut cache = Map::new();
+        for index in 0..4 {
+            let other_client = format!("22222222-2222-2222-2222-{:012x}", index + 1);
+            cache.insert(
+                key(&other_client, other),
+                json!({"token":format!("other{index}"),"expiresAt":9_000_000-i64::from(index)}),
+            );
+        }
+        cache.insert(
+            key(client, target),
+            json!({"token":"target","expiresAt":1_000_000}),
+        );
+        let found = live_login_entries(account, &cache, Some(target), 0.0)
+            .expect("the target organization survives the cap");
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].token, "target");
     }
 
     #[test]

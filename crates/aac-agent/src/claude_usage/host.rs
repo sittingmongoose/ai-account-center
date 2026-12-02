@@ -165,13 +165,8 @@ fn desktop_login(request: &Value) -> Result<DesktopLogin, Unavailable> {
     )?;
     let (account, cache) = desktop::decrypt_cache(&root)?;
     let now = super::now_ms() as f64;
-    let found = desktop::eligible_entries(&account, &cache, false, organization.as_deref(), now);
+    let found = desktop::live_login_entries(&account, &cache, organization.as_deref(), now)?;
     let Some(first) = found.first() else {
-        if organization.is_some()
-            && !desktop::eligible_entries(&account, &cache, false, None, now).is_empty()
-        {
-            return Err(unavailable());
-        }
         return Err(Unavailable::new("needs_sign_in"));
     };
     if desktop::resolve_profile_path(
@@ -360,11 +355,12 @@ async fn collect_desktop_inner(
     )?;
     let (account, cache) = desktop::decrypt_cache(&root)?;
     let now = super::now_ms() as f64;
-    let candidates = desktop::eligible_entries(&account, &cache, false, expected_organization, now);
+    let candidates = desktop::live_login_entries(&account, &cache, expected_organization, now);
     let saved_binding = desktop::login_binding(&json!(account), &Value::Object(cache.clone()));
     if expected_binding.is_some_and(|b| b != saved_binding) {
         return Err(unavailable());
     }
+    let candidates = candidates?;
     let checks = Checks {
         desktop: Some(DesktopCheck {
             id: request["profile"].clone(),
@@ -375,14 +371,6 @@ async fn collect_desktop_inner(
         }),
         saved: None,
     };
-    if candidates.is_empty() {
-        if expected_organization.is_some()
-            && !desktop::eligible_entries(&account, &cache, false, None, now).is_empty()
-        {
-            return Err(unavailable());
-        }
-        return Err(Unavailable::new("needs_sign_in"));
-    }
     let client = client()?;
     let mut forbidden = false;
     for entry in candidates {
