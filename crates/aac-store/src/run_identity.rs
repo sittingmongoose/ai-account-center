@@ -281,6 +281,7 @@ fn harness_word(written: &str) -> Option<&'static str> {
         "cursor" | "cursor-agent" => "cursor",
         "muse" => "muse",
         "omp" => "omp",
+        "acp" => "acp",
         "zcode" => "zcode",
         "antigravity" | "agy" => "antigravity",
         "opencode" => "opencode",
@@ -521,7 +522,7 @@ mod tests {
             { "model": "google/gemini-4-argon", "label": "Gemini 4 Argon", "family": "Gemini", "runtimes": ["antigravity"], "efforts": ["high"] },
             { "model": "alibaba/qwen3.8-max", "label": "Qwen 3.8 Max", "family": "Qwen", "runtimes": [], "efforts": [] },
             { "model": "alibaba/qwen4-max-preview", "label": "Qwen 4 Max Preview", "family": "Qwen", "runtimes": ["omp"], "efforts": [] },
-            { "model": "deepseek/deepseek-v4.1-flash", "label": "DeepSeek V4.1 Flash", "family": "DeepSeek", "runtimes": ["omp"], "efforts": [] },
+            { "model": "deepseek/deepseek-v4.1-flash", "label": "DeepSeek V4.1 Flash", "family": "DeepSeek", "runtimes": ["omp", "acp"], "efforts": [] },
             { "model": "zai/glm-5.3", "label": "GLM 5.3", "family": "GLM", "runtimes": ["zcode"], "efforts": ["max"] },
             { "model": "muse/muse-ember-1.0", "label": "Muse Ember 1.0", "family": "Muse", "runtimes": ["muse"], "efforts": ["max"] },
             { "model": "xai/grok-4.7", "label": "Grok 4.7", "family": "Grok", "runtimes": ["cursor", "grok"], "efforts": [] },
@@ -760,7 +761,7 @@ mod tests {
             Some(include_str!("../../../docs/agent-reports/catalog/model-aliases.json")),
         )
         .unwrap();
-        let table: [(&str, Option<&str>, Option<&str>, &str, Option<&str>); 35] = [
+        let table: [(&str, Option<&str>, Option<&str>, &str, Option<&str>); 41] = [
             (
                 "openai/gpt-6.1-sol",
                 Some("openai/gpt-6.1-sol"),
@@ -914,6 +915,34 @@ mod tests {
                 Some("zai"),
             ),
             (
+                "account:zai-individual-coding-plan/GLM-5.4",
+                Some("zai/glm-5.4"),
+                None,
+                "alias",
+                Some("zai"),
+            ),
+            (
+                "account:zai-individual-coding-plan\\GLM-5.4",
+                Some("zai/glm-5.4"),
+                None,
+                "alias",
+                Some("zai"),
+            ),
+            (
+                "builtin:bigmodel-coding-plan\\GLM-5.4",
+                Some("zai/glm-5.4"),
+                None,
+                "alias",
+                Some("zai"),
+            ),
+            (
+                "builtin:zai-coding-plan\\GLM-5.4",
+                Some("zai/glm-5.4"),
+                None,
+                "alias",
+                Some("zai"),
+            ),
+            (
                 "alibaba/qwen4-max-preview",
                 Some("alibaba/qwen4-max-preview"),
                 None,
@@ -936,6 +965,20 @@ mod tests {
             ),
             (
                 "deepseek-v4.1-flash",
+                Some("deepseek/deepseek-v4.1-flash"),
+                None,
+                "alias",
+                Some("deepseek"),
+            ),
+            (
+                "deepseek-v4-1-flash-1017",
+                Some("deepseek/deepseek-v4.1-flash"),
+                None,
+                "alias",
+                Some("deepseek"),
+            ),
+            (
+                "acpRegistry_mistral_vibe/deepseek-v4-1-flash-1017",
                 Some("deepseek/deepseek-v4.1-flash"),
                 None,
                 "alias",
@@ -977,35 +1020,37 @@ mod tests {
         assert_eq!(a.len(), 64);
     }
 
-    /// DeepSeek V4.1 Flash runs in OMP: the share catalog's runtime word must be the harness
-    /// word `harness_word` canonicalizes, the synthetic fixture must not drift from the share
-    /// catalog, and an `omp` run must identify as the DeepSeek family with its harness reported.
+    /// DeepSeek V4.1 Flash runs in OMP and ACP: the share catalog's runtime words must be harness
+    /// words `harness_word` canonicalizes, the synthetic fixture must not drift from the share
+    /// catalog, and those runs must identify as the DeepSeek family with their harness reported.
     #[test]
-    fn deepseek_runs_in_omp_and_the_fixture_matches_the_share_catalog() {
+    fn deepseek_runs_in_omp_and_acp_and_the_fixture_matches_the_share_catalog() {
         let packaged = Catalog::from_texts(
             Some(include_str!("../../../docs/agent-reports/catalog/models.json")),
             Some(include_str!("../../../docs/agent-reports/catalog/model-aliases.json")),
         )
         .unwrap();
         let share = packaged.model("deepseek/deepseek-v4.1-flash").unwrap();
-        assert_eq!(share.runtimes, ["omp"]);
+        assert_eq!(share.runtimes, ["omp", "acp"]);
         let fixture = catalog();
         assert_eq!(
             fixture.model("deepseek/deepseek-v4.1-flash").unwrap().runtimes,
             share.runtimes,
-            "the fixture's DeepSeek runtime word drifted from the share catalog"
+            "the fixture's DeepSeek runtime words drifted from the share catalog"
         );
-        let identity = identify(
-            &packaged,
-            &Written {
-                model: Some("deepseek/deepseek-v4.1-flash".into()),
-                harness: Some("omp".into()),
-                ..Written::default()
-            },
-        );
-        assert_eq!(identity.model_id.as_deref(), Some("deepseek/deepseek-v4.1-flash"));
-        assert_eq!(identity.model_family.as_deref(), Some("deepseek"));
-        assert_eq!(identity.harness.as_deref(), Some("omp"));
-        assert_eq!(identity.harness_source, "reported");
+        for harness in ["omp", "acp"] {
+            let identity = identify(
+                &packaged,
+                &Written {
+                    model: Some("deepseek/deepseek-v4.1-flash".into()),
+                    harness: Some(harness.into()),
+                    ..Written::default()
+                },
+            );
+            assert_eq!(identity.model_id.as_deref(), Some("deepseek/deepseek-v4.1-flash"));
+            assert_eq!(identity.model_family.as_deref(), Some("deepseek"));
+            assert_eq!(identity.harness.as_deref(), Some(harness));
+            assert_eq!(identity.harness_source, "reported");
+        }
     }
 }

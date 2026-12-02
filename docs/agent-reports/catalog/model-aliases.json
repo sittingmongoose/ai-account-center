@@ -148,7 +148,13 @@
     "glm-5.4": "zai/glm-5.4",
     "omp/glm-5.4": "zai/glm-5.4",
     "omp/zai/glm-5.4": "zai/glm-5.4",
-    "zcode/glm-5.4": "zai/glm-5.4"
+    "zcode/glm-5.4": "zai/glm-5.4",
+    "account:zai-individual-coding-plan/GLM-5.4": "zai/glm-5.4",
+    "account:zai-individual-coding-plan\\GLM-5.4": "zai/glm-5.4",
+    "builtin:bigmodel-coding-plan\\GLM-5.4": "zai/glm-5.4",
+    "builtin:zai-coding-plan\\GLM-5.4": "zai/glm-5.4",
+    "deepseek-v4-1-flash-1017": "deepseek/deepseek-v4.1-flash",
+    "acpRegistry_mistral_vibe/deepseek-v4-1-flash-1017": "deepseek/deepseek-v4.1-flash"
   },
   "effortSuffixes": [
     "-minimal",

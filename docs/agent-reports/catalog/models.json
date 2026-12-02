@@ -261,7 +261,8 @@
       "label": "DeepSeek V4.1 Flash",
       "family": "DeepSeek",
       "runtimes": [
-        "omp"
+        "omp",
+        "acp"
       ],
       "efforts": [],
       "prices": null,
