@@ -251,6 +251,9 @@ fn scan_db(collector: &mut Collector, db: &Path, immutable: bool) -> &'static st
         let Ok(events) = events else {
             // The grouped reads above already answered; failed records never confirm the
             // database, so they are read (and can send) again next scan.
+            if collector.expired() {
+                collector.truncated = true;
+            }
             return "ok";
         };
         let mut seen: std::collections::HashMap<String, u64> = std::collections::HashMap::new();
