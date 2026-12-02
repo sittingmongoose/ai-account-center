@@ -129,6 +129,12 @@ fn whole_ui_package_matches_the_legacy_builder() {
         fs::read(root.join(WORKER_PATH)).expect("worker source"),
         WORKER.as_bytes()
     );
+    assert!(
+        !root
+            .join("web-dashboard/public")
+            .join(ui::SW_RUNTIME)
+            .exists()
+    );
     let wasm_path = original["wasm"]["path"].as_str().expect("wasm path");
     assert_eq!(fs::read(output.join(wasm_path)).expect("wasm"), WASM_HEADER);
     assert_eq!(
@@ -178,6 +184,18 @@ fn whole_ui_package_matches_the_legacy_builder() {
         bundle::verify(&output).expect("verify again")["manifest"],
         next
     );
+}
+
+#[test]
+fn a_legacy_source_runtime_does_not_change_the_package_or_stamps() {
+    let fixture = fixture();
+    let root = fixture.path();
+    let original = ui::package_ui(root).expect("package");
+    let legacy = root.join("web-dashboard/public").join(ui::SW_RUNTIME);
+    fs::write(&legacy, b"stale runtime").expect("old generated copy");
+    assert_eq!(ui::package_ui(root).expect("package again"), original);
+    ui::validate_stamps(root).expect("validate the shipped runtime");
+    assert_eq!(fs::read(legacy).expect("old copy"), b"stale runtime");
 }
 
 #[test]

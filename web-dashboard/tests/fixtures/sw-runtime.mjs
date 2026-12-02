@@ -1,18 +1,24 @@
-// The service worker's runtime as the build writes it: crates/aac-sw compiled to WebAssembly and inlined into
-// web-dashboard/public/sw-runtime.js by `cargo run -p aac-xtask -- build ui` (ui:validate builds before these tests).
-// The node tests run that real worker against fake fetch/caches, so a missing build fails them instead of skipping.
+// The node tests run the packaged Rust worker against fake fetch/caches.
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 
-const runtimeUrl = new URL('../../public/sw-runtime.js', import.meta.url);
+const uiDir = new URL('../../../dist/ui/', import.meta.url);
 
-/** The built runtime's source; throws (and so fails the test) when the dashboard has not been built. */
+/** Read and check the shipped runtime before evaluating it. */
 export function runtimeSource() {
+	const runtimeUrl = new URL('sw-runtime.js', uiDir);
 	if (!fs.existsSync(runtimeUrl)) {
 		throw new Error(
-			'web-dashboard/public/sw-runtime.js is missing: build the dashboard first (cargo run -p aac-xtask -- build ui).'
+			'dist/ui/sw-runtime.js is missing: build the dashboard first (cargo run -p aac-xtask -- build ui).'
 		);
 	}
-	return fs.readFileSync(runtimeUrl, 'utf8');
+	const runtime = fs.readFileSync(runtimeUrl);
+	const manifest = JSON.parse(fs.readFileSync(new URL('ui-build-manifest.json', uiDir), 'utf8'));
+	const entry = manifest.files?.find((file) => file.path === 'sw-runtime.js');
+	if (!entry || entry.bytes !== runtime.length || entry.sha256 !== createHash('sha256').update(runtime).digest('hex')) {
+		throw new Error('The packaged sw-runtime.js does not match ui-build-manifest.json.');
+	}
+	return runtime.toString('utf8');
 }
 
 /** What a worker scope offers the runtime beyond the language's own globals (wasm-bindgen's glue reads these). */

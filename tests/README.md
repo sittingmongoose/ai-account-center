@@ -102,5 +102,8 @@ node --test web-dashboard/tests/*.test.mjs
 `bun run ui:validate` checks Rust formatting, helper tests, and that the bundle
 matches the current source and shell fingerprints. Helper tests do not
 establish a successful browser render, provider request, or actual account switch.
+After a full build from the current commit, `bash scripts/test-copied-dist.sh`
+copies `dist/` into a fresh checkout and checks that UI validation and release
+staging both succeed there.
 See the [dashboard guide](../web-dashboard/README.md),
 `aac-xtask build ui` (`crates/aac-xtask/src/ui.rs`) (stamps and bundle).

@@ -25,11 +25,17 @@ const INPUTS: &[&str] = &[
 const SKIP: &[&str] = &[".gitignore", ".npmignore", "package.json", "README.md"];
 /// Sorted POSIX paths, refusing symbolic links.
 pub fn list_files(root: &Path) -> Result<Vec<String>> {
+    list_files_except(root, None)
+}
+fn list_files_except(root: &Path, excluded: Option<&str>) -> Result<Vec<String>> {
     let mut out = Vec::new();
-    collect(root, "", &mut out)?;
+    collect(root, "", excluded, &mut out)?;
     Ok(out)
 }
-fn collect(root: &Path, rel: &str, out: &mut Vec<String>) -> Result<()> {
+fn collect(root: &Path, rel: &str, excluded: Option<&str>, out: &mut Vec<String>) -> Result<()> {
+    if excluded == Some(rel) {
+        return Ok(());
+    }
     let p = root.join(rel);
     let stat = match fs::symlink_metadata(&p) {
         Ok(s) => s,
@@ -51,6 +57,7 @@ fn collect(root: &Path, rel: &str, out: &mut Vec<String>) -> Result<()> {
                 } else {
                     format!("{rel}/{name}")
                 },
+                excluded,
                 out,
             )?
         }
@@ -98,7 +105,7 @@ pub fn fingerprint_inputs(root: &Path, inputs: &[String]) -> Result<Value> {
                 _ => (),
             }
         }
-        collect(root, &normalized, &mut files)?;
+        collect(root, &normalized, None, &mut files)?;
     }
     let mut rows = Vec::new();
     for p in files {
@@ -185,13 +192,18 @@ pub fn staged_app_files(crate_dir: &Path, id: &str) -> Result<BTreeMap<String, V
     }
     Ok(map)
 }
-/// Shell hash covers original service worker placeholders and the rendered frame.
-pub fn shell_fingerprint(public: &Path, app: &BTreeMap<String, Vec<u8>>) -> Result<Value> {
+fn public_shell_files(public: &Path) -> Result<Vec<String>> {
+    // Older builds left a generated copy beside the tracked public assets.
+    list_files_except(public, Some(SW_RUNTIME))
+}
+
+/// Hash the public sources (including the worker loader template) and the staged shell files.
+pub fn shell_fingerprint(public: &Path, staged: &BTreeMap<String, Vec<u8>>) -> Result<Value> {
     let mut rows = Vec::new();
-    for p in list_files(public)? {
+    for p in public_shell_files(public)? {
         rows.push((p.clone(), fs::read(public.join(p))?))
     }
-    rows.extend(app.iter().map(|(p, b)| (p.clone(), b.clone())));
+    rows.extend(staged.iter().map(|(p, b)| (p.clone(), b.clone())));
     Ok(hash_rows(rows))
 }
 /// Canonical pages and sorted requestable assets for the service worker.
@@ -281,7 +293,7 @@ fn leb(bytes: &[u8], at: &mut usize) -> Result<usize> {
 }
 /// The service worker crate, compiled by `build ui` beside the page (wasm-pack `--target no-modules`).
 pub const SW_CRATE: &str = "crates/aac-sw";
-/// The worker's runtime in the shell: wasm-bindgen's glue with the module inlined, written by [`write_sw_runtime`].
+/// The packaged worker runtime: wasm-bindgen's glue with the module inlined.
 pub const SW_RUNTIME: &str = "sw-runtime.js";
 /// The function `sw-runtime.js` defines and sw.js calls for the module's bytes.
 pub const SW_MODULE_FN: &str = "aacSwModule";
@@ -302,18 +314,12 @@ pub fn sw_runtime(glue: &str, wasm: &[u8]) -> String {
     )
 }
 
-/// Writes `web-dashboard/public/sw-runtime.js` from the worker's wasm-pack output (`crates/aac-sw/pkg`), before the
-/// shell is hashed, so a worker change always moves the shell build id. `false` when there is no worker build (a
-/// fixture checkout); the bundle verifier refuses a package without the runtime.
-pub fn write_sw_runtime(root: &Path) -> Result<bool> {
+/// Render the runtime from the worker build before stamping the shell.
+fn read_sw_runtime(root: &Path) -> Result<Vec<u8>> {
     let pkg = root.join(SW_CRATE).join("pkg");
-    let (glue, wasm) = (pkg.join("aac_sw.js"), pkg.join("aac_sw_bg.wasm"));
-    if !glue.is_file() || !wasm.is_file() {
-        return Ok(false);
-    }
-    let runtime = sw_runtime(&fs::read_to_string(glue)?, &strip_names(&fs::read(wasm)?)?);
-    fs::write(root.join("web-dashboard/public").join(SW_RUNTIME), runtime)?;
-    Ok(true)
+    let glue = fs::read_to_string(pkg.join("aac_sw.js"))?;
+    let wasm = strip_names(&fs::read(pkg.join("aac_sw_bg.wasm"))?)?;
+    Ok(sw_runtime(&glue, &wasm).into_bytes())
 }
 
 /// Remove only WebAssembly name custom sections.
@@ -546,12 +552,12 @@ fn capture(command: &mut Command) -> Result<String> {
     }
     Ok(String::from_utf8(out.stdout)?)
 }
-fn copy_tree(src: &Path, dst: &Path, skip: bool) -> Result<()> {
+fn copy_package_tree(src: &Path, dst: &Path) -> Result<()> {
     fs::create_dir_all(dst)?;
     for entry in fs::read_dir(src)? {
         let entry = entry?;
         let name = entry.file_name();
-        if skip && SKIP.contains(&name.to_string_lossy().as_ref()) {
+        if SKIP.contains(&name.to_string_lossy().as_ref()) {
             continue;
         }
         let metadata = fs::symlink_metadata(entry.path())?;
@@ -560,7 +566,7 @@ fn copy_tree(src: &Path, dst: &Path, skip: bool) -> Result<()> {
         }
         let dest = dst.join(name);
         if metadata.is_dir() {
-            copy_tree(&entry.path(), &dest, skip)?
+            copy_package_tree(&entry.path(), &dest)?
         } else {
             fs::copy(entry.path(), dest)?;
         }
@@ -697,19 +703,19 @@ pub fn package_ui(root: &Path) -> Result<Value> {
     let crate_dir = root.join("web-dashboard/leptos");
     let pkg = crate_dir.join("pkg");
     let public = root.join("web-dashboard/public");
-    // The worker is Rust (crates/aac-sw): write its runtime before the shell is hashed, so a worker change moves
-    // the shell build id and the packaged worker always carries the code this commit describes.
-    write_sw_runtime(root)?;
     let source = leptos_fingerprint(root)?;
     let wasm = strip_names(&fs::read(pkg.join("aac_web_bg.wasm"))?)?;
     fs::metadata(pkg.join("aac_web.js"))?;
     let wasm_hash = sha(&wasm);
     let id = &wasm_hash[..12];
-    let app = staged_app_files(&crate_dir, id)?;
-    let shell = shell_fingerprint(&public, &app)?;
+    let mut staged = staged_app_files(&crate_dir, id)?;
+    // A worker change rolls the cache id even when the page's WASM is unchanged.
+    staged.insert(SW_RUNTIME.into(), read_sw_runtime(root)?);
+    let shell = shell_fingerprint(&public, &staged)?;
     let shell_hash = shell["sha256"].as_str().ok_or("Missing shell hash")?;
-    let mut files = list_files(&public)?;
-    files.extend(app.keys().cloned());
+    let public_files = public_shell_files(&public)?;
+    let mut files = public_files.clone();
+    files.extend(staged.keys().cloned());
     files.extend(
         list_files(&pkg)?
             .into_iter()
@@ -726,7 +732,10 @@ pub fn package_ui(root: &Path) -> Result<Value> {
     );
     files.sort();
     files.dedup();
-    let precache = precache_list(&files, app.get("app/app.css").ok_or("Missing stylesheet")?);
+    let precache = precache_list(
+        &files,
+        staged.get("app/app.css").ok_or("Missing stylesheet")?,
+    );
     let sw = if public.join("sw.js").exists() {
         Some(stamped_sw(
             &fs::read_to_string(public.join("sw.js"))?,
@@ -740,16 +749,20 @@ pub fn package_ui(root: &Path) -> Result<Value> {
     if out.exists() {
         fs::remove_dir_all(&out)?
     }
-    copy_tree(&public, &out, false)?;
-    copy_tree(&pkg, &out.join("pkg").join(id), true)?;
+    for p in public_files {
+        let dest = out.join(&p);
+        fs::create_dir_all(dest.parent().ok_or("Missing public asset parent")?)?;
+        fs::copy(public.join(p), dest)?;
+    }
+    copy_package_tree(&pkg, &out.join("pkg").join(id))?;
     fs::write(pkg.join("aac_web_bg.wasm"), &wasm)?;
     fs::write(out.join("pkg").join(id).join("aac_web_bg.wasm"), &wasm)?;
     if let Some(sw) = sw {
         fs::write(out.join("sw.js"), sw)?
     }
-    for (p, b) in app {
+    for (p, b) in staged {
         let dest = out.join(p);
-        fs::create_dir_all(dest.parent().ok_or("Missing app parent")?)?;
+        fs::create_dir_all(dest.parent().ok_or("Missing staged asset parent")?)?;
         fs::write(dest, b)?;
     }
     let compressed = precompress_ui(&out)?;
@@ -887,7 +900,8 @@ pub fn build_ui(root: &Path) -> Result<Value> {
 }
 /// Validate source and shell stamps after the release lane's complete bundle verification.
 pub fn validate_stamps(root: &Path) -> Result<Value> {
-    let manifest_path = root.join("dist/ui/ui-build-manifest.json");
+    let dir = root.join("dist/ui");
+    let manifest_path = dir.join("ui-build-manifest.json");
     if !manifest_path.is_file() {
         return Err("The dashboard is not built. Run cargo run -p aac-xtask -- build ui.".into());
     }
@@ -900,10 +914,9 @@ pub fn validate_stamps(root: &Path) -> Result<Value> {
         );
     }
     let id = manifest["buildId"].as_str().ok_or("Missing build id")?;
-    let shell = shell_fingerprint(
-        &root.join("web-dashboard/public"),
-        &staged_app_files(&root.join("web-dashboard/leptos"), id)?,
-    )?;
+    let mut staged = staged_app_files(&root.join("web-dashboard/leptos"), id)?;
+    staged.insert(SW_RUNTIME.into(), fs::read(dir.join(SW_RUNTIME))?);
+    let shell = shell_fingerprint(&root.join("web-dashboard/public"), &staged)?;
     let hash = shell["sha256"].as_str().ok_or("Missing shell hash")?;
     if manifest["shell"] != shell || manifest["shellBuildId"] != hash[..12] {
         return Err(
@@ -988,21 +1001,17 @@ mod tests {
         assert!(runtime.is_ascii(), "the runtime is plain ASCII");
     }
 
-    /// package_ui writes the runtime from the worker's wasm-pack output, name section stripped, and leaves a
-    /// checkout without a worker build alone (the bundle verifier refuses a package without it).
+    /// The packaged runtime comes from the worker's wasm-pack output, with the name section stripped.
     #[test]
-    fn the_worker_runtime_is_written_from_the_worker_build_only() {
+    fn the_worker_runtime_is_rendered_from_the_worker_build() {
         let root = tempfile::tempdir().expect("fixture");
-        let public = root.path().join("web-dashboard/public");
-        fs::create_dir_all(&public).expect("fixture");
-        assert!(!write_sw_runtime(root.path()).expect("no worker build"));
-        assert!(!public.join(SW_RUNTIME).exists());
+        assert!(read_sw_runtime(root.path()).is_err());
         let pkg = root.path().join(SW_CRATE).join("pkg");
         fs::create_dir_all(&pkg).expect("fixture");
         fs::write(pkg.join("aac_sw.js"), "let wasm_bindgen;\n").expect("fixture");
         fs::write(pkg.join("aac_sw_bg.wasm"), NAMED_WASM).expect("fixture");
-        assert!(write_sw_runtime(root.path()).expect("worker build"));
-        let runtime = fs::read_to_string(public.join(SW_RUNTIME)).expect("runtime");
+        let runtime = String::from_utf8(read_sw_runtime(root.path()).expect("worker build"))
+            .expect("runtime");
         assert!(runtime.contains("let wasm_bindgen;\n"));
         assert_eq!(
             inlined_module(&runtime),

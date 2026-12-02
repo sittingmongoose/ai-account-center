@@ -519,9 +519,12 @@ fn stamped_dashboard(root: &Path, dir: &Path) -> Value {
     ui_source_fixture(root);
     let mut m = ui_fixture(dir, id, "000000000000");
     let shell = {
-        let app =
+        let mut staged =
             aac_xtask::ui::staged_app_files(&root.join("web-dashboard/leptos"), id).expect("app");
-        aac_xtask::ui::shell_fingerprint(&root.join("web-dashboard/public"), &app).expect("shell")
+        let worker = fs::read(dir.join(aac_xtask::ui::SW_RUNTIME)).expect("worker runtime");
+        staged.insert(aac_xtask::ui::SW_RUNTIME.into(), worker);
+        aac_xtask::ui::shell_fingerprint(&root.join("web-dashboard/public"), &staged)
+            .expect("shell")
     };
     let hash = shell["sha256"].as_str().expect("shell hash");
     let shell_id = &hash[..12];

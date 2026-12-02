@@ -109,8 +109,8 @@ jobs:
       - name: Build
         run: bun run build:all
 
-      - name: Validate Leptos dashboard
-        run: bun run ui:validate
+      - name: Validate and stage a copied dashboard build
+        run: bash scripts/test-copied-dist.sh
 
       # The history store's Rust crate has its own toolchain and target folder (crates/aac-store),
       # so its check keeps its own cache; the readers are covered by the workspace rust-tests job.

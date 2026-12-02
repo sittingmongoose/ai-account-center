@@ -42,8 +42,10 @@ fn fixture() -> (tempfile::TempDir, PathBuf) {
 /// Package the fixture and return the manifest the validator must accept.
 fn package(root: &Path) -> Value {
     let source = ui::leptos_fingerprint(root).expect("source stamp");
-    let app = ui::staged_app_files(&root.join("web-dashboard/leptos"), ID).expect("app");
-    let shell = ui::shell_fingerprint(&root.join("web-dashboard/public"), &app).expect("shell");
+    let mut staged = ui::staged_app_files(&root.join("web-dashboard/leptos"), ID).expect("app");
+    let runtime = b"// packaged runtime";
+    staged.insert(ui::SW_RUNTIME.into(), runtime.to_vec());
+    let shell = ui::shell_fingerprint(&root.join("web-dashboard/public"), &staged).expect("shell");
     let hash = shell["sha256"].as_str().expect("shell hash").to_string();
     let manifest = json!({
         "schemaVersion": 2,
@@ -57,6 +59,7 @@ fn package(root: &Path) -> Value {
         "shell": shell,
     });
     fs::create_dir_all(root.join("dist/ui")).expect("dist");
+    fs::write(root.join("dist/ui").join(ui::SW_RUNTIME), runtime).expect("worker runtime");
     fs::write(
         root.join("dist/ui/ui-build-manifest.json"),
         serde_json::to_vec_pretty(&manifest).expect("json"),
@@ -109,6 +112,18 @@ fn refuses_a_workspace_lock_change_after_the_build() {
     package(&root);
     ui::validate_stamps(&root).expect("built with these dependencies");
     fs::write(&workspace_lock, lock.replace("0.2.17", "0.2.18")).expect("workspace lock change");
+    assert_refused(&root, "source changed");
+}
+
+#[test]
+fn refuses_a_worker_source_change_with_an_unchanged_packaged_runtime() {
+    let (_tmp, root) = fixture();
+    let policy = root.join("crates/aac-sw/src/policy.rs");
+    fs::create_dir_all(policy.parent().expect("directory")).expect("worker source");
+    fs::write(&policy, "// original policy").expect("worker policy");
+    package(&root);
+    ui::validate_stamps(&root).expect("built with this policy");
+    fs::write(&policy, "// changed policy").expect("worker policy edit");
     assert_refused(&root, "source changed");
 }
 
@@ -259,28 +274,36 @@ fn identical_shell_inputs_produce_identical_worker_bytes() {
 fn hashes_the_real_packaged_shell_and_staged_frame() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let public = root.join("web-dashboard/public");
-    let app = ui::staged_app_files(&root.join("web-dashboard/leptos"), WASM_ID).expect("frame");
-    let first = ui::shell_fingerprint(&public, &app).expect("fingerprint");
-    assert_eq!(first, ui::shell_fingerprint(&public, &app).expect("repeat"));
+    let mut staged =
+        ui::staged_app_files(&root.join("web-dashboard/leptos"), WASM_ID).expect("frame");
+    staged.insert(ui::SW_RUNTIME.into(), b"// packaged runtime".to_vec());
+    let first = ui::shell_fingerprint(&public, &staged).expect("fingerprint");
+    assert_eq!(
+        first,
+        ui::shell_fingerprint(&public, &staged).expect("repeat")
+    );
     let hashed = first["files"].as_u64().expect("count");
-    // The floor keeps the whole shell set in view: 17 packaged public files plus the four
-    // staged app files after J-02a retired five page modules and release 64 the four dead
-    // ones (the generated sw-runtime.js joins only in a packaged build).
+    // The floor covers 17 public assets, four staged app files and the packaged worker.
     assert!(
-        hashed >= 21,
+        hashed >= 22,
         "expected the whole shell, hashed {hashed} files"
     );
     assert_eq!(
         hashed as usize,
-        ui::list_files(&public).expect("public files").len() + 4
+        ui::list_files(&public)
+            .expect("public files")
+            .iter()
+            .filter(|path| path.as_str() != ui::SW_RUNTIME)
+            .count()
+            + staged.len()
     );
     assert_ne!(
         &first["sha256"].as_str().expect("shell hash")[..12],
         WASM_ID
     );
-    let page = std::str::from_utf8(&app["app/index.html"]).expect("page");
+    let page = std::str::from_utf8(&staged["app/index.html"]).expect("page");
     assert!(page.contains(&format!("/pkg/{WASM_ID}/aac_web.js")));
-    let css_id = aac_xtask::build::sha(&app["app/app.css"]);
+    let css_id = aac_xtask::build::sha(&staged["app/app.css"]);
     assert!(page.contains(&format!("/app/app.css?v={}", &css_id[..12])));
     assert!(!page.contains("{{PKG}}") && !page.contains("{{CSS}}"));
 }

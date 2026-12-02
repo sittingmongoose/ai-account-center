@@ -14,12 +14,11 @@ fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-/// A public folder holding the worker's loader, its runtime and one module.
+/// A public folder holding the worker's loader and one module.
 fn shell_dir(files: &[(&str, &str)]) -> tempfile::TempDir {
     let dir = tempfile::tempdir().expect("fixture");
     let seed = [
         ("sw.js", "var BUILD_ID = '__AAC_BUILD_ID__';"),
-        (ui::SW_RUNTIME, "// runtime"),
         ("view-model.mjs", "export const a = 1;"),
     ];
     for (name, content) in seed.iter().chain(files) {
@@ -40,12 +39,18 @@ fn app_files(wasm_id: &str, css: &str) -> BTreeMap<String, Vec<u8>> {
 }
 
 /// The shell hash and the worker stamped with it.
-fn stamp(dir: &Path, wasm_id: &str, css: &str) -> (String, String) {
-    let shell = ui::shell_fingerprint(dir, &app_files(wasm_id, css)).expect("shell");
+fn stamp_with_runtime(dir: &Path, wasm_id: &str, css: &str, runtime: &str) -> (String, String) {
+    let mut staged = app_files(wasm_id, css);
+    staged.insert(ui::SW_RUNTIME.into(), runtime.as_bytes().to_vec());
+    let shell = ui::shell_fingerprint(dir, &staged).expect("shell");
     let hash = shell["sha256"].as_str().expect("hash").to_string();
     let source = fs::read_to_string(dir.join("sw.js")).expect("sw.js");
     let sw = ui::stamped_sw(&source, &hash[..12], None).expect("stamp");
     (hash, sw)
+}
+
+fn stamp(dir: &Path, wasm_id: &str, css: &str) -> (String, String) {
+    stamp_with_runtime(dir, wasm_id, css, "// runtime")
 }
 
 #[test]
@@ -64,18 +69,23 @@ fn identical_shell_inputs_give_an_identical_stamp() {
 #[test]
 fn the_stamp_is_taken_from_the_real_packaged_shell_and_frame_page_and_is_deterministic() {
     let public = repo().join("web-dashboard/public");
-    let app = ui::staged_app_files(&repo().join("web-dashboard/leptos"), WASM_ID).expect("app");
-    let a = ui::shell_fingerprint(&public, &app).expect("shell");
-    let b = ui::shell_fingerprint(&public, &app).expect("shell");
+    let mut staged =
+        ui::staged_app_files(&repo().join("web-dashboard/leptos"), WASM_ID).expect("app");
+    staged.insert(ui::SW_RUNTIME.into(), b"// runtime".to_vec());
+    let a = ui::shell_fingerprint(&public, &staged).expect("shell");
+    let b = ui::shell_fingerprint(&public, &staged).expect("shell");
     assert_eq!(a, b);
-    // The whole shell set is in view: every public file (sw.js, the runtime when built, every module) and each
-    // staged app file.
-    let expected = ui::list_files(&public).expect("public").len() + app.len();
+    let expected = ui::list_files(&public)
+        .expect("public")
+        .iter()
+        .filter(|path| path.as_str() != ui::SW_RUNTIME)
+        .count()
+        + staged.len();
     assert_eq!(a["files"], expected, "the shell hashes every packaged file");
     assert!(expected >= 10, "{expected} shell files");
     assert_ne!(&a["sha256"].as_str().expect("hash")[..12], WASM_ID);
     // The staged page starts that build's runtime and its stylesheet by content.
-    let page = String::from_utf8(app["app/index.html"].clone()).expect("page");
+    let page = std::str::from_utf8(&staged["app/index.html"]).expect("page");
     assert!(page.contains(&format!("/pkg/{WASM_ID}/aac_web.js")));
     let css = page.find("/app/app.css?v=").expect("stylesheet");
     let version = &page[css + 15..css + 27];
@@ -96,7 +106,6 @@ fn changing_any_one_shell_file_alone_rolls_the_service_worker() {
             "sw.js",
             "var BUILD_ID = '__AAC_BUILD_ID__'; // changed",
         ),
-        ("the worker runtime", ui::SW_RUNTIME, "// runtime v2"),
         ("a .mjs module", "view-model.mjs", "export const a = 2;"),
         ("a new .mjs file", "extra.mjs", "export const extra = true;"),
     ] {
@@ -107,6 +116,15 @@ fn changing_any_one_shell_file_alone_rolls_the_service_worker() {
         assert_ne!(after.0, before.0, "{name} rolls the shell");
         assert_ne!(after.1, before.1, "{name} rolls the worker");
     }
+}
+
+#[test]
+fn a_packaged_worker_runtime_change_alone_rolls_the_service_worker() {
+    let dir = shell_dir(&[]);
+    let before = stamp(dir.path(), WASM_ID, "body{}");
+    let after = stamp_with_runtime(dir.path(), WASM_ID, "body{}", "// runtime v2");
+    assert_ne!(after.0, before.0);
+    assert_ne!(after.1, before.1);
 }
 
 #[test]
