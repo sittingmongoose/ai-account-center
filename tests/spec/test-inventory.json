@@ -3066,6 +3066,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "native/aac-usage/src/read/decoded.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "native/aac-usage/src/read/sqlite.rs",
       "kind": "internal",
       "evidence": [],

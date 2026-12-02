@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 const SESSION: &str = "01a19f7c-b191-7a42-9bd9-c0b3dd7f3f33";
 const NAME: &str = "rollout-2026-11-03T03-38-31-01a19f7c-b191-7a42-9bd9-c0b3dd7f3f33.jsonl.zst";
@@ -21,8 +22,12 @@ fn env(home: &Path) -> Env {
 }
 
 fn request() -> Request {
+    request_deadline(60_000)
+}
+
+fn request_deadline(deadline_ms: u64) -> Request {
     protocol::parse_request(
-        json!({"kinds": ["codex"], "minDateMs": 1_790_000_000_000u64, "deadlineMs": 60_000})
+        json!({"kinds": ["codex"], "minDateMs": 1_790_000_000_000u64, "deadlineMs": deadline_ms})
             .to_string()
             .as_bytes(),
     )
@@ -164,6 +169,613 @@ fn read_in_calls(home: &Path, line_budget: Option<u64>, budget: f64, mut prints:
         }
     }
     panic!("the log was never read to its end");
+}
+
+#[test]
+fn a_resumed_archive_prepares_one_private_seekable_copy() {
+    let home = tempfile::tempdir().unwrap();
+    let ccs = home.path().join("test-ccs");
+    fs::create_dir(&ccs).unwrap();
+    let env = Env::from([
+        ("HOME".to_string(), home.path().to_string_lossy().into_owned()),
+        ("PATH".to_string(), String::new()),
+        ("CCS_HOME".to_string(), ccs.to_string_lossy().into_owned()),
+    ]);
+    let (_, decoded) = write_log(home.path(), 120, 16_000, "gpt-6.1-sol", true);
+    let mut ask = request();
+    ask.line_budget = Some(25);
+    let first = protocol::scan_persistent(&ask, home.path(), &env);
+    let first_prints = &first["kinds"]["codex"]["fingerprints"];
+    ask.fingerprints = json!({"codex":first_prints}).as_object().unwrap().clone();
+    let second = protocol::scan_persistent(&ask, home.path(), &env);
+    let prints = second["kinds"]["codex"]["fingerprints"].as_object().unwrap();
+    let print = prints.values().next().unwrap();
+    let from = print["readFrom"].as_u64().expect("resume");
+    let through = print["readThrough"].as_u64().expect("still partial");
+    assert!(through > from && through < decoded);
+    let cache = ccs.join("analytics-scan-index-v1-decoded");
+    let copies: Vec<_> = fs::read_dir(cache)
+        .expect("decoded archive")
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert_eq!(copies.len(), 1);
+    let saved = fs::metadata(&copies[0]).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(saved.permissions().mode() & 0o777, 0o600);
+    }
+    let identity = aac_usage::fsx::identity(&copies[0]).expect("cache file identity");
+    assert!(saved.len() >= decoded);
+
+    ask.fingerprints = json!({"codex":prints}).as_object().unwrap().clone();
+    let third = protocol::scan_persistent(&ask, home.path(), &env);
+    let prints = third["kinds"]["codex"]["fingerprints"].as_object().unwrap();
+    let print = prints.values().next().unwrap();
+    assert_eq!(print["readFrom"], through);
+    assert!(print["readThrough"].as_u64().unwrap() > through);
+    assert_eq!(
+        aac_usage::fsx::identity(&copies[0]),
+        Some(identity),
+        "the archive was decoded again"
+    );
+}
+
+#[test]
+fn a_corrupted_archive_invents_no_usage_and_reports_partial() {
+    let home = tempfile::tempdir().unwrap();
+    let ccs = home.path().join("test-ccs");
+    fs::create_dir(&ccs).unwrap();
+    let env = Env::from([
+        ("HOME".to_string(), home.path().to_string_lossy().into_owned()),
+        ("PATH".to_string(), String::new()),
+        ("CCS_HOME".to_string(), ccs.to_string_lossy().into_owned()),
+    ]);
+    let (path, _) = write_log(home.path(), 120, 16_000, "gpt-6.1-sol", true);
+    let mut ask = request();
+    ask.line_budget = Some(25);
+    let first = protocol::scan_persistent(&ask, home.path(), &env);
+    ask.fingerprints = json!({"codex": &first["kinds"]["codex"]["fingerprints"]})
+        .as_object()
+        .unwrap()
+        .clone();
+    // The resumed scan prepares the seekable decoded copy of the good archive.
+    let second = protocol::scan_persistent(&ask, home.path(), &env);
+    let cache = ccs.join("analytics-scan-index-v1-decoded");
+    assert_eq!(fs::read_dir(&cache).unwrap().count(), 1, "copy prepared");
+
+    // The archive is destroyed in place, keeping its size and mtime so the saved resume
+    // point is still offered. The next resumed scan must refuse it honestly: no rows
+    // invented from the stale copy, the kind reports partial, the copy is dropped.
+    let stamp = fs::metadata(&path).unwrap().modified().unwrap();
+    let len = fs::metadata(&path).unwrap().len() as usize;
+    let garbage: Vec<u8> = b"not a zstd archive at all, just damaged bytes"
+        .iter()
+        .cycle()
+        .take(len)
+        .cloned()
+        .collect();
+    fs::write(&path, garbage).unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(stamp)
+        .unwrap();
+    ask.fingerprints = json!({"codex": &second["kinds"]["codex"]["fingerprints"]})
+        .as_object()
+        .unwrap()
+        .clone();
+    let third = protocol::scan_persistent(&ask, home.path(), &env);
+    let mut totals = Totals::default();
+    add(&mut totals, &third);
+    assert_eq!(totals, Totals::default(), "no usage invented: {third}");
+    assert_eq!(third["kinds"]["codex"]["partial"], true, "{third}");
+    // The rewrite changed the print's head/tail, so no resume is offered and the decoded
+    // cache is never consulted on this path: the stale copy stays on disk, unserved,
+    // until the cache's eight-entry eviction reaches it. Reuse is impossible without a
+    // whole-archive fingerprint match (the unit tests in read/decoded.rs cover the
+    // resume-offered path, where the copy is dropped and rebuilt).
+}
+
+/// `lines` with a caller-chosen starting instant, so two logs can differ only in their
+/// timestamps (same decoded byte lengths, different usage hours).
+fn lines_at(base_ms: i64, turns: u64, filler: usize, model: &str) -> Vec<String> {
+    let mut out = vec![
+        json!({"timestamp": chrono_like(base_ms), "type": "session_meta",
+               "payload": {"id": SESSION, "model_provider": "openai", "cwd": "/home/u/proj"}})
+        .to_string(),
+        json!({"timestamp": chrono_like(base_ms), "type": "turn_context", "payload": {"model": model}}).to_string(),
+    ];
+    let pad = "x".repeat(filler);
+    for turn in 1..=turns {
+        let stamp = chrono_like(base_ms + (turn as i64) * 10_000);
+        out.push(
+            json!({"timestamp": stamp, "type": "response_item", "payload": {"type": "message", "content": pad}})
+                .to_string(),
+        );
+        out.push(
+            json!({"timestamp": stamp, "type": "event_msg", "payload": {"type": "token_count", "info": {
+                "total_token_usage": {"input_tokens": turn * 1000, "cached_input_tokens": turn * 900,
+                                      "output_tokens": turn * 10, "reasoning_output_tokens": 0},
+                "last_token_usage": {"input_tokens": 1000, "cached_input_tokens": 900,
+                                     "output_tokens": 10, "reasoning_output_tokens": 0}}}})
+            .to_string(),
+        );
+    }
+    out
+}
+
+/// One zstd skippable frame: magic, little-endian size, payload. Decoders skip it, so it
+/// pads an archive's edges without adding decoded bytes.
+fn skippable(fill: &[u8]) -> Vec<u8> {
+    let mut frame = Vec::with_capacity(8 + fill.len());
+    frame.extend_from_slice(&0x184d_2a50u32.to_le_bytes());
+    frame.extend_from_slice(&(fill.len() as u32).to_le_bytes());
+    frame.extend_from_slice(fill);
+    frame
+}
+
+/// An archive whose first and last bytes never reach the inner log frame: the resume
+/// print's 256-byte head/tail samples and the decoded copy's old 64 KiB edge samples are
+/// identical whatever the inner frame holds. Total size is fixed by padding.
+fn sandwiched_log(decoded: &[u8]) -> Vec<u8> {
+    let inner = zstd::bulk::compress(decoded, 1).unwrap();
+    const SLOT: usize = 65_536;
+    assert!(inner.len() + 8 <= SLOT, "inner frame fits its slot");
+    let mut archive = skippable(&vec![0u8; 70_000]);
+    archive.extend_from_slice(&inner);
+    archive.extend_from_slice(&skippable(&vec![0u8; SLOT - inner.len() - 8]));
+    archive.extend_from_slice(&skippable(&vec![0u8; 70_000]));
+    archive
+}
+
+/// REVIEW-r20 R20-3 end to end: an archive rewritten after the saved offset, between its
+/// unchanged edges and at the same size and mtime, is offered a resume by the print gate;
+/// the decoded copy must then be rebuilt from the new bytes, never served stale. Only a
+/// hash of every compressed byte can tell the two archives apart. (A rewrite of the
+/// already-read prefix is the next test: that one must restart instead.)
+#[test]
+fn an_interior_rewrite_resumes_from_current_bytes_not_the_saved_copy() {
+    let home = tempfile::tempdir().unwrap();
+    let ccs = home.path().join("test-ccs");
+    fs::create_dir(&ccs).unwrap();
+    let env = Env::from([
+        ("HOME".to_string(), home.path().to_string_lossy().into_owned()),
+        ("PATH".to_string(), String::new()),
+        ("CCS_HOME".to_string(), ccs.to_string_lossy().into_owned()),
+    ]);
+    let joined = |lines: &[String]| -> Vec<u8> {
+        lines
+            .iter()
+            .flat_map(|line| [line.as_bytes(), b"\n".as_slice()])
+            .flatten()
+            .copied()
+            .collect()
+    };
+    // Archive B agrees with A for its first 60 turns (well past the saved offset) and
+    // moves the rest two hours later: the saved parser state stays valid, the copy does not.
+    let a_lines = lines_at(1_793_677_111_000, 120, 16_000, "gpt-6.1-sol");
+    let later = lines_at(1_793_677_111_000 + 2 * 3_600_000, 120, 16_000, "gpt-6.1-sol");
+    let mut b_lines = a_lines.clone();
+    for turn in 61..=120usize {
+        let first = 2 + 2 * (turn - 1);
+        b_lines[first] = later[first].clone();
+        b_lines[first + 1] = later[first + 1].clone();
+    }
+    let decoded_a = joined(&a_lines);
+    let decoded_b = joined(&b_lines);
+    assert_eq!(decoded_a.len(), decoded_b.len());
+    let archive_a = sandwiched_log(&decoded_a);
+    let archive_b = sandwiched_log(&decoded_b);
+    assert_eq!(archive_a.len(), archive_b.len());
+    assert_eq!(&archive_a[..256], &archive_b[..256], "same print head");
+    assert_eq!(
+        &archive_a[archive_a.len() - 256..],
+        &archive_b[archive_b.len() - 256..],
+        "same print tail"
+    );
+
+    let path = home.path().join(".codex/sessions/2026/11/03").join(NAME);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, &archive_a).unwrap();
+
+    let mut prints: Map<String, Value> = Map::new();
+    let mut totals = Totals::default();
+    let step = |prints: &mut Map<String, Value>, totals: &mut Totals| -> bool {
+        let mut ask = request();
+        ask.fingerprints = json!({ "codex": prints.clone() }).as_object().unwrap().clone();
+        ask.line_budget = Some(25);
+        let answer = protocol::scan_persistent(&ask, home.path(), &env);
+        assert!(!answer.to_string().contains(SESSION));
+        let fresh = answer["kinds"]["codex"]["fingerprints"].as_object().unwrap().clone();
+        for (key, print) in &fresh {
+            match print.get("readFrom").and_then(Value::as_u64) {
+                Some(from) => assert_eq!(
+                    prints.get(key).and_then(|p| p["readThrough"].as_u64()),
+                    Some(from),
+                    "a resumed answer starts where the last one stopped"
+                ),
+                None => *totals = Totals::default(),
+            }
+            prints.insert(key.clone(), print.clone());
+        }
+        add(totals, &answer);
+        !fresh.is_empty() && fresh.values().all(|p| p.get("readThrough").is_none())
+    };
+
+    // Two part-reads of archive A: the second prepares the seekable decoded copy.
+    assert!(!step(&mut prints, &mut totals));
+    assert!(!step(&mut prints, &mut totals));
+    let counted_before = totals.sessions[4];
+    assert!(
+        counted_before > 0 && counted_before < 60,
+        "the rewrite is after the saved offset"
+    );
+    let cache = ccs.join("analytics-scan-index-v1-decoded");
+    assert_eq!(fs::read_dir(&cache).unwrap().count(), 1, "copy prepared");
+
+    let stamp = fs::metadata(&path).unwrap().modified().unwrap();
+    fs::write(&path, &archive_b).unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(stamp)
+        .unwrap();
+
+    for _ in 0..100 {
+        if step(&mut prints, &mut totals) {
+            break;
+        }
+    }
+    assert_eq!(totals.sessions[4], 120, "every turn counted once: {totals:?}");
+    let b_hour: u64 = totals
+        .hours
+        .iter()
+        .filter(|((hour, _), _)| hour == "2026-11-03 05:00")
+        .map(|(_, cell)| cell[4])
+        .sum();
+    assert_eq!(
+        b_hour, 60,
+        "turns after the rewrite come from the new archive, not the saved copy: {totals:?}"
+    );
+}
+
+/// REVIEW-aac-agent16 Medium 1: the same interior rewrite, but the new archive's turn
+/// context names a different model. The saved parser state (model, cumulative totals)
+/// describes the old bytes, so a resume must be refused and the file read fresh: every
+/// row then belongs to the new model. Serving the rebuilt copy with the old state would
+/// attribute the resumed turns to the old model.
+#[test]
+fn an_interior_rewrite_of_the_model_restarts_with_a_clean_parser_state() {
+    let home = tempfile::tempdir().unwrap();
+    let ccs = home.path().join("test-ccs");
+    fs::create_dir(&ccs).unwrap();
+    let env = Env::from([
+        ("HOME".to_string(), home.path().to_string_lossy().into_owned()),
+        ("PATH".to_string(), String::new()),
+        ("CCS_HOME".to_string(), ccs.to_string_lossy().into_owned()),
+    ]);
+    let joined = |model: &str| -> Vec<u8> {
+        lines_at(1_793_677_111_000, 120, 16_000, model)
+            .iter()
+            .flat_map(|line| [line.as_bytes(), b"\n".as_slice()])
+            .flatten()
+            .copied()
+            .collect()
+    };
+    let archive_a = sandwiched_log(&joined("gpt-6.1-sol"));
+    let archive_b = sandwiched_log(&joined("gpt-6.2-sol"));
+    assert_eq!(archive_a.len(), archive_b.len());
+    assert_eq!(&archive_a[..256], &archive_b[..256], "same print head");
+    assert_eq!(
+        &archive_a[archive_a.len() - 256..],
+        &archive_b[archive_b.len() - 256..],
+        "same print tail"
+    );
+
+    let path = home.path().join(".codex/sessions/2026/11/03").join(NAME);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, &archive_a).unwrap();
+
+    let mut prints: Map<String, Value> = Map::new();
+    let mut totals = Totals::default();
+    let step = |prints: &mut Map<String, Value>, totals: &mut Totals| -> bool {
+        let mut ask = request();
+        ask.fingerprints = json!({ "codex": prints.clone() }).as_object().unwrap().clone();
+        ask.line_budget = Some(25);
+        let answer = protocol::scan_persistent(&ask, home.path(), &env);
+        let fresh = answer["kinds"]["codex"]["fingerprints"].as_object().unwrap().clone();
+        for (key, print) in &fresh {
+            match print.get("readFrom").and_then(Value::as_u64) {
+                Some(from) => assert_eq!(
+                    prints.get(key).and_then(|p| p["readThrough"].as_u64()),
+                    Some(from),
+                    "a resumed answer starts where the last one stopped"
+                ),
+                None => *totals = Totals::default(),
+            }
+            prints.insert(key.clone(), print.clone());
+        }
+        add(totals, &answer);
+        !fresh.is_empty() && fresh.values().all(|p| p.get("readThrough").is_none())
+    };
+
+    assert!(!step(&mut prints, &mut totals));
+    assert!(!step(&mut prints, &mut totals));
+    assert!(totals.sessions[4] > 0 && totals.sessions[4] < 120);
+    let cache = ccs.join("analytics-scan-index-v1-decoded");
+    assert_eq!(fs::read_dir(&cache).unwrap().count(), 1, "copy prepared");
+
+    let stamp = fs::metadata(&path).unwrap().modified().unwrap();
+    fs::write(&path, &archive_b).unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(stamp)
+        .unwrap();
+
+    for _ in 0..100 {
+        if step(&mut prints, &mut totals) {
+            break;
+        }
+    }
+    assert_eq!(totals.sessions[4], 120, "every turn counted once: {totals:?}");
+    assert!(
+        totals.hours.keys().all(|(_, model)| model == "gpt-6.2-sol"),
+        "a changed archive restarts clean, so no row keeps the old model: {totals:?}"
+    );
+}
+
+/// Medium 1 on the streaming path (no scan index, so no decoded copy): the discarded
+/// prefix is hashed as it passes, and a rewrite of the already-read model line refuses
+/// the saved state there too.
+#[test]
+fn a_streamed_resume_also_refuses_a_rewritten_prefix() {
+    let home = tempfile::tempdir().unwrap();
+    let joined = |model: &str| -> Vec<u8> {
+        lines_at(1_793_677_111_000, 120, 16_000, model)
+            .iter()
+            .flat_map(|line| [line.as_bytes(), b"\n".as_slice()])
+            .flatten()
+            .copied()
+            .collect()
+    };
+    let archive_a = sandwiched_log(&joined("gpt-6.1-sol"));
+    let archive_b = sandwiched_log(&joined("gpt-6.2-sol"));
+    assert_eq!(archive_a.len(), archive_b.len());
+
+    let path = home.path().join(".codex/sessions/2026/11/03").join(NAME);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, &archive_a).unwrap();
+
+    let mut prints: Map<String, Value> = Map::new();
+    let mut totals = Totals::default();
+    let step = |prints: &mut Map<String, Value>, totals: &mut Totals| -> bool {
+        let mut ask = request();
+        ask.fingerprints = json!({ "codex": prints.clone() }).as_object().unwrap().clone();
+        ask.line_budget = Some(25);
+        let answer = protocol::scan(&ask, home.path(), &env(home.path()));
+        let fresh = answer["kinds"]["codex"]["fingerprints"].as_object().unwrap().clone();
+        for (key, print) in &fresh {
+            match print.get("readFrom").and_then(Value::as_u64) {
+                Some(from) => assert_eq!(
+                    prints.get(key).and_then(|p| p["readThrough"].as_u64()),
+                    Some(from),
+                    "a resumed answer starts where the last one stopped"
+                ),
+                None => *totals = Totals::default(),
+            }
+            prints.insert(key.clone(), print.clone());
+        }
+        add(totals, &answer);
+        !fresh.is_empty() && fresh.values().all(|p| p.get("readThrough").is_none())
+    };
+
+    assert!(!step(&mut prints, &mut totals));
+    assert!(!step(&mut prints, &mut totals));
+    assert!(totals.sessions[4] > 0 && totals.sessions[4] < 120);
+
+    let stamp = fs::metadata(&path).unwrap().modified().unwrap();
+    fs::write(&path, &archive_b).unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(stamp)
+        .unwrap();
+
+    for _ in 0..100 {
+        if step(&mut prints, &mut totals) {
+            break;
+        }
+    }
+    assert_eq!(totals.sessions[4], 120, "every turn counted once: {totals:?}");
+    assert!(
+        totals.hours.keys().all(|(_, model)| model == "gpt-6.2-sol"),
+        "a streamed resume also restarts clean on a rewritten prefix: {totals:?}"
+    );
+}
+
+/// `sandwiched_log` written to a file with a 1 GiB skippable tail instead of a vector.
+fn write_giant_sandwiched(path: &Path, decoded: &[u8]) {
+    let inner = zstd::bulk::compress(decoded, 1).unwrap();
+    const SLOT: usize = 65_536;
+    assert!(inner.len() + 8 <= SLOT, "inner frame fits its slot");
+    let mut file = fs::File::create(path).unwrap();
+    file.write_all(&skippable(&vec![0u8; 70_000])).unwrap();
+    file.write_all(&inner).unwrap();
+    file.write_all(&skippable(&vec![0u8; SLOT - inner.len() - 8])).unwrap();
+    file.write_all(&0x184d_2a50u32.to_le_bytes()).unwrap();
+    file.write_all(&(1u32 << 30).to_le_bytes()).unwrap();
+    let zeros = [0u8; 1 << 20];
+    for _ in 0..1024 {
+        file.write_all(&zeros).unwrap();
+    }
+}
+
+/// One persistent scan step at a caller-chosen deadline, merging as the server does.
+fn persistent_step(
+    home: &Path,
+    env: &Env,
+    prints: &mut Map<String, Value>,
+    totals: &mut Totals,
+    deadline_ms: u64,
+    line_budget: Option<u64>,
+) -> (bool, Duration) {
+    let mut ask = request_deadline(deadline_ms);
+    ask.fingerprints = json!({ "codex": prints.clone() }).as_object().unwrap().clone();
+    ask.line_budget = line_budget;
+    let start = Instant::now();
+    let answer = protocol::scan_persistent(&ask, home, env);
+    let elapsed = start.elapsed();
+    assert_ne!(answer["stalled"], true, "scan stalled: {answer}");
+    let fresh = answer["kinds"]["codex"]["fingerprints"].as_object().unwrap().clone();
+    for (key, print) in &fresh {
+        match print.get("readFrom").and_then(Value::as_u64) {
+            Some(from) => assert_eq!(
+                prints.get(key).and_then(|p| p["readThrough"].as_u64()),
+                Some(from),
+                "a resumed answer starts where the last one stopped"
+            ),
+            None => *totals = Totals::default(),
+        }
+        prints.insert(key.clone(), print.clone());
+    }
+    add(totals, &answer);
+    let done = !fresh.is_empty() && fresh.values().all(|p| p.get("readThrough").is_none());
+    (done, elapsed)
+}
+
+fn saved_through(prints: &Map<String, Value>) -> u64 {
+    prints
+        .values()
+        .next()
+        .and_then(|print| print["readThrough"].as_u64())
+        .unwrap_or_else(|| panic!("checkpoint in {prints:?}"))
+}
+
+fn persistent_env(home: &Path, ccs: &Path) -> Env {
+    Env::from([
+        ("HOME".to_string(), home.to_string_lossy().into_owned()),
+        ("PATH".to_string(), String::new()),
+        ("CCS_HOME".to_string(), ccs.to_string_lossy().into_owned()),
+    ])
+}
+
+/// REVIEW-aac-codex-decoded Finding 2: a resumed scan of a 1 GiB archive at the shortest
+/// supported deadline must stop inside that deadline and still make progress. Cache
+/// work that runs to its own 1 s allowance and then extends the collector deadline
+/// overshoots `deadlineMs` by up to a second (and trips the binary watchdog).
+#[test]
+fn a_giant_archive_resume_stops_inside_a_one_second_deadline() {
+    let home = tempfile::tempdir().unwrap();
+    let ccs = home.path().join("test-ccs");
+    fs::create_dir(&ccs).unwrap();
+    let env = persistent_env(home.path(), &ccs);
+    let decoded: Vec<u8> = lines_at(1_793_677_111_000, 120, 16_000, "gpt-6.1-sol")
+        .iter()
+        .flat_map(|line| [line.as_bytes(), b"\n".as_slice()])
+        .flatten()
+        .copied()
+        .collect();
+    let path = home.path().join(".codex/sessions/2026/11/03").join(NAME);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    write_giant_sandwiched(&path, &decoded);
+
+    let mut prints = Map::new();
+    let mut totals = Totals::default();
+    assert!(!persistent_step(home.path(), &env, &mut prints, &mut totals, 60_000, Some(25)).0);
+    let before = saved_through(&prints);
+    let counted = totals.sessions[4];
+
+    let (done, elapsed) = persistent_step(home.path(), &env, &mut prints, &mut totals, 1_000, None);
+    assert!(
+        elapsed <= Duration::from_millis(1_250),
+        "a 1000 ms scan must stop at its deadline, took {elapsed:?}"
+    );
+    assert!(
+        done || saved_through(&prints) > before,
+        "the resumed scan made progress"
+    );
+    assert!(totals.sessions[4] > counted, "new turns were counted: {totals:?}");
+}
+
+/// A single-frame log whose filler barely compresses, so decoding or hashing the whole
+/// archive takes seconds in a debug build: `turns` x 32 KiB of pseudo-random filler.
+fn write_big_single_frame(path: &Path, turns: u64) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut encoder = zstd::stream::write::Encoder::new(fs::File::create(path).unwrap(), 1).unwrap();
+    let base_ms = 1_793_677_111_000i64;
+    for line in [
+        json!({"timestamp": chrono_like(base_ms), "type": "session_meta",
+               "payload": {"id": SESSION, "model_provider": "openai", "cwd": "/home/u/proj"}})
+        .to_string(),
+        json!({"timestamp": chrono_like(base_ms), "type": "turn_context", "payload": {"model": "gpt-6.1-sol"}})
+            .to_string(),
+    ] {
+        encoder.write_all(line.as_bytes()).unwrap();
+        encoder.write_all(b"\n").unwrap();
+    }
+    let alphabet = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+/";
+    let mut state = 0x9e37_79b9_7f4a_7c15u64;
+    for turn in 1..=turns {
+        let stamp = chrono_like(base_ms + (turn as i64) * 10_000);
+        let filler: String = (0..32_000)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                alphabet[((state >> 11) % 64) as usize] as char
+            })
+            .collect();
+        for line in [
+            json!({"timestamp": stamp, "type": "response_item", "payload": {"type": "message", "content": filler}})
+                .to_string(),
+            json!({"timestamp": stamp, "type": "event_msg", "payload": {"type": "token_count", "info": {
+                "total_token_usage": {"input_tokens": turn * 1000, "cached_input_tokens": turn * 900,
+                                      "output_tokens": turn * 10, "reasoning_output_tokens": 0},
+                "last_token_usage": {"input_tokens": 1000, "cached_input_tokens": 900,
+                                     "output_tokens": 10, "reasoning_output_tokens": 0}}}})
+            .to_string(),
+        ] {
+            encoder.write_all(line.as_bytes()).unwrap();
+            encoder.write_all(b"\n").unwrap();
+        }
+    }
+    encoder.finish().unwrap();
+}
+
+/// Finding 2 on an ordinary single-frame log at 2000 ms: whole-archive cache work on
+/// the resume must stay inside the scan's own deadline (leaving streaming the rest),
+/// not run a full allowance first and push the collector deadline out by that much.
+#[test]
+fn a_big_single_frame_resume_stops_inside_a_two_second_deadline() {
+    let home = tempfile::tempdir().unwrap();
+    let ccs = home.path().join("test-ccs");
+    fs::create_dir(&ccs).unwrap();
+    let env = persistent_env(home.path(), &ccs);
+    let path = home.path().join(".codex/sessions/2026/11/03").join(NAME);
+    write_big_single_frame(&path, 2_000);
+
+    let mut prints = Map::new();
+    let mut totals = Totals::default();
+    assert!(!persistent_step(home.path(), &env, &mut prints, &mut totals, 60_000, Some(25)).0);
+    let before = saved_through(&prints);
+    let counted = totals.sessions[4];
+
+    let (done, elapsed) = persistent_step(home.path(), &env, &mut prints, &mut totals, 2_000, None);
+    assert!(
+        elapsed <= Duration::from_millis(2_250),
+        "a 2000 ms scan must stop at its deadline, took {elapsed:?}"
+    );
+    assert!(
+        done || saved_through(&prints) > before,
+        "the resumed scan made progress"
+    );
+    assert!(totals.sessions[4] > counted, "new turns were counted: {totals:?}");
 }
 
 #[test]
