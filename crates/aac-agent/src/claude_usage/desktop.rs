@@ -472,6 +472,10 @@ pub(crate) fn eligible_entries(
 }
 
 /// The live saved logins a usage or reset read can use, or the login failure it reports.
+/// `needs_sign_in` means the cache holds a well-formed login for this account and
+/// organization, but every such login is expired. A cache without one is unavailable:
+/// wrong accounts and organizations, missing scopes and malformed keys never read as
+/// signed out.
 pub(crate) fn live_login_entries(
     account: &str,
     cache: &Map<String, Value>,
@@ -482,7 +486,7 @@ pub(crate) fn live_login_entries(
     if !found.is_empty() {
         return Ok(found);
     }
-    if organization.is_some() && !eligible_entries(account, cache, false, None, now_ms).is_empty() {
+    if eligible_entries(account, cache, true, organization, now_ms).is_empty() {
         return Err(Unavailable::new("unavailable"));
     }
     Err(Unavailable::new("needs_sign_in"))
@@ -692,7 +696,12 @@ mod tests {
             key("44444444-4444-4444-4444-444444444444", "user:profile"): {"token":"other-org","expiresAt": 1_000_000},
         });
         let foreign_or_malformed = foreign_or_malformed.as_object().unwrap();
-        let err = match live_login_entries(account, foreign_or_malformed, Some(organization), 2_000_000.0) {
+        let err = match live_login_entries(
+            account,
+            foreign_or_malformed,
+            Some(organization),
+            2_000_000.0,
+        ) {
             Ok(_) => panic!("a cache with no matching login is not signed out"),
             Err(err) => err,
         };
