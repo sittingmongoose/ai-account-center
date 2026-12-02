@@ -349,10 +349,30 @@ export const tests = {
 		await t.newContext({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' });
 		await t.app.signIn();
 		await stubData(t);
-		await t.goto('/app/analytics?e2e', { settleMs: 0 });
-		await t.until('the first session opens Analytics', () => !!document.querySelector('.ax-page'), null, { timeout: 30000, hard: true });
-		await t.page.evaluate(() => window.aacFrameSession.signOut());
-		await t.until('signed out', () => !!document.querySelector('.signin-page'), null, { timeout: 15000, hard: true });
+		// Hold the first view read so sign-out cancels that specific request regardless of fixture speed.
+		let release;
+		const gate = new Promise((resolve) => { release = resolve; });
+		const isView = (url) => new URL(url).pathname === '/api/views/analytics';
+		await t.page.route(isView, async (route) => {
+			await gate;
+			await route.fallback();
+		}, { times: 1 });
+		try {
+			const [firstRead] = await Promise.all([
+				t.page.waitForRequest((request) => isView(request.url()), { timeout: 30000 }),
+				t.goto('/app/analytics?e2e', { settleMs: 0 }),
+			]);
+			await t.noFailedRequests('no requests failed before sign-out');
+			const [canceled] = await Promise.all([
+				t.page.waitForEvent('requestfailed', { predicate: (request) => request === firstRead, timeout: 15000 }),
+				t.page.evaluate(() => window.aacFrameSession.signOut()),
+			]);
+			await t.equal('sign-out aborts the pending first-session view read', canceled.failure()?.errorText, 'net::ERR_ABORTED');
+			await t.until('signed out', () => !!document.querySelector('.signin-page'), null, { timeout: 15000, hard: true });
+			await t.noFailedRequests('sign-out only canceled the first-session view read', { allow: [firstRead.url()] });
+		} finally {
+			release();
+		}
 		await t.app.signIn();
 		await t.page.evaluate(() => window.aacFrameSession.recheck());
 		await t.until('the next session draws Analytics', () => document.querySelectorAll('.ax-page .kpi').length === 5, null, { timeout: 30000, hard: true });
@@ -365,10 +385,8 @@ export const tests = {
 			const on = document.querySelector('.ax-tools-row .seg button.on');
 			return !!on && /30D/.test(on.textContent.trim()) && document.querySelectorAll('.ax-page .kpi').length === 5;
 		}, null, { timeout: 10000, hard: true });
-		// The sign-out lands mid-read: the runtime's controller starts at once, so the first session's view read is out
-		// and the sign-out aborts it; and the frame's /ws may fail one upgrade before its check-gated retry stops
-		// (hints.rs, as in frame-commands). Both are the page's honest sign-out: allow exactly those here.
-		await t.noFailedRequests('requests: only a view read the sign-out aborted', { allow: [/\/api\/views\/analytics\?/] });
+		await t.noFailedRequests('no requests failed in the next session');
+		// The hints socket may fail one upgrade before its sign-out retry stops.
 		await t.noConsoleErrors('console: only the hints socket retrying while signed out', { allow: [/WebSocket connection to 'ws:\/\/127\.0\.0\.1:\d+\/ws' failed: HTTP Authentication failed/] });
 	},
 

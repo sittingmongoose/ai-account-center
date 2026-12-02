@@ -8,6 +8,19 @@ import { analyticsRequestContext } from '../rust-home-builder.mjs';
 import { ACCOUNTS as ANALYTICS_ACCOUNTS, DASHBOARD as ANALYTICS_DASHBOARD } from './analytics-page.check.mjs';
 
 const LOCALES = ['en-US', 'de-DE', 'fr-FR'];
+const DEFAULT_CLOCKS = {
+	'en-US': ['Jan 5, 12:07 AM', '1:07 PM'],
+	'de-DE': ['5. Jan., 0:07', '13:07'],
+};
+const DAY_MS = 86400000;
+const NEW_YORK_2026 = [
+	[Date.parse('2026-03-08T07:00:00Z'), -240],
+	[Date.parse('2026-11-01T06:00:00Z'), -300],
+];
+const LORD_HOWE_2026 = [
+	[Date.parse('2026-04-04T15:00:00Z'), 630],
+	[Date.parse('2026-10-03T15:30:00Z'), 660],
+];
 /** The words aac-num's en-US probe requires (crates/aac-num/src/intl.rs `probe`). */
 const EN_US_PROBE = ['-1,234.57', '1.23M', '-$1,234.50', 'Jan 5, 12:07 AM', '1:07 PM', 'Mon, Jan 5, 1:07 PM', 'Jan 5', '_abB'];
 
@@ -137,6 +150,13 @@ export const tests = {
 				const page = document.querySelector('.ax-page');
 				return !!page && page.querySelectorAll('.kpi').length === 5 && !!page.querySelector('.trend-svg path[d^="M"]');
 			}, null, { timeout: 60000, hard: true });
+			if (DEFAULT_CLOCKS[locale]) {
+				const clock = await t.page.evaluate(async () => {
+					const wasm = await window.aacWasm.ready;
+					return JSON.parse(wasm.exports.homeFormatProbe()).slice(3, 5);
+				});
+				await t.equal(`${locale}: the Wasm default-locale date and clock`, clock, DEFAULT_CLOCKS[locale]);
+			}
 			// the last accepted answer is the one composed for the boxes the page reported
 			const accepted = seen.filter((s) => s.answer).at(-1) ?? null;
 			await t.check(`${locale}: the composer served the view`, !!accepted, seen.length
@@ -157,6 +177,52 @@ export const tests = {
 			const around = (text) => (text ? JSON.stringify(text.slice(Math.max(0, at - 60), at + 60)) : '');
 			await t.check(`${locale}: the view bytes are the en-US view's`, !!bytes && bytes === enUs,
 				!bytes ? 'no served view' : !enUs ? 'no en-US view to compare' : `first difference at ${at}: ${around(bytes)} vs ${around(enUs)}`);
+		}
+	},
+	async 'analytics: the browser supplies the exact display zone labels and offsets'(t) {
+		const cases = [
+			{ zone: 'America/New_York', date: '2026-11-01T05:30:00Z', name: 'EDT', minutes: -240, transitions: NEW_YORK_2026 },
+			{ zone: 'America/New_York', date: '2026-11-01T06:30:00Z', name: 'EST', minutes: -300, transitions: NEW_YORK_2026 },
+			{ zone: 'UTC', name: 'UTC', minutes: 0 },
+			{ zone: 'Asia/Kolkata', name: 'GMT+5:30', minutes: 330 },
+			{ zone: 'Australia/Lord_Howe', name: 'GMT+10:30', minutes: 630, transitions: LORD_HOWE_2026 },
+			{ zone: 'Mars/Olympus', name: 'EDT', minutes: -240, transitions: NEW_YORK_2026 },
+		];
+		for (const { zone, date = '2026-06-01T12:00:00Z', name, minutes, transitions } of cases) {
+			const now = Date.parse(date);
+			await t.step(`${zone} at ${date}`, async () => {
+				// An invalid saved zone must leave the app's New York default in place, even on a browser in Honolulu.
+				await t.newContext({
+					locale: 'de-DE', timezoneId: 'Pacific/Honolulu', viewport: { width: 1440, height: 900 },
+					serviceWorkers: 'block',
+				});
+				await t.page.clock.setFixedTime(now);
+				await t.app.signIn();
+				await t.app.stub('/api/accounts/dashboard', ANALYTICS_DASHBOARD);
+				await t.app.stub('/api/accounts/preferences', { timeZone: zone });
+				const seen = [];
+				await serveRecording(t, seen);
+				await t.goto('/app/analytics?e2e');
+				await t.until('the served Analytics view is drawn', () => document.querySelectorAll('.ax-page .kpi').length === 5,
+					null, { timeout: 30000, hard: true });
+				const context = seen.find((entry) => entry.answer)?.context;
+				await t.equal('the context uses the fixed clock', context?.now, now);
+				await t.equal('short display zone label', context?.zoneName, name);
+				const day = Math.floor(now / DAY_MS) * DAY_MS;
+				const from = day - 3700 * DAY_MS;
+				const to = day + 400 * DAY_MS;
+				const offsets = context?.zone?.offsets ?? [];
+				await t.equal('offset window bounds', [context?.zone?.from, context?.zone?.to], [from, to]);
+				if (transitions) {
+					const first2026 = Date.UTC(2026, 0, 1);
+					const first2027 = Date.UTC(2027, 0, 1);
+					await t.equal('exact 2026 offset transitions',
+						offsets.filter(([at]) => at >= first2026 && at < first2027), transitions);
+					await t.equal('offset at the fixed clock', offsets.findLast(([at]) => at <= now)?.[1], minutes);
+				} else {
+					await t.equal('constant offset for the entire window', offsets, [[from, minutes]]);
+				}
+			});
 		}
 	},
 };
