@@ -2454,11 +2454,20 @@ org = cfg['org']
 binding = cfg['binding']
 grant_id = cfg['grantId']
 resets_left = cfg['resetsLeft']
+capture_reasons = {{
+    'capture-signed-out': 'signed-out',
+    'capture-ambiguous-code': 'ambiguous-code-login',
+    'capture-identity-unconfirmed': 'identity-unconfirmed',
+    'capture-no-matching-code': 'no-matching-code-login',
+}}
 if action == 'capture':
     if mode == 'capture-down':
         sys.exit(255)
     if mode == 'capture-unavailable':
         print(json.dumps({{'unavailable': True}}))
+        sys.exit(0)
+    if mode in capture_reasons:
+        print(json.dumps({{'unavailable': True, 'reason': capture_reasons[mode]}}))
         sys.exit(0)
     print(json.dumps({{
         'account': acct,
@@ -2481,6 +2490,9 @@ if action == 'read':
         sys.exit(0)
     if mode == 'read-no-matching-code':
         print(json.dumps({{'unavailable': True, 'reason': 'no-matching-code-login'}}))
+        sys.exit(0)
+    if mode == 'read-rate-limited':
+        print(json.dumps({{'unavailable': True, 'reason': 'rate-limited'}}))
         sys.exit(0)
     print(json.dumps({{
         'identity': {{
@@ -2756,6 +2768,75 @@ if action == 'read':
             pending["canonicalAccountKey"],
             canonical_claude_key(ACCT_A, ORG_W)
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dual_host_fallback_login_state_or_refusal_never_replaces_the_primary_login_state() {
+        const ACCT_A: &str = "11111111-1111-1111-1111-111111111111";
+        const ORG_W: &str = "33333333-3333-3333-3333-333333333333";
+
+        for (win_mode, mac_mode, expected) in [
+            ("capture-signed-out", "capture-ambiguous-code", "signed-out"),
+            (
+                "capture-signed-out",
+                "capture-identity-unconfirmed",
+                "signed-out",
+            ),
+            ("capture-signed-out", "read-no-matching-code", "signed-out"),
+            (
+                "capture-signed-out",
+                "capture-no-matching-code",
+                "signed-out",
+            ),
+            (
+                "capture-no-matching-code",
+                "capture-signed-out",
+                "no-matching-code-login",
+            ),
+            (
+                "read-no-matching-code",
+                "capture-signed-out",
+                "no-matching-code-login",
+            ),
+            ("read-signed-out", "capture-ambiguous-code", "signed-out"),
+            ("capture-signed-out", "read-rate-limited", "rate-limited"),
+            (
+                "capture-down",
+                "capture-ambiguous-code",
+                "ambiguous-code-login",
+            ),
+            ("capture-down", "capture-signed-out", "signed-out"),
+        ] {
+            let fixture = DualClaudeFixture::new(json!({
+                "win": {
+                    "mode": win_mode,
+                    "account": ACCT_A,
+                    "org": ORG_W,
+                    "binding": "a".repeat(64),
+                    "grantId": "win_grant",
+                    "resetsLeft": 1
+                },
+                "mac": {
+                    "mode": mac_mode,
+                    "account": ACCT_A,
+                    "org": ORG_W,
+                    "binding": "b".repeat(64),
+                    "grantId": "mac_grant",
+                    "resetsLeft": 3
+                }
+            }));
+            assert_eq!(
+                read(&fixture.ctx, &fixture.db, "claude:dual"),
+                Err(expected),
+                "windows {win_mode}, mac {mac_mode}"
+            );
+            let calls = fixture.take_calls();
+            assert!(
+                calls.iter().any(|c| c["alias"] == "fixture-mac"),
+                "windows {win_mode} must fall back to the Mac: {calls:?}"
+            );
+        }
     }
 
     #[cfg(unix)]
