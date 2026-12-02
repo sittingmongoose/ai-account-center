@@ -49,19 +49,46 @@ struct FlowElement {
 enum Page {
     Login,
     Authorize,
+    /// Claude Code's manual redirect page: where the window lands after Authorize, and the
+    /// page that shows the code.
+    Code,
     MagicLink,
     Other,
 }
 
+/// Whether this is Claude Code's manual redirect page (`MANUAL_REDIRECT_URL` in the CLI; the
+/// console host is its older name). The match is exact, so a look-alike host never counts.
+/// This only classifies a page the bound window already shows; it never makes a link
+/// [`openable`].
+fn code_page(url: &str) -> bool {
+    [
+        "https://platform.claude.com",
+        "https://console.anthropic.com",
+    ]
+    .iter()
+    .any(|host| {
+        url.strip_prefix(host)
+            .and_then(|rest| rest.strip_prefix("/oauth/code/callback"))
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(['?', '#', '/']))
+    })
+}
+
 fn flow_page(url: &str) -> Option<Page> {
+    if code_page(url) {
+        return Some(Page::Code);
+    }
     if !openable(url) {
         return None;
     }
     let (_, path) = url.strip_prefix("https://")?.split_once('/')?;
     Some(match path.split(['?', '#']).next()? {
-        "login" | "login/" => Page::Login,
         "oauth/authorize" | "cai/oauth/authorize" => Page::Authorize,
         "magic-link" | "magic-link/" => Page::MagicLink,
+        // The signed-out authorize redirect may put the login page under another
+        // claude.ai/claude.com path (for example under /cai/): a login segment is the login
+        // page. The address is still only typed into the one email-labelled field, and
+        // every press re-reads the page kind first.
+        p if p.split('/').any(|seg| seg == "login") => Page::Login,
         _ => Page::Other,
     })
 }
@@ -667,7 +694,7 @@ sqlite3 "file:$D/Default/Cookies?immutable=1" "select max(expires_utc) from cook
                 continue;
             }
             check_since = None;
-            if matches!(page, Page::Authorize | Page::Other)
+            if matches!(page, Page::Code | Page::Authorize | Page::Other)
                 && let Some(code) = self.snapshot_code(&window.id)
             {
                 self.quit(email);
@@ -905,6 +932,45 @@ mod tests {
             chrome_time_ms(13_440_000_000_000_000),
             Some(13_440_000_000_000 - 11_644_473_600_000)
         );
+    }
+
+    #[test]
+    fn flow_pages_include_the_code_callback_and_login_under_any_path() {
+        assert_eq!(flow_page(CALLBACK), Some(Page::Code));
+        assert_eq!(
+            flow_page("https://platform.claude.com/oauth/code/callback"),
+            Some(Page::Code)
+        );
+        assert_eq!(
+            flow_page("https://console.anthropic.com/oauth/code/callback?code=x&state=s"),
+            Some(Page::Code)
+        );
+        // Look-alikes never count, and classifying the callback never makes it openable.
+        assert_eq!(
+            flow_page("https://platform.claude.com.evil.example/oauth/code/callback"),
+            None
+        );
+        assert_eq!(
+            flow_page("https://platform.claude.com/oauth/code/callback.evil"),
+            None
+        );
+        assert_eq!(
+            flow_page("http://platform.claude.com/oauth/code/callback"),
+            None
+        );
+        assert!(!openable(CALLBACK));
+        assert_eq!(flow_page(URL), Some(Page::Authorize));
+        assert_eq!(
+            flow_page("https://claude.ai/login?reauth=1"),
+            Some(Page::Login)
+        );
+        assert_eq!(
+            flow_page("https://claude.ai/cai/login?reauth=1"),
+            Some(Page::Login)
+        );
+        assert_eq!(flow_page("https://claude.ai/login-help"), Some(Page::Other));
+        assert_eq!(flow_page("https://claude.ai.example.invalid/login"), None);
+        assert_eq!(flow_page("https://claude.ai/new"), Some(Page::Other));
     }
 
     /// A fake browser computer: answers each script by what it asks for.
