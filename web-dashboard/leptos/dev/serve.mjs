@@ -57,6 +57,12 @@ const DASHBOARD_READS = {
   '/api/antigravity/profiles': () => ({ schemaVersion: 1, hostId: 'ubuntu', profiles: [] }),
   '/api/app-updates/status': () => ({ job: null }),
   '/api/accounts/registry': () => ({ providers: [], accounts: [], jobs: [], trash: [] }),
+  '/api/accounts/logins': () => ({
+    version: 1, generatedAt: new Date().toISOString(), rows: [], counts: { total: 0, needsYou: 0, expiring: 0 }, notes: [],
+  }),
+  '/api/accounts/logins/delivery': () => ({
+    version: 1, generatedAt: new Date().toISOString(), checkedAt: null, computers: [], accounts: [], kinds: [], logins: [],
+  }),
   '/api/auth/session': () => ({ username: 'fixture', otherBrowsers: 0, secureTransport: true, managedBy: 'config' }),
   '/api/auth/devices': () => ({ devices: [] }),
   '/api/auth/network': () => ({ trustLocalNetwork: false, connection: { peer: '127.0.0.1', trusted: true }, canTurnOn: false }),
