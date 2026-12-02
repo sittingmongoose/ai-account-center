@@ -482,6 +482,20 @@ impl Producer {
             .await
     }
 
+    async fn codex_instance_inventory(
+        &self,
+        platform: &str,
+        computer: Option<&str>,
+    ) -> Option<Value> {
+        let mut args = json!({"version":1,"action":"inventory","provider":"codex"});
+        if computer.is_none() {
+            args["ccsDir"] = json!(self.root);
+        }
+        self.ask(platform, computer, "failover-inventory", &args)
+            .await
+            .ok()
+    }
+
     /// Step 3: each profile read through the tool-owned login with its pinned identity, or
     /// unavailable with the reason. No saved copy, no local session file, no renewal note.
     async fn instance_codex_rows(
@@ -539,14 +553,18 @@ impl Producer {
             }
         };
         let alias_ref = alias.as_deref();
-        let mut args = json!({"version":1,"action":"inventory","provider":"codex"});
-        if alias_ref.is_none() {
-            args["ccsDir"] = json!(self.root);
-        }
-        let inventory = self
-            .ask(platform, alias_ref, "failover-inventory", &args)
-            .await
-            .ok();
+        let inventory = self.codex_instance_inventory(platform, alias_ref).await;
+        let fallback = [
+            "odroid",
+            "1070ti",
+            "nas1",
+            aac_status::computers::t3_codex_computer_id(),
+        ]
+        .into_iter()
+        .filter(|id| Some(*id) != here && Some(*id) != alias_ref)
+        .map(|id| (id, tokio::sync::OnceCell::new()))
+        .collect::<Vec<_>>();
+        let fallback = &fallback;
         let active = codex_instances::active(
             &inventory,
             &pins,
@@ -569,24 +587,56 @@ impl Producer {
                         label.as_deref(),
                     );
                 };
-                match codex_instances::own_login(inventory, pin) {
-                    Err(why) => {
-                        codex_instances::unavailable_row(&name, why, Some(pin), label.as_deref())
-                    }
-                    Ok(login) => {
-                        let (sample, failure) = self
-                            .read_primary_reply(platform, alias_ref, "codex", login, now)
+                let primary = codex_instances::own_login(inventory, pin);
+                let mut target = primary.map(|login| (platform, alias_ref, login));
+                if primary == Err(Unavailable::NoLogin) {
+                    for (id, inventory) in fallback {
+                        let reply = inventory
+                            .get_or_init(|| async {
+                                let route =
+                                    aac_status::computers::resolve_ssh_route(&self.root, id)
+                                        .ok()?;
+                                if route.os != "linux" {
+                                    return None;
+                                }
+                                self.codex_instance_inventory("ubuntu", Some(id)).await
+                            })
                             .await;
-                        codex_instances::read_row(
-                            &name,
-                            active == Some(name.as_str()),
-                            login,
-                            sample.as_ref(),
-                            failure.as_deref(),
-                            label.as_deref(),
-                        )
+                        if let Ok(login) = codex_instances::own_login(reply, pin) {
+                            target = Ok(("ubuntu", Some(*id), login));
+                            break;
+                        }
                     }
                 }
+                let (platform, computer, login) = match target {
+                    Ok(target) => target,
+                    Err(why) => {
+                        return codex_instances::unavailable_row(
+                            &name,
+                            why,
+                            Some(pin),
+                            label.as_deref(),
+                        );
+                    }
+                };
+                let (sample, failure) = self
+                    .read_primary_reply(platform, computer, "codex", login, now)
+                    .await;
+                let mut row = codex_instances::read_row(
+                    &name,
+                    active == Some(name.as_str()),
+                    login,
+                    sample.as_ref(),
+                    failure.as_deref(),
+                    label.as_deref(),
+                );
+                if let Some(id) = computer.filter(|id| Some(*id) != alias_ref) {
+                    let computer_label = aac_status::computers::registry()[id]["label"]
+                        .as_str()
+                        .unwrap_or(id);
+                    row["source"] = json!(format!("Codex T3 login on {computer_label}"));
+                }
+                row
             })
             .buffered(3)
             .collect()
@@ -1655,7 +1705,10 @@ mod tests {
             assert_eq!(platform, "ubuntu");
             assert!(args.get("ccsDir").is_none());
             let host = alias.expect("off-host computer");
-            recorded.lock().unwrap().push((host.to_owned(), verb.to_owned()));
+            recorded
+                .lock()
+                .unwrap()
+                .push((host.to_owned(), verb.to_owned()));
             if verb == "failover-inventory" {
                 let candidates = match host {
                     "ubuntu" => vec![login('b', '2', &["t3"])],
@@ -1669,7 +1722,9 @@ mod tests {
                 };
                 return Ok(json!({"version":1,"action":"inventory","candidates":candidates}));
             }
-            let locator = args["candidate"]["locator"].as_str().expect("collect locator");
+            let locator = args["candidate"]["locator"]
+                .as_str()
+                .expect("collect locator");
             let failure = match host {
                 "ubuntu" if locator == "2".repeat(64) => Some("needs_sign_in"),
                 "1070ti" if locator == "5".repeat(64) => None,
@@ -1718,7 +1773,13 @@ mod tests {
             .map(|(host, _)| host.as_str())
             .collect();
         assert_eq!(inventories, ["ubuntu", "odroid", "1070ti", "nas1"]);
-        assert_eq!(calls.iter().filter(|(_, verb)| verb == "failover-collect").count(), 2);
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|(_, verb)| verb == "failover-collect")
+                .count(),
+            2
+        );
     }
 
     /// Round-2 Findings 2 & 3 (usage): off-host step-3 Codex usage refuses YAML sequence tables,

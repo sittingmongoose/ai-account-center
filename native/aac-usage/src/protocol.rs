@@ -1119,6 +1119,9 @@ fn scan_inner(mut request: Request, home: &Path, env: &Env, index: Option<&Path>
     // Network and FUSE mounts answer a probe first, or are never touched (FIX-ROUND-BIG 9). One under
     // home may hold logs a walk from home would have found: those kinds are partial.
     collector.unanswered_mounts = crate::fsx::guard_mounts(Duration::from_secs(2));
+    if let Some(cache) = &collector.decoded {
+        cache.prune(collector.deadline());
+    }
     let mounts_under_home = crate::fsx::avoided_under(home) > 0;
     let instances = discover::t3_instances(home);
     // Experiment log folders outside PM-Experiments, found once per scan (DESIGN 16.5).

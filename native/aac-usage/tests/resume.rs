@@ -221,7 +221,6 @@ fn a_resumed_archive_prepares_one_private_seekable_copy() {
     );
 }
 
-
 #[test]
 fn decoded_copy_is_removed_after_a_warm_read_finishes() {
     let home = tempfile::tempdir().unwrap();
@@ -1038,6 +1037,7 @@ static LARGE_DEADLINE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Write a realistic ~223 MB decoded / ~45-55 MB compressed single-frame Codex archive
 /// (55,000 turns of semi-random ASCII filler, under the 256 MiB decoded-cache cap).
+#[cfg(not(debug_assertions))]
 fn write_223mb_fixture(path: &Path) -> u64 {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     let mut encoder = zstd::stream::write::Encoder::new(fs::File::create(path).unwrap(), 1).unwrap();
@@ -1095,6 +1095,7 @@ fn write_223mb_fixture(path: &Path) -> u64 {
 
 /// Drive a persistent scan at `deadline_ms` until EOF, asserting every scan stops inside
 /// its deadline, never stalls, and strictly advances `readThrough` (no zero-progress livelock).
+#[cfg(not(debug_assertions))]
 fn drive_to_eof(fixture: &Path, deadline_ms: u64, cache_enabled: bool) -> (Totals, usize, Duration) {
     let home = tempfile::tempdir().unwrap();
     let log_path = home.path().join(".codex/sessions/2026/11/03").join(NAME);
@@ -1139,6 +1140,7 @@ fn drive_to_eof(fixture: &Path, deadline_ms: u64, cache_enabled: bool) -> (Total
 
 /// REVIEW-aac-codex-decoded-3: a 223 MB decoded single-frame archive must make progress on
 /// every scan at deadlineMs 1000 and 2000, finish cleanly, and match a plain read's hour totals.
+#[cfg(not(debug_assertions))]
 #[test]
 fn a_223mb_archive_finishes_at_1000ms_and_2000ms_matching_clean_read() {
     let _guard = LARGE_DEADLINE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -1206,6 +1208,7 @@ fn a_223mb_archive_finishes_at_1000ms_and_2000ms_matching_clean_read() {
 /// REVIEW-aac-codex-decoded-3: a 1 GiB archive (223 MB decoded + 1 GiB sparse skippable tail)
 /// must make progress on every scan at deadlineMs 1000 and 2000, never repeatedly stall
 /// re-preparing a cold cache, and match a plain read's hour totals.
+#[cfg(not(debug_assertions))]
 #[test]
 fn a_1gib_archive_finishes_at_1000ms_and_2000ms_matching_clean_read() {
     let _guard = LARGE_DEADLINE_LOCK.lock().unwrap_or_else(|e| e.into_inner());

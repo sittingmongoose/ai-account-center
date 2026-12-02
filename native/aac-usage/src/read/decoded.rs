@@ -10,8 +10,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-const MAGIC: &[u8; 8] = b"AACZST02";
-pub(super) const HEADER: u64 = 8 + 64 + 8;
+const MAGIC: &[u8; 8] = b"AACZST03";
+const HEADER: usize = 8 + 64 + 8 + 4;
+const MAX_SOURCE_BYTES: usize = 64 * 1024;
 const MAX_DECODED: u64 = 256 * 1024 * 1024;
 const MAX_ENTRIES: usize = 8;
 const ALLOWANCE: Duration = Duration::from_secs(1);
@@ -57,6 +58,7 @@ pub(crate) struct Cache {
 pub(crate) struct Copy {
     pub file: File,
     pub len: u64,
+    pub offset: u64,
     /// Whole-archive fingerprint binding identity and every compressed byte.
     pub fingerprint: String,
     /// When this copy was prepared in this call and `capture_prefix_at` was reached, the
@@ -70,6 +72,56 @@ impl Cache {
             root: index.with_file_name("analytics-scan-index-v1-decoded"),
             remaining: ALLOWANCE,
             max_decoded: MAX_DECODED,
+        }
+    }
+
+    fn existing_directory(&self) -> bool {
+        !fsx::avoided(&self.root)
+            && fs::symlink_metadata(&self.root).is_ok()
+            && decoded_files::directory(&self.root).is_ok()
+    }
+
+    pub(crate) fn remove_finished(&self, key: &str) {
+        let path = self.root.join(format!("{key}.bin"));
+        if valid_key(key) && self.existing_directory() {
+            let _ = decoded_files::remove(path);
+        }
+    }
+
+    pub(crate) fn prune(&self, deadline: Instant) {
+        if !self.existing_directory() {
+            return;
+        }
+        let Ok(entries) = fs::read_dir(&self.root) else {
+            return;
+        };
+        for entry in entries.filter_map(Result::ok) {
+            if Instant::now() >= deadline {
+                break;
+            }
+            let path = entry.path();
+            if !entry.file_type().is_ok_and(|kind| kind.is_file()) {
+                continue;
+            }
+            if is_decoded_copy(&path) {
+                let discard = match CopyHeader::read(&path) {
+                    Ok(header) => match fsx::metadata(&header.source) {
+                        Ok(meta) => !meta.is_file(),
+                        Err(error) => matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory),
+                    },
+                    Err(error) => matches!(error.kind(), io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof),
+                };
+                if discard {
+                    let _ = decoded_files::remove(path);
+                }
+            } else if path.extension().is_some_and(|ext| ext == "new")
+                && entry
+                    .metadata()
+                    .and_then(|meta| meta.modified())
+                    .is_ok_and(|modified| modified.elapsed().is_ok_and(|age| age > Duration::from_secs(600)))
+            {
+                let _ = decoded_files::remove(path);
+            }
         }
     }
 
@@ -88,7 +140,7 @@ impl Cache {
         scan_deadline: Instant,
         capture_prefix_at: Option<u64>,
     ) -> (Option<Copy>, Duration) {
-        if !valid_key(key) || decoded_files::directory(&self.root).is_err() {
+        if !valid_key(key) || fsx::avoided(&self.root) || decoded_files::directory(&self.root).is_err() {
             return (None, Duration::ZERO);
         }
         let start = Instant::now();
@@ -215,6 +267,14 @@ impl Cache {
         capture_prefix_at: Option<u64>,
     ) -> Result<Copy, PrepareError> {
         let parts = source_parts(source)?;
+        let source_path = encode_source(&util::abspath(path));
+        if source_path.is_empty() || source_path.len() > MAX_SOURCE_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid archive path length",
+            ));
+        }
+        let offset = (HEADER + source_path.len()) as u64;
         source.seek(SeekFrom::Start(0))?;
         let mut header = [0; 18];
         let read = source.read(&mut header)?;
@@ -239,6 +299,8 @@ impl Cache {
                 None => output.write_all(&[b'0'; 64])?,
             }
             output.write_all(&0u64.to_le_bytes())?;
+            output.write_all(&(source_path.len() as u32).to_le_bytes())?;
+            output.write_all(&source_path)?;
             let mut decoded = 0u64;
             let mut prefix = capture_prefix_at.filter(|&at| at > 0).map(|at| (at, DualXxh64::new()));
             let mut captured_prefix = None;
@@ -294,10 +356,9 @@ impl Cache {
             }
             output.seek(SeekFrom::Start(8))?;
             output.write_all(fingerprint.as_bytes())?;
-            output.seek(SeekFrom::Start(HEADER - 8))?;
             output.write_all(&decoded.to_le_bytes())?;
             output.flush()?;
-            output.seek(SeekFrom::Start(HEADER))?;
+            output.seek(SeekFrom::Start(offset))?;
             decoded_files::publish(&temp, saved)?;
             Ok((decoded, fingerprint, captured_prefix))
         })();
@@ -305,6 +366,7 @@ impl Cache {
             Ok((len, fingerprint, prefix_at_skip)) => Ok(Copy {
                 file: output,
                 len,
+                offset,
                 fingerprint,
                 prefix_at_skip,
             }),
@@ -460,27 +522,96 @@ fn fingerprint(source: &mut File, path: &Path, deadline: Instant) -> io::Result<
     Ok(fingerprint_parts(&parts, &content))
 }
 
+struct CopyHeader {
+    file: File,
+    bytes: [u8; HEADER],
+    len: u64,
+    offset: u64,
+    source: PathBuf,
+}
+
+impl CopyHeader {
+    fn read(path: &Path) -> io::Result<Self> {
+        let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid decoded cache entry");
+        let mut file = decoded_files::open(path)?;
+        let mut bytes = [0; HEADER];
+        file.read_exact(&mut bytes)?;
+        let len = u64::from_le_bytes(bytes[72..80].try_into().expect("decoded length field"));
+        let source_len = u32::from_le_bytes(bytes[80..].try_into().expect("source length field")) as usize;
+        let offset = (HEADER + source_len) as u64;
+        if &bytes[..8] != MAGIC
+            || source_len == 0
+            || source_len > MAX_SOURCE_BYTES
+            || file.metadata()?.len().checked_sub(offset) != Some(len)
+        {
+            return Err(invalid());
+        }
+        let mut source = vec![0; source_len];
+        file.read_exact(&mut source)?;
+        let source = decode_source(source)
+            .filter(|path| path.is_absolute())
+            .ok_or_else(invalid)?;
+        Ok(Self {
+            file,
+            bytes,
+            len,
+            offset,
+            source,
+        })
+    }
+}
+
 fn open_copy(path: &Path, fingerprint: &str, max_decoded: u64) -> io::Result<Copy> {
-    let mut file = decoded_files::open(path)?;
-    let mut header = [0; HEADER as usize];
-    file.read_exact(&mut header)?;
-    let len = u64::from_le_bytes(header[72..].try_into().expect("decoded length field"));
-    if &header[..8] != MAGIC
-        || &header[8..72] != fingerprint.as_bytes()
-        || len > max_decoded
-        || file.metadata()?.len() != HEADER + len
-    {
+    let header = CopyHeader::read(path)?;
+    if &header.bytes[8..72] != fingerprint.as_bytes() || header.len > max_decoded {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "invalid decoded cache entry",
         ));
     }
     Ok(Copy {
-        file,
-        len,
+        file: header.file,
+        len: header.len,
+        offset: header.offset,
         fingerprint: fingerprint.to_owned(),
         prefix_at_skip: None,
     })
+}
+
+fn is_decoded_copy(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| ext == "bin")
+        && path.file_stem().and_then(|stem| stem.to_str()).is_some_and(valid_key)
+}
+
+#[cfg(unix)]
+fn encode_source(path: &Path) -> Vec<u8> {
+    use std::os::unix::ffi::OsStrExt;
+    path.as_os_str().as_bytes().to_vec()
+}
+
+#[cfg(windows)]
+fn encode_source(path: &Path) -> Vec<u8> {
+    use std::os::windows::ffi::OsStrExt;
+    path.as_os_str().encode_wide().flat_map(u16::to_le_bytes).collect()
+}
+
+#[cfg(unix)]
+fn decode_source(bytes: Vec<u8>) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+    Some(PathBuf::from(std::ffi::OsString::from_vec(bytes)))
+}
+
+#[cfg(windows)]
+fn decode_source(bytes: Vec<u8>) -> Option<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    if !bytes.len().is_multiple_of(2) {
+        return None;
+    }
+    let wide: Vec<_> = bytes
+        .chunks_exact(2)
+        .map(|b| u16::from_le_bytes([b[0], b[1]]))
+        .collect();
+    Some(PathBuf::from(std::ffi::OsString::from_wide(&wide)))
 }
 
 #[cfg(test)]

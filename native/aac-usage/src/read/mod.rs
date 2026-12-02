@@ -161,12 +161,10 @@ fn saved_prefix_state(state: &Value) -> Option<String> {
 /// The hasher at `skip` from a saved midstate: the `skip % 32` bytes just before `skip` are read
 /// back from the verified decoded copy, leaving `reader` at `skip`. None when the midstate does
 /// not fit `skip` or the bytes cannot be read; the caller then takes a slower path.
-fn resume_midstate<R: Read + Seek>(reader: &mut R, skip: u64, state: &str) -> Option<DualXxh64> {
+fn resume_midstate<R: Read + Seek>(reader: &mut R, offset: u64, skip: u64, state: &str) -> Option<DualXxh64> {
     let tail_len = DualXxh64::tail_len(skip);
     let mut tail = [0u8; 32];
-    reader
-        .seek(SeekFrom::Start(decoded::HEADER + skip - tail_len as u64))
-        .ok()?;
+    reader.seek(SeekFrom::Start(offset + skip - tail_len as u64)).ok()?;
     reader.read_exact(&mut tail[..tail_len]).ok()?;
     DualXxh64::resume(state, &tail[..tail_len]).filter(|hasher| hasher.total_len() == skip)
 }
@@ -595,6 +593,26 @@ pub fn read_into(
     flush: Option<Flush>,
     line_box: &mut LineBox,
 ) -> Outcome {
+    let outcome = read_into_inner(collector, kind, path, filekey, parse, flush, line_box);
+    if outcome == Outcome::Ok
+        && kind == "codex"
+        && path.extension().is_some_and(|ext| ext == "zst")
+        && let Some(cache) = &collector.decoded
+    {
+        cache.remove_finished(filekey);
+    }
+    outcome
+}
+
+fn read_into_inner(
+    collector: &mut Collector,
+    kind: &str,
+    path: &Path,
+    filekey: &str,
+    parse: Parse,
+    flush: Option<Flush>,
+    line_box: &mut LineBox,
+) -> Outcome {
     let message_from = collector
         .pending
         .get(kind)
@@ -670,7 +688,7 @@ pub fn read_into(
             restarted: true,
             ..LineBox::default()
         };
-        read_into(collector, kind, path, filekey, parse, flush, line_box)
+        read_into_inner(collector, kind, path, filekey, parse, flush, line_box)
     };
     if compressed {
         let Some(saved_prefix) = saved_prefix.as_deref() else {
@@ -697,7 +715,7 @@ pub fn read_into(
             let verified_hasher = if let (Some(bind), Some(state_str)) =
                 (saved_archive_bind.as_deref(), saved_prefix_state.as_deref())
                 && archive_bind(&copy.fingerprint, skip, saved_prefix, state_str) == bind
-                && let Some(hasher) = resume_midstate(&mut reader, skip, state_str)
+                && let Some(hasher) = resume_midstate(&mut reader, copy.offset, skip, state_str)
                 && hasher.finish_hex() == saved_prefix
             {
                 WARM_SEEKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -706,12 +724,12 @@ pub fn read_into(
                 if hasher.total_len() != skip || hasher.finish_hex() != saved_prefix {
                     return restart(collector, line_box);
                 }
-                if reader.seek(SeekFrom::Start(decoded::HEADER + skip)).is_err() {
+                if reader.seek(SeekFrom::Start(copy.offset + skip)).is_err() {
                     return restart(collector, line_box);
                 }
                 hasher
             } else {
-                if reader.seek(SeekFrom::Start(decoded::HEADER)).is_err() {
+                if reader.seek(SeekFrom::Start(copy.offset)).is_err() {
                     return restart(collector, line_box);
                 }
                 let mut hasher = DualXxh64::new();
