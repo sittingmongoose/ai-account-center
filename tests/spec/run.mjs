@@ -32,6 +32,10 @@ const policyCheck = prebuilt
     ? null
     : ['cargo', ['run', '--locked', '--quiet', '-p', 'aac-xtask', '--', 'check', 'one-file-policy']];
 
+if (!policyCheck && process.argv.includes('--require-file-policy')) {
+  throw new Error('Set AAC_XTASK_BINARY to a prebuilt aac-xtask to run the one-file policy check when local Rust builds are disabled.');
+}
+
 // The TypeScript server (src/) and its parity harnesses were retired; what remains checks the
 // shared tables, the vectors and the native binary.
 for (const step of [
