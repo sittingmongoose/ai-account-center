@@ -49,10 +49,14 @@ export const tests = {
 		await t.page.waitForTimeout(600);
 		await t.check('the header row is hidden on a phone', await t.page.locator('.lg-headrow').isHidden());
 		const tall = await t.page.locator(ROWS).first().evaluate((el) => el.getBoundingClientRect().height);
-		await t.check('a phone row is three short lines', tall > 30 && tall < 70, tall);
+		await t.check('a phone row is three short lines, four when a value wraps', tall > 30 && tall < 85, tall);
+		const cut = await t.page.locator(`${ROWS} > :is(.lg-comp, .lg-tool, .lg-ends, .lg-kind, .lg-where, .lg-renew)`).evaluateAll((cells) => cells.filter((c) => c.scrollWidth > c.clientWidth + 1).map((c) => c.textContent));
+		await t.check('no value under the account is cut at 390', cut.length === 0, cut);
+		const renewers = await t.page.locator(`${ROWS} .lg-renew`).allInnerTexts();
+		await t.check('every renewer reads in full at 390', renewers.length === FIXTURE.rows.length && renewers.every((r, i) => r.replace(/\s+/g, ' ') === FIXTURE.rows[i].renewer), renewers);
 		await noSideways(t, 'no sideways scroll at 390');
 		await t.page.locator('.lg-plate').scrollIntoViewIfNeeded();
-		await t.crop('logins-phone', '.lg-plate', 'Logins plate at 390: each login three short lines (account | health; computer, tool, end; kind, where it lives, renewer), small text, no orphaned word');
+		await t.crop('logins-phone', '.lg-plate', 'Logins plate at 390: each login three short lines (account | health; computer, tool, end; kind, where it lives, renewer); a long value wraps to two balanced lines, never an ellipsis; small text, no orphaned word');
 		await t.audit('accounts with logins at 390');
 	},
 };

@@ -936,6 +936,7 @@ textarea.note::placeholder { color: var(--ink-4); }
   .lg-comp { grid-area: comp; } .lg-tool { grid-area: tool; } .lg-ends { grid-area: ends; text-align: right; }
   .lg-kind { grid-area: kind; color: var(--ink-3); } .lg-where { grid-area: where; color: var(--ink-3); }
   .lg-renew { grid-area: renew; text-align: right; color: var(--ink-3); }
+  .lg-row > :is(.lg-comp, .lg-tool, .lg-ends, .lg-kind, .lg-where, .lg-renew) { white-space: normal; text-overflow: clip; text-wrap: balance; }
 }
 /* Static logins (Central Logins step 2): write-only delivery under the Logins list. Rows: account, kind, fingerprint,
    end, where, actions; narrow: three short lines. The form and its confirmation are plain fields, no tinted boxes. */
