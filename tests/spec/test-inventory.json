@@ -825,9 +825,10 @@
     },
     {
       "file": "crates/aac-http/src/analytics_writers.rs",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
+      "kind": "helper",
+      "evidence": [
+        "helper"
+      ]
     },
     {
       "file": "crates/aac-http/src/analytics_writers/analytics_jsonl.rs",
@@ -2427,6 +2428,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "crates/aac-store/src/report.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "crates/aac-store/src/run_identity.rs",
       "kind": "safety",
       "evidence": [
@@ -2988,6 +2995,12 @@
     },
     {
       "file": "crates/aac-xtask/tests/pre_commit.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "crates/aac-xtask/tests/reimport.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
