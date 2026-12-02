@@ -15,7 +15,7 @@ const trackSet = mod._tracked;
 const getShared = mod._getSharedCacheRoot;
 const sweep = mod._sweepStaleTestHomes;
 
-async function runChildThatCreatesHome(signal?: string) {
+async function runChildThatCreatesHome(signal?: NodeJS.Signals, env: NodeJS.ProcessEnv = process.env) {
   // Child creates a test home via the helper and prints its path, then waits if signal is requested.
   const script = `
     const m = require(${JSON.stringify(helperPath)});
@@ -29,7 +29,7 @@ async function runChildThatCreatesHome(signal?: string) {
     // Normal exit: use spawnSync so we reliably capture stdout even when the child exits immediately.
     const res = spawnSync(node, ['-e', script], {
       encoding: 'utf8',
-      env: { ...process.env },
+      env,
       timeout: 5000,
     });
     if (res.error) throw res.error;
@@ -39,26 +39,30 @@ async function runChildThatCreatesHome(signal?: string) {
   const child = Bun.spawn([node, '-e', script], {
     stdout: 'pipe',
     stderr: 'pipe',
-    env: { ...process.env },
+    env,
   });
-  // Read until READY
   const reader = child.stdout.getReader();
-  let buf = '';
   const decoder = new TextDecoder();
-  while (!buf.includes('READY')) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    buf += decoder.decode(value, { stream: true });
+  let output = '';
+  try {
+    while (!output.includes('\nREADY\n')) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      output += decoder.decode(value, { stream: true });
+    }
+    const [home, ready] = output.split('\n');
+    if (ready !== 'READY' || !output.endsWith('\nREADY\n') ||
+        !path.isAbsolute(home) || !fs.statSync(home, { throwIfNoEntry: false })?.isDirectory()) {
+      throw new Error('Cleanup child did not report a ready test home');
+    }
+    child.kill(signal);
+    await child.exited;
+    return home;
+  } finally {
+    await reader.cancel();
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    await child.exited;
   }
-  const home = buf.trim().split('\n')[0];
-  if (signal) {
-    // READY is printed after the `require` above, which is where the helper installs SIGINT/SIGTERM/SIGHUP
-    // handlers (test-environment.js: process.on). Waiting on READY therefore already waits on the hooks; a
-    // fixed nap here would let a slow machine kill the child before they exist and call it a failure.
-    child.kill(signal as any);
-  }
-  await child.exited;
-  return home;
 }
 
 describe('test-environment cleanup', () => {
@@ -126,6 +130,13 @@ describe('test-environment cleanup', () => {
   it('child killed with SIGINT leaves no folder behind', async () => {
     const home = await runChildThatCreatesHome('SIGINT');
     expect(fs.existsSync(home)).toBe(false);
+  });
+
+  it('rejects signal cleanup when the child exits before creating a home', async () => {
+    await expect(runChildThatCreatesHome('SIGTERM', {
+      ...process.env,
+      NODE_OPTIONS: '--require aac-test-missing-cleanup-child-module',
+    })).rejects.toThrow('Cleanup child did not report a ready test home');
   });
 
   it('child killed with SIGTERM leaves no folder behind', async () => {
