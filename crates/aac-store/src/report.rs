@@ -639,7 +639,7 @@ pub fn rows_report(args: &RowsReportArgs<'_>) -> Value {
         .filter_map(|c| c["hour"].as_str().and_then(parse_instant))
         .fold(read_at, i64::min);
     let complete = args.complete && args.kind == "backfill";
-    let state = if !cells.is_empty() {
+    let state = if !cells.is_empty() || !messages.is_empty() {
         if complete { "ok" } else { "partial" }
     } else if complete {
         "no_usage"

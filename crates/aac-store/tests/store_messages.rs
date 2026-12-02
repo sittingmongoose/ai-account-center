@@ -418,60 +418,213 @@ fn typed(report: Json) -> aac_store::contract::Report {
 }
 
 #[test]
-fn reimport_replaces_an_old_hour_and_its_messages() {
-    let dir = temp_dir("msg-reimport");
+fn reimport_is_additive_and_reports_hour_diffs() {
+    let dir = temp_dir("msg-reimport-additive");
     let engine = open(&dir);
     let read = T0 + 40 * D;
-    let hour = read - 5 * H;
-    let abs_hour = (hour / H) as u32;
-    // What the first, buggy collector read: 150 tokens and both messages.
+    let h_equal = read - 6 * H;
+    let h_higher = read - 5 * H;
+    let h_lower = read - 4 * H;
+    let h_missing_store = read - 3 * H;
+    let h_missing_reread = read - 2 * H;
     ingest(
         &engine,
         vec![complete(
             read,
-            vec![cell(hour, 150)],
             vec![
-                message(hour + 60_000, KEY_1, 100, 10),
-                message(hour + 120_000, KEY_2, 50, 5),
+                cell(h_equal, 150),
+                cell(h_higher, 150),
+                cell(h_lower, 150),
+                cell(h_missing_reread, 90),
+            ],
+            vec![
+                message(h_lower + 60_000, KEY_1, 100, 10),
+                message(h_lower + 120_000, KEY_2, 50, 5),
             ],
         )],
     );
-    // The fixed collector's re-read of the same logs: KEY_2 was a double count.
-    let fixed = typed(complete(
+    let cells_before = activity::dump_cells(&engine).unwrap();
+    let key_3 = "cccccccccccccccc";
+    let key_4 = "dddddddddddddddd";
+    let reread = typed(complete(
         read + H,
-        vec![cell(hour, 100)],
-        vec![message(hour + 60_000, KEY_1, 100, 10)],
+        vec![
+            cell(h_equal, 150),
+            cell(h_higher, 200),
+            cell(h_lower, 100),
+            cell(h_missing_store, 80),
+        ],
+        vec![
+            // h_higher has durable cells -> key_3 is added.
+            message(h_higher + 60_000, key_3, 200, 0),
+            // h_lower already holds KEY_1 unchanged.
+            message(h_lower + 60_000, KEY_1, 100, 10),
+            // h_missing_store has no durable cells -> key_4 is skipped (never written without cells).
+            message(h_missing_store + 60_000, key_4, 80, 0),
+        ],
     ));
-    let dry = activity::reimport_hours(&engine, &fixed, abs_hour, abs_hour, true).unwrap();
-    assert_eq!(
-        (dry.before.cells, dry.before.tokens, dry.before.messages),
-        (1, 150, 2),
-        "the dry run names what is stored"
-    );
-    assert_eq!(
-        (dry.after.cells, dry.after.tokens, dry.after.messages),
-        (1, 100, 1),
-        "and what the re-read holds"
-    );
-    assert_eq!(messages(&engine, hour, hour + H).len(), 2, "a dry run writes nothing");
+    let from_h = (h_equal / H) as u32;
+    let to_h = (h_missing_reread / H) as u32;
 
-    let done = activity::reimport_hours(&engine, &fixed, abs_hour, abs_hour, false).unwrap();
-    assert_eq!(done.after.tokens, 100);
-    assert_eq!(done.cleared_hours, 1);
-    let kept = messages(&engine, hour, hour + H);
-    assert_eq!(kept.len(), 1);
-    assert_eq!(kept[0]["key"], KEY_1);
-    // The hour total the dashboard reads is the corrected one, lower than before: a plain
-    // ingest behind the settle line could never do this.
-    let rows = range_rows(&engine, hour, hour);
-    assert_eq!(rows[0][5], 100, "{rows}");
+    let expected_diffs = vec![
+        activity::HourDiff {
+            hour: (h_higher / H) as u32,
+            kind: activity::HourDiffKind::Higher,
+            stored_cells: 1,
+            stored_tokens: 150,
+            reread_cells: 1,
+            reread_tokens: 200,
+        },
+        activity::HourDiff {
+            hour: (h_lower / H) as u32,
+            kind: activity::HourDiffKind::Lower,
+            stored_cells: 1,
+            stored_tokens: 150,
+            reread_cells: 1,
+            reread_tokens: 100,
+        },
+        activity::HourDiff {
+            hour: (h_missing_store / H) as u32,
+            kind: activity::HourDiffKind::MissingInStore,
+            stored_cells: 0,
+            stored_tokens: 0,
+            reread_cells: 1,
+            reread_tokens: 80,
+        },
+        activity::HourDiff {
+            hour: (h_missing_reread / H) as u32,
+            kind: activity::HourDiffKind::MissingInReread,
+            stored_cells: 1,
+            stored_tokens: 90,
+            reread_cells: 0,
+            reread_tokens: 0,
+        },
+    ];
 
-    // Re-importing the same re-read again changes nothing.
-    let again = activity::reimport_hours(&engine, &fixed, abs_hour, abs_hour, false).unwrap();
+    let dry = activity::reimport_hours(&engine, &reread, from_h, to_h, true).unwrap();
+    assert!(dry.dry_run);
     assert_eq!(
-        (again.put, again.deleted, again.messages, again.cleared_hours),
-        (0, 0, 0, 0)
+        dry.before,
+        activity::HourTotals {
+            cells: 4,
+            tokens: 540,
+            messages: 2
+        }
     );
+    assert_eq!(
+        dry.after,
+        activity::HourTotals {
+            cells: 4,
+            tokens: 540,
+            messages: 3
+        }
+    );
+    assert_eq!(dry.messages_added, 1);
+    assert_eq!(dry.messages_unchanged, 1);
+    assert_eq!(dry.message_conflicts, 0);
+    assert_eq!(dry.messages_skipped_without_cells, 1);
+    assert_eq!(dry.events, 0);
+    assert_eq!(dry.hour_diffs, expected_diffs);
+    assert_eq!(
+        messages(&engine, h_equal, h_missing_reread + H).len(),
+        2,
+        "dry run writes nothing"
+    );
+
+    let done = activity::reimport_hours(&engine, &reread, from_h, to_h, false).unwrap();
+    assert!(!done.dry_run);
+    assert_eq!(
+        done.before,
+        activity::HourTotals {
+            cells: 4,
+            tokens: 540,
+            messages: 2
+        }
+    );
+    assert_eq!(
+        done.after,
+        activity::HourTotals {
+            cells: 4,
+            tokens: 540,
+            messages: 3
+        }
+    );
+    assert_eq!(done.messages_added, 1);
+    assert_eq!(done.messages_unchanged, 1);
+    assert_eq!(done.message_conflicts, 0);
+    assert_eq!(done.messages_skipped_without_cells, 1);
+    assert_eq!(done.events, 1);
+    assert_eq!(done.hour_diffs, expected_diffs);
+    // Stored cells never change: no cell written, lowered, or deleted.
+    assert_eq!(activity::dump_cells(&engine).unwrap(), cells_before);
+    // Stored KEY_1 and KEY_2 remain, key_3 (with durable cell) was added, key_4 (no cell) was skipped.
+    let kept = messages(&engine, h_equal, h_missing_reread + H);
+    assert_eq!(kept.len(), 3);
+    assert!(kept.iter().any(|m| m["key"] == KEY_1));
+    assert!(kept.iter().any(|m| m["key"] == KEY_2));
+    assert!(kept.iter().any(|m| m["key"] == key_3));
+    assert!(!kept.iter().any(|m| m["key"] == key_4));
+
+    // Re-importing the same re-read writes nothing (write_seq unchanged).
+    let seq_before = engine.write_seq();
+    let again = activity::reimport_hours(&engine, &reread, from_h, to_h, false).unwrap();
+    assert_eq!(again.messages_added, 0);
+    assert_eq!(again.messages_unchanged, 2);
+    assert_eq!(again.message_conflicts, 0);
+    assert_eq!(again.messages_skipped_without_cells, 1);
+    assert_eq!(again.events, 0);
+    assert_eq!(engine.write_seq(), seq_before);
+}
+
+#[test]
+fn reimport_backfills_open_and_closed_days_without_changing_cells_and_replays() {
+    let dir = temp_dir("msg-reimport-open-closed");
+    let midnight = T0 + 40 * D;
+    let closed_h = midnight - H;
+    let open_h = midnight;
+    let read = midnight + 2 * H;
+    let cells_before = {
+        let engine = open(&dir);
+        let seeded = ingest(
+            &engine,
+            vec![complete(read, vec![cell(closed_h, 150), cell(open_h, 75)], vec![])],
+        );
+        assert_eq!(seeded["accepted"], 1, "{seeded}");
+        let closed = activity::close_days(&engine, midnight + activity::CLOSE_AFTER_MS).unwrap();
+        assert_eq!(closed["closed"].as_array().unwrap().len(), 1, "{closed}");
+
+        let cells_before = activity::dump_cells(&engine).unwrap();
+        let reread = typed(complete(
+            read + H,
+            vec![cell(closed_h, 100), cell(open_h, 120)],
+            vec![
+                message(closed_h + 60_000, KEY_1, 100, 10),
+                message(open_h + 60_000, KEY_2, 75, 5),
+            ],
+        ));
+        let done =
+            activity::reimport_hours(&engine, &reread, (closed_h / H) as u32, (open_h / H) as u32, false).unwrap();
+        assert_eq!(done.messages_added, 2);
+        // Both closed and open day messages go directly to LogId::Ledger in one event.
+        assert_eq!(done.events, 1);
+        assert_eq!(done.hour_diffs.len(), 2);
+        assert_eq!(done.hour_diffs[0].kind, activity::HourDiffKind::Lower);
+        assert_eq!(done.hour_diffs[1].kind, activity::HourDiffKind::Higher);
+        assert_eq!(activity::dump_cells(&engine).unwrap(), cells_before);
+        assert_eq!(messages(&engine, closed_h, open_h + H).len(), 2);
+        engine.close().expect("close");
+        cells_before
+    };
+
+    // Delete redb to force a full replay of both Readings and Ledger logs.
+    std::fs::remove_file(dir.join("aac.redb")).expect("remove redb");
+    let engine = open(&dir);
+    assert_eq!(activity::dump_cells(&engine).unwrap(), cells_before);
+    let replayed = messages(&engine, closed_h, open_h + H);
+    assert_eq!(replayed.len(), 2);
+    assert!(replayed.iter().any(|m| m["key"] == KEY_1));
+    assert!(replayed.iter().any(|m| m["key"] == KEY_2));
+    engine.close().expect("close replayed");
 }
 
 #[test]
@@ -599,4 +752,519 @@ fn messages_survive_day_close() {
     assert_eq!(kept[0]["key"], KEY_1);
     let counts = call(&engine, "activityCounts", json!({}));
     assert_eq!(counts["messages"], 1, "{counts}");
+}
+
+fn active_ledger_file(dir: &Path) -> std::path::PathBuf {
+    std::fs::read_dir(dir.join("log/ledger"))
+        .expect("read ledger dir")
+        .filter_map(|entry| entry.ok().map(|e| e.path()))
+        .find(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.ends_with(".active"))
+        })
+        .expect("active ledger segment")
+}
+
+#[test]
+fn reimport_crash_between_frames_preserves_stored_records_and_reruns_to_full() {
+    let dir = temp_dir("msg-reimport-crash");
+    let read = T0 + 40 * D;
+    let hour = read - 5 * H;
+    let abs_hour = (hour / H) as u32;
+    {
+        let engine = open(&dir);
+        let seeded = ingest(
+            &engine,
+            vec![complete(
+                read,
+                vec![cell(hour, 150)],
+                vec![
+                    message(hour + 60_000, KEY_1, 100, 10),
+                    message(hour + 120_000, KEY_2, 50, 5),
+                ],
+            )],
+        );
+        assert_eq!(seeded["accepted"], 1, "{seeded}");
+        engine.close().expect("close seeded");
+    }
+
+    // Snapshot pre-reimport redb, ledger manifest, and sealed segment names.
+    let db_backup = std::fs::read(dir.join("aac.redb")).expect("backup redb");
+    let ledger_dir = dir.join("log/ledger");
+    let readings_dir = dir.join("log/readings");
+    let manifest_path = ledger_dir.join("manifest.v1.msgpack");
+    let manifest_backup = std::fs::read(&manifest_path).expect("backup manifest");
+    let pre_ledger_files: std::collections::BTreeSet<std::ffi::OsString> = std::fs::read_dir(&ledger_dir)
+        .expect("list ledger")
+        .map(|e| e.expect("entry").file_name())
+        .collect();
+    let pre_readings_files: std::collections::BTreeSet<std::ffi::OsString> = std::fs::read_dir(&readings_dir)
+        .expect("list readings")
+        .map(|e| e.expect("entry").file_name())
+        .collect();
+
+    // Re-read has a different (lower) cell total, keeps KEY_1, omits KEY_2, and adds 2050 new
+    // messages so reimport spans two MSGS_PER_EVENT (2000) frames on the Ledger.
+    let mut incoming_msgs = vec![message(hour + 60_000, KEY_1, 100, 10)];
+    for i in 0..2050u64 {
+        let key = format!("{:016x}", 0x1000_0000_0000_0000u64 + i);
+        incoming_msgs.push(message(hour + 180_000 + i * 100, &key, 10, 1));
+    }
+    let report = typed(complete(read + H, vec![cell(hour, 100)], incoming_msgs));
+
+    // Read the newly created Ledger .active segment before close() seals it.
+    let (active_path, active_after) = {
+        let engine = open(&dir);
+        activity::reimport_hours(&engine, &report, abs_hour, abs_hour, false).expect("reimport");
+        let path = active_ledger_file(&dir);
+        let bytes = std::fs::read(&path).expect("read active");
+        engine.close().expect("close after reimport");
+        (path, bytes)
+    };
+    // Additive reimport never writes to Readings.
+    let post_readings_files: std::collections::BTreeSet<std::ffi::OsString> = std::fs::read_dir(&readings_dir)
+        .expect("list readings after")
+        .map(|e| e.expect("entry").file_name())
+        .collect();
+    assert_eq!(
+        post_readings_files, pre_readings_files,
+        "reimport must write only to ledger"
+    );
+
+    let scanned = aac_store::log::scan(&active_after);
+    assert!(scanned.stop.is_none(), "active ledger segment should scan cleanly");
+    let mut prev_seq = None;
+    let mut reimport_frames = Vec::new();
+    for f in &scanned.frames {
+        let raw = &active_after[f.offset..f.offset + f.len];
+        let frame = aac_store::frame::decode(raw, aac_store::log::GENERATION, prev_seq).expect("frame");
+        prev_seq = Some(frame.sequence);
+        let event = aac_store::event::Event::decode(&frame).expect("event");
+        if event.event_type == "store.opened" {
+            continue;
+        }
+        assert_eq!(
+            event.event_type, "activity.messages",
+            "additive reimport must emit only activity.messages frames, never {}",
+            event.event_type
+        );
+        let payload = aac_store::msgpack::to_json(&event.payload);
+        assert!(
+            payload.get("clear").is_none(),
+            "additive reimport must never emit a clear field: {payload}"
+        );
+        reimport_frames.push(f);
+    }
+    assert!(
+        reimport_frames.len() >= 2,
+        "expected >= 2 message frames for 2050 new messages, got {}",
+        reimport_frames.len()
+    );
+
+    // Simulate a crash right after reimport_frames[0] plus 10 torn bytes of reimport_frames[1]:
+    // remove segments sealed during the post-reimport close, restore pre-reimport redb and
+    // manifest, and place the truncated active ledger segment in log/ledger/.
+    for entry in std::fs::read_dir(&ledger_dir).expect("list ledger after") {
+        let entry = entry.expect("entry");
+        if !pre_ledger_files.contains(&entry.file_name()) {
+            std::fs::remove_file(entry.path()).expect("remove post-reimport segment");
+        }
+    }
+    let cut = reimport_frames[0].offset + reimport_frames[0].len + 10;
+    assert!(cut < active_after.len());
+    std::fs::write(dir.join("aac.redb"), &db_backup).expect("restore redb");
+    std::fs::write(&manifest_path, &manifest_backup).expect("restore manifest");
+    std::fs::write(&active_path, &active_after[..cut]).expect("write torn active");
+
+    let engine = open(&dir);
+    let recovered_totals = activity::hour_totals(&engine, "ubuntu", "codex", abs_hour, abs_hour).unwrap();
+    assert_eq!(
+        (recovered_totals.cells, recovered_totals.tokens),
+        (1, 150),
+        "stored cells must remain untouched after crash recovery"
+    );
+    assert_eq!(
+        recovered_totals.messages, 2002,
+        "crash after frame 0 must keep both stored messages and frame 0's 2000 new messages"
+    );
+    let recovered_msgs = messages(&engine, hour, hour + H);
+    assert!(recovered_msgs.iter().any(|m| m["key"] == KEY_1), "KEY_1 lost");
+    assert!(recovered_msgs.iter().any(|m| m["key"] == KEY_2), "KEY_2 lost");
+
+    // Rerun finishes the remaining 50 messages cleanly.
+    let rerun = activity::reimport_hours(&engine, &report, abs_hour, abs_hour, false).expect("rerun");
+    assert_eq!(rerun.messages_added, 50);
+    assert_eq!(rerun.messages_unchanged, 2001);
+    assert_eq!(rerun.message_conflicts, 0);
+    assert_eq!(rerun.events, 1);
+    let final_totals = activity::hour_totals(&engine, "ubuntu", "codex", abs_hour, abs_hour).unwrap();
+    assert_eq!(final_totals.cells, 1);
+    assert_eq!(final_totals.tokens, 150);
+    assert_eq!(final_totals.messages, 2052);
+    // A third rerun does nothing.
+    let seq = engine.write_seq();
+    let noop = activity::reimport_hours(&engine, &report, abs_hour, abs_hour, false).expect("noop");
+    assert_eq!(noop.messages_added, 0);
+    assert_eq!(noop.events, 0);
+    assert_eq!(engine.write_seq(), seq);
+    engine.close().expect("close final");
+}
+
+#[test]
+fn reimport_backfills_missing_messages_without_changing_cells() {
+    let dir = temp_dir("msg-reimport-backfill");
+    let engine = open(&dir);
+    let read = T0 + 40 * D;
+    let hour = read - 5 * H;
+    let abs_hour = (hour / H) as u32;
+    ingest(&engine, vec![complete(read, vec![cell(hour, 150)], vec![])]);
+    assert_eq!(
+        activity::hour_totals(&engine, "ubuntu", "codex", abs_hour, abs_hour).unwrap(),
+        activity::HourTotals {
+            cells: 1,
+            tokens: 150,
+            messages: 0,
+        }
+    );
+    let cells_before = activity::dump_cells(&engine).unwrap();
+
+    // Re-read carries a different cell total (100) plus 2 messages.
+    let reread = typed(complete(
+        read + H,
+        vec![cell(hour, 100)],
+        vec![
+            message(hour + 60_000, KEY_1, 100, 10),
+            message(hour + 120_000, KEY_2, 50, 5),
+        ],
+    ));
+    let done = activity::reimport_hours(&engine, &reread, abs_hour, abs_hour, false).expect("backfill");
+    assert_eq!(done.messages_added, 2);
+    assert_eq!(done.message_conflicts, 0);
+    assert_eq!(done.hour_diffs.len(), 1);
+    assert_eq!(done.hour_diffs[0].kind, activity::HourDiffKind::Lower);
+    assert_eq!(
+        activity::dump_cells(&engine).unwrap(),
+        cells_before,
+        "backfill must leave stored cells untouched"
+    );
+    assert_eq!(
+        activity::hour_totals(&engine, "ubuntu", "codex", abs_hour, abs_hour).unwrap(),
+        activity::HourTotals {
+            cells: 1,
+            tokens: 150,
+            messages: 2,
+        }
+    );
+    let kept = messages(&engine, hour, hour + H);
+    assert_eq!(kept.len(), 2);
+}
+
+#[test]
+fn reimport_same_key_conflict_keeps_stored_message() {
+    let dir = temp_dir("msg-reimport-conflict");
+    let engine = open(&dir);
+    let read = T0 + 40 * D;
+    let hour = read - 5 * H;
+    let abs_hour = (hour / H) as u32;
+    ingest(
+        &engine,
+        vec![complete(
+            read,
+            vec![cell(hour, 150)],
+            vec![message(hour + 60_000, KEY_1, 100, 10)],
+        )],
+    );
+
+    // 1. Conflict-only re-read writes nothing and reports the conflict.
+    let conflict_only = typed(complete(
+        read + H,
+        vec![cell(hour, 150)],
+        vec![message(hour + 60_000, KEY_1, 100, 99)],
+    ));
+    let seq = engine.write_seq();
+    let dry = activity::reimport_hours(&engine, &conflict_only, abs_hour, abs_hour, true).expect("dry");
+    assert_eq!(
+        (
+            dry.messages_added,
+            dry.messages_unchanged,
+            dry.message_conflicts,
+            dry.events
+        ),
+        (0, 0, 1, 0)
+    );
+    let noop = activity::reimport_hours(&engine, &conflict_only, abs_hour, abs_hour, false).expect("noop");
+    assert_eq!(
+        (
+            noop.messages_added,
+            noop.messages_unchanged,
+            noop.message_conflicts,
+            noop.events
+        ),
+        (0, 0, 1, 0)
+    );
+    assert_eq!(engine.write_seq(), seq);
+    assert_eq!(messages(&engine, hour, hour + H)[0]["outputTokens"], 10);
+
+    // 2. Conflict + new key keeps the stored conflicting key and adds only the new key.
+    let mixed = typed(complete(
+        read + H,
+        vec![cell(hour, 150)],
+        vec![
+            message(hour + 60_000, KEY_1, 100, 99),
+            message(hour + 120_000, KEY_2, 50, 5),
+        ],
+    ));
+    let done = activity::reimport_hours(&engine, &mixed, abs_hour, abs_hour, false).expect("reimport");
+    assert_eq!(
+        (
+            done.messages_added,
+            done.messages_unchanged,
+            done.message_conflicts,
+            done.events
+        ),
+        (1, 0, 1, 1)
+    );
+    let kept = messages(&engine, hour, hour + H);
+    assert_eq!(kept.len(), 2);
+    let key1 = kept.iter().find(|m| m["key"] == KEY_1).expect("KEY_1");
+    assert_eq!(
+        key1["outputTokens"], 10,
+        "same-key conflict must keep the stored record"
+    );
+    assert!(kept.iter().any(|m| m["key"] == KEY_2), "new KEY_2 must be added");
+}
+
+#[test]
+fn legacy_clear_event_still_replays_correctly() {
+    let dir = temp_dir("msg-legacy-clear-replay");
+    let read = T0 + 40 * D;
+    let hour = read - 5 * H;
+    let abs_hour = (hour / H) as u32;
+    {
+        let engine = open(&dir);
+        ingest(
+            &engine,
+            vec![complete(
+                read,
+                vec![cell(hour, 150)],
+                vec![
+                    message(hour + 60_000, KEY_1, 100, 10),
+                    message(hour + 120_000, KEY_2, 50, 5),
+                ],
+            )],
+        );
+        // Simulate an older ledger carrying a legacy `activity.messages` event with `clear: [abs_hour]`.
+        let legacy = json!({
+            "c": "ubuntu",
+            "t": "codex",
+            "clear": [abs_hour],
+            "put": [{
+                "at": hour + 60_000,
+                "k": KEY_1,
+                "s": SESSION_A,
+                "r": "",
+                "m": "gpt-6",
+                "i": 100,
+                "o": 10,
+                "cn": 1_000_000,
+                "fb": 0
+            }]
+        });
+        engine
+            .commit(aac_store::engine::LogId::Ledger, |batch| {
+                let event = aac_store::event::Event::new(
+                    "activity.messages",
+                    aac_store::engine::now_ms(),
+                    aac_store::msgpack::from_json(&legacy)?,
+                );
+                batch.push(event)?;
+                Ok(())
+            })
+            .expect("commit legacy clear");
+        let kept = messages(&engine, hour, hour + H);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0]["key"], KEY_1);
+        engine.close().expect("close");
+    }
+
+    // Delete redb to force a full log replay; the legacy clear event must still deserialize and replay.
+    std::fs::remove_file(dir.join("aac.redb")).expect("remove redb");
+    let engine = open(&dir);
+    let replayed = messages(&engine, hour, hour + H);
+    assert_eq!(replayed.len(), 1);
+    assert_eq!(replayed[0]["key"], KEY_1);
+    assert_eq!(replayed[0]["inputTokens"], 100);
+    assert_eq!(replayed[0]["outputTokens"], 10);
+    engine.close().expect("close replayed");
+}
+
+#[test]
+fn live_ingest_then_additive_reimport_then_crash_and_replay_keeps_every_message_once() {
+    use aac_store::engine::{Config, LogId, Projector};
+    use aac_store::error::Result;
+    use aac_store::event::Event;
+    use aac_store::log::Finding;
+    use redb::WriteTransaction;
+    use std::collections::BTreeSet;
+
+    struct HoursOnly;
+    impl Projector for HoursOnly {
+        fn name(&self) -> &'static str {
+            "activity"
+        }
+        fn version(&self) -> u32 {
+            0
+        }
+        fn reads(&self, _: LogId) -> bool {
+            true
+        }
+        fn apply(&self, txn: &WriteTransaction, log: LogId, event: &Event) -> Result<Vec<Finding>> {
+            if event.event_type == "activity.messages" {
+                return Ok(Vec::new());
+            }
+            activity::ActivityProjector.apply(txn, log, event)
+        }
+        fn reset(&self, txn: &WriteTransaction) -> Result<()> {
+            activity::ActivityProjector.reset(txn)
+        }
+    }
+
+    let dir = temp_dir("msg-combined-live-reimport-crash");
+    let read = T0 + 40 * D;
+    let hour = read - 5 * H;
+    let abs_hour = (hour / H) as u32;
+
+    // 1. Live ingest seeds the hour's durable cell and initial live message (KEY_1).
+    let (cells_before, rows_before) = {
+        let engine = open(&dir);
+        let live = ingest(
+            &engine,
+            vec![complete(
+                read,
+                vec![cell(hour, 150)],
+                vec![message(hour + 60_000, KEY_1, 100, 10)],
+            )],
+        );
+        assert_eq!(live["accepted"], 1, "{live}");
+        assert_eq!(live["messages"], 1, "{live}");
+        let cells = activity::dump_cells(&engine).unwrap();
+        let rows = range_rows(&engine, hour, hour);
+        engine.close().expect("close after live ingest");
+        (cells, rows)
+    };
+
+    // 2. Snapshot before additive re-import of the same hour.
+    let db_backup = std::fs::read(dir.join("aac.redb")).expect("backup redb");
+    let ledger_dir = dir.join("log/ledger");
+    let manifest_path = ledger_dir.join("manifest.v1.msgpack");
+    let manifest_backup = std::fs::read(&manifest_path).expect("backup manifest");
+    let pre_ledger_files: BTreeSet<std::ffi::OsString> = std::fs::read_dir(&ledger_dir)
+        .expect("list ledger")
+        .map(|e| e.expect("entry").file_name())
+        .collect();
+
+    // Re-read of the same hour: lower cell total (must not touch cells), KEY_1 unchanged,
+    // plus KEY_2 and 2050 additional messages (2 Ledger frames).
+    let mut expected_keys = BTreeSet::from([KEY_1.to_string(), KEY_2.to_string()]);
+    let mut incoming_msgs = vec![
+        message(hour + 60_000, KEY_1, 100, 10),
+        message(hour + 120_000, KEY_2, 50, 5),
+    ];
+    for i in 0..2050u64 {
+        let key = format!("{:016x}", 0x2000_0000_0000_0000u64 + i);
+        expected_keys.insert(key.clone());
+        incoming_msgs.push(message(hour + 180_000 + i * 100, &key, 10, 1));
+    }
+    let reread = typed(complete(read + H, vec![cell(hour, 100)], incoming_msgs));
+
+    let (active_path, active_after) = {
+        let engine = open(&dir);
+        let done = activity::reimport_hours(&engine, &reread, abs_hour, abs_hour, false).expect("reimport");
+        assert_eq!(done.messages_added, 2051);
+        assert_eq!(done.messages_unchanged, 1);
+        assert_eq!(done.message_conflicts, 0);
+        assert_eq!(done.events, 2);
+        let path = active_ledger_file(&dir);
+        let bytes = std::fs::read(&path).expect("read active ledger");
+        engine.close().expect("close after reimport");
+        (path, bytes)
+    };
+
+    // 3. Simulate a crash between Ledger frames (after frame[0] of reimport + 10 torn bytes).
+    let scanned = aac_store::log::scan(&active_after);
+    assert!(scanned.stop.is_none());
+    let mut prev_seq = None;
+    let mut msg_frames = Vec::new();
+    for f in &scanned.frames {
+        let raw = &active_after[f.offset..f.offset + f.len];
+        let frame = aac_store::frame::decode(raw, aac_store::log::GENERATION, prev_seq).expect("frame");
+        prev_seq = Some(frame.sequence);
+        let event = aac_store::event::Event::decode(&frame).expect("event");
+        if event.event_type == "activity.messages" {
+            let payload = aac_store::msgpack::to_json(&event.payload);
+            assert!(payload.get("clear").is_none(), "no clear frame: {payload}");
+            msg_frames.push(f);
+        }
+    }
+    assert_eq!(msg_frames.len(), 2);
+
+    for entry in std::fs::read_dir(&ledger_dir).expect("list ledger after") {
+        let entry = entry.expect("entry");
+        if !pre_ledger_files.contains(&entry.file_name()) {
+            std::fs::remove_file(entry.path()).expect("remove sealed segment");
+        }
+    }
+    let cut = msg_frames[0].offset + msg_frames[0].len + 10;
+    std::fs::write(dir.join("aac.redb"), &db_backup).expect("restore redb");
+    std::fs::write(&manifest_path, &manifest_backup).expect("restore manifest");
+    std::fs::write(&active_path, &active_after[..cut]).expect("write torn active");
+
+    // 4. Recover after crash and rerun additive re-import to completion.
+    {
+        let engine = open(&dir);
+        assert_eq!(activity::dump_cells(&engine).unwrap(), cells_before);
+        let mid = activity::hour_totals(&engine, "ubuntu", "codex", abs_hour, abs_hour).unwrap();
+        assert_eq!((mid.cells, mid.tokens, mid.messages), (1, 150, 2001));
+        let rerun = activity::reimport_hours(&engine, &reread, abs_hour, abs_hour, false).expect("rerun");
+        assert_eq!(rerun.messages_added, 51);
+        assert_eq!(rerun.messages_unchanged, 2001);
+        assert_eq!(rerun.message_conflicts, 0);
+        assert_eq!(rerun.events, 1);
+        engine.close().expect("close after rerun");
+    }
+
+    // 5. Legacy hours-only day close + Readings retirement must not drop any ledgered message.
+    {
+        let old = Engine::open(&dir, Config::default(), vec![Box::new(HoursOnly)]).unwrap();
+        let closed = activity::close_days(&old, read + 80 * H).unwrap();
+        assert_eq!(closed["closed"].as_array().unwrap().len(), 1);
+        let mut logs = old.lock_logs();
+        logs.readings.seal().unwrap();
+        let start = logs.readings.manifest().segments.last().unwrap().start_seq;
+        assert!(!logs.readings.retire_through(start).unwrap().is_empty());
+        drop(logs);
+        old.close().unwrap();
+    }
+
+    // 6. Delete redb and force a full replay from surviving logs.
+    std::fs::remove_file(dir.join("aac.redb")).expect("remove redb for replay");
+    let engine = open(&dir);
+    assert_eq!(
+        activity::dump_cells(&engine).unwrap(),
+        cells_before,
+        "cells unchanged after replay"
+    );
+    assert_eq!(
+        range_rows(&engine, hour, hour),
+        rows_before,
+        "Analytics rows unchanged after replay"
+    );
+    let replayed = activity::dump_messages(&engine).unwrap();
+    assert_eq!(replayed.len(), expected_keys.len(), "every message kept once");
+    let actual_keys: BTreeSet<String> = replayed.iter().map(|(_, _, m)| m.k.clone()).collect();
+    assert_eq!(actual_keys, expected_keys, "exact set of unique message keys");
+    let key1 = replayed.iter().find(|(_, _, m)| m.k == KEY_1).expect("KEY_1");
+    assert_eq!((key1.2.i, key1.2.o), (100, 10));
+    engine.close().expect("close final");
 }

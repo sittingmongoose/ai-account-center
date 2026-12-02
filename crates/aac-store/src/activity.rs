@@ -3414,68 +3414,319 @@ pub struct HourTotals {
     pub messages: usize,
 }
 
-/// The outcome of [`reimport_hours`].
-#[derive(Default, Serialize)]
+/// How a re-read UTC hour's cell totals compare with what the store holds.
+#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum HourDiffKind {
+    Higher,
+    Lower,
+    MissingInStore,
+    MissingInReread,
+}
+
+impl HourDiffKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            HourDiffKind::Higher => "higher",
+            HourDiffKind::Lower => "lower",
+            HourDiffKind::MissingInStore => "missing_in_store",
+            HourDiffKind::MissingInReread => "missing_in_reread",
+        }
+    }
+}
+
+/// One UTC hour whose re-read cell totals differ from the stored ones (cells are never modified).
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct HourDiff {
+    pub hour: u32,
+    pub kind: HourDiffKind,
+    pub stored_cells: usize,
+    pub stored_tokens: u64,
+    pub reread_cells: usize,
+    pub reread_tokens: u64,
+}
+
+/// The outcome of [`reimport_hours`] or [`preview_reimport_hours`].
+#[derive(Default, Serialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ReimportResult {
     pub before: HourTotals,
     pub after: HourTotals,
-    pub put: usize,
-    pub deleted: usize,
-    pub messages: usize,
-    pub cleared_hours: usize,
+    pub messages_added: usize,
+    pub messages_unchanged: usize,
+    pub message_conflicts: usize,
+    /// Incoming messages skipped because their source-hour has no durable stored cells yet.
+    pub messages_skipped_without_cells: usize,
     pub events: usize,
+    pub hour_diffs: Vec<HourDiff>,
     pub dry_run: bool,
+}
+
+/// Put-only `activity.messages` payload emitted by additive re-import (never carries `clear`).
+#[derive(Serialize)]
+struct ReimportMsgsEv<'a> {
+    c: &'a str,
+    t: &'a str,
+    put: Vec<MsgEv>,
 }
 
 /// Stored totals of one source over `[from_h, to_h]` (zeroes for an unknown source).
 pub fn hour_totals(engine: &Engine, computer: &str, tool: &str, from_h: u32, to_h: u32) -> Result<HourTotals> {
-    engine.with_db(|db| {
-        let read = db.begin_read()?;
-        let rev = read.open_table(ACT_DICT_REV)?;
-        let (Some(c), Some(t)) = (
-            db::lookup_id(&rev, K_COMPUTER, computer)?,
-            db::lookup_id(&rev, K_TOOL, tool)?,
-        ) else {
-            return Ok(HourTotals::default());
-        };
-        drop(rev);
-        let mut totals = HourTotals::default();
-        let hours = read.open_table(ACT_HOUR)?;
-        let lo = Key::new().u32(from_h / 24).u32(c).u32(t);
-        let hi = Key::new().u32(to_h / 24).u32(c).u32(t);
-        for item in hours.range(lo.as_slice()..=hi.as_slice())? {
-            let (k, v) = item?;
-            if !source_matches(k.value(), c, t) {
-                continue;
-            }
-            let day = db::be_u32(k.value(), 0);
-            for cell in decode_cells(v.value())? {
-                let h = day * 24 + cell.hour as u32;
-                if (from_h..=to_h).contains(&h) {
-                    totals.cells += 1;
-                    totals.tokens += cell.tokens();
-                }
-            }
-        }
-        let blocks = read.open_table(ACT_MSG)?;
-        let lo = Key::new().u32(from_h / 24).u32(c).u32(t).u8((from_h % 24) as u8);
-        let hi = Key::new().u32(to_h / 24).u32(c).u32(t).u8((to_h % 24) as u8);
-        for item in blocks.range(lo.as_slice()..=hi.as_slice())? {
-            let (k, v) = item?;
-            if source_matches(k.value(), c, t) {
-                totals.messages += decode_msgs(v.value())?.len();
+    engine.with_db(|db| read_hour_totals(db, computer, tool, from_h..=to_h))
+}
+
+fn read_hour_totals(
+    db: &impl ReadableDatabase,
+    computer: &str,
+    tool: &str,
+    range: std::ops::RangeInclusive<u32>,
+) -> Result<HourTotals> {
+    let mut totals = HourTotals::default();
+    let read = db.begin_read()?;
+    let rev = read.open_table(ACT_DICT_REV)?;
+    let (Some(c), Some(t)) = (
+        db::lookup_id(&rev, K_COMPUTER, computer)?,
+        db::lookup_id(&rev, K_TOOL, tool)?,
+    ) else {
+        return Ok(totals);
+    };
+    let hours = read.open_table(ACT_HOUR)?;
+    let messages = read.open_table(ACT_MSG)?;
+    for day in range.start() / 24..=range.end() / 24 {
+        let midnight = day * 24;
+        let first = range.start().saturating_sub(midnight) as u8;
+        let last = (range.end() - midnight).min(23) as u8;
+        let day_cells = hours
+            .get(day_key(day, c, t).as_slice())?
+            .map(|v| decode_cells(v.value()))
+            .transpose()?
+            .unwrap_or_default();
+        for cell in &day_cells {
+            if (first..=last).contains(&cell.hour) {
+                totals.cells += 1;
+                totals.tokens += cell.tokens();
             }
         }
-        Ok(totals)
+        let lo = msg_key(day, c, t, first);
+        let hi = msg_key(day, c, t, last);
+        for item in messages.range(lo.as_slice()..=hi.as_slice())? {
+            let (_, v) = item?;
+            totals.messages += decode_msgs(v.value())?.len();
+        }
+    }
+    Ok(totals)
+}
+
+fn classify_hour_diff(
+    hour: u32,
+    stored_cells: usize,
+    stored_tokens: u64,
+    reread_cells: usize,
+    reread_tokens: u64,
+) -> Option<HourDiff> {
+    let kind = match (stored_cells > 0, reread_cells > 0) {
+        (false, false) => return None,
+        (false, true) => HourDiffKind::MissingInStore,
+        (true, false) => HourDiffKind::MissingInReread,
+        (true, true) => match (reread_tokens, reread_cells).cmp(&(stored_tokens, stored_cells)) {
+            std::cmp::Ordering::Greater => HourDiffKind::Higher,
+            std::cmp::Ordering::Less => HourDiffKind::Lower,
+            std::cmp::Ordering::Equal => return None,
+        },
+    };
+    Some(HourDiff {
+        hour,
+        kind,
+        stored_cells,
+        stored_tokens,
+        reread_cells,
+        reread_tokens,
     })
 }
 
-/// Whole-hour replacement for a re-read of the source logs: the hours `[fromH, toH]` of the
-/// report's source become exactly the report's cells and messages there (corrections a
-/// collector fix makes, which the live settle/raise rules would refuse). Sessions merge as
-/// in an ingest. With `dry_run` nothing is written and `after` is what the report holds.
-/// Each log pass commits its days as one batch, as an ingest does.
+fn same_msg_value(stored: &MsgEv, incoming: &MsgEv) -> bool {
+    stored.at == incoming.at
+        && stored.k == incoming.k
+        && stored.s == session_hex(&session_bytes(incoming.s.as_deref()))
+        && stored.th == incoming.th
+        && stored.r == incoming.r
+        && stored.m == incoming.m
+        && stored.e == incoming.e
+        && stored.a == incoming.a
+        && stored.i == incoming.i
+        && stored.o == incoming.o
+        && stored.cw == incoming.cw
+        && stored.cr == incoming.cr
+        && stored.rs == incoming.rs
+        && stored.ln == incoming.ln
+        && stored.cn == incoming.cn
+        && stored.fb == incoming.fb
+}
+
+fn preview_against_empty(p: &Prepared<'_>, from_h: u32, to_h: u32) -> ReimportResult {
+    let mut hour_diffs = Vec::new();
+    for (&h, cells) in p.hours.range(from_h..=to_h) {
+        let reread_tokens: u64 = cells.iter().map(|e| e.i + e.o + e.cw + e.cr).sum();
+        if let Some(diff) = classify_hour_diff(h, 0, 0, cells.len(), reread_tokens) {
+            hour_diffs.push(diff);
+        }
+    }
+    let skipped_without_cells: usize = p.msgs.range(from_h..=to_h).map(|(_, list)| list.len()).sum();
+    ReimportResult {
+        before: HourTotals::default(),
+        after: HourTotals::default(),
+        messages_added: 0,
+        messages_unchanged: 0,
+        message_conflicts: 0,
+        messages_skipped_without_cells: skipped_without_cells,
+        events: 0,
+        hour_diffs,
+        dry_run: true,
+    }
+}
+
+fn prepare_reimport(report: &Report, from_h: u32, to_h: u32) -> Result<Prepared<'_>> {
+    if from_h > to_h || to_h - from_h > 24 * 366 * 10 {
+        fail!("invalid", "the re-import range is inverted or over ten years");
+    }
+    prepare(report)
+}
+
+/// Inspect the same store snapshot for both dry run and apply: counts new messages to add
+/// (only for hours with durable stored cells), unchanged matches, same-key conflicts (stored
+/// kept), skipped messages in hours without cells, and per-hour cell total differences.
+fn reimport_preview(
+    db: Option<&impl ReadableDatabase>,
+    p: &Prepared<'_>,
+    from_h: u32,
+    to_h: u32,
+) -> Result<ReimportResult> {
+    let Some(db) = db else {
+        return Ok(preview_against_empty(p, from_h, to_h));
+    };
+    let report = p.checked.report;
+    let read = db.begin_read()?;
+    let rev = read.open_table(ACT_DICT_REV)?;
+    let (Some(c), Some(t)) = (
+        db::lookup_id(&rev, K_COMPUTER, &report.computer)?,
+        db::lookup_id(&rev, K_TOOL, &report.tool)?,
+    ) else {
+        return Ok(preview_against_empty(p, from_h, to_h));
+    };
+    let hours = read.open_table(ACT_HOUR)?;
+    let messages = read.open_table(ACT_MSG)?;
+    let dict = read.open_table(ACT_DICT)?;
+    let mut names = Names::new(&dict);
+    let mut text = |kind, id| names.opt(kind, id);
+    let mut before = HourTotals::default();
+    let mut messages_added = 0usize;
+    let mut messages_unchanged = 0usize;
+    let mut message_conflicts = 0usize;
+    let mut messages_skipped_without_cells = 0usize;
+    let mut hour_diffs = Vec::new();
+    for day in from_h / 24..=to_h / 24 {
+        let midnight = day * 24;
+        let first = from_h.saturating_sub(midnight) as u8;
+        let last = (to_h - midnight).min(23) as u8;
+        let day_cells = hours
+            .get(day_key(day, c, t).as_slice())?
+            .map(|v| decode_cells(v.value()))
+            .transpose()?
+            .unwrap_or_default();
+        let mut cells = day_cells.as_slice();
+        cells = &cells[cells.partition_point(|cell| cell.hour < first)..];
+        let mut msg_blocks: BTreeMap<u8, Vec<MsgRec>> = BTreeMap::new();
+        let lo = msg_key(day, c, t, first);
+        let hi = msg_key(day, c, t, last);
+        for item in messages.range(lo.as_slice()..=hi.as_slice())? {
+            let (k, v) = item?;
+            let hour = k.value()[12];
+            msg_blocks.insert(hour, decode_msgs(v.value())?);
+        }
+        for hour in first..=last {
+            let h = midnight + u32::from(hour);
+            let (current_cells, remaining) = cells.split_at(cells.partition_point(|cell| cell.hour == hour));
+            cells = remaining;
+            let current_msgs = msg_blocks.remove(&hour).unwrap_or_default();
+            let stored_tokens: u64 = current_cells.iter().map(Cell::tokens).sum();
+            before.cells += current_cells.len();
+            before.tokens += stored_tokens;
+            before.messages += current_msgs.len();
+
+            let incoming_cells = p.hours.get(&h).map(Vec::as_slice).unwrap_or_default();
+            let reread_tokens: u64 = incoming_cells.iter().map(|e| e.i + e.o + e.cw + e.cr).sum();
+            if let Some(diff) = classify_hour_diff(
+                h,
+                current_cells.len(),
+                stored_tokens,
+                incoming_cells.len(),
+                reread_tokens,
+            ) {
+                hour_diffs.push(diff);
+            }
+
+            if let Some(incoming_msgs) = p.msgs.get(&h) {
+                if current_cells.is_empty() {
+                    messages_skipped_without_cells += incoming_msgs.len();
+                    continue;
+                }
+                let stored_by_key: BTreeMap<[u8; 8], &MsgRec> = current_msgs.iter().map(|m| (m.key, m)).collect();
+                for ev in incoming_msgs {
+                    let key = session_bytes(Some(&ev.k));
+                    match stored_by_key.get(&key) {
+                        None => messages_added += 1,
+                        Some(rec) => {
+                            let stored_ev = ev_from_msg(&mut text, day, hour, rec)?;
+                            if same_msg_value(&stored_ev, ev) {
+                                messages_unchanged += 1;
+                            } else {
+                                message_conflicts += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let after = HourTotals {
+        cells: before.cells,
+        tokens: before.tokens,
+        messages: before.messages + messages_added,
+    };
+    Ok(ReimportResult {
+        before,
+        after,
+        messages_added,
+        messages_unchanged,
+        message_conflicts,
+        messages_skipped_without_cells,
+        events: 0,
+        hour_diffs,
+        dry_run: true,
+    })
+}
+
+/// Preview an additive re-import from a read-only snapshot, including when the Store writer is open.
+pub fn preview_reimport_hours(
+    dir: &std::path::Path,
+    report: &Report,
+    from_h: u32,
+    to_h: u32,
+) -> Result<ReimportResult> {
+    let p = prepare_reimport(report, from_h, to_h)?;
+    let db = engine::open_read_only(dir)?;
+    reimport_preview(db.as_ref(), &p, from_h, to_h)
+}
+
+/// Additive-only re-import for hours `[fromH, toH]`: adds only per-message records whose
+/// `(computer, tool, key)` is not already stored for that hour and whose hour already has
+/// durable stored cells. Never writes, lowers, clears, or deletes stored cells or messages.
+/// Same-key messages with differing values keep the stored record and are counted in
+/// `message_conflicts`. Re-read hour cell totals are compared against stored totals and
+/// reported in `hour_diffs`. Writes are put-only (`activity.messages` without `clear`) on
+/// `LogId::Ledger` and idempotent, so a crash mid-run never loses stored records and a rerun
+/// finishes.
 pub fn reimport_hours(
     engine: &Engine,
     report: &Report,
@@ -3483,163 +3734,88 @@ pub fn reimport_hours(
     to_h: u32,
     dry_run: bool,
 ) -> Result<ReimportResult> {
-    if from_h > to_h || to_h - from_h > 24 * 366 * 10 {
-        fail!("invalid", "the re-import range is inverted or over ten years");
-    }
-    let p = prepare(report)?;
-    let before = hour_totals(engine, &report.computer, &report.tool, from_h, to_h)?;
+    let p = prepare_reimport(report, from_h, to_h)?;
     if dry_run {
-        let mut after = HourTotals::default();
-        for (h, cells) in p.hours.range(from_h..=to_h) {
-            let _ = h;
-            after.cells += cells.len();
-            after.tokens += cells.iter().map(|e| e.i + e.o + e.cw + e.cr).sum::<u64>();
-        }
-        for (_, list) in p.msgs.range(from_h..=to_h) {
-            after.messages += list.len();
-        }
-        return Ok(ReimportResult {
-            before,
-            after,
-            dry_run: true,
-            ..ReimportResult::default()
-        });
+        return engine.with_db(|db| reimport_preview(Some(db), &p, from_h, to_h));
     }
-    let mut result = ReimportResult {
-        before,
-        ..ReimportResult::default()
-    };
-    let mut closed: Option<u32> = None;
-    for log in [LogId::Readings, LogId::Ledger] {
-        let (put, del, msgs, cleared, events) = engine.commit(log, |batch| {
-            if log == LogId::Readings {
-                closed = closed_through(&batch.txn.open_table(ACT_DAY_CLOSED)?)?;
-            }
-            let ct = closed;
-            let wanted = move |d: u32| match (log, ct) {
-                (LogId::Readings, Some(c)) => d > c,
-                (LogId::Readings, None) => true,
-                (LogId::Ledger, Some(c)) => d <= c,
-                (LogId::Ledger, None) => false,
-            };
-            let (puts, dels, sessions, msg_puts, msg_clear) = decide_replace(batch.txn, &p, from_h, to_h, &wanted)?;
-            let counts = (puts.len(), dels.len(), msg_puts.len(), msg_clear.len());
-            let mut events = push_cells(
-                batch,
-                &report.computer,
-                &report.tool,
-                puts,
-                dels,
-                sessions,
-                SessionCorrections::default(),
-            )?;
-            events += push_messages(batch, &report.computer, &report.tool, msg_puts, msg_clear)?;
-            Ok((counts.0, counts.1, counts.2, counts.3, events))
-        })?;
-        result.put += put;
-        result.deleted += del;
-        result.messages += msgs;
-        result.cleared_hours += cleared;
-        result.events += events;
+    let mut logs = engine.lock_logs();
+    let mut result = engine.with_db(|db| reimport_preview(Some(db), &p, from_h, to_h))?;
+    result.dry_run = false;
+    if result.messages_added == 0 {
+        return Ok(result);
     }
+    let (added, events) = engine.commit_locked(&mut logs, LogId::Ledger, |batch| {
+        let msg_puts = decide_additive_messages(batch.txn, &p, from_h, to_h)?;
+        let added = msg_puts.len();
+        let events = push_reimport_messages(batch, &report.computer, &report.tool, msg_puts)?;
+        Ok((added, events))
+    })?;
+    drop(logs);
+    result.messages_added = added;
+    result.events = events;
     result.after = hour_totals(engine, &report.computer, &report.tool, from_h, to_h)?;
     Ok(result)
 }
 
-/// The replace decision of [`reimport_hours`]: every hour in range becomes the report's,
-/// with only the differences emitted. An hour whose messages already match is not cleared.
-fn decide_replace(
-    txn: &WriteTransaction,
-    p: &Prepared<'_>,
-    from_h: u32,
-    to_h: u32,
-    wanted: &dyn Fn(u32) -> bool,
-) -> Result<(Vec<CellEv>, Vec<DelEv>, Vec<SessEv>, Vec<MsgEv>, Vec<u32>)> {
+/// Additive decision for [`reimport_hours`]: selects only incoming messages in `[from_h, to_h]`
+/// for source-hours that already have durable stored cells and whose `(computer, tool, key)`
+/// is absent from that hour's stored `act_msg` block.
+fn decide_additive_messages(txn: &WriteTransaction, p: &Prepared<'_>, from_h: u32, to_h: u32) -> Result<Vec<MsgEv>> {
     let r = p.checked.report;
-    let c = intern(txn, K_COMPUTER, &r.computer)?;
-    let t = intern(txn, K_TOOL, &r.tool)?;
+    let ids = {
+        let rev = txn.open_table(ACT_DICT_REV)?;
+        (
+            db::lookup_id(&rev, K_COMPUTER, &r.computer)?,
+            db::lookup_id(&rev, K_TOOL, &r.tool)?,
+        )
+    };
+    let (Some(c), Some(t)) = ids else {
+        return Ok(Vec::new());
+    };
+    let mut days: BTreeMap<u32, u32> = BTreeMap::new();
     let mut puts = Vec::new();
-    let mut dels = Vec::new();
-    let mut msg_puts: Vec<MsgEv> = Vec::new();
-    let mut msg_clear: Vec<u32> = Vec::new();
-    for day in from_h / 24..=to_h / 24 {
-        if !wanted(day) {
+    for (&h, list) in p.msgs.range(from_h..=to_h) {
+        let (day, hour) = (h / 24, (h % 24) as u8);
+        let mask = match days.entry(day) {
+            std::collections::btree_map::Entry::Occupied(entry) => *entry.get(),
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                let hours = load_day(txn, day, c, t)?
+                    .into_iter()
+                    .fold(0u32, |bits, cell| bits | (1u32 << cell.hour));
+                *entry.insert(hours)
+            }
+        };
+        if mask & (1u32 << hour) == 0 {
             continue;
         }
-        let stored = load_day(txn, day, c, t)?;
-        let mut by_hour: BTreeMap<u8, Vec<Cell>> = BTreeMap::new();
-        for cell in stored {
-            by_hour.entry(cell.hour).or_default().push(cell);
-        }
-        for hour in 0..24u8 {
-            let h = day * 24 + hour as u32;
-            if !(from_h..=to_h).contains(&h) {
-                continue;
-            }
-            let incoming: Vec<Cell> = match p.hours.get(&h) {
-                Some(list) => list
-                    .iter()
-                    .map(|e| cell_from_ev(txn, e).map(|x| x.1))
-                    .collect::<Result<_>>()?,
-                None => Vec::new(),
-            };
-            let current = by_hour.remove(&hour).unwrap_or_default();
-            let now: BTreeMap<CellId, &Cell> = incoming.iter().map(|x| (x.id(), x)).collect();
-            let was: BTreeMap<CellId, &Cell> = current.iter().map(|x| (x.id(), x)).collect();
-            let mut text = |kind: u8, id: u32| dict_text(txn, kind, id);
-            for (id, cell) in &was {
-                if !now.contains_key(id) {
-                    let ev = ev_from_cell(&mut text, day, cell)?;
-                    dels.push(DelEv {
-                        h: ev.h,
-                        s: ev.s,
-                        r: ev.r,
-                        m: ev.m,
-                        e: ev.e,
-                        a: ev.a,
-                    });
-                }
-            }
-            for (id, cell) in &now {
-                if was.get(id) != Some(cell) {
-                    puts.push(ev_from_cell(&mut text, day, cell)?);
-                }
-            }
-            // Messages: the hour becomes the report's set, cleared first; an equal set is left.
-            let want: BTreeMap<[u8; 8], MsgRec> = match p.msgs.get(&h) {
-                Some(list) => list
-                    .iter()
-                    .map(|e| msg_from_ev(txn, e).map(|x| (x.2.key, x.2)))
-                    .collect::<Result<_>>()?,
-                None => BTreeMap::new(),
-            };
-            let have: BTreeMap<[u8; 8], MsgRec> = load_msgs(txn, day, c, t, hour)?
-                .into_iter()
-                .map(|m| (m.key, m))
-                .collect();
-            if want != have {
-                msg_clear.push(h);
-                if let Some(list) = p.msgs.get(&h) {
-                    msg_puts.extend(list.iter().cloned());
-                }
+        let stored_keys: BTreeSet<[u8; 8]> = load_msgs(txn, day, c, t, hour)?.into_iter().map(|m| m.key).collect();
+        for ev in list {
+            let key = session_bytes(Some(&ev.k));
+            if !stored_keys.contains(&key) {
+                puts.push(ev.clone());
             }
         }
     }
-    let mut sessions = Vec::new();
-    for (s, span) in r.sessions.iter().zip(p.checked.session_spans.iter()) {
-        let Some(span) = span else { continue };
-        let ev = sess_ev(s, &r.computer, *span);
-        if !wanted((ev.l / DAY_MS) as u32) {
-            continue;
-        }
-        let key = session_bytes(Some(&ev.k));
-        let stored = load_session(txn, t, &key)?;
-        let incoming = session_row(txn, &ev)?;
-        if stored.as_ref() != Some(&merged_session(stored.as_ref(), &incoming)) {
-            sessions.push(ev);
-        }
+    Ok(puts)
+}
+
+fn push_reimport_messages(batch: &mut engine::Batch<'_>, c: &str, t: &str, puts: Vec<MsgEv>) -> Result<usize> {
+    let mut events = 0;
+    let mut puts = puts.into_iter().peekable();
+    while puts.peek().is_some() {
+        let put: Vec<MsgEv> = puts.by_ref().take(MSGS_PER_EVENT).collect();
+        let source_at_ms = put.iter().map(|x| x.at).min();
+        let ev = ReimportMsgsEv { c, t, put };
+        let mut event = Event::new(
+            "activity.messages",
+            now_ms(),
+            msgpack::from_json(&serde_json::to_value(&ev)?)?,
+        );
+        event.source_at_ms = source_at_ms;
+        batch.push(event)?;
+        events += 1;
     }
-    Ok((puts, dels, sessions, msg_puts, msg_clear))
+    Ok(events)
 }
 
 #[cfg(test)]

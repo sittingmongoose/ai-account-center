@@ -9,6 +9,7 @@ pub mod guards;
 pub mod lineage;
 pub mod perf;
 mod pins;
+pub mod reimport;
 pub mod release;
 pub mod scratch;
 pub mod test_run;
@@ -96,6 +97,7 @@ pub fn dispatch(root: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
         "release" => release::run(root, rest),
         "check" => guards::run(root, rest),
         "fixture" => fixture::run(rest),
+        "reimport-hours" => reimport::run(rest),
         "test" => test_run::run(root, rest),
         "scratch" => scratch::run(root, rest),
         other => Err(format!("Unknown xtask command: {other}").into()),
@@ -104,7 +106,7 @@ pub fn dispatch(root: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
 
 fn print_usage() {
     println!(
-        "Usage: aac-xtask <command> [args...]\n\nCommands:\n  build         Build dashboard UI and native artifacts\n  clean         Remove generated outputs and preserve the built UI\n  ui-validate   Validate built Leptos UI artifacts\n  release       Verify, stage, and rehearse release packages\n  check         Check personal details, line endings, docs, inventory, and wire vocabulary\n  perf          Run memory budget benchmark or generate synthetic fixture\n  fixture       Generate Status or Scoreboard reports\n  test          Run the fast, slow, or all Bun test buckets\n  scratch       Report free scratch space and its biggest entries"
+        "Usage: aac-xtask <command> [args...]\n\nCommands:\n  build          Build dashboard UI and native artifacts\n  clean          Remove generated outputs and preserve the built UI\n  ui-validate    Validate built Leptos UI artifacts\n  release        Verify, stage, and rehearse release packages\n  check          Check personal details, line endings, docs, inventory, and wire vocabulary\n  perf           Run memory budget benchmark or generate synthetic fixture\n  fixture        Generate Status or Scoreboard reports\n  reimport-hours Add missing per-message Analytics records and compare hour totals\n  test           Run the fast, slow, or all Bun test buckets\n  scratch        Report free scratch space and its biggest entries"
     );
-    println!("  dev           Serve Leptos with local fixture data");
+    println!("  dev            Serve Leptos with local fixture data");
 }

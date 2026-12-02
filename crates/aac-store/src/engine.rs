@@ -91,9 +91,8 @@ fn has_staged_restore(dir: &Path) -> Result<bool> {
     Ok(false)
 }
 
-/// Admits a store of this release, or creates the marker for a new one; refuses anything else
-/// before it is changed.
-fn admit_release(dir: &Path) -> Result<()> {
+/// Admits a store of this release. Only a writer creates the marker for a new one.
+fn admit_release(dir: &Path, create: bool) -> Result<()> {
     let marker = dir.join(RELEASE_FILE);
     match fs::read_to_string(&marker) {
         // Parsed as u64 so a marker above u32::MAX is still read as a number and reported as a
@@ -131,7 +130,10 @@ fn admit_release(dir: &Path) -> Result<()> {
             if has_data {
                 fail!("unreleased_store", "{UNRELEASED}");
             }
-            fsx::write_atomic(&marker, STORE_RELEASE.to_string().as_bytes())
+            if create {
+                fsx::write_atomic(&marker, STORE_RELEASE.to_string().as_bytes())?;
+            }
+            Ok(())
         }
         Err(e) => Err(e.into()),
     }
@@ -335,7 +337,39 @@ fn open_database(path: &Path, config: &Config) -> std::result::Result<Database, 
     let mut builder = Database::builder();
     builder.set_cache_size(config.cache_bytes);
     builder.set_check_integrity_on_open(size < config.integrity_max_bytes);
+    // The process still holds store.lock as the sole writer. Read-only maintenance
+    // commands can take redb snapshots while that writer is open.
+    builder.set_concurrency_mode(redb::ConcurrencyMode::SingleWriter);
     builder.open(path)
+}
+
+pub(crate) fn open_read_only(dir: &Path) -> Result<Option<redb::ReadOnlyDatabase>> {
+    admit_release(dir, false)?;
+    let path = dir.join(REDB_FILE);
+    if path_present(&dir.join(RESTORE_INTENT))? {
+        fail!(
+            "restore_pending",
+            "finish restoring the store before re-importing hours"
+        );
+    }
+    if !path_present(&path)? && !path_present(&dir.join("log"))? && !has_staged_restore(dir)? {
+        return Ok(None);
+    }
+    let mut builder = Database::builder();
+    builder.set_cache_size(Config::default().cache_bytes);
+    builder.set_concurrency_mode(redb::ConcurrencyMode::SingleWriter);
+    let db = builder.open_read_only(path)?;
+    {
+        let read = db.begin_read()?;
+        let meta = read.open_table(db::META)?;
+        let version = meta
+            .get("store_schema_version")?
+            .and_then(|v| std::str::from_utf8(v.value()).ok()?.parse::<u64>().ok());
+        if version != Some(db::STORE_SCHEMA_VERSION) {
+            fail!("unsupported", "cannot preview re-import with this store schema");
+        }
+    }
+    Ok(Some(db))
 }
 
 /// Prefix of a redb file being made under `tmp/`.
@@ -385,7 +419,7 @@ impl Engine {
         let lock = fsx::lock_store(dir)?;
         // A store this build refuses is never changed: admission runs before the restore, so a
         // pending intent does not act on a dev-build store first.
-        admit_release(dir)?;
+        admit_release(dir, true)?;
         finish_restore(dir)?;
         for sub in ["log", "quarantine", "tmp"] {
             fsx::private_dir(&dir.join(sub))?;
@@ -867,6 +901,16 @@ impl Engine {
     /// advanced checkpoints) commits. A failed log write aborts the transaction.
     pub fn commit<T>(&self, log_id: LogId, build: impl FnOnce(&mut Batch<'_>) -> Result<T>) -> Result<T> {
         let mut logs = self.lock_logs();
+        self.commit_locked(&mut logs, log_id, build)
+    }
+
+    /// Commit while holding the log lock across a preflight read and several batches.
+    pub(crate) fn commit_locked<T>(
+        &self,
+        logs: &mut MutexGuard<'_, Logs>,
+        log_id: LogId,
+        build: impl FnOnce(&mut Batch<'_>) -> Result<T>,
+    ) -> Result<T> {
         self.with_db(|db| {
             let txn = begin(db)?;
             let mut checkpoints = Vec::new();
@@ -1888,7 +1932,7 @@ pub fn restore(dir: &Path, backup_dir: &Path) -> Result<Json> {
     let _lock = fsx::lock_store(dir)?;
     // A store of this release, or a new one, receives the restore; a dev-build store is refused
     // before the pending restore is finished, so nothing it refuses is changed.
-    admit_release(dir)?;
+    admit_release(dir, true)?;
     finish_restore(dir)?;
     // A fresh staging folder, named here and never from the manifest.
     fsx::private_dir(&dir.join("tmp"))?;

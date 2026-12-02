@@ -1002,8 +1002,9 @@ signature, so a range's sessions are counted without reading a row), `act_cover`
 `act_day_closed`, `act_scan`, `act_backfill`, `act_msg` (one zstd-compressed packed block per UTC
 hour, computer and tool: its per-message records in time order, design 3.3a), and the volatile
 `act_live` (minute-precision last read, written without a log event). Events `activity.cells`
-(readings, or ledger for a closed day), `activity.messages` (ledger from first write; a re-import may first
-clear whole hours), `activity.read` (ledger, scan history), `activity.day_closed` (ledger, the
+(readings, or ledger for a closed day), `activity.messages` (ledger, put-only, written after durable
+hour cells and preserved across day close and readings retirement), `activity.read` (ledger, scan
+history), `activity.day_closed` (ledger, the
 whole truth of a UTC day — cells and messages — 74 hours after it ends) and `activity.backfill`
 (ledger). `registry.json` has every key and value. Queries add `activityMessages` (one source's
 records in a range, hour blocks read in order up to a limit) and `activityCounts.messages`.
@@ -1023,14 +1024,21 @@ Only changed cells are written. The same report twice writes nothing. The TypeSc
 leaves out days and sessions it already sent unchanged (`sameDays`). A complete read adds
 `[coverFrom, readAt]` to `act_cover`; hours no complete read covered are gaps, shown as such.
 
-Messages carry no settle or raise rule: a record is kept under its key whatever its hour's age (it
-never removes anything and never feeds a total), a later record of the same key replaces it (a
-streamed reply read again with its final counts), and only records that differ are written — one
-hour block compared at a time, so a whole history is never held to decide a report. An old hour
-can still be corrected wholesale by re-import: `aac-xtask reimport-hours` re-reads the source logs
-for a chosen hour range and replaces those hours' cells and messages with the re-read (each log
-pass one batch, as an ingest), with a `--dry-run` that prints the before/after totals; a range
-whose logs are gone is refused instead of replaced with nothing.
+Messages carry no settle or raise rule: a record is written to the ledger from its first insert
+(after its hour's cells are durable, never feeding a total, and preserved across legacy day closes
+and readings retirement), a later live record of the same key replaces it (a streamed reply read
+again with its final counts), and only records that differ are written — one hour block compared at
+a time, so a whole history is never held to decide a report. Missing per-message records can be
+back-filled by additive re-import: `aac-xtask reimport-hours` re-reads the source logs for a chosen
+hour range and adds only per-message records whose `(computer, tool, key)` is not already stored
+for an hour that already has durable stored cells. It never deletes, clears, lowers, or overwrites
+stored messages or hour cells; same-key records with differing values keep the stored record and are
+counted as conflicts. Re-read hour totals are compared against stored hour totals and reported per
+hour (`higher`, `lower`, `missing_in_store`, `missing_in_reread`) without modifying cells; hours
+stay authoritative from the live path. Writes are put-only and idempotent on the ledger
+(`activity.messages` with no `clear` field; older logs carrying legacy `clear` fields still replay
+faithfully). `--dry-run` inspects a read-only snapshot while the dashboard runs and reports what an
+apply would add, plus conflicts and hour differences. Stop the dashboard before applying additions.
 
 ### 12.4 Replay
 
