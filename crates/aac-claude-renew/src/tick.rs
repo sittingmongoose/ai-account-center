@@ -605,6 +605,8 @@ mod tests {
         browser_pressed: bool,
         /// The twin profile ends inside the renewal window while the other does not.
         twin_due: bool,
+        /// The twin profile's status prints nothing (the scan script's failure row).
+        twin_unreadable: bool,
         /// The browser profile holds no claude.ai session cookie.
         no_session: bool,
         code_seen: Option<String>,
@@ -649,11 +651,13 @@ mod tests {
                     NOW + 3 * HOUR_MS
                 };
                 let twin = if w.twin {
-                    let twin_ends = if w.twin_due { NOW + 3 * HOUR_MS } else { ends };
-                    format!(
-                        "AACROW\taaa\tC:\\Users\\s\\.claude-t3\\aaa\t0\t{}\n",
+                    let twin_status = if w.twin_unreadable {
+                        String::new()
+                    } else {
+                        let twin_ends = if w.twin_due { NOW + 3 * HOUR_MS } else { ends };
                         status(twin_ends)
-                    )
+                    };
+                    format!("AACROW\taaa\tC:\\Users\\s\\.claude-t3\\aaa\t0\t{twin_status}\n")
                 } else {
                     String::new()
                 };
@@ -1140,6 +1144,61 @@ mod tests {
         assert_eq!(
             st.accounts["p@x.party"].needs.as_deref(),
             Some("renewal_failing")
+        );
+    }
+
+    #[test]
+    fn a_renewal_warning_stays_when_the_failing_profile_reads_unreadable() {
+        // R24 M1: the failing twin's `claude auth status --json` prints nothing this run, so
+        // its row carries no account. The reading overwrites the saved owner, and the profile
+        // must still count as this account's: it was not read ok, so the warning stays.
+        let world = Arc::new(Mutex::new(World {
+            renewed: true,
+            twin: true,
+            twin_unreadable: true,
+            ..World::default()
+        }));
+        let fake = Fake(world.clone());
+        let log = |_: &str| {};
+        let now = || NOW;
+        let deps = Deps {
+            remote: &fake,
+            now: &now,
+            log: &log,
+            waits: fast(),
+            local: None,
+        };
+        // The state an earlier failing run left: both profiles belong to the account.
+        let mut st = State::default();
+        st.need_person("p@x.party", "renewal_failing", "by hand", NOW - HOUR_MS);
+        for key in ["windows/party", "windows/aaa"] {
+            st.profiles.insert(
+                key.into(),
+                crate::state::ProfileState {
+                    email: Some("p@x.party".into()),
+                    failures: 3,
+                    ..crate::state::ProfileState::default()
+                },
+            );
+        }
+        tick(
+            &cfg(),
+            &mut st,
+            &deps,
+            Some(("windows", "party")),
+            false,
+            false,
+        );
+        assert_eq!(world.lock().expect("lock").logins, 0);
+        assert_eq!(
+            st.profiles["windows/aaa"].state.as_deref(),
+            Some("not_signed_in"),
+            "the unreadable row is this run's reading of the twin"
+        );
+        assert_eq!(
+            st.accounts["p@x.party"].needs.as_deref(),
+            Some("renewal_failing"),
+            "the failing profile was not read ok this run"
         );
     }
 
