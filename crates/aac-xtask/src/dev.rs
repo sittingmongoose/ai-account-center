@@ -15,11 +15,14 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use crate::ui::SW_RUNTIME;
+
 const DAY_MS: i64 = 86_400_000;
 
 struct Fixtures {
     leptos: PathBuf,
     public: PathBuf,
+    packaged_ui: PathBuf,
     status_path: PathBuf,
     status: Mutex<Value>,
 }
@@ -43,6 +46,7 @@ pub(crate) fn run(root: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
     let state = Arc::new(Fixtures {
         leptos,
         public: dashboard.join("public"),
+        packaged_ui: root.join("dist/ui"),
         status_path,
         status: Mutex::new(status),
     });
@@ -122,12 +126,11 @@ impl Fixtures {
                 }
             }
             "/__fixture/offline-cover" => file(&self.leptos.join("fixtures/offline-cover.html")),
-            "/status-bar.css"
-            | "/sw.js"
-            | "/sw-route.js"
-            | "/sw-runtime.js"
-            | "/computers.json"
-            | "/manifest.webmanifest" => file(&self.public.join(&path[1..])),
+            "/sw.js" => file(&self.packaged_ui.join("sw.js")),
+            "/sw-runtime.js" => file(&self.packaged_ui.join(SW_RUNTIME)),
+            "/status-bar.css" | "/sw-route.js" | "/computers.json" | "/manifest.webmanifest" => {
+                file(&self.public.join(&path[1..]))
+            }
             "/app/app.css" => file(&self.leptos.join("style/app.css")),
             "/app/MartianMono.ttf" => file(&self.leptos.join("fonts/MartianMono.ttf")),
             _ => {

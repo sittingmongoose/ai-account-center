@@ -188,6 +188,7 @@ jobs:
       contains(fromJSON('["COLLABORATOR","MEMBER","OWNER"]'), github.event.pull_request.author_association)
     runs-on: ubuntu-latest
     name: rust-tests
+    needs: [build]
     env:
       BUN_INSTALL_CACHE_DIR: ${{ github.workspace }}/.bun/install/cache
       CARGO_INCREMENTAL: '0'
@@ -232,6 +233,12 @@ jobs:
             ~/.cargo/git/db
             target
           key: ${{ runner.os }}-rust-tests-v1-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+
+      - name: Download dist for the fixture server tests
+        uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist/
 
       - name: Test the Rust workspace
         run: cargo test --workspace --locked

@@ -295,6 +295,7 @@ fn leb(bytes: &[u8], at: &mut usize) -> Result<usize> {
 pub const SW_CRATE: &str = "crates/aac-sw";
 /// The packaged worker runtime: wasm-bindgen's glue with the module inlined.
 pub const SW_RUNTIME: &str = "sw-runtime.js";
+pub(crate) const LEGACY_PUBLIC_SW_RUNTIME: &str = "web-dashboard/public/sw-runtime.js";
 /// The function `sw-runtime.js` defines and sw.js calls for the module's bytes.
 pub const SW_MODULE_FN: &str = "aacSwModule";
 
@@ -745,6 +746,11 @@ pub fn package_ui(root: &Path) -> Result<Value> {
     } else {
         None
     };
+    match fs::remove_file(root.join(LEGACY_PUBLIC_SW_RUNTIME)) {
+        Ok(()) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => eprintln!("[!] Could not remove {LEGACY_PUBLIC_SW_RUNTIME}: {err}"),
+    }
     let out = root.join("dist/ui");
     if out.exists() {
         fs::remove_dir_all(&out)?

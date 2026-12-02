@@ -1,4 +1,4 @@
-//! Exercise the development command over HTTP using checked-in synthetic fixtures.
+//! Exercise the development command over HTTP using synthetic fixtures and the packaged service worker.
 
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -257,7 +257,7 @@ fn invalid_analytics_ranges_and_zones_return_the_product_errors() {
 }
 
 #[test]
-fn serves_shells_worker_assets_and_media_ranges() {
+fn serves_shells_and_media_ranges() {
     let server = Server::start(None);
     let template = std::fs::read_to_string(root().join("web-dashboard/leptos/index.html"))
         .expect("frame template")
@@ -288,21 +288,11 @@ fn serves_shells_worker_assets_and_media_ranges() {
             .expect("offline cover captured from the old service worker"),
     );
     for path in [
-        "/sw.js",
         "/app/app.css",
         "/app/MartianMono.ttf",
         "/manifest.webmanifest",
     ] {
         assert_eq!(server.get(path).status, 200, "{path}");
-    }
-    for path in ["/sw-route.js", "/sw-runtime.js"] {
-        if root()
-            .join("web-dashboard/public")
-            .join(&path[1..])
-            .is_file()
-        {
-            assert_eq!(server.get(path).status, 200, "{path}");
-        }
     }
     let path = "/api/status/files/option-b.mp4";
     let full = server.get(path);
@@ -323,6 +313,44 @@ fn serves_shells_worker_assets_and_media_ranges() {
         assert_eq!(partial.body, full.body[start..=end], "{range}");
     }
     assert_eq!(server.get("/app/nothing").status, 404);
+}
+
+#[test]
+fn serves_the_packaged_service_worker_and_its_import_byte_for_byte() {
+    let ui = root().join("dist/ui");
+    let read_packaged = |name| {
+        let path = ui.join(name);
+        std::fs::read(&path).unwrap_or_else(|err| {
+            panic!(
+                "Cannot read {}: {err}. Run `bun run build` before running the fixture server tests.",
+                path.display()
+            )
+        })
+    };
+    let loader = read_packaged("sw.js");
+    let script = std::str::from_utf8(&loader).expect("UTF-8 service worker loader");
+    assert!(
+        script.contains("importScripts('./sw-runtime.js');"),
+        "The packaged service worker loader must import sw-runtime.js"
+    );
+    let runtime = read_packaged("sw-runtime.js");
+    let server = Server::start(None);
+
+    for (path, expected) in [("/sw.js", loader), ("/sw-runtime.js", runtime)] {
+        let reply = server.get(path);
+        assert_eq!(reply.status, 200, "{path}");
+        assert_eq!(
+            reply.header("content-type"),
+            Some("text/javascript"),
+            "{path}"
+        );
+        assert!(reply.body == expected, "{path} differs from dist/ui{path}");
+        println!(
+            "{path} returned HTTP {} with {} packaged bytes",
+            reply.status,
+            reply.body.len()
+        );
+    }
 }
 
 #[test]

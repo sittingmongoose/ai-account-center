@@ -29,3 +29,9 @@ if (( status != 0 )); then
 fi
 cmp dist/ui/sw-runtime.js "$scratch/stage/dist/ui/sw-runtime.js"
 test ! -e web-dashboard/public/sw-runtime.js
+
+# An earlier build may have left its generated runtime beside the public sources.
+printf '%s\n' 'stale runtime from an earlier build' > web-dashboard/public/sw-runtime.js
+cargo run --locked -p aac-xtask -- release stage "$scratch/stage-with-legacy-worker"
+cmp dist/ui/sw-runtime.js "$scratch/stage-with-legacy-worker/dist/ui/sw-runtime.js"
+test ! -e "$scratch/stage-with-legacy-worker/web-dashboard/public/sw-runtime.js"

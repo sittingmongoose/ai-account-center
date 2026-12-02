@@ -187,15 +187,15 @@ fn whole_ui_package_matches_the_legacy_builder() {
 }
 
 #[test]
-fn a_legacy_source_runtime_does_not_change_the_package_or_stamps() {
+fn packaging_removes_a_legacy_source_runtime_without_changing_the_package() {
     let fixture = fixture();
     let root = fixture.path();
     let original = ui::package_ui(root).expect("package");
     let legacy = root.join("web-dashboard/public").join(ui::SW_RUNTIME);
     fs::write(&legacy, b"stale runtime").expect("old generated copy");
+    ui::validate_stamps(root).expect("validate the shipped runtime with a stale source copy");
     assert_eq!(ui::package_ui(root).expect("package again"), original);
-    ui::validate_stamps(root).expect("validate the shipped runtime");
-    assert_eq!(fs::read(legacy).expect("old copy"), b"stale runtime");
+    assert!(!legacy.exists());
 }
 
 #[test]

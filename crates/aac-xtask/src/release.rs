@@ -126,6 +126,10 @@ fn copy_inside(
     dest: &Path,
     listed: &BTreeMap<String, Listed>,
 ) -> Result<()> {
+    // The build's verified copy under dist/ui is the only worker runtime to ship.
+    if relative == Path::new(crate::ui::LEGACY_PUBLIC_SW_RUNTIME) {
+        return Ok(());
+    }
     let rel = relative.to_string_lossy().replace('\\', "/");
     let from = root.join(relative);
     if !from.exists() {
