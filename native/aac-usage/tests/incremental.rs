@@ -1628,3 +1628,92 @@ fn bounded_bytes_hours_only_fallback_keeps_old_files_unsettled_until_messages_se
         "pass 2 must seal msgHead after delivering messages"
     );
 }
+
+#[test]
+fn hours_only_fallback_keeps_the_cursor_of_a_file_whose_messages_were_already_sent() {
+    let now = std::time::SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock")
+        .as_millis() as i64;
+    let home = tempfile::tempdir().expect("temp home");
+    let ccs = tempfile::tempdir().expect("temp ccs");
+    let day = home.path().join(".codex/sessions/2026/12/01");
+    fs::create_dir_all(&day).expect("sessions folder");
+    let sent_path = day.join("rollout-2026-12-01T01-00-00-11111111-1111-7111-8111-111111111111.jsonl");
+    let grown_path = day.join("rollout-2026-12-01T02-00-00-22222222-2222-7222-8222-222222222222.jsonl");
+    let turn = |at: i64, input: u64| {
+        let record = json!({
+            "timestamp": aac_usage::util::iso_from_ms(at),
+            "type": "event_msg",
+            "payload": {"type": "token_count", "info": {"total_token_usage": {"input_tokens": input, "output_tokens": 3}}}
+        });
+        format!("{record}\n")
+    };
+    let header = |id: &str| {
+        let meta = json!({"type": "session_meta", "payload": {"id": id, "model_provider": "openai"}});
+        format!("{meta}\n{MODEL}\n")
+    };
+    let mut sent_body = header("fallback-sent");
+    let mut grown_body = header("fallback-grown");
+    for i in 1..=3u64 {
+        sent_body.push_str(&turn(now - 7_200_000 + i as i64 * 1000, i * 100));
+        grown_body.push_str(&turn(now - 5_400_000 + i as i64 * 1000, i * 200));
+    }
+    fs::write(&sent_path, &sent_body).expect("write sent rollout");
+    fs::write(&grown_path, &grown_body).expect("write grown rollout");
+    let env = Env::from([
+        ("CCS_HOME".into(), ccs.path().to_string_lossy().into_owned()),
+        ("HOME".into(), home.path().to_string_lossy().into_owned()),
+        ("PATH".into(), String::new()),
+    ]);
+    let request = |previous: Option<&Value>| {
+        let mut fingerprints = json!({"_store": {"settledBefore": {"codex": 0}, "settledSlot": 1}});
+        if let Some(previous) = previous {
+            fingerprints["codex"] = previous["kinds"]["codex"]["fingerprints"].clone();
+        }
+        protocol::parse_request(
+            json!({"kinds": ["codex"], "minDateMs": 0, "cwd": false, "messages": true, "fingerprints": fingerprints})
+                .to_string()
+                .as_bytes(),
+        )
+        .expect("request")
+    };
+    let first: Value = serde_json::from_slice(&protocol::scan_persistent_bounded_bytes(
+        request(None),
+        home.path(),
+        &env,
+        8_389_552,
+    ))
+    .expect("first answer");
+    assert_eq!(
+        first["messages"].as_array().expect("first messages").len(),
+        6,
+        "{first}"
+    );
+
+    grown_body.push_str(&turn(now - 3_600_000, 900));
+    fs::write(&grown_path, &grown_body).expect("grow rollout");
+    let fallback: Value = serde_json::from_slice(&protocol::scan_persistent_bounded_bytes(
+        request(Some(&first)),
+        home.path(),
+        &env,
+        1,
+    ))
+    .expect("fallback answer");
+    assert!(fallback.get("messages").is_none(), "hours-only fallback: {fallback}");
+
+    let after: Value = serde_json::from_slice(&protocol::scan_persistent_bounded_bytes(
+        request(Some(&fallback)),
+        home.path(),
+        &env,
+        8_389_552,
+    ))
+    .expect("answer after the fallback");
+    let sent = after["messages"].as_array().expect("messages after the fallback");
+    let sent_key = aac_usage::util::filekey("codex", &sent_path);
+    assert!(
+        !sent.iter().any(|m| m["f"] == sent_key.as_str()),
+        "a file whose messages were all sent before the fallback is not sent again: {after}"
+    );
+    assert_eq!(sent.len(), 1, "only the grown file's new turn: {after}");
+}
