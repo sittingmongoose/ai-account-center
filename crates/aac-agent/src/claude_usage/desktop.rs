@@ -753,10 +753,8 @@ mod tests {
         );
     }
 
-    /// A Windows saved file that cannot be read is no Code login, never an unavailable
-    /// host: the Desktop profile can still serve the reset.
     #[test]
-    fn unreadable_saved_credentials_are_no_code_login_not_an_unavailable_host() {
+    fn corrupt_saved_credentials_are_no_code_login_not_an_unavailable_host() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join(".claude")).unwrap();
         std::fs::write(
@@ -784,6 +782,57 @@ mod tests {
             code_reset_logins_with(&expected, dir.path(), 0.0, keychain_missing, false).unwrap();
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].token, "file-token");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_saved_credentials_file_that_cannot_be_opened_is_unavailable_not_signed_out() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(".claude")).unwrap();
+        std::fs::write(
+            dir.path().join(".claude.json"),
+            json!({"oauthAccount":{"accountUuid":"11111111-1111-1111-1111-111111111111",
+                "organizationUuid":"33333333-3333-3333-3333-333333333333",
+                "emailAddress":"fixture@example.test"}})
+            .to_string(),
+        )
+        .unwrap();
+        let credentials = dir.path().join(".claude/.credentials.json");
+        let expected = json!("fixture@example.test");
+        for malformed in [
+            b"{\"claudeAiOauth\": ".to_vec(),
+            vec![0xff, 0xfe, b'{', b'}'],
+            b"[]".to_vec(),
+            vec![b' '; MAX_BYTES + 1],
+        ] {
+            std::fs::write(&credentials, &malformed).unwrap();
+            let found = code_reset_logins_with(&expected, dir.path(), 0.0, keychain_missing, false)
+                .expect("a malformed or oversized saved file is no Code login");
+            assert!(found.is_empty());
+        }
+        std::fs::write(
+            &credentials,
+            json!({"claudeAiOauth":{"accessToken":"file-token","expiresAt":9_000_000_000_000_i64,"scopes":["user:profile"]}})
+                .to_string(),
+        )
+        .unwrap();
+        std::fs::set_permissions(&credentials, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::File::open(&credentials).is_ok() {
+            eprintln!(
+                "skipped: this user can open a mode 000 file, so no read failure can be made"
+            );
+            return;
+        }
+        let Err(err) = code_reset_logins_with(&expected, dir.path(), 0.0, keychain_missing, false)
+        else {
+            panic!("a saved file that cannot be read must not read as no Code login");
+        };
+        assert_eq!(err.status, "unavailable");
+        std::fs::set_permissions(&credentials, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let found =
+            code_reset_logins_with(&expected, dir.path(), 0.0, keychain_missing, false).unwrap();
+        assert_eq!(found.len(), 1);
     }
 
     #[test]
