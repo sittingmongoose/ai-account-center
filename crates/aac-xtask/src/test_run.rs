@@ -465,7 +465,10 @@ fn run_bun_test(
         let node = Command::new("node")
             .args(["-p", "process.execPath"])
             .current_dir(root)
-            .output()?;
+            .output()
+            .map_err(|err| {
+                format!("Could not resolve the Node executable for {NODE_CLEANUP_TEST}: {err}")
+            })?;
         let executable = std::str::from_utf8(&node.stdout)?.trim();
         if !node.status.success() || !Path::new(executable).is_absolute() {
             return Err(

@@ -112,6 +112,31 @@ exit 42
 }
 
 #[test]
+fn reports_the_cleanup_suite_when_node_is_missing() {
+    let workspace = Workspace::new();
+    workspace.write(
+        "tests/unit/shared/test-environment-cleanup.test.ts",
+        BUN_SUITE,
+    );
+    workspace.fake_bun("exit 42");
+
+    let result = workspace
+        .command("fast")
+        .env("PATH", workspace.root().join("bin"))
+        .output()
+        .expect("run fast bucket");
+
+    assert!(!result.status.success());
+    let stderr = String::from_utf8(result.stderr).expect("UTF-8 stderr");
+    assert!(
+        stderr.contains(
+            "Could not resolve the Node executable for tests/unit/shared/test-environment-cleanup.test.ts"
+        ),
+        "{stderr}"
+    );
+}
+
+#[test]
 fn groups_suites_and_runs_standalone_without_a_file_count() {
     let workspace = Workspace::new();
     for file in ["tests/npm/first.test.ts", "tests/npm/second.test.ts"] {
