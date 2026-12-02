@@ -562,7 +562,13 @@ fn code_login_oauth_with(
     if !regular_file(&credentials) {
         return Ok(None);
     }
-    Ok(read_json(&credentials)?.get("claudeAiOauth").cloned())
+    // A malformed, oversized or unreadable saved file is no Code login, not an
+    // unavailable host: a reset can still claim through the Desktop profile. Only the
+    // Keychain branch above reports unavailable.
+    let Ok(saved) = read_json(&credentials) else {
+        return Ok(None);
+    };
+    Ok(saved.get("claudeAiOauth").cloned())
 }
 /// One saved Claude Code login for the expected email.
 #[derive(Clone)]
@@ -745,6 +751,39 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    /// A Windows saved file that cannot be read is no Code login, never an unavailable
+    /// host: the Desktop profile can still serve the reset.
+    #[test]
+    fn unreadable_saved_credentials_are_no_code_login_not_an_unavailable_host() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(".claude")).unwrap();
+        std::fs::write(
+            dir.path().join(".claude.json"),
+            json!({"oauthAccount":{"accountUuid":"11111111-1111-1111-1111-111111111111",
+                "organizationUuid":"33333333-3333-3333-3333-333333333333",
+                "emailAddress":"fixture@example.test"}})
+            .to_string(),
+        )
+        .unwrap();
+        let credentials = dir.path().join(".claude/.credentials.json");
+        std::fs::write(&credentials, b"{\"claudeAiOauth\": ").unwrap();
+        let expected = json!("fixture@example.test");
+        let found = code_reset_logins_with(&expected, dir.path(), 0.0, keychain_missing, false)
+            .expect("a corrupt saved file must not make the host unavailable");
+        assert!(found.is_empty());
+        // A readable file with the same identity still yields its login.
+        std::fs::write(
+            &credentials,
+            json!({"claudeAiOauth":{"accessToken":"file-token","expiresAt":9_000_000_000_000_i64,"scopes":["user:profile"]}})
+                .to_string(),
+        )
+        .unwrap();
+        let found =
+            code_reset_logins_with(&expected, dir.path(), 0.0, keychain_missing, false).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].token, "file-token");
     }
 
     #[test]
