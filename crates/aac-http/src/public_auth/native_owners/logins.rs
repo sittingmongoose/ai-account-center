@@ -20,10 +20,13 @@ pub(super) fn render(
     accounts: &[Value],
     renewal: Option<&Value>,
     sign_in: &[Value],
+    delivered: &[aac_api::login_delivery::DeliveredLogin],
     at: i64,
 ) -> Vec<u8> {
-    serde_json::to_vec(&aac_views::logins::compose(accounts, renewal, sign_in, at))
-        .unwrap_or_default()
+    serde_json::to_vec(&aac_views::logins::compose(
+        accounts, renewal, sign_in, delivered, at,
+    ))
+    .unwrap_or_default()
 }
 
 pub(super) async fn handle(native: &NativeOwners, request: Request) -> Reply {
@@ -52,10 +55,17 @@ pub(super) async fn handle(native: &NativeOwners, request: Request) -> Reply {
         let stamp = storage::iso(at)?;
         // Cache only: a missing generation lists no accounts rather than starting a collection.
         let accounts = cache.merged_accounts(&stamp, at).unwrap_or_default();
+        let delivered = super::login_delivery::delivered_logins(&root, &accounts, at);
         let renewal = ClaudeSignInRenewalReader::new(root, Default::default())
             .read()
             .map(|report| report.to_json());
-        Some(render(&accounts, renewal.as_ref(), &sign_in, at))
+        Some(render(
+            &accounts,
+            renewal.as_ref(),
+            &sign_in,
+            &delivered,
+            at,
+        ))
     })
     .await;
     let Ok(Some(bytes)) = result else {
@@ -100,7 +110,7 @@ mod tests {
             "host": "ubuntu", "status": "ok", "tokens": {"access_token": token}, "authPath": "/home/u/.codex",
             "cookie": "ROUTESECRET", "apiKey": token, "label": token}),
         ];
-        let bytes = render(&accounts, Some(&renewal), &[], 1_795_000_000_000);
+        let bytes = render(&accounts, Some(&renewal), &[], &[], 1_795_000_000_000);
         let text = String::from_utf8(bytes).expect("test value");
         for leak in [
             "ROUTESECRET",

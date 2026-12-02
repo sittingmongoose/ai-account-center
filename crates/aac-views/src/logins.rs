@@ -6,6 +6,7 @@
 //! text that looks like a credential, a path or a link is dropped (`display_text`), so a token pasted into a label
 //! cannot reach the page either.
 use crate::antigravity::{display_text_value, email_value};
+use aac_api::login_delivery::DeliveredLogin;
 use aac_api::logins::{LOGINS_VIEW_VERSION, LoginCounts, LoginRow, LoginsView};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -398,6 +399,79 @@ fn scan_row(
     })
 }
 
+fn provider_label(provider: &str) -> String {
+    aac_providers::provider(provider)
+        .map_or_else(|| provider.to_owned(), |row| row.label.to_owned())
+}
+
+fn delivered_row(
+    login: &DeliveredLogin,
+    computer: &str,
+    state: &str,
+    delivered_at: &str,
+    now: i64,
+) -> Option<LoginRow> {
+    let id = name(Some(&Value::String(login.login_id.clone())))?;
+    let host = name(Some(&Value::String(computer.to_owned())))?;
+    let provider = name(Some(&Value::String(login.provider.clone())))?.to_ascii_lowercase();
+    let label = provider_label(&provider);
+    let claude = login.kind == "claude-token";
+    if !claude && login.kind != "api-key" {
+        return None;
+    }
+    let account = text(Some(&Value::String(login.account_label.clone())), 128)
+        .filter(|words| words != "Not on the Accounts page")
+        .or_else(|| text(Some(&Value::String(login.account.clone())), 128))
+        .unwrap_or_else(|| "Unnamed account".into());
+    let ends = instant(
+        login
+            .expires_at
+            .as_ref()
+            .map(|at| Value::String(at.clone()))
+            .as_ref(),
+    );
+    let (health, health_text) = match state {
+        "ok" => match login.health.as_str() {
+            "ended" => ("ended", "Ended"),
+            "expiring" => ("expiring", "Ends soon"),
+            "unknown" => ("unknown", "End not known"),
+            _ => ("ok", "Delivered"),
+        },
+        "differs" => ("needs_you", "Older copy here"),
+        "unreadable" => ("unknown", "Not readable"),
+        "other-account" => ("needs_you", "Another login under this id"),
+        "wrong-computer" => ("needs_you", "Another computer answered"),
+        _ => ("unknown", "Not checked"),
+    };
+    Some(LoginRow {
+        id: format!("static:{id}:{host}"),
+        provider_label: label.clone(),
+        provider,
+        account,
+        computer: computer_label(&host),
+        tool: if claude {
+            "Claude Code token".into()
+        } else {
+            format!("{label} API key")
+        },
+        location: "AAC logins folder".into(),
+        kind: "static".into(),
+        kind_label: if claude { "Static token" } else { "API key" }.into(),
+        ends_text: match &ends {
+            Some((_, at)) => relative(*at, now),
+            None if claude => "Not known".into(),
+            None => "No set end".into(),
+        },
+        ends_at: ends.map(|(iso, _)| iso),
+        renewer: "You, by hand".into(),
+        health: health.into(),
+        health_text: health_text.into(),
+        last_renewal: instant(Some(&Value::String(delivered_at.to_owned())))
+            .map(|(_, at)| format!("delivered {}", ago(at, now)))
+            .unwrap_or_default(),
+    })
+}
+
 /// One account from the dashboard's rows.
 fn account_row(account: &Value) -> Option<LoginRow> {
     let provider = name(account.get("provider"))?.to_ascii_lowercase();
@@ -452,6 +526,7 @@ pub fn compose(
     accounts: &[Value],
     renewal: Option<&Value>,
     sign_in: &[Value],
+    delivered: &[DeliveredLogin],
     now: i64,
 ) -> LoginsView {
     let mut rows = Vec::new();
@@ -513,6 +588,20 @@ pub fn compose(
         } else {
             "No Claude renewal report is published: Claude rows come from usage readings, without end dates.".into()
         });
+    }
+    for login in delivered {
+        for holder in &login.holders {
+            if let Some(row) = delivered_row(
+                login,
+                &holder.computer,
+                &holder.state,
+                &holder.delivered_at,
+                now,
+            ) && !rows.iter().any(|r: &LoginRow| r.id == row.id)
+            {
+                rows.push(row);
+            }
+        }
     }
     for computer in incomplete {
         notes.push(format!(
@@ -586,7 +675,7 @@ mod tests {
                          "signInEndsAt": iso(NOW + 22 * DAY_MS + 5), "autoRenew": true,
                          "lastRenewAt": iso(NOW - 3 * DAY_MS)}]
         });
-        let view = compose(&[], Some(&report), &[], NOW);
+        let view = compose(&[], Some(&report), &[], &[], NOW);
         assert_eq!(view.rows.len(), 1);
         let row = &view.rows[0];
         assert_eq!(row.computer, "1070ti");
@@ -613,7 +702,7 @@ mod tests {
                  "signInEndsAt": iso(NOW - DAY_MS - 1), "autoRenew": false}
             ]
         });
-        let view = compose(&[], Some(&report), &[], NOW);
+        let view = compose(&[], Some(&report), &[], &[], NOW);
         let health: Vec<&str> = view.rows.iter().map(|r| r.health.as_str()).collect();
         assert_eq!(health, ["needs_you", "ended", "ok"]);
         assert_eq!(view.rows[0].health_text, "CAPTCHA on Mac");
@@ -633,7 +722,7 @@ mod tests {
                    "platform": "ubuntu", "status": "ok"}),
             json!({"id": "kimi:1", "provider": "kimi-code", "email": "h@example.com", "hidden": true, "status": "ok"}),
         ];
-        let view = compose(&accounts, None, &[], NOW);
+        let view = compose(&accounts, None, &[], &[], NOW);
         assert_eq!(view.rows.len(), 2);
         assert_eq!(view.rows[0].provider, "codex");
         assert_eq!(view.rows[0].health, "needs_you");
@@ -654,7 +743,7 @@ mod tests {
             json!({"id": "claude:me", "provider": "claude", "email": "a@example.com", "host": "mac", "status": "ok"}),
             json!({"id": "claude:x", "provider": "claude", "email": "z@example.com", "host": "mac", "status": "ok"}),
         ];
-        let view = compose(&accounts, Some(&report), &[], NOW);
+        let view = compose(&accounts, Some(&report), &[], &[], NOW);
         assert_eq!(view.rows.len(), 2);
         assert_eq!(
             view.rows
@@ -683,7 +772,7 @@ mod tests {
             json!({"id": "qwen:1", "provider": "qwen", "label": jwt, "email": format!("Bearer {token}"),
                    "host": "windows", "status": "ok"}),
         ];
-        let view = compose(&accounts, Some(&report), &[], NOW);
+        let view = compose(&accounts, Some(&report), &[], &[], NOW);
         assert_eq!(view.rows.len(), 4);
         let out = serde_json::to_string(&view).expect("test value");
         for leak in [
@@ -751,7 +840,7 @@ mod tests {
             "loggedOutAt": "2027-11-29T00:00:00Z", "state": "ok", "fixCommand": "",
             "staticToken": "sha256:b5d781900a1859d1", "account": "jmtashjian", "renewedBy": "none"
         })];
-        let view = compose(&[], Some(&report), &sign_in, NOW);
+        let view = compose(&[], Some(&report), &sign_in, &[], NOW);
         let mac = view
             .rows
             .iter()
@@ -785,7 +874,7 @@ mod tests {
             "name": "nas1", "provider": "claude", "platform": "nas1", "machine": "nas1",
             "state": "unavailable", "fixCommand": "", "error": "credentials file missing or unreadable"
         })];
-        let view = compose(&[], Some(&report), &sign_in, NOW);
+        let view = compose(&[], Some(&report), &sign_in, &[], NOW);
         assert_eq!(view.rows.len(), 1);
         assert_eq!(view.rows[0].health, "needs_you");
         assert_eq!(view.rows[0].health_text, "Not signed in");
@@ -802,7 +891,7 @@ mod tests {
             "loggedOutAt": iso(NOW - DAY_MS), "state": "logged_out", "fixCommand": "",
             "staticToken": "sha256:b5d781900a1859d1", "account": "me", "renewedBy": "none"
         })];
-        let view = compose(&[], Some(&report), &sign_in, NOW);
+        let view = compose(&[], Some(&report), &sign_in, &[], NOW);
         assert_eq!(view.rows[0].health, "ended");
         assert_eq!(view.rows[0].health_text, "Static token ended");
         assert_eq!(view.rows[0].ends_text, "ended 1 day ago");
@@ -848,7 +937,7 @@ mod tests {
             json!({"id": "zai:2", "provider": "zai", "label": "Verified", "platform": "ubuntu",
                    "source": "Verified quota on Ubuntu /home/u/.zai sk-SECRET", "status": "ok"}),
         ];
-        let view = compose(&accounts, Some(&report), &sign_in, NOW);
+        let view = compose(&accounts, Some(&report), &sign_in, &[], NOW);
         let place = |account: &str| {
             view.rows
                 .iter()
@@ -900,7 +989,7 @@ mod tests {
             json!({"id": "claude:s", "provider": "claude", "email": "s@example.com",
                                "host": "nas1", "status": "ok"}),
         ];
-        let view = compose(&accounts, None, &sign_in, NOW);
+        let view = compose(&accounts, None, &sign_in, &[], NOW);
         let ids: Vec<&str> = view.rows.iter().map(|r| r.id.as_str()).collect();
         assert_eq!(
             ids,
@@ -952,7 +1041,7 @@ mod tests {
             json!({"name": "spare", "provider": "claude", "platform": "odroid", "machine": "odroid",
                    "loggedOutAt": iso(NOW + 12 * DAY_MS), "state": "ok", "fixCommand": ""}),
         ];
-        let view = compose(&[], Some(&report), &sign_in, NOW);
+        let view = compose(&[], Some(&report), &sign_in, &[], NOW);
         assert_eq!(view.rows.len(), 2);
         let me = view
             .rows
@@ -977,12 +1066,112 @@ mod tests {
         let incomplete = json!({"name": "saved-profiles", "provider": "claude", "configDir": "discovery",
             "platform": "mac", "machine": "mac", "state": "unavailable", "fixCommand": "",
             "error": "profile discovery was incomplete; this machine's list may be missing homes"});
-        let view = compose(&[], None, &[incomplete.clone(), incomplete], NOW);
+        let view = compose(&[], None, &[incomplete.clone(), incomplete], &[], NOW);
         assert!(view.rows.is_empty());
         assert_eq!(view.notes.len(), 2);
         assert_eq!(
             view.notes[1],
             "The sign-in scan on Mac was incomplete: some of its Claude profiles may be missing."
         );
+    }
+
+    fn delivered(
+        kind: &str,
+        provider: &str,
+        expires: Option<String>,
+        health: &str,
+    ) -> DeliveredLogin {
+        DeliveredLogin {
+            login_id: "0a1b2c3d".into(),
+            kind: kind.into(),
+            provider: provider.into(),
+            account: format!("{provider}:me"),
+            account_label: "me@example.com".into(),
+            fingerprint: "sha256:b5d781900a1859d1".into(),
+            expires_at: expires,
+            ends_text: String::new(),
+            health: health.into(),
+            holders: vec![
+                aac_api::login_delivery::LoginHolder {
+                    computer: "mac".into(),
+                    delivered_at: iso(NOW - 3 * DAY_MS),
+                    fingerprint: "sha256:b5d781900a1859d1".into(),
+                    state: "ok".into(),
+                },
+                aac_api::login_delivery::LoginHolder {
+                    computer: "nas1".into(),
+                    delivered_at: iso(NOW - DAY_MS),
+                    fingerprint: String::new(),
+                    state: "unreadable".into(),
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn each_delivered_static_login_is_listed_on_every_computer_that_holds_it() {
+        let token = delivered(
+            "claude-token",
+            "claude",
+            Some(iso(NOW + 365 * DAY_MS)),
+            "ok",
+        );
+        let view = compose(
+            &[],
+            Some(
+                &json!({"runner": "ubuntu", "generatedAt": iso(NOW), "stale": false,
+            "needsYou": [], "signIns": []}),
+            ),
+            &[],
+            &[token],
+            NOW,
+        );
+        assert_eq!(view.rows.len(), 2);
+        let nas1 = &view.rows[0];
+        assert_eq!(nas1.id, "static:0a1b2c3d:nas1");
+        assert_eq!(nas1.health, "unknown");
+        assert_eq!(nas1.health_text, "Not readable");
+        let mac = &view.rows[1];
+        assert_eq!(mac.id, "static:0a1b2c3d:mac");
+        assert_eq!(mac.account, "me@example.com");
+        assert_eq!(mac.computer, "Mac");
+        assert_eq!(mac.tool, "Claude Code token");
+        assert_eq!(mac.location, "AAC logins folder");
+        assert_eq!(mac.kind, "static");
+        assert_eq!(mac.kind_label, "Static token");
+        assert_eq!(mac.ends_text, "in 365 days");
+        assert_eq!(mac.renewer, "You, by hand");
+        assert_eq!(mac.health, "ok");
+        assert_eq!(mac.health_text, "Delivered");
+        assert_eq!(mac.last_renewal, "delivered 3 days ago");
+        let out = serde_json::to_string(&view).expect("test value");
+        assert!(!out.contains("b5d781900a1859d1"), "{out}");
+    }
+
+    #[test]
+    fn a_delivered_api_key_ending_soon_reads_as_ending_and_a_rotating_kind_lists_nothing() {
+        let key = delivered("api-key", "zai", Some(iso(NOW + 10 * DAY_MS)), "expiring");
+        let rotating = delivered("claude-signin", "claude", None, "ok");
+        let view = compose(
+            &[],
+            Some(
+                &json!({"runner": "ubuntu", "generatedAt": iso(NOW), "stale": false,
+            "needsYou": [], "signIns": []}),
+            ),
+            &[],
+            &[key, rotating],
+            NOW,
+        );
+        let mac = view
+            .rows
+            .iter()
+            .find(|row| row.id == "static:0a1b2c3d:mac")
+            .expect("the Mac row");
+        assert_eq!(mac.kind_label, "API key");
+        assert_eq!(mac.tool, "Z.ai Coding Plan API key");
+        assert_eq!(mac.health, "expiring");
+        assert_eq!(mac.ends_text, "in 10 days");
+        assert_eq!(view.rows.len(), 2);
+        assert_eq!(view.counts.expiring, 1);
     }
 }

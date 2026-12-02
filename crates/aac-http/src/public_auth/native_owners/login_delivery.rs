@@ -1487,6 +1487,16 @@ fn read_registry(native: &NativeOwners) -> Result<(aac_files::OwnedStore, Regist
 
 /// The registry without its writer lease, for the view: a read during a write sees the last saved
 /// document. Absent is empty; a file that is a link, loose, foreign or damaged is refused.
+pub(super) fn delivered_logins(
+    root: &std::path::Path,
+    rows: &[Value],
+    at: i64,
+) -> Vec<DeliveredLogin> {
+    load_registry(root)
+        .map(|registry| view(&registry, &[], accounts(rows), at).logins)
+        .unwrap_or_default()
+}
+
 fn load_registry(root: &std::path::Path) -> Result<Registry, Refuse> {
     use aac_files::read::{self, Mode, Owner, Read, ReadPolicy};
     let row = aac_files::registry::row(REGISTRY_ROW).map_err(|_| Refuse::Registry)?;

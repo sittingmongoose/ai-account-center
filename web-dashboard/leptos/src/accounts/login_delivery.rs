@@ -213,6 +213,8 @@ pub(crate) fn copy_body(login: &DeliveredLogin, computers: &[String]) -> Option<
     })
 }
 
+pub(crate) const REMOVE_CONFIRM: &str = "Remove this login from every computer where its value is shown. An unreadable file or another value there is left alone. Removing does not revoke it: if it may have leaked, revoke it at the provider too.";
+
 /// The body that removes a login from every enrolled computer where the last check read its value.
 pub(crate) fn remove_body(login: &DeliveredLogin, computers: &[String]) -> Option<String> {
     let list: Vec<(String, String)> = login
@@ -766,7 +768,7 @@ pub(crate) fn DeliveryPanel(ctx: crate::frame::FrameCtx) -> impl IntoView {
                                             })}
                                             <button type="button" class="btn sm" data-probe="ld-replace" on:click=move |_| start(Some(replace_login.clone()))>"Replace"</button>
                                             {remove.map(|remove| {
-                                                let text = "Remove this login from every computer where its value is shown. An unreadable file or another value there is left alone.".to_owned();
+                                                let text = REMOVE_CONFIRM.to_owned();
                                                 view! { <button type="button" class="btn sm danger-text" data-probe="ld-remove" on:click=move |_| pending.set(Some(Pending::Remove(remove.clone(), text.clone())))>"Remove"</button> }
                                             })}
                                         </span>
@@ -923,6 +925,12 @@ mod tests {
                 {"computer":"nas1","expect":"absent"}])
         );
         assert_eq!(body["expiresOn"], "2027-11-01");
+    }
+
+    #[test]
+    fn the_remove_confirmation_says_removal_is_not_revocation() {
+        assert!(REMOVE_CONFIRM.contains("does not revoke"));
+        assert!(REMOVE_CONFIRM.contains("at the provider"));
     }
 
     /// Red/green (review): copy names the source's value and what each destination holds; an
