@@ -2660,6 +2660,7 @@ details.block > summary { cursor: pointer; font-weight: 560; font-variation-sett
 .hsw.fill[data-sw='crit'] { background-color: var(--crit); }
 .hsw.fill[data-sw='over'] { background: var(--over); }
 .hsw.fill[data-sw='na'] { background: transparent; border: 1px dashed var(--rule-strong); }
+.hsw.fill[data-sw='nr'] { background: transparent; }
 .hsw.fill[data-sw='notch'] { width: 2px; height: 14px; margin: 0 8px; background: var(--ink); border-radius: 1px; }
 .hpop-foot { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--rule-2); font-size: var(--fs-small); color: var(--ink-3); }
 
@@ -2690,6 +2691,8 @@ details.block > summary { cursor: pointer; font-weight: 560; font-variation-sett
 .hcells { grid-area: cells; display: grid; grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); gap: 12px; min-width: 0; }
 .hcell { min-width: 0; }
 .hcell-cap { display: none; margin-bottom: 3px; overflow-wrap: break-word; }
+/* No window of this kind on this account: small muted words and no track, so it never looks like zero. */
+.hcell-nr { display: block; font-size: var(--fs-tiny, 11px); line-height: 1.3; color: var(--ink-3); }
 /* A stacked section with four or more windows names each cell instead of a head band that would wrap. */
 @container hsec (max-width: 799.98px) {
   .htable.cols-4 > .hhead { display: none; }
