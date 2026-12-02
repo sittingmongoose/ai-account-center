@@ -1068,6 +1068,7 @@ impl Analytics {
             }
             s.shown = true;
         }
+        self.clear("side");
         self.enter();
         self.arm_tick();
         self.arm_interval();

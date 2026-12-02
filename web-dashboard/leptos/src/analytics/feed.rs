@@ -171,15 +171,13 @@ pub(crate) fn dashboard_view(json: &str) {
     DASHBOARD_IDS.with(|last| follow_dashboard(&mut last.borrow_mut(), json, current.as_ref()));
 }
 
-/// Compares a dashboard view's ids with the last ones seen (`last`, kept updated) and tells `controller` when they
-/// changed.
 pub(super) fn follow_dashboard(
     last: &mut Option<Vec<String>>,
     json: &str,
     controller: Option<&Analytics>,
 ) {
     let ids = view_ids(json);
-    let changed = last.as_ref() != Some(&ids);
+    let changed = last.as_ref().is_some_and(|seen| *seen != ids);
     *last = Some(ids);
     if changed && let Some(c) = controller {
         c.dashboard_changed();
