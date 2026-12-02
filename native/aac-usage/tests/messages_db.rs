@@ -1329,3 +1329,70 @@ fn zcode_late_row_at_the_last_delivered_millisecond_survives_the_cut() {
     assert_eq!(delivered.len(), 20_002);
     assert!(messages(&third).is_empty(), "steady state must be quiet: {third}");
 }
+
+fn antigravity_linked_copy(step_at: Option<u64>, id: &[u8]) -> Vec<u8> {
+    let usage = [
+        field_number(2, 100),
+        field_number(3, 20),
+        field_number(5, 30),
+        field_bytes(7, b"shared-call"),
+        field_bytes(11, id),
+    ]
+    .concat();
+    let mut meta = [
+        field_bytes(24, &field_bytes(12, b"claude-opus-4-6")),
+        field_bytes(9, &usage),
+    ]
+    .concat();
+    if let Some(at) = step_at {
+        meta.extend(field_bytes(8, &field_number(1, at)));
+    }
+    meta
+}
+
+#[test]
+fn antigravity_later_timestamped_linked_copy_keeps_the_published_key() {
+    let home = tempfile::tempdir().unwrap();
+    let db = home.path().join(".gemini/antigravity/conversations/fixture.db");
+    fs::create_dir_all(db.parent().unwrap()).unwrap();
+    let conn = Connection::open(&db).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE steps (idx INTEGER, metadata BLOB);
+        CREATE TABLE trajectory_metadata_blob (data BLOB);",
+    )
+    .unwrap();
+    let hour = (UNIX_EPOCH.elapsed().unwrap().as_secs() / 3600 - 2) * 3600;
+    conn.execute(
+        "INSERT INTO trajectory_metadata_blob VALUES (?1)",
+        [field_bytes(2, &field_number(1, hour + 60))],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO steps VALUES (1, ?1)",
+        [antigravity_linked_copy(None, b"rec-a")],
+    )
+    .unwrap();
+    let initial = scan(home.path(), &["antigravity"], None, true);
+    let first = messages(&initial);
+    assert_eq!(first.len(), 1, "{initial}");
+    assert_eq!(first[0]["at"], (hour + 60) * 1000);
+
+    conn.execute(
+        "INSERT INTO steps VALUES (2, ?1)",
+        [antigravity_linked_copy(Some(hour + 90), b"rec-z")],
+    )
+    .unwrap();
+    let next = scan(home.path(), &["antigravity"], Some(&initial), true);
+    let second = messages(&next);
+    assert_eq!(second.len(), 1, "{next}");
+    assert_eq!(
+        second[0]["at"],
+        (hour + 90) * 1000,
+        "the better timestamp still wins: {next}"
+    );
+    assert_eq!(next["rows"][0]["i"], 100);
+    assert_eq!(
+        first[0]["key"], second[0]["key"],
+        "the same usage keeps its published key within one hour: {next}"
+    );
+}

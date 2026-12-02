@@ -1025,10 +1025,15 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
             (groups[a].stamp, groups[a].quality)
         };
         let tokens: [u64; 4] = std::array::from_fn(|i| groups[a].tokens[i].max(groups[b].tokens[i]));
-        let id = if source_better || groups[a].id.is_empty() {
-            groups[b].id.clone()
+        let (first_id, other_id) = if first_is_target {
+            (&groups[a].id, &groups[b].id)
         } else {
-            groups[a].id.clone()
+            (&groups[b].id, &groups[a].id)
+        };
+        let id = if first_id.is_empty() {
+            other_id.clone()
+        } else {
+            first_id.clone()
         };
         let source_size = groups[b].size;
         let target = &mut groups[a];
