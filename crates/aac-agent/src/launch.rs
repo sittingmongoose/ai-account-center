@@ -377,15 +377,15 @@ fn execute(
 }
 
 pub(crate) fn run(args: &Value) -> Result<Value, Failure> {
-    // The proof scope covers the whole verb: an unproven spelling delegates it to the
-    // TS launcher, which owns every non-ASCII path and environment.
+    // The proof scope covers the whole verb: an unproven spelling is refused. No
+    // launcher stands behind the verb any more (the TS launcher is deleted, G-02).
     let mut outcome: Result<Value, Failure> = Ok(json!({}));
     let value = proof::scope(|| {
         outcome = run_inner(args);
         outcome.clone().unwrap_or_else(|_| json!({}))
     });
     if value == proof::fallback() {
-        Ok(proof::fallback())
+        Err(refused("unsupported launch request"))
     } else {
         outcome
     }

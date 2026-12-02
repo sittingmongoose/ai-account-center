@@ -56,6 +56,7 @@ fn refused() -> Failure {
 }
 
 pub(crate) fn run(args: &Value) -> Result<Value, Failure> {
+    // No helper stands behind this verb: an unproven request is refused (G-02).
     if !proof::proven(args)
         || args.as_object().is_none_or(|m| {
             m.keys().any(|k| {
@@ -66,7 +67,7 @@ pub(crate) fn run(args: &Value) -> Result<Value, Failure> {
             })
         })
     {
-        return Ok(proof::fallback());
+        return Err(refused());
     }
     let action = args["action"].as_str().ok_or_else(refused)?;
     let provider = args["provider"].as_str().ok_or_else(refused)?;
@@ -88,7 +89,7 @@ pub(crate) fn run(args: &Value) -> Result<Value, Failure> {
             .ok_or_else(refused)?
     };
     if !home.is_absolute() || !home.to_str().is_some_and(proof::ascii) {
-        return Ok(proof::fallback());
+        return Err(refused());
     }
     let extension = if cfg!(windows) { "dpapi" } else { "json" };
     let name = format!("{provider}-{id}.{extension}");
@@ -171,7 +172,7 @@ pub(crate) fn run(args: &Value) -> Result<Value, Failure> {
     }
     #[cfg(not(any(unix, windows)))]
     {
-        Ok(proof::fallback())
+        Err(refused())
     }
 }
 

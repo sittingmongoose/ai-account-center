@@ -889,7 +889,15 @@ fn publish(mut value: Value) -> Value {
     value
 }
 pub(crate) async fn run(args: &Value) -> Result<Value, Failure> {
-    run_inner(args).await.map(publish)
+    // No helper stands behind this verb: an unproven request is refused at the boundary
+    // instead of delegated as a fallback answer (G-02).
+    match run_inner(args).await.map(publish) {
+        Ok(value) if value == proof::fallback() => Err(Failure::new(
+            Cause::Refused,
+            "unsupported quota request",
+        )),
+        other => other,
+    }
 }
 async fn run_inner(args: &Value) -> Result<Value, Failure> {
     let Some(obj) = args.as_object() else {
@@ -913,7 +921,7 @@ async fn run_inner(args: &Value) -> Result<Value, Failure> {
     let Some(row) = aac_providers::provider(provider).filter(|p| p.quota) else {
         return Err(Failure::new(Cause::Refused, "unsupported quota provider"));
     };
-    // The plan readers below; a `quota: true` row without one declines to Python.
+    // The plan readers below; a `quota: true` row without one is refused at the boundary.
     if !matches!(
         row.id,
         ProviderId::KimiCode | ProviderId::Qwen | ProviderId::Zai | ProviderId::OpencodeGo
@@ -1466,7 +1474,8 @@ async fn qwen(client: &impl Http, secret: &str, now: i64) -> Value {
 #[cfg(test)]
 mod table_tests {
     //! Plan providers come from the shared table (`quota: true`); a row the readers do not
-    //! implement declines to Python, an id the table does not list is refused as before.
+    //! implement declines inside `run_inner` (refused at the verb boundary), an id the
+    //! table does not list is refused as before.
     use super::*;
 
     fn ask(provider: &str) -> Result<Value, Failure> {

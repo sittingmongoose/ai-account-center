@@ -253,16 +253,26 @@ pub(crate) async fn run(args: &Value) -> Result<Value, Failure> {
         .ok_or_else(|| Failure::new(Cause::Bug, "probe pipe unavailable"))?;
     let mut bytes = Vec::new();
     stdout.take(65537).read_to_end(&mut bytes).await?;
+    // No helper stands behind this verb: unreadable probe output is a failure (G-02).
     if bytes.len() > 65536 {
-        return Ok(crate::proof::fallback());
+        return Err(Failure::new(
+            Cause::OutputTooLarge,
+            "machine probe output too large",
+        ));
     }
     let _ = child.wait().await?;
     let Ok(text) = std::str::from_utf8(&bytes) else {
-        return Ok(crate::proof::fallback());
+        return Err(Failure::new(
+            Cause::Damaged,
+            "machine probe output unreadable",
+        ));
     };
     let sample = parse(platform, text);
     if sample == crate::proof::fallback() {
-        return Ok(sample);
+        return Err(Failure::new(
+            Cause::Damaged,
+            "machine probe output unreadable",
+        ));
     }
     let mut tools = BTreeMap::new();
     for name in [

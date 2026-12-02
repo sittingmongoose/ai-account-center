@@ -964,6 +964,12 @@ pub(crate) fn run(args: &Value) -> Result<Value, Failure> {
     });
     match failure {
         Some(e) => Err(e),
+        // No helper stands behind this verb: an unproven request is refused at the
+        // boundary instead of delegated as a fallback answer (G-02).
+        None if value == crate::proof::fallback() => Err(Failure::new(
+            Cause::Refused,
+            "unsupported sign-in request",
+        )),
         None => Ok(value),
     }
 }

@@ -431,8 +431,12 @@ pub(crate) async fn run_inventory(value: &Value) -> Result<Value, Failure> {
     }
     match input.get("action").and_then(Value::as_str) {
         Some("inventory") if input.len() == 2 => {
+            // No helper fallback (G-02), as the update path's missing-home refusal.
             let Some(host) = Platform::native().and_then(Host::native) else {
-                return Ok(crate::proof::fallback());
+                return Err(Failure::new(
+                    Cause::Damaged,
+                    "app inventory host has no home folder",
+                ));
             };
             if input["platform"].as_str() != Some(host.platform.name()) {
                 return Err(Failure::new(
