@@ -252,19 +252,21 @@ tests['standalone status: bootstrap failure keeps its message below the strip'] 
       { once: true }
     )
   );
-  await t.page.route((url) => /^\/(?:app\/pkg|pkg\/[^/]+)\/aac_web\.js$/.test(url.pathname), (r) =>
-    r.fulfill({
+  let injected = 0;
+  await t.page.route((url) => /^\/(?:app\/pkg|pkg\/[a-f0-9]{12})\/aac_web\.js$/.test(url.pathname), async (route) => {
+    await route.fulfill({
       body: 'export default async function(){throw new Error("fixture start failure")}',
       contentType: 'text/javascript',
-    })
-  );
-  await t.goto('/app/status');
-  await t.page.waitForFunction(() =>
-    document.body.textContent.includes('This page could not start')
-  );
-  const y = await t.page.evaluate(() => {
+    });
+    injected += 1;
+  });
+  await t.goto('/app/status', { settleMs: 0 });
+  const message = t.page.locator('.start-message').filter({ hasText: 'This page could not start' });
+  await message.waitFor({ state: 'visible', timeout: 15000 });
+  await t.equal('the failing runtime was served exactly once', injected, 1);
+  const y = await message.evaluate((element) => {
     const range = document.createRange();
-    range.selectNodeContents(document.querySelector('.start-message') || document.body);
+    range.selectNodeContents(element);
     return range.getBoundingClientRect().top;
   });
   await t.check('bootstrap error text clears the status strip', y >= 62, `${y} >= 62`);
