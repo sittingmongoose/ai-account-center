@@ -23,6 +23,14 @@ pub(crate) fn token(account: &str, ends_at: Option<&str>) -> StaticToken {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Delivered {
+    pub(crate) token: StaticToken,
+    pub(crate) end_read: bool,
+}
+
+const END_NOT_READ: &str = "end of the delivered token not read on this computer";
+
 /// What step 3 changes for sign-in health: which computer still renews, and which delivered token
 /// each computer holds.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -31,7 +39,7 @@ pub(crate) struct Static {
     /// be read here, so no row is ever read as a static token.
     renewal_host: Option<String>,
     /// `(computer, fingerprint)` -> the delivered login.
-    logins: BTreeMap<(String, String), StaticToken>,
+    logins: BTreeMap<(String, String), Delivered>,
 }
 
 impl Static {
@@ -58,7 +66,7 @@ impl Static {
 
     /// The delivered login a computer's profile is on, or `None` when this computer renews its own
     /// sign-ins, the switch is off, or the registry does not name that fingerprint there.
-    pub fn login(&self, computer: &str, fingerprint: &str) -> Option<&StaticToken> {
+    pub fn login(&self, computer: &str, fingerprint: &str) -> Option<&Delivered> {
         let host = self.renewal_host.as_ref()?;
         if host == computer {
             return None;
@@ -77,7 +85,10 @@ impl Static {
                 .map(|(computer, fingerprint, account, ends_at)| {
                     (
                         ((*computer).to_owned(), (*fingerprint).to_owned()),
-                        token(account, *ends_at),
+                        Delivered {
+                            token: token(account, *ends_at),
+                            end_read: true,
+                        },
                     )
                 })
                 .collect(),
@@ -121,20 +132,24 @@ pub fn project(rows: Vec<Value>, stat: &Static, now: i64) -> Vec<Value> {
                 return row;
             };
             let mut row = row;
-            row["state"] = json!(if ended(login.ends_at.as_deref()) {
-                "logged_out"
-            } else {
-                "ok"
+            let ends_at = login.token.ends_at.as_deref().filter(|_| login.end_read);
+            row["state"] = json!(match (login.end_read, ended(ends_at)) {
+                (false, _) => "unavailable",
+                (true, true) => "logged_out",
+                (true, false) => "ok",
             });
             row["accessExpiresAt"] = Value::Null;
             row["refreshExpiresAt"] = Value::Null;
-            row["loggedOutAt"] = json!(login.ends_at);
-            row["account"] = json!(account_word(&row, &login.account));
+            row["loggedOutAt"] = json!(ends_at);
+            row["account"] = json!(account_word(&row, &login.token.account));
             row["renewedBy"] = json!("none");
             if let Some(fields) = row.as_object_mut() {
                 fields.remove("error");
                 fields.remove("autoRenew");
                 fields.remove("renewFrom");
+                if !login.end_read {
+                    fields.insert("error".into(), json!(END_NOT_READ));
+                }
             }
             row
         })
@@ -220,6 +235,26 @@ mod tests {
         let rows = project(vec![row("mac", "me", "unavailable")], &open, AT);
         assert_eq!(rows[0]["state"], "ok");
         assert_eq!(rows[0]["loggedOutAt"], Value::Null);
+    }
+
+    #[test]
+    fn holder_end_a_token_whose_end_this_computer_never_reported_is_not_healthy() {
+        let mut unread = stat();
+        for login in unread.logins.values_mut() {
+            login.end_read = false;
+        }
+        let rows = project(vec![row("mac", "party", "unavailable")], &unread, AT);
+        assert_eq!(rows[0]["state"], "unavailable");
+        assert_eq!(rows[0]["loggedOutAt"], Value::Null);
+        assert_eq!(rows[0]["account"], "jmtashjian");
+        assert_eq!(rows[0]["renewedBy"], "none");
+        assert_eq!(rows[0]["error"], END_NOT_READ);
+        assert_eq!(rows[0]["staticToken"], TOKEN);
+        let rows = project(vec![row("mac", "party", "ok")], &unread, AT * 2);
+        assert_eq!(
+            rows[0]["state"], "unavailable",
+            "never ended on an unread end"
+        );
     }
 
     #[test]

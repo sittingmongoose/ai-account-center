@@ -55,7 +55,12 @@ pub struct StaticToken {
 
 /// The static tokens among the published sign-in rows, by computer and profile. Only a row the
 /// sign-in reader projected for Central Logins step 3 names an account this way.
-fn static_tokens(sign_in: &[Value]) -> BTreeMap<(String, String), StaticToken> {
+struct StaticProfile {
+    token: StaticToken,
+    end_read: bool,
+}
+
+fn static_tokens(sign_in: &[Value]) -> BTreeMap<(String, String), StaticProfile> {
     sign_in
         .iter()
         .filter_map(|row| {
@@ -63,13 +68,20 @@ fn static_tokens(sign_in: &[Value]) -> BTreeMap<(String, String), StaticToken> {
             let profile = name(row.get("name"))?;
             let account = text(row.get("account"), 128)?;
             let _ = row.get("staticToken")?.as_str()?;
-            let ends = instant(row.get("loggedOutAt"));
+            let end_read = matches!(
+                row.get("state").and_then(Value::as_str),
+                Some("ok" | "logged_out")
+            );
+            let ends = instant(row.get("loggedOutAt")).filter(|_| end_read);
             Some((
                 (host, profile),
-                StaticToken {
-                    account,
-                    ends_at: ends.as_ref().map(|(iso, _)| iso.clone()),
-                    ends_ms: ends.map(|(_, at)| at),
+                StaticProfile {
+                    token: StaticToken {
+                        account,
+                        ends_at: ends.as_ref().map(|(iso, _)| iso.clone()),
+                        ends_ms: ends.map(|(_, at)| at),
+                    },
+                    end_read,
                 },
             ))
         })
@@ -254,7 +266,7 @@ fn renewal_row(
     needs: &[(String, String)],
     runner: &str,
     now: i64,
-    tokens: &BTreeMap<(String, String), StaticToken>,
+    tokens: &BTreeMap<(String, String), StaticProfile>,
     unsafe_set: &std::collections::BTreeSet<(String, String)>,
 ) -> Option<LoginRow> {
     let host = name(row.get("host"))?;
@@ -335,11 +347,19 @@ fn renewal_row(
     })
 }
 
-fn static_row(host: &str, profile: &str, token: &StaticToken, now: i64) -> LoginRow {
-    let ended = token.ends_ms.is_some_and(|at| at <= now);
-    let ends_text = token
-        .ends_ms
-        .map_or_else(|| "No set end".into(), |at| relative(at, now));
+fn static_row(host: &str, profile: &str, on: &StaticProfile, now: i64) -> LoginRow {
+    let token = &on.token;
+    let ended = on.end_read && token.ends_ms.is_some_and(|at| at <= now);
+    let ends_text = match (on.end_read, token.ends_ms) {
+        (false, _) => "Not known".into(),
+        (true, None) => "No set end".into(),
+        (true, Some(at)) => relative(at, now),
+    };
+    let (health, health_text) = match (on.end_read, ended) {
+        (false, _) => ("unknown", "Not checked"),
+        (true, true) => ("ended", "Static token ended"),
+        (true, false) => ("ok", "Static token"),
+    };
     LoginRow {
         id: format!("claude:{host}:{profile}"),
         provider: "claude".into(),
@@ -353,12 +373,8 @@ fn static_row(host: &str, profile: &str, token: &StaticToken, now: i64) -> Login
         ends_text,
         ends_at: token.ends_at.clone(),
         renewer: "None needed".into(),
-        health: if ended { "ended" } else { "ok" }.into(),
-        health_text: if ended {
-            "Static token ended".into()
-        } else {
-            "Static token".into()
-        },
+        health: health.into(),
+        health_text: health_text.into(),
         last_renewal: String::new(),
         ..LoginRow::default()
     }
@@ -389,7 +405,7 @@ fn scan_incomplete(row: &Value) -> bool {
 fn scan_row(
     row: &Value,
     now: i64,
-    tokens: &BTreeMap<(String, String), StaticToken>,
+    tokens: &BTreeMap<(String, String), StaticProfile>,
 ) -> Option<LoginRow> {
     if row.get("provider")?.as_str()? != "claude" || scan_incomplete(row) {
         return None;
@@ -1084,6 +1100,48 @@ mod tests {
             .expect("the Ubuntu row");
         assert_eq!(ubuntu.kind, "renewed");
         assert_eq!(ubuntu.renewer, "AAC runner on Ubuntu");
+    }
+
+    #[test]
+    fn holder_end_a_static_profile_whose_end_is_not_read_says_not_checked() {
+        let report = json!({"runner": "ubuntu", "generatedAt": iso(NOW), "stale": false, "needsYou": [],
+            "signIns": [{"host": "nas1", "profile": "default", "state": "not_signed_in", "autoRenew": false},
+                        {"host": "mac", "profile": "party", "state": "not_signed_in", "autoRenew": false}]});
+        let sign_in = [
+            json!({
+                "name": "default", "provider": "claude", "platform": "nas1", "machine": "nas1",
+                "accessExpiresAt": null, "refreshExpiresAt": null, "loggedOutAt": null,
+                "state": "unavailable", "fixCommand": "", "error": "end of the delivered token not read on this computer",
+                "staticToken": "sha256:b5d781900a1859d1", "account": "me", "renewedBy": "none"
+            }),
+            json!({
+                "name": "party", "provider": "claude", "platform": "mac", "machine": "mac",
+                "accessExpiresAt": null, "refreshExpiresAt": null, "loggedOutAt": null,
+                "state": "ok", "fixCommand": "",
+                "staticToken": "sha256:b5d781900a1859d1", "account": "me", "renewedBy": "none"
+            }),
+        ];
+        let view = compose(&[], Some(&report), &sign_in, &[], NOW);
+        let row = |id: &str| {
+            view.rows
+                .iter()
+                .find(|row| row.id == id)
+                .expect("the profile's row")
+        };
+        let unread = row("claude:nas1:default");
+        assert_eq!(unread.kind, "static");
+        assert_eq!(unread.account, "me");
+        assert_eq!(unread.renewer, "None needed");
+        assert_eq!(unread.health, "unknown");
+        assert_eq!(unread.health_text, "Not checked");
+        assert_eq!(unread.ends_text, "Not known");
+        assert_eq!(unread.ends_at, None);
+        let open = row("claude:mac:party");
+        assert_eq!(open.health, "ok");
+        assert_eq!(open.health_text, "Static token");
+        assert_eq!(open.ends_text, "No set end");
+        assert_eq!(open.ends_at, None);
+        assert_eq!(view.counts.needs_you, 0);
     }
 
     /// A profile on a computer that holds no delivered token for it keeps its own, real state.

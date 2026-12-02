@@ -4,8 +4,9 @@ mod profile_rows;
 pub(crate) mod step3_static;
 pub(crate) mod tool_inventory;
 
-pub(crate) use aac_views::logins::StaticToken;
-pub(crate) use step3_static::{Static, project as project_static, token as static_token};
+pub(crate) use step3_static::{
+    Delivered, Static, project as project_static, token as static_token,
+};
 
 use aac_views::{decline::Decline, js::parse_date};
 use serde::Deserialize;

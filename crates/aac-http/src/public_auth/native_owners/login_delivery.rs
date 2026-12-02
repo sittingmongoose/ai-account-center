@@ -1618,7 +1618,7 @@ pub(super) fn view(
 /// answered is not here, and no secret is either.
 pub(super) fn static_logins(
     root: &std::path::Path,
-) -> BTreeMap<(String, String), crate::signins::StaticToken> {
+) -> BTreeMap<(String, String), crate::signins::Delivered> {
     let Ok(registry) = load_registry(root) else {
         return BTreeMap::new();
     };
@@ -1629,14 +1629,13 @@ pub(super) fn static_logins(
         .flat_map(|entry| {
             entry.holders.iter().filter_map(|holder| {
                 let fingerprint = holder.fingerprint.clone()?;
-                let end = if holder.end_seen {
-                    holder.expires_at.as_deref()
-                } else {
-                    entry.expires_at.as_deref()
-                };
+                let end = holder.expires_at.as_deref().filter(|_| holder.end_seen);
                 Some((
                     (holder.computer.clone(), fingerprint),
-                    crate::signins::static_token(&entry.account, end),
+                    crate::signins::Delivered {
+                        token: crate::signins::static_token(&entry.account, end),
+                        end_read: holder.end_seen,
+                    },
                 ))
             })
         })
@@ -3396,6 +3395,7 @@ mod tests {
         let mac = credential::fingerprint(TOKEN);
         let nas1 = credential::fingerprint(OTHER);
         let key = credential::fingerprint(THIRD);
+        let open = credential::fingerprint("sk-ant-oat01-TESTONLY-delivery-token-33333333333");
         let store = json!({
             "version": 1, "checkedAt": "2026-11-29T22:00:00Z", "computers": [], "notes": [],
             "logins": [
@@ -3405,7 +3405,9 @@ mod tests {
                  "holders": [
                     {"computer": "mac", "fingerprint": mac, "deliveredAt": "2026-11-27T18:00:00Z", "seen": "seen"},
                     {"computer": "nas1", "fingerprint": nas1, "deliveredAt": "2026-11-27T18:00:00Z", "seen": "seen",
-                     "expiresAt": "2026-11-19T00:00:00Z", "endSeen": true}
+                     "expiresAt": "2026-11-19T00:00:00Z", "endSeen": true},
+                    {"computer": "ubuntu", "fingerprint": open, "deliveredAt": "2026-11-27T18:00:00Z", "seen": "seen",
+                     "expiresAt": null, "endSeen": true}
                  ]},
                 {"loginId": "be024b4f", "kind": "api-key", "provider": "zai", "account": "key-1",
                  "fingerprint": key, "expiresAt": null, "createdAt": "2026-11-27T18:00:00Z",
@@ -3420,14 +3422,22 @@ mod tests {
         let tokens = static_logins(root);
         assert_eq!(
             tokens.len(),
-            2,
-            "the Claude token on both computers, no API key"
+            3,
+            "the Claude token on every computer, no API key"
         );
         let mac_token = tokens.get(&("mac".to_owned(), mac.clone())).unwrap();
-        assert_eq!(mac_token.account, "claude:jmtashjian");
-        assert_eq!(mac_token.ends_at.as_deref(), Some("2027-11-29T00:00:00Z"));
+        assert_eq!(mac_token.token.account, "claude:jmtashjian");
+        assert!(!mac_token.end_read);
+        assert_eq!(mac_token.token.ends_at, None);
         let nas1_token = tokens.get(&("nas1".to_owned(), nas1.clone())).unwrap();
-        assert_eq!(nas1_token.ends_at.as_deref(), Some("2026-11-19T00:00:00Z"));
+        assert!(nas1_token.end_read);
+        assert_eq!(
+            nas1_token.token.ends_at.as_deref(),
+            Some("2026-11-19T00:00:00Z")
+        );
+        let open_token = tokens.get(&("ubuntu".to_owned(), open)).unwrap();
+        assert!(open_token.end_read);
+        assert_eq!(open_token.token.ends_at, None);
         assert!(
             !tokens.contains_key(&("mac".to_owned(), key)),
             "an API key is no Claude token"
@@ -3947,6 +3957,137 @@ mod tests {
         assert!(String::from_utf8_lossy(&bytes).contains("secure_transport_required"));
 
         jobs.stop().await;
+    }
+
+    #[cfg(unix)]
+    fn step3_projection(
+        root: &std::path::Path,
+        registry: &Value,
+        at: i64,
+    ) -> (Value, aac_api::logins::LoginsView) {
+        use std::os::unix::fs::PermissionsExt;
+        let save = |name: &str, data: &Value| {
+            let file = root.join(name);
+            std::fs::write(&file, serde_json::to_vec(data).unwrap()).unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        };
+        save("logins-registry.json", registry);
+        save(
+            "logins-step3.json",
+            &json!({"version": 1, "since": "2026-11-27T18:00:00Z", "claudeRenewalHost": "ubuntu"}),
+        );
+        let scan = json!({
+            "machine": "nas1", "provider": "claude", "name": "default", "state": "unavailable",
+            "staticToken": fp(TOKEN), "error": "credentials file missing or unreadable",
+        });
+        let stat = crate::signins::Static::read(root);
+        let signin = crate::signins::project_static(vec![scan], &stat, at)
+            .into_iter()
+            .next()
+            .unwrap();
+        let view = aac_views::logins::compose(
+            &[],
+            None,
+            std::slice::from_ref(&signin),
+            &delivered_logins(root, &[], at),
+            at,
+        );
+        (signin, view)
+    }
+
+    #[cfg(unix)]
+    fn without_holder_ends(reg: &Registry) -> Value {
+        let mut legacy = serde_json::to_value(reg).unwrap();
+        for holder in legacy["logins"][0]["holders"].as_array_mut().unwrap() {
+            let holder = holder.as_object_mut().unwrap();
+            holder.remove("endSeen");
+            holder.remove("expiresAt");
+        }
+        legacy
+    }
+
+    #[cfg(unix)]
+    fn row_by_id(view: &aac_api::logins::LoginsView, id: &str) -> aac_api::logins::LoginRow {
+        view.rows.iter().find(|r| r.id == id).cloned().unwrap()
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn fix4_a_legacy_holder_end_reads_not_checked_until_check_computers() {
+        let fake = Fake::new(&["ubuntu", "nas1"]);
+        let known = known();
+        let mut reg = enrolled(&fake, &known).await;
+        let mut first = put_body(TOKEN, &["ubuntu", "nas1"]);
+        first.insert("expiresOn".into(), json!("2026-11-19"));
+        let put = parse_put(&first, &accounts(), &known).unwrap();
+        deliver(&fake, &mut reg, &known, put, AT).await.unwrap();
+        let id = reg.logins[0].login_id.clone();
+        let put = parse_put(
+            &replace_with_end(&id, TOKEN, &[("ubuntu", &fp(TOKEN))], "2028-11-19"),
+            &accounts(),
+            &known,
+        )
+        .unwrap();
+        deliver(&fake, &mut reg, &known, put, AT).await.unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let at = aac_num::ecma::parse_instant("2027-11-19T00:00:00Z").unwrap();
+        let holder = format!("static:{id}:nas1");
+
+        let (signin, view) = step3_projection(root.path(), &without_holder_ends(&reg), at);
+        assert_eq!(signin["state"], "unavailable");
+        assert_eq!(signin["loggedOutAt"], Value::Null);
+        assert_eq!(signin["account"], "me");
+        assert_eq!(signin["renewedBy"], "none");
+        let profile = row_by_id(&view, "claude:nas1:default");
+        assert_eq!(profile.health, "unknown");
+        assert_eq!(profile.health_text, "Not checked");
+        assert_eq!(profile.ends_text, "Not known");
+        assert_eq!(profile.ends_at, None);
+        let nas1 = row_by_id(&view, &holder);
+        assert_eq!(nas1.health_text, "Not checked");
+        assert_eq!(nas1.ends_text, "Not known");
+        assert_eq!(nas1.ends_at, None);
+
+        let mut checked = load_registry(root.path()).unwrap();
+        check(&fake, &mut checked, &known, at).await;
+        let (signin, view) =
+            step3_projection(root.path(), &serde_json::to_value(&checked).unwrap(), at);
+        assert_eq!(signin["state"], "logged_out");
+        assert_eq!(signin["loggedOutAt"], "2026-11-19T00:00:00Z");
+        let profile = row_by_id(&view, "claude:nas1:default");
+        assert_eq!(profile.health, "ended");
+        assert_eq!(profile.health_text, "Static token ended");
+        assert_eq!(profile.ends_at.as_deref(), Some("2026-11-19T00:00:00.000Z"));
+        assert_eq!(row_by_id(&view, &holder).health_text, "Other end date here");
+        assert_eq!(view.counts.needs_you, 2);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn fix4_an_observed_copy_with_no_set_end_is_not_an_unread_end() {
+        let fake = Fake::new(&["ubuntu", "nas1"]);
+        let known = known();
+        let mut reg = enrolled(&fake, &known).await;
+        let put = parse_put(&put_body(TOKEN, &["nas1"]), &accounts(), &known).unwrap();
+        deliver(&fake, &mut reg, &known, put, AT).await.unwrap();
+        let root = tempfile::tempdir().unwrap();
+
+        let (signin, view) =
+            step3_projection(root.path(), &serde_json::to_value(&reg).unwrap(), AT);
+        assert_eq!(signin["state"], "ok");
+        assert_eq!(signin["loggedOutAt"], Value::Null);
+        let profile = row_by_id(&view, "claude:nas1:default");
+        assert_eq!(profile.health, "ok");
+        assert_eq!(profile.health_text, "Static token");
+        assert_eq!(profile.ends_text, "No set end");
+
+        let (signin, view) = step3_projection(root.path(), &without_holder_ends(&reg), AT);
+        assert_eq!(signin["state"], "unavailable");
+        assert_eq!(signin["loggedOutAt"], Value::Null);
+        let profile = row_by_id(&view, "claude:nas1:default");
+        assert_eq!(profile.health, "unknown");
+        assert_eq!(profile.health_text, "Not checked");
+        assert_eq!(profile.ends_text, "Not known");
     }
 
     #[test]
