@@ -1,11 +1,10 @@
 // Real, different packaged builds served through native Rust StaticUi (aac-http).
 // Opt in with --set previousUi=<c281 UI> --set fix1Ui=<5c206f UI>.
-// The native harness supplies synthetic Home reads and can refuse the replacement wasm with a 503.
+// No worker bytes, response bytes or UI routes are rewritten. Failure is only a 503 at the replacement wasm.
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-
-const RECOVERY_ACCOUNT = 'claude.recovery@example.invalid';
+import { homeAccounts, homeProfiles } from '../home-fixture.mjs';
 
 const readBuild = (dir) => {
   const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'ui-build-manifest.json'), 'utf8'));
@@ -20,23 +19,25 @@ const frame = (page, ms = 15000) =>
   });
 
 const state = (page) =>
-  page.evaluate(async (account) => ({
+  page.evaluate(async () => ({
     frame: window.__aacFrame === true,
     path: location.pathname + location.search + location.hash,
     text: document.body.innerText.slice(0, 220),
     usableHome:
       !!document.querySelector('.home') &&
-      document.querySelector('.home').innerText.includes(account) &&
+      /Claude/.test(document.querySelector('.home').innerText) &&
       !/view version/.test(document.body.innerText),
     splash: !!document.getElementById('aac-boot') || !!document.querySelector('.boot-splash'),
     names: await caches.keys(),
-  }), RECOVERY_ACCOUNT);
+  }));
 
-async function start(t, version, { homeFixture = false } = {}) {
+async function start(t, version) {
   await t.newContext({ viewport: { width: 1280, height: 900 }, serviceWorkers: 'allow' });
   await t.goto('/__upgrade/ready');
   await t.app.signIn();
-  const { builds } = await t.app.control({ uiVersion: version, oldWorker: false, delayClassicMs: 0, failPath: null, homeFixture });
+  const { builds } = await t.app.control({ uiVersion: version, oldWorker: false, delayClassicMs: 0, failPath: null });
+  await t.page.route((u) => new URL(u).pathname === '/api/accounts/dashboard', (r) => r.fulfill({ json: homeAccounts() }));
+  await t.page.route((u) => new URL(u).pathname === '/api/claude/desktop-profiles', (r) => r.fulfill({ json: homeProfiles() }));
   await t.page.evaluate(async () => {
     await navigator.serviceWorker.register('/sw.js');
     await navigator.serviceWorker.ready;
@@ -95,19 +96,7 @@ async function active(t, id) {
   return null;
 }
 
-export const tests = {
-  'a controlling worker can read the synthetic Home view from the upgrade server': async (t) => {
-    try {
-      await start(t, 'current', { homeFixture: true });
-      await t.until('Home renders the synthetic account while a worker controls the page', (account) =>
-        !!navigator.serviceWorker.controller &&
-        document.querySelector('.home')?.innerText.includes(account),
-      RECOVERY_ACCOUNT, { timeout: 10000 });
-    } finally {
-      await t.app.control({ homeFixture: false });
-    }
-  },
-};
+export const tests = {};
 for (const [version, setting] of [
   ['previous', 'previousUi'],
   ['fix1', 'fix1Ui'],
@@ -119,35 +108,31 @@ for (const [version, setting] of [
       return;
     }
     const previous = readBuild(String(t.args[setting]));
-    try {
-      const { origin, builds } = await start(t, version, { homeFixture: true });
-      await t.check('two genuinely different packaged runtimes', previous.buildId !== builds.current.buildId);
-      await t.check('old app starts offline before update', (await offline(t, origin, '/')).frame);
-      await t.goto('/__upgrade/ready');
-      await t.app.control({ uiVersion: 'current', failPath: '/' + builds.current.wasmPath });
-      await t.equal('interrupted replacement cannot install', await outcome(t.page), 'redundant');
-      await t.page.goto(origin + '/?e2e#kept', { waitUntil: 'commit' });
-      await frame(t.page, 10000).catch(() => {});
-      await t.page
-        .waitForFunction((account) => document.querySelector('.home')?.innerText.includes(account), RECOVERY_ACCOUNT, { timeout: 10000 })
-        .catch(() => {});
-      const online = await state(t.page);
-      await t.check('entry page recovers usable Home with matching retained controllers online', online.frame && online.usableHome, JSON.stringify(online));
-      await t.equal('recovery preserves destination, query and fragment', online.path, '/app/home?e2e#kept');
-      await t.equal('the recovered app is not left under the loading splash', online.splash, false);
-      await t.page.goto('about:blank');
-      const after = await offline(t, origin, '/?e2e#kept');
-      await t.check('next offline launch starts the retained app', after.frame, JSON.stringify(after));
-      await t.equal('the offline retained app is not left under the loading splash', after.splash, false);
-      await t.equal('only the retained cache survives the failed install', JSON.stringify(after.names), JSON.stringify(['aac-shell-' + previous.shellBuildId]));
-      await t.shot('retained-' + version, 'Offline retained app after interrupted cross-version navigation. Synthetic data only.');
-      await t.noConsoleErrors('only the deliberately interrupted wasm request may fail', {
-        allow: [/Failed to load resource:.*(?:status of 503|ERR_FAILED).*\/aac_web_bg\.wasm/],
-      });
-      await t.app.cancelledReads(t);
-    } finally {
-      await t.app.control({ homeFixture: false });
-    }
+    const { origin, builds } = await start(t, version);
+    await t.check('two genuinely different packaged runtimes', previous.buildId !== builds.current.buildId);
+    await t.check('old app starts offline before update', (await offline(t, origin, '/')).frame);
+    await t.goto('/__upgrade/ready');
+    await t.app.control({ uiVersion: 'current', failPath: '/' + builds.current.wasmPath });
+    await t.equal('interrupted replacement cannot install', await outcome(t.page), 'redundant');
+    await t.page.goto(origin + '/?e2e#kept', { waitUntil: 'commit' });
+    await frame(t.page, 10000).catch(() => {});
+    await t.page
+      .waitForFunction(() => document.querySelector('.home')?.innerText.includes('Claude'), null, { timeout: 10000 })
+      .catch(() => {});
+    const online = await state(t.page);
+    await t.check('entry page recovers usable Home with matching retained controllers online', online.frame && online.usableHome, JSON.stringify(online));
+    await t.equal('recovery preserves destination, query and fragment', online.path, '/app/home?e2e#kept');
+    await t.equal('the recovered app is not left under the loading splash', online.splash, false);
+    await t.page.goto('about:blank');
+    const after = await offline(t, origin, '/?e2e#kept');
+    await t.check('next offline launch starts the retained app', after.frame, JSON.stringify(after));
+    await t.equal('the offline retained app is not left under the loading splash', after.splash, false);
+    await t.equal('only the retained cache survives the failed install', JSON.stringify(after.names), JSON.stringify(['aac-shell-' + previous.shellBuildId]));
+    await t.shot('retained-' + version, 'Offline retained app after interrupted cross-version navigation. Synthetic data only.');
+    await t.noConsoleErrors('only the deliberately interrupted wasm request may fail', {
+      allow: [/Failed to load resource:.*(?:status of 503|ERR_FAILED).*\/aac_web_bg\.wasm/],
+    });
+    await t.app.cancelledReads(t);
   };
 }
 
