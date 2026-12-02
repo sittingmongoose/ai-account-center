@@ -50,8 +50,17 @@ export const tests = {
 		await t.check('the header row is hidden on a phone', await t.page.locator('.lg-headrow').isHidden());
 		const tall = await t.page.locator(ROWS).first().evaluate((el) => el.getBoundingClientRect().height);
 		await t.check('a phone row is three short lines, four when a value wraps', tall > 30 && tall < 85, tall);
-		const cut = await t.page.locator(`${ROWS} > :is(.lg-comp, .lg-tool, .lg-ends, .lg-kind, .lg-where, .lg-renew)`).evaluateAll((cells) => cells.filter((c) => c.scrollWidth > c.clientWidth + 1).map((c) => c.textContent));
-		await t.check('no value under the account is cut at 390', cut.length === 0, cut);
+		const measured = await t.page.evaluate((rows) => {
+			const names = ['lg-comp', 'lg-tool', 'lg-ends', 'lg-kind', 'lg-where', 'lg-renew'];
+			const cells = [...document.querySelectorAll(rows)].flatMap((row) => [...row.children].filter((c) => names.some((n) => c.classList.contains(n))));
+			const textWidth = (el) => {
+				const range = document.createRange();
+				range.selectNodeContents(el);
+				return range.getBoundingClientRect().width;
+			};
+			return { cells: cells.length, cut: cells.filter((c) => c.scrollWidth > c.clientWidth + 1 || textWidth(c) > c.clientWidth + 1).map((c) => `${c.textContent} ${Math.round(textWidth(c))}/${c.clientWidth}`) };
+		}, ROWS);
+		await t.check('no value under the account is cut at 390', measured.cells === FIXTURE.rows.length * 6 && measured.cut.length === 0, JSON.stringify(measured));
 		const renewers = await t.page.locator(`${ROWS} .lg-renew`).allInnerTexts();
 		await t.check('every renewer reads in full at 390', renewers.length === FIXTURE.rows.length && renewers.every((r, i) => r.replace(/\s+/g, ' ') === FIXTURE.rows[i].renewer), renewers);
 		await noSideways(t, 'no sideways scroll at 390');
