@@ -1061,7 +1061,14 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
     // ordinal, as zcode's events are. Messages are sent after the counting loop, in stamp
     // order, from the resume mark.
     let mut unnamed: HashMap<String, u64> = HashMap::new();
-    let mut pending: Vec<(i64, String, Option<String>, String, [u64; 4])> = Vec::new();
+    struct PendingMessage {
+        epoch_ms: i64,
+        key: String,
+        session: Option<String>,
+        model: String,
+        tokens: [u64; 4],
+    }
+    let mut pending: Vec<PendingMessage> = Vec::new();
     for (index, group) in groups.iter().enumerate() {
         if group.parent != index || group.stamp < collector.min_date_ms as f64 {
             continue;
@@ -1117,31 +1124,42 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
                 group.id.clone()
             };
             let key = util::sha256_hex(format!("aac-msg-v1:antigravity:{unit}").as_bytes())[..16].to_string();
-            pending.push((epoch_ms, key, session_key, model, tokens));
+            pending.push(PendingMessage {
+                epoch_ms,
+                key,
+                session: session_key,
+                model,
+                tokens,
+            });
         }
     }
-    pending.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-    let bound = collector
+    pending.sort_by(|a, b| a.epoch_ms.cmp(&b.epoch_ms).then_with(|| a.key.cmp(&b.key)));
+    let (sent, complete_before) = collector
         .store_message_mark("antigravity", &storekey)
-        .map(|mark| mark as i64)
-        .unwrap_or(i64::MIN);
-    let mut mark = bound;
+        .map(|(mark, complete)| (mark as i64, complete))
+        .unwrap_or((i64::MIN, false));
+    let floor = if complete_before {
+        sent.saturating_add(1)
+    } else {
+        sent
+    };
+    let mut mark = sent;
     let mut complete = true;
     if collector.messages_wanted && collector.capture.is_none() {
-        for (epoch_ms, key, session_key, model, tokens) in pending {
-            if epoch_ms < bound {
+        for message in pending {
+            if message.epoch_ms < floor {
                 continue;
             }
             let before = collector.messages.len();
             collector.message(
                 "antigravity",
                 &storekey,
-                key,
-                epoch_ms,
-                session_key.as_deref(),
-                &model,
+                message.key,
+                message.epoch_ms,
+                message.session.as_deref(),
+                &message.model,
                 None,
-                tokens,
+                message.tokens,
                 0.0,
                 None,
             );
@@ -1149,7 +1167,7 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
                 complete = false;
                 break;
             }
-            mark = epoch_ms;
+            mark = message.epoch_ms;
         }
     }
     collector.agy_unreadable = state.unreadable;

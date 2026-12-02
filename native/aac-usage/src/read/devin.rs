@@ -141,8 +141,16 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
     let mut unreadable = sqlite::Unreadable::default();
     // Per-message sends resume at the last sent node's created_at (the query's order; the
     // message time itself may come from the reply's own stamp). Rows still count in full.
-    let bound = collector.store_message_mark("devin", &filekey).map(|mark| mark as i64);
-    let mut mark = bound.unwrap_or(i64::MIN);
+    let (sent, complete_before) = collector
+        .store_message_mark("devin", &filekey)
+        .map(|(mark, complete)| (mark as i64, complete))
+        .unwrap_or((i64::MIN, false));
+    let floor = if complete_before {
+        sent.saturating_add(1)
+    } else {
+        sent
+    };
+    let mut mark = sent;
     let mut cut = false;
     for reply in replies {
         let Ok(reply) = reply else {
@@ -212,7 +220,7 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
             Sql::Integer(value) => Some(*value),
             _ => None,
         };
-        if collector.messages_wanted && node.is_none_or(|value| value >= mark) {
+        if collector.messages_wanted && node.is_none_or(|value| value >= floor) {
             let key = util::sha256_hex(format!("aac-msg-v1:devin:{session}:{id}").as_bytes())[..16].to_string();
             let before = collector.messages.len();
             collector.message(

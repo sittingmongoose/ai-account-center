@@ -1345,10 +1345,16 @@ impl Collector {
     }
 
     /// A whole-store reader's resume mark from its prior print: the ordering value (the last
-    /// sent row's time, in the reader's own unit) its next send starts at. None before the
-    /// first send.
-    pub fn store_message_mark(&self, kind: &str, key: &str) -> Option<u64> {
-        self.prior_print(kind, key).and_then(|prior| prior.msg_through())
+    /// sent row's time, in the reader's own unit) its next send starts from, and whether that
+    /// send completed. A completed send emitted every row up to the mark, so the next send
+    /// starts past it; a cap-cut send may have stopped mid-way through the rows at the mark,
+    /// so the next send includes them again (deduped by key). None before the first send.
+    pub fn store_message_mark(&self, kind: &str, key: &str) -> Option<(u64, bool)> {
+        self.prior_print(kind, key).and_then(|prior| {
+            prior
+                .msg_through()
+                .map(|through| (through, prior.msg_head().is_some()))
+        })
     }
 
     /// Whether a whole-store reader's messages still owe a send: messages are asked for, an
