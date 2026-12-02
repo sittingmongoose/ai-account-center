@@ -11,6 +11,10 @@ use std::path::Path;
 pub struct ProfileState {
     /// The account email at the last reading.
     pub email: Option<String>,
+    /// The account this profile was last read as: sticky across readings that carry no
+    /// address, so an unreadable (or cleared) sign-in still belongs to its account (R25 M1).
+    /// Absent in state files written before it existed; seeded from `email` at the next reading.
+    pub owner: Option<String>,
     /// The state word at the last reading.
     pub state: Option<String>,
     /// Its config folder.

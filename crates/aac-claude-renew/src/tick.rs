@@ -74,6 +74,15 @@ pub fn scan_host(cfg: &Config, deps: &Deps, host: &Host) -> Result<Scan, String>
 
 fn remember(st: &mut State, reading: &Reading, now: i64) {
     let p = st.profiles.entry(reading.key()).or_default();
+    // The owner is sticky (R25 M1): seeded from the saved address for state written before
+    // it existed, and changed only when a reading names an account. `email` stays this
+    // reading's own address, which publish.rs shows.
+    if p.owner.is_none() {
+        p.owner.clone_from(&p.email);
+    }
+    if reading.email.is_some() {
+        p.owner.clone_from(&reading.email);
+    }
     p.email.clone_from(&reading.email);
     p.state = Some(reading.state.word().into());
     p.dir = Some(reading.dir.clone());
@@ -243,19 +252,9 @@ pub fn tick(
     force: bool,
     dry_run: bool,
 ) -> Report {
-    // Each account's profile keys before this run's readings overwrite the saved owners: a
-    // profile that reads back with no account (its status printed nothing) still belongs to
-    // its account for the stale-warning check (R24 M1).
-    let mut before: std::collections::BTreeMap<String, Vec<String>> =
-        std::collections::BTreeMap::new();
-    for (key, saved) in &st.profiles {
-        if let Some(email) = &saved.email {
-            before.entry(email.clone()).or_default().push(key.clone());
-        }
-    }
     let scans = scan_all(cfg, st, deps);
     let now = (deps.now)();
-    clear_stale_renewal_warnings(cfg, st, deps, &scans, &before, now);
+    clear_stale_renewal_warnings(cfg, st, deps, &scans, now);
     let renewed_here = renewal_set(cfg, &scans);
     // Later readings of earlier renewals.
     for (_, scan) in &scans {
@@ -408,16 +407,14 @@ pub fn tick(
 /// A hand sign-in can make an account healthy again without the robot renewing anything, so
 /// the warning an earlier failing run left would otherwise stay until the next due renewal
 /// weeks later. When every known profile of the account was read this run and read ok with
-/// its end outside the renewal window, that warning is stale. "Known" counts the owners from
-/// before the scan (`before`) as well as after it: a reading with no account (its status
-/// printed nothing) overwrites the saved owner, and the profile must not drop out of the
-/// account's set that way (R24 M1).
+/// its end outside the renewal window, that warning is stale. "Known" is by sticky owner as
+/// well as by this run's address: a reading with no account (its status printed nothing)
+/// must not drop the profile out of the account's set (R24/R25 M1).
 fn clear_stale_renewal_warnings(
     cfg: &Config,
     st: &mut State,
     deps: &Deps,
     scans: &[(Host, Scan)],
-    before: &std::collections::BTreeMap<String, Vec<String>>,
     now: i64,
 ) {
     let within = Config::ms(cfg.renew_within_hours);
@@ -439,16 +436,15 @@ fn clear_stale_renewal_warnings(
             continue;
         };
         let seen: std::collections::HashSet<String> = readings.iter().map(|r| r.key()).collect();
-        let mut known: std::collections::HashSet<&str> = st
+        let known: Vec<&str> = st
             .profiles
             .iter()
-            .filter(|(_, p)| p.email.as_deref() == Some(email.as_str()))
+            .filter(|(_, p)| {
+                p.owner.as_deref() == Some(email.as_str())
+                    || p.email.as_deref() == Some(email.as_str())
+            })
             .map(|(key, _)| key.as_str())
             .collect();
-        if let Some(keys) = before.get(email) {
-            known.extend(keys.iter().map(String::as_str));
-        }
-        let known: Vec<&str> = known.into_iter().collect();
         let every_read = !known.is_empty() && known.iter().all(|key| seen.contains(*key));
         let healthy = readings
             .iter()
