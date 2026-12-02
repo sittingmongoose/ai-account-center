@@ -867,22 +867,9 @@ struct Group {
     stamp: f64,
     quality: u8,
     tokens: [u64; 4],
-    /// The group's record identity (empty when no candidate named one): the per-message record's
-    /// identity, fixed by one record field so a later record cannot rename the step.
+    /// The group's smallest record identity (empty when no candidate named one): the
+    /// per-message record's identity, stable across re-reads of the same databases.
     id: String,
-}
-
-/// A step's identity from one fixed record field, never the minimum across fields: a record that
-/// names the same step under a smaller id in another field must not move its key. Field 11 is the
-/// usage record's own id, then 12, then 7; the smallest id within the chosen field keeps rescans
-/// of the same records stable.
-fn step_id(keys: &[String]) -> String {
-    for field in ["antigravity:11:", "antigravity:12:", "antigravity:7:"] {
-        if let Some(id) = keys.iter().filter(|key| key.starts_with(field)).min() {
-            return id.clone();
-        }
-    }
-    keys.iter().min().cloned().unwrap_or_default()
 }
 
 /// Python's `_collect_antigravity`.
@@ -1031,13 +1018,11 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
             (groups[a].stamp, groups[a].quality)
         };
         let tokens: [u64; 4] = std::array::from_fn(|i| groups[a].tokens[i].max(groups[b].tokens[i]));
-        // The identity follows the better group, never the minimum across groups: a later record
-        // that links two steps must not rename either by lexicographic accident.
-        let id = if source_better || groups[a].id.is_empty() {
-            groups[b].id.clone()
-        } else {
-            groups[a].id.clone()
-        };
+        let id = [groups[a].id.clone(), groups[b].id.clone()]
+            .into_iter()
+            .filter(|id| !id.is_empty())
+            .min()
+            .unwrap_or_default();
         let source_size = groups[b].size;
         let target = &mut groups[a];
         target.tokens = tokens;
@@ -1062,7 +1047,7 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
                 stamp: candidate.stamp,
                 quality: candidate.quality,
                 tokens: candidate.tokens,
-                id: step_id(&candidate.keys),
+                id: candidate.keys.iter().min().cloned().unwrap_or_default(),
             });
             for key in &candidate.keys {
                 if let Some(existing) = identities.get(key).copied() {
