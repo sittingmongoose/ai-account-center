@@ -1494,6 +1494,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "crates/aac-http/src/signins/tool_inventory.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "crates/aac-http/src/status_answers_route.rs",
       "kind": "internal",
       "evidence": [],

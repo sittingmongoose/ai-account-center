@@ -1,15 +1,20 @@
 //! H2: a single bounded collection pass per matching request, on the shared L5 registry.
 use crate::agent_transport::{Agents, Call, FRONT_DOOR_MARGIN_MS, fallback, line, response};
-use aac_core::Failure;
+use crate::signins::tool_inventory;
+use aac_core::{Failure, UtcMs};
 use aac_protocol::{Event, MAX_FRAME_BYTES, Request};
 use aac_transport::{CallOptions, CancellationToken};
-use aac_views::decline::Decline;
+use aac_views::{
+    decline::Decline,
+    logins::tool_inventory::{Read, ToolProvider},
+};
 use axum::{body::Body, response::Response};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
+    path::Path,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -186,7 +191,17 @@ impl Collection {
                 let cap = call.max_bytes;
                 let route = agent_verb(&request.verb);
                 let wire = route.map(|verb| call.wire(verb));
+                let inventory = inventory_provider(&request, &computer, agents.root());
                 tokio::spawn(async move {
+                    let started_at = stamp();
+                    let inventory = if let Some(provider) = inventory {
+                        agents
+                            .login_inventory_host(&computer, deadline)
+                            .await
+                            .map(|host| (host, provider))
+                    } else {
+                        None
+                    };
                     // A lost dashboard connection does not spawn a second provider read.
                     // The original pass still owns its slot and absolute deadline.
                     let result = match (route, wire) {
@@ -197,6 +212,23 @@ impl Collection {
                         }
                         _ => Err("shape"),
                     };
+                    if let Some((host, provider)) = inventory {
+                        let read_at = stamp();
+                        let read = match result.as_deref() {
+                            Ok(Collected::Value(value)) => {
+                                tool_inventory::project(value, provider, read_at).map(|rows| Read {
+                                    started_at,
+                                    read_at,
+                                    rows,
+                                })
+                            }
+                            _ => None,
+                        };
+                        let root = agents.root().to_owned();
+                        tokio::task::spawn_blocking(move || {
+                            tool_inventory::record(&root, &host, provider, started_at, read);
+                        });
+                    }
                     let mut pending = collection.pending.lock().unwrap_or_else(|e| e.into_inner());
                     sender.send_replace(Some(result));
                     pending.remove(&key);
@@ -215,6 +247,26 @@ impl Collection {
         .await
         .unwrap_or(Err("transport"))
     }
+}
+
+fn inventory_provider(
+    request: &Request,
+    computer: &crate::agent_transport::Selector,
+    root: &Path,
+) -> Option<ToolProvider> {
+    if request.verb != "failover-inventory" || !request.args["homeDir"].is_null() {
+        return None;
+    }
+    if !request.args["ccsDir"].is_null()
+        && (!computer.is_local() || request.args["ccsDir"].as_str().map(Path::new) != Some(root))
+    {
+        return None;
+    }
+    ToolProvider::find(request.args["provider"].as_str()?)
+}
+
+fn stamp() -> i64 {
+    UtcMs::now().map_or(0, |now| now.get() as i64)
 }
 
 impl Call {

@@ -1,4 +1,3 @@
-//! Read-only failover discovery. Only six reconstructed public fields leave this module.
 //! Unproved stores, grammar and IO outcomes return the honest unavailable state, never Python.
 mod claude;
 mod console;
@@ -683,7 +682,7 @@ fn core_candidates_captured(
                 json!([tokens, binding]),
                 address,
                 plan,
-                json!({"_token":access_token,"_account":account}),
+                json!({"_token":access_token,"_account":account,"_loginChangedAt":snapshot.last_refresh}),
                 Some(snapshot),
             )
         } else {
@@ -962,6 +961,7 @@ mod port_tests {
 #[cfg(all(test, target_os = "linux"))]
 mod inventory_parity_tests {
     use super::*;
+    use std::collections::BTreeSet;
     #[test]
     fn core_inventory_never_publishes_private_rows() {
         let home = tempfile::tempdir().expect("synthetic home");
@@ -975,7 +975,8 @@ mod inventory_parity_tests {
             encode(&json!({"alg":"none"})),
             encode(&claims)
         );
-        let auth = json!({"tokens":{"id_token":id_token,"access_token":"private-fixture-access","account_id":"fixture-account"}});
+        let changed = "2020-11-28T00:00:00.000Z";
+        let auth = json!({"tokens":{"id_token":id_token,"access_token":"private-fixture-access","account_id":"fixture-account"},"last_refresh":changed});
         for root in [
             home.path().join(".codex"),
             home.path().join(".ccs/codex-instances/saved"),
@@ -995,6 +996,16 @@ mod inventory_parity_tests {
             3
         );
         assert!(!native.to_string().contains("private-fixture-access"));
+        let presence = native["loginInventory"].as_array().expect("presence");
+        let places: BTreeSet<_> = presence
+            .iter()
+            .filter_map(|row| row["location"].as_str())
+            .collect();
+        assert_eq!(
+            places,
+            BTreeSet::from(["codex-home", "saved-copy", "t3-home"])
+        );
+        assert!(presence.iter().all(|row| row["changedAt"] == changed));
     }
 
     /// Step 3 reset claims: the T3 login with the pinned identity is found (folder and the

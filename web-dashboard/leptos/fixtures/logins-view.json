@@ -127,7 +127,7 @@
    "providerLabel": "Codex",
    "account": "dev@alpha.example",
    "computer": "Mac",
-   "tool": "Codex",
+   "tool": "T3 Codex",
    "location": "T3 instance home",
    "kind": "tool",
    "kindLabel": "Tool sign-in",
@@ -135,8 +135,10 @@
    "endsText": "Not published",
    "renewer": "Codex itself",
    "health": "ok",
-   "healthText": "Working",
-   "lastRenewal": ""
+   "healthText": "Present",
+   "lastRenewal": "",
+   "readAt": "2026-12-02T19:40:00.000Z",
+   "lastChangedAt": "2026-12-02T19:15:00.000Z"
   },
   {
    "id": "antigravity:ubuntu:a1",
@@ -144,16 +146,17 @@
    "providerLabel": "Antigravity",
    "account": "agy.workspace@example.invalid",
    "computer": "Ubuntu",
-   "tool": "Antigravity",
-   "location": "Antigravity app",
+   "tool": "Antigravity CLI",
+   "location": "Antigravity CLI",
    "kind": "tool",
    "kindLabel": "Tool sign-in",
    "endsAt": null,
    "endsText": "Not published",
    "renewer": "Antigravity itself",
    "health": "ok",
-   "healthText": "Working, cached",
-   "lastRenewal": ""
+   "healthText": "Present",
+   "lastRenewal": "",
+   "readAt": "2026-12-02T19:35:00.000Z"
   },
   {
    "id": "muse:mac:m1",
@@ -186,8 +189,9 @@
    "endsText": "Not published",
    "renewer": "Cursor itself",
    "health": "unknown",
-   "healthText": "Not read",
-   "lastRenewal": ""
+   "healthText": "Last seen",
+   "lastRenewal": "",
+   "readAt": "2026-12-02T19:40:00.000Z"
   },
   {
    "id": "kimi-code:ubuntu:k1",

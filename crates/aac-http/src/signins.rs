@@ -2,6 +2,7 @@
 pub mod poll;
 mod profile_rows;
 pub(crate) mod step3_static;
+pub(crate) mod tool_inventory;
 
 pub(crate) use aac_views::logins::StaticToken;
 pub(crate) use step3_static::{Static, project as project_static, token as static_token};

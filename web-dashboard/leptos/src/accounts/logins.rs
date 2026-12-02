@@ -62,9 +62,27 @@ fn health_class(health: &str) -> &'static str {
     }
 }
 
+fn inventory_date(label: &str, stamp: &str) -> Option<String> {
+    let date = stamp.get(..10)?;
+    let time = stamp.get(11..16)?;
+    Some(format!("{label} {date} {time} UTC"))
+}
+
 fn row_view(row: LoginRow) -> impl IntoView {
     let ends_tip = row.ends_at.clone().unwrap_or_default();
-    let last = (!row.last_renewal.is_empty()).then(|| format!("Last renewed {}", row.last_renewal));
+    let read = row
+        .read_at
+        .and_then(|stamp| inventory_date("Last read", &stamp).map(|label| (stamp, label)));
+    let changed = row
+        .last_changed_at
+        .and_then(|stamp| inventory_date("Last changed", &stamp).map(|label| (stamp, label)));
+    let renewal_tip = if !row.last_renewal.is_empty() {
+        format!("Last renewed {}", row.last_renewal)
+    } else if read.is_some() && changed.is_none() {
+        "The tool did not publish a sign-in change date.".into()
+    } else {
+        String::new()
+    };
     view! {
         <div class="lg-row" role="row" data-provider=row.provider.clone()>
             <span class="lg-acct" role="cell" title=row.account.clone()>{row.account.clone()}</span>
@@ -73,8 +91,14 @@ fn row_view(row: LoginRow) -> impl IntoView {
             <span class="lg-where" role="cell" title=row.location.clone()>{row.location.clone()}</span>
             <span class="lg-kind" role="cell">{row.kind_label.clone()}</span>
             <span class="lg-ends" role="cell" title=ends_tip>{row.ends_text.clone()}</span>
-            <span class="lg-renew" role="cell" title=last.unwrap_or_default()>{row.renewer.clone()}</span>
+            <span class="lg-renew" role="cell" title=renewal_tip>{row.renewer.clone()}</span>
             <span class=health_class(&row.health) role="cell" title=row.health_text.clone()>{row.health_text.clone()}</span>
+            {read.map(|(stamp, label)| view! {
+                <span class="lg-dates" role="cell" aria-label="Sign-in dates">
+                    <time datetime=stamp>{label}</time>
+                    {changed.map(|(stamp, label)| view! { <time datetime=stamp>{label}</time> })}
+                </span>
+            })}
         </div>
     }
 }
@@ -173,6 +197,34 @@ mod tests {
             Err(FetchError::Version(2))
         ));
         assert!(parse(r#"{"version":1,"rows":[{"id":"a","account":null}]}"#).is_ok());
+    }
+
+    #[test]
+    fn login_inventory_dates_survive_the_view_wire_format() {
+        let view = parse(include_str!("../../fixtures/logins-view.json")).expect("fixture");
+        let value = serde_json::to_value(view).expect("fixture JSON");
+        let rows = value["rows"].as_array().expect("rows");
+        assert!(
+            rows.iter()
+                .any(|row| row["readAt"] == "2026-12-02T19:40:00.000Z"
+                    && row["lastChangedAt"] == "2026-12-02T19:15:00.000Z")
+        );
+        assert!(rows.iter().any(|row| row["healthText"] == "Last seen"
+            && row["readAt"].is_string()
+            && row.get("lastChangedAt").is_none()));
+    }
+
+    #[test]
+    fn login_inventory_dates_use_distinct_read_and_change_labels() {
+        let stamp = "2026-12-02T19:15:00.000Z";
+        assert_eq!(
+            inventory_date("Last changed", stamp).as_deref(),
+            Some("Last changed 2026-12-02 19:15 UTC")
+        );
+        assert_eq!(
+            inventory_date("Last read", stamp).as_deref(),
+            Some("Last read 2026-12-02 19:15 UTC")
+        );
     }
 
     #[test]

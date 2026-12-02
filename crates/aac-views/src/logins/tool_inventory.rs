@@ -1,0 +1,216 @@
+use super::{DAY_MS, EXPIRING_DAYS, computer_label, provider_facts, relative};
+use aac_api::logins::LoginRow;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::BTreeMap;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ToolProvider {
+    Codex,
+    Antigravity,
+    Muse,
+    Cursor,
+}
+
+impl ToolProvider {
+    pub const ALL: [Self; 4] = [Self::Codex, Self::Antigravity, Self::Muse, Self::Cursor];
+
+    pub fn find(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|provider| provider.id() == id)
+    }
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Codex => "codex",
+            Self::Antigravity => "antigravity",
+            Self::Muse => "muse",
+            Self::Cursor => "cursor",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Codex => "Codex",
+            Self::Antigravity => "Antigravity",
+            Self::Muse => "Muse",
+            Self::Cursor => "Cursor",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "kebab-case")]
+pub enum Location {
+    CodexHome,
+    T3Home,
+    AntigravityCli,
+    Muse,
+    Cursor,
+    Omp,
+    SavedCopy,
+    Unpublished,
+}
+
+impl Location {
+    pub fn applies_to(self, provider: ToolProvider) -> bool {
+        match self {
+            Self::CodexHome | Self::T3Home => provider == ToolProvider::Codex,
+            Self::AntigravityCli => provider == ToolProvider::Antigravity,
+            Self::Muse => provider == ToolProvider::Muse,
+            Self::Cursor => provider == ToolProvider::Cursor,
+            Self::Omp => provider != ToolProvider::Codex,
+            Self::SavedCopy => matches!(provider, ToolProvider::Codex | ToolProvider::Antigravity),
+            Self::Unpublished => true,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::CodexHome => "Codex home",
+            Self::T3Home => "T3 instance home",
+            Self::AntigravityCli => "Antigravity CLI",
+            Self::Muse => "Muse sign-in",
+            Self::Cursor => "Cursor app",
+            Self::Omp => "OMP settings",
+            Self::SavedCopy => "AAC saved copy",
+            Self::Unpublished => "Not published",
+        }
+    }
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ToolLogin {
+    pub account: Option<String>,
+    pub location: Location,
+    pub ends_at: Option<i64>,
+    pub changed_at: Option<i64>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Read {
+    pub started_at: i64,
+    pub read_at: i64,
+    pub rows: Vec<ToolLogin>,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ToolInventory {
+    pub attempted_at: i64,
+    pub last_read: Option<Read>,
+}
+
+fn row(
+    host: &str,
+    provider: ToolProvider,
+    login: &ToolLogin,
+    read: &Read,
+    stale: bool,
+    now: i64,
+) -> LoginRow {
+    let provider_id = provider.id();
+    let provider_label = provider.label();
+    let (kind, kind_label, tool, renewer) = provider_facts(provider_id);
+    let (tool, renewer) = match login.location {
+        Location::T3Home => ("T3 Codex".into(), renewer),
+        Location::Omp => (format!("OMP · {provider_label}"), "OMP itself"),
+        Location::SavedCopy => (format!("AAC · {provider_label}"), "AAC"),
+        Location::AntigravityCli => ("Antigravity CLI".into(), renewer),
+        _ => (tool.into(), renewer),
+    };
+    let account = login.account.as_deref().unwrap_or("Account unknown");
+    let (health, health_text) = match login.ends_at {
+        _ if stale => ("unknown", "Last seen"),
+        Some(at) if at <= now => ("ended", "Ended"),
+        Some(at) if at - now <= EXPIRING_DAYS * DAY_MS => ("expiring", "Ends soon"),
+        _ => ("ok", "Present"),
+    };
+    LoginRow {
+        id: format!("{provider_id}:{host}:{tool}:{}", account.to_lowercase()),
+        provider: provider_id.into(),
+        provider_label: provider_label.into(),
+        account: account.into(),
+        computer: computer_label(host),
+        tool,
+        location: login.location.label().into(),
+        kind: kind.into(),
+        kind_label: kind_label.into(),
+        ends_at: login.ends_at.and_then(aac_num::ecma::to_iso_string),
+        ends_text: login
+            .ends_at
+            .map_or_else(|| "Not published".into(), |at| relative(at, now)),
+        renewer: renewer.into(),
+        health: health.into(),
+        health_text: health_text.into(),
+        read_at: aac_num::ecma::to_iso_string(read.read_at),
+        last_changed_at: login.changed_at.and_then(aac_num::ecma::to_iso_string),
+        ..LoginRow::default()
+    }
+}
+
+type Snapshots = BTreeMap<(String, &'static str), ToolInventory>;
+
+pub(super) fn project(
+    accounts: &[Value],
+    inventory: &Snapshots,
+    rows: &mut Vec<LoginRow>,
+    notes: &mut Vec<String>,
+    now: i64,
+) {
+    let Some(hosts) = aac_status::computers::registry().as_object() else {
+        return;
+    };
+    let mut visible = BTreeMap::new();
+    for account in accounts {
+        let Some(provider) = account["provider"].as_str().and_then(ToolProvider::find) else {
+            continue;
+        };
+        if let Some(email) = super::email_value(account.get("email")) {
+            let shown = account["hidden"] != true;
+            visible
+                .entry((provider.id(), email.to_lowercase()))
+                .and_modify(|entry| *entry |= shown)
+                .or_insert(shown);
+        }
+    }
+    for host in hosts.keys() {
+        let mut unread = Vec::new();
+        for provider in ToolProvider::ALL {
+            let snapshot = inventory.get(&(host.clone(), provider.id()));
+            let Some((read, stale)) = snapshot.and_then(|snapshot| {
+                snapshot
+                    .last_read
+                    .as_ref()
+                    .map(|read| (read, snapshot.attempted_at > read.started_at))
+            }) else {
+                unread.push(provider.label());
+                continue;
+            };
+            for login in &read.rows {
+                if login.account.as_ref().is_some_and(|email| {
+                    visible.get(&(provider.id(), email.to_lowercase())) == Some(&false)
+                }) {
+                    continue;
+                }
+                rows.push(row(host, provider, login, read, stale, now));
+            }
+            if stale && read.rows.is_empty() {
+                notes.push(format!(
+                    "{} · {} read failed. Last read {}.",
+                    computer_label(host),
+                    provider.label(),
+                    super::ago(read.read_at, now)
+                ));
+            }
+        }
+        if !unread.is_empty() {
+            notes.push(format!(
+                "{} · {} not read yet.",
+                computer_label(host),
+                unread.join(", ")
+            ));
+        }
+    }
+}

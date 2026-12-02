@@ -642,6 +642,23 @@ impl Agents {
             .clone()
     }
 
+    pub(crate) async fn login_inventory_host(
+        &self,
+        selector: &Selector,
+        deadline: tokio::time::Instant,
+    ) -> Option<String> {
+        let registered = self.registered(deadline).await?;
+        let registry = registered.as_ref().as_ref().ok()?;
+        let id = registry
+            .entries
+            .get(registry.selected(selector)?)?
+            .config
+            .id
+            .as_str();
+        aac_status::computers::registry().get(id)?;
+        Some(id.to_owned())
+    }
+
     async fn checked_client(
         &self,
         selector: &Selector,

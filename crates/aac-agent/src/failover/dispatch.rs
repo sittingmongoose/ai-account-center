@@ -515,6 +515,53 @@ fn rows(raw: &Value, provider: &str) -> Vec<(Value, Value)> {
     found.retain(|(p, _)| !ambiguous.contains(p["locator"].as_str().unwrap_or("")));
     found
 }
+fn login_presence(public: &Value, private: &Value, provider: &str, now: i64) -> Option<Value> {
+    let selectors = public["selectors"].as_array()?;
+    let storage = private["_credential"]["source"].as_str();
+    let location = match provider {
+        "codex" if selectors.iter().any(|s| s == "discover") => "codex-home",
+        "codex" if selectors.iter().any(|s| s == "t3") => "t3-home",
+        "codex" => "saved-copy",
+        "antigravity" if selectors.iter().any(|s| s == "discover") => match storage {
+            Some("OMP") => "omp",
+            _ => "antigravity-cli",
+        },
+        "antigravity" => "saved-copy",
+        "muse" if storage == Some("OMP") => "omp",
+        "muse" => "muse",
+        "cursor" if storage == Some("OMP") => "omp",
+        "cursor" => "cursor",
+        _ => return None,
+    };
+    Some(json!({
+        "account": public["email"],
+        "location": location,
+        "changedAt": timestamp(&private["_loginChangedAt"], true, now),
+    }))
+}
+
+#[cfg(test)]
+#[test]
+fn login_presence_uses_fixed_locations_and_the_recorded_change_date() {
+    let changed = "2026-12-01T15:15:00.000Z";
+    let public = json!({"selectors":["t3"], "email":null, "locator":"private-marker"});
+    let private = json!({"_loginChangedAt":changed, "_token":"private-marker"});
+    let row = login_presence(&public, &private, "codex", 1_796_236_800_000).expect("reported");
+    assert_eq!(
+        row,
+        json!({"account":null, "location":"t3-home", "changedAt":changed})
+    );
+    let omp = login_presence(
+        &public,
+        &json!({"_credential":{"source":"OMP"}}),
+        "cursor",
+        1_796_236_800_000,
+    )
+    .expect("reported");
+    assert_eq!(omp["location"], "omp");
+    assert!(omp["changedAt"].is_null());
+}
+
 fn unread(raw: &Value, selectors: &Value) -> bool {
     raw["failed"] == true
         || raw["incompleteSelectors"]
@@ -620,6 +667,23 @@ pub(crate) async fn execute(request: &Value, adapter: &mut impl Adapter, now: i6
     let before_rows = rows(&before, provider);
     if inventory {
         let mut out = json!({"version":1,"action":"inventory","candidates":before_rows.iter().map(|(p,_)|p).collect::<Vec<_>>()});
+        if matches!(provider, "codex" | "antigravity" | "muse" | "cursor") {
+            out["loginInventory"] = if before["candidates"]
+                .as_array()
+                .is_some_and(|all| all.len() == before_rows.len())
+            {
+                json!(
+                    before_rows
+                        .iter()
+                        .filter_map(|(public, private)| {
+                            login_presence(public, private, provider, now)
+                        })
+                        .collect::<Vec<_>>()
+                )
+            } else {
+                Value::Null
+            };
+        }
         if provider == "claude"
             && let Some(statuses) = before["signInNeededSelectors"]
                 .as_array()

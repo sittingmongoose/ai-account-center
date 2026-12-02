@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 
 const FIXTURE = JSON.parse(fs.readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../leptos/fixtures/logins-view.json'), 'utf8'));
 const ROWS = '.route:not([hidden]) .lg-plate .lg-row:not(.lg-headrow)';
-const ALLOWED = ['id', 'provider', 'providerLabel', 'account', 'computer', 'tool', 'location', 'kind', 'kindLabel', 'endsAt', 'endsText', 'renewer', 'health', 'healthText', 'lastRenewal'];
+const ALLOWED = ['id', 'provider', 'providerLabel', 'account', 'computer', 'tool', 'location', 'kind', 'kindLabel', 'endsAt', 'endsText', 'renewer', 'health', 'healthText', 'lastRenewal', 'readAt', 'lastChangedAt'];
 
 const noSideways = async (t, name) => t.check(name, await t.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
 
@@ -63,9 +63,20 @@ export const tests = {
 		await t.check('no value under the account is cut at 390', measured.cells === FIXTURE.rows.length * 6 && measured.cut.length === 0, JSON.stringify(measured));
 		const renewers = await t.page.locator(`${ROWS} .lg-renew`).allInnerTexts();
 		await t.check('every renewer reads in full at 390', renewers.length === FIXTURE.rows.length && renewers.every((r, i) => r.replace(/\s+/g, ' ') === FIXTURE.rows[i].renewer), renewers);
+		const dates = t.page.locator(`${ROWS} .lg-dates time`);
+		await t.check('inventory rows show the read and observed change dates',
+			(await dates.allInnerTexts()).join('|') === 'Last read 2026-12-02 19:40 UTC|Last changed 2026-12-02 19:15 UTC|Last read 2026-12-02 19:35 UTC|Last read 2026-12-02 19:40 UTC');
+		const dateLayout = await dates.evaluateAll((items) => items.map((item) => {
+			const range = document.createRange();
+			range.selectNodeContents(item);
+			const { left, right } = range.getBoundingClientRect();
+			const row = item.closest('.lg-row').getBoundingClientRect();
+			return range.getClientRects().length === 1 && left >= row.left - 1 && right <= row.right + 1;
+		}));
+		await t.check('each date fits as one uncut phrase at 390', dateLayout.length === 4 && dateLayout.every(Boolean), dateLayout);
 		await noSideways(t, 'no sideways scroll at 390');
 		await t.page.locator('.lg-plate').scrollIntoViewIfNeeded();
-		await t.crop('logins-phone', '.lg-plate', 'Logins plate at 390: each login three short lines (account | health; computer, tool, end; kind, where it lives, renewer); a long value wraps to two balanced lines, never an ellipsis; small text, no orphaned word');
+		await t.crop('logins-phone', '.lg-plate', 'Logins plate at 390: each login three short lines (account | health; computer, tool, end; kind, where it lives, renewer); a long value wraps to two balanced lines, never an ellipsis; with read and change dates underneath when available');
 		await t.audit('accounts with logins at 390');
 	},
 };

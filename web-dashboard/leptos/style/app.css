@@ -915,7 +915,7 @@ textarea.note::placeholder { color: var(--ink-4); }
    three short lines per login in three columns, no header, small text; long names end with an ellipsis. */
 .lg-plate { container: logins / inline-size; min-width: 0; }
 .lg-plate .plate-body { display: grid; gap: 6px; }
-.lg-lead, .lg-note { line-height: 1.4; }
+.lg-lead, .lg-note { line-height: 1.4; text-wrap: pretty; }
 .lg-rows { display: grid; font-size: var(--fs-small); border-top: 1px solid var(--rule); }
 .lg-row { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, .6fr) minmax(0, 1fr) minmax(0, .95fr) minmax(0, .75fr) minmax(0, .8fr) minmax(0, 1fr) minmax(0, .9fr);
   gap: 0 10px; padding: 5px 0; border-bottom: 1px solid var(--rule-2); align-items: baseline; font-variant-numeric: tabular-nums; }
@@ -924,6 +924,9 @@ textarea.note::placeholder { color: var(--ink-4); }
 .lg-acct { font-weight: 600; font-variation-settings: 'wght' 600; }
 .lg-comp, .lg-tool, .lg-where, .lg-kind, .lg-ends, .lg-renew { color: var(--ink-2); }
 .lg-row > .lg-h { white-space: normal; overflow-wrap: anywhere; color: var(--ink-2); }
+.lg-row > .lg-dates { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 0 14px;
+  color: var(--ink-3); font-size: var(--fs-tiny); line-height: 1.5; white-space: normal; overflow: visible; }
+.lg-dates > time { white-space: nowrap; }
 .lg-h.good { color: var(--good-text); }
 .lg-h.warn { color: var(--warn-text); font-weight: 600; font-variation-settings: 'wght' 600; }
 .lg-h.crit { color: var(--crit-text); font-weight: 600; font-variation-settings: 'wght' 600; }

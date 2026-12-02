@@ -73,6 +73,24 @@ pub fn put(engine: &Engine, key: &str, bytes: &[u8]) -> Result<()> {
     })
 }
 
+pub fn update(engine: &Engine, key: &str, update: impl FnOnce(Option<&[u8]>) -> Option<Vec<u8>>) -> Result<()> {
+    engine.with_db(|db| {
+        let txn = engine::begin(db)?;
+        {
+            let mut table = txn.open_table(TABLE)?;
+            let next = {
+                let previous = table.get(key)?;
+                update(previous.as_ref().map(|value| value.value()))
+            };
+            if let Some(next) = next {
+                table.insert(key, next.as_slice())?;
+            }
+        }
+        txn.commit()?;
+        Ok(())
+    })
+}
+
 /// Save one complete checkpoint before its corresponding usage is published.
 pub fn put_many(engine: &Engine, values: &[(String, Vec<u8>)]) -> Result<()> {
     if values.is_empty() {

@@ -1,7 +1,3 @@
-//! The Logins view (Central Logins step 1, `GET /api/logins`): every account x computer x tool with its kind, end,
-//! renewer and health, built only from facts AAC already holds: the dashboard's account rows and the Claude renewal
-//! runner's published report. Nothing is collected, refreshed or written here.
-//!
 //! Every value passes through an allowlist into [`aac_api::logins::LoginRow`], whose type has no field for a secret;
 //! text that looks like a credential, a path or a link is dropped (`display_text`), so a token pasted into a label
 //! cannot reach the page either.
@@ -10,6 +6,8 @@ use aac_api::login_delivery::DeliveredLogin;
 use aac_api::logins::{LOGINS_VIEW_VERSION, LoginCounts, LoginRow, LoginsView};
 use serde_json::Value;
 use std::collections::BTreeMap;
+#[allow(missing_docs)]
+pub mod tool_inventory;
 
 const DAY_MS: i64 = 86_400_000;
 const HOUR_MS: i64 = 3_600_000;
@@ -127,7 +125,7 @@ fn account_location(provider: &str, source: &str, host: Option<&str>) -> &'stati
         "Browser session"
     } else if has("Claude desktop") {
         "Claude desktop app"
-    } else if has("Dashboard key") {
+    } else if has("Dashboard key") || source == "Cursor API key" {
         "AAC key store"
     } else if has("User environment") {
         "Environment variable"
@@ -342,6 +340,7 @@ fn renewal_row(
         health: health.into(),
         health_text,
         last_renewal: last.map(|(_, at)| ago(at, now)).unwrap_or_default(),
+        ..LoginRow::default()
     })
 }
 
@@ -370,6 +369,7 @@ fn static_row(host: &str, profile: &str, token: &StaticToken, now: i64) -> Login
             "Static token".into()
         },
         last_renewal: String::new(),
+        ..LoginRow::default()
     }
 }
 
@@ -441,6 +441,7 @@ fn scan_row(
         health: health.into(),
         health_text: health_text.into(),
         last_renewal: String::new(),
+        ..LoginRow::default()
     })
 }
 
@@ -514,13 +515,19 @@ fn delivered_row(
         last_renewal: instant(Some(&Value::String(delivered_at.to_owned())))
             .map(|(_, at)| format!("delivered {}", ago(at, now)))
             .unwrap_or_default(),
+        ..LoginRow::default()
     })
 }
 
 /// One account from the dashboard's rows.
 fn account_row(account: &Value) -> Option<LoginRow> {
     let provider = name(account.get("provider"))?.to_ascii_lowercase();
-    let (kind, kind_label, tool, renewer) = provider_facts(&provider);
+    let source = account.get("source").and_then(Value::as_str).unwrap_or("");
+    let (kind, kind_label, tool, renewer) = if source == "Cursor API key" {
+        ("static", "API key", "API key", "You, by hand")
+    } else {
+        provider_facts(&provider)
+    };
     let host = name(account.get("host")).or_else(|| name(account.get("platform")));
     let computer = host
         .as_deref()
@@ -538,7 +545,6 @@ fn account_row(account: &Value) -> Option<LoginRow> {
     };
     let status = account.get("status").and_then(Value::as_str).unwrap_or("");
     let (health, health_text) = status_health(status);
-    let source = account.get("source").and_then(Value::as_str).unwrap_or("");
     let location = account_location(&provider, source, host.as_deref());
     let id_part = text(account.get("id"), 128).unwrap_or_else(|| account_text.clone());
     Some(LoginRow {
@@ -561,6 +567,7 @@ fn account_row(account: &Value) -> Option<LoginRow> {
         health: health.into(),
         health_text: health_text.into(),
         last_renewal: String::new(),
+        ..LoginRow::default()
     })
 }
 
@@ -572,6 +579,7 @@ pub fn compose(
     renewal: Option<&Value>,
     sign_in: &[Value],
     delivered: &[DeliveredLogin],
+    inventory: &BTreeMap<(String, &'static str), tool_inventory::ToolInventory>,
     now: i64,
 ) -> LoginsView {
     let mut rows = Vec::new();
@@ -661,6 +669,18 @@ pub fn compose(
         let Some(login) = account_row(account) else {
             continue;
         };
+        if tool_inventory::ToolProvider::find(&login.provider).is_some()
+            && !matches!(
+                login.location.as_str(),
+                "AAC key store"
+                    | "Environment variable"
+                    | "Pasted browser session"
+                    | "Browser session"
+                    | "OpenCode settings"
+            )
+        {
+            continue;
+        }
         // Claude accounts the renewal report covers are listed per computer from it already.
         if login.provider == "claude" && claude_emails.contains(&login.account) {
             continue;
@@ -669,6 +689,7 @@ pub fn compose(
             rows.push(login);
         }
     }
+    tool_inventory::project(accounts, inventory, &mut rows, &mut notes, now);
     rows.sort_by(|a, b| {
         (
             severity(&a.health),
@@ -706,11 +727,88 @@ pub fn compose(
 mod tests {
     use super::*;
     use serde_json::json;
+    use tool_inventory::{Location, Read, ToolInventory, ToolLogin, ToolProvider};
 
     const NOW: i64 = 1_795_000_000_000; // 2026-11-18
 
     fn iso(ms: i64) -> String {
         aac_num::ecma::to_iso_string(ms).expect("test value")
+    }
+
+    fn empty_inventory() -> BTreeMap<(String, &'static str), ToolInventory> {
+        aac_status::computers::registry()
+            .as_object()
+            .expect("fixture hosts")
+            .keys()
+            .flat_map(|host| {
+                ToolProvider::ALL.map(|provider| {
+                    (
+                        (host.clone(), provider.id()),
+                        ToolInventory {
+                            attempted_at: NOW,
+                            last_read: Some(Read {
+                                started_at: NOW,
+                                read_at: NOW,
+                                rows: Vec::new(),
+                            }),
+                        },
+                    )
+                })
+            })
+            .collect()
+    }
+
+    #[test]
+    fn login_inventory_reports_observed_computers_and_the_last_read_after_failure() {
+        let accounts = [
+            json!({"id":"codex:merged", "provider":"codex", "platform":"windows",
+            "label":"Merged usage account", "source":"Codex T3 login on Windows", "status":"ok"}),
+        ];
+        let read_at = NOW - HOUR_MS;
+        let report = |owner, attempted_at| ToolInventory {
+            attempted_at,
+            last_read: Some(Read {
+                started_at: read_at,
+                read_at,
+                rows: vec![ToolLogin {
+                    location: owner,
+                    account: None,
+                    ends_at: Some(NOW + 4 * DAY_MS),
+                    changed_at: Some(NOW - DAY_MS),
+                }],
+            }),
+        };
+        let inventory = BTreeMap::from([
+            (("mac".to_owned(), "codex"), report(Location::T3Home, NOW)),
+            (
+                ("odroid".to_owned(), "codex"),
+                report(Location::CodexHome, read_at),
+            ),
+        ]);
+        let view = compose(&accounts, None, &[], &[], &inventory, NOW);
+        assert_eq!(view.rows.len(), 2);
+        let mac = view
+            .rows
+            .iter()
+            .find(|row| row.computer == "Mac")
+            .expect("last seen");
+        assert_eq!(mac.health_text, "Last seen");
+        assert_eq!(mac.read_at, Some(iso(read_at)));
+        assert_eq!(mac.last_changed_at, Some(iso(NOW - DAY_MS)));
+        assert!(mac.last_renewal.is_empty());
+        assert_eq!(mac.tool, "T3 Codex");
+        let odroid = view
+            .rows
+            .iter()
+            .find(|row| row.computer == "Odroid")
+            .expect("observed");
+        assert_eq!(odroid.health_text, "Ends soon");
+        assert_eq!(odroid.ends_at, Some(iso(NOW + 4 * DAY_MS)));
+        assert!(
+            view.notes
+                .iter()
+                .any(|note| note.starts_with("Windows · Codex") && note.ends_with("not read yet."))
+        );
     }
 
     #[test]
@@ -721,7 +819,7 @@ mod tests {
                          "signInEndsAt": iso(NOW + 22 * DAY_MS + 5), "autoRenew": true,
                          "lastRenewAt": iso(NOW - 3 * DAY_MS)}]
         });
-        let view = compose(&[], Some(&report), &[], &[], NOW);
+        let view = compose(&[], Some(&report), &[], &[], &empty_inventory(), NOW);
         assert_eq!(view.rows.len(), 1);
         let row = &view.rows[0];
         assert_eq!(row.computer, "1070ti");
@@ -748,7 +846,7 @@ mod tests {
                  "signInEndsAt": iso(NOW - DAY_MS - 1), "autoRenew": false}
             ]
         });
-        let view = compose(&[], Some(&report), &[], &[], NOW);
+        let view = compose(&[], Some(&report), &[], &[], &empty_inventory(), NOW);
         let health: Vec<&str> = view.rows.iter().map(|r| r.health.as_str()).collect();
         assert_eq!(health, ["needs_you", "ended", "ok"]);
         assert_eq!(view.rows[0].health_text, "CAPTCHA on Mac");
@@ -762,15 +860,15 @@ mod tests {
     #[test]
     fn dashboard_accounts_read_their_kind_and_health_and_hidden_ones_stay_out() {
         let accounts = [
-            json!({"id": "codex:1", "provider": "codex", "providerLabel": "Codex", "email": "a@example.com",
+            json!({"id": "qwen:1", "provider": "qwen", "providerLabel": "Qwen", "email": "a@example.com",
                    "host": "ubuntu", "status": "needs_sign_in"}),
             json!({"id": "zai:1", "provider": "zai", "providerLabel": "Z.ai", "label": "Main key",
                    "platform": "ubuntu", "status": "ok"}),
             json!({"id": "kimi:1", "provider": "kimi-code", "email": "h@example.com", "hidden": true, "status": "ok"}),
         ];
-        let view = compose(&accounts, None, &[], &[], NOW);
+        let view = compose(&accounts, None, &[], &[], &empty_inventory(), NOW);
         assert_eq!(view.rows.len(), 2);
-        assert_eq!(view.rows[0].provider, "codex");
+        assert_eq!(view.rows[0].provider, "qwen");
         assert_eq!(view.rows[0].health, "needs_you");
         assert_eq!(view.rows[0].computer, "Ubuntu");
         assert_eq!(view.rows[0].ends_text, "Not published");
@@ -789,7 +887,7 @@ mod tests {
             json!({"id": "claude:me", "provider": "claude", "email": "a@example.com", "host": "mac", "status": "ok"}),
             json!({"id": "claude:x", "provider": "claude", "email": "z@example.com", "host": "mac", "status": "ok"}),
         ];
-        let view = compose(&accounts, Some(&report), &[], &[], NOW);
+        let view = compose(&accounts, Some(&report), &[], &[], &empty_inventory(), NOW);
         assert_eq!(view.rows.len(), 2);
         assert_eq!(
             view.rows
@@ -818,8 +916,8 @@ mod tests {
             json!({"id": "qwen:1", "provider": "qwen", "label": jwt, "email": format!("Bearer {token}"),
                    "host": "windows", "status": "ok"}),
         ];
-        let view = compose(&accounts, Some(&report), &[], &[], NOW);
-        assert_eq!(view.rows.len(), 4);
+        let view = compose(&accounts, Some(&report), &[], &[], &empty_inventory(), NOW);
+        assert_eq!(view.rows.len(), 3);
         let out = serde_json::to_string(&view).expect("test value");
         for leak in [
             "SECRET",
@@ -863,6 +961,8 @@ mod tests {
             "health",
             "healthText",
             "lastRenewal",
+            "readAt",
+            "lastChangedAt",
         ];
         assert!(
             keys.iter().all(|k| allowed.contains(&k.as_str())),
@@ -886,7 +986,7 @@ mod tests {
             "loggedOutAt": "2027-11-29T00:00:00Z", "state": "ok", "fixCommand": "",
             "staticToken": "sha256:b5d781900a1859d1", "account": "jmtashjian", "renewedBy": "none"
         })];
-        let view = compose(&[], Some(&report), &sign_in, &[], NOW);
+        let view = compose(&[], Some(&report), &sign_in, &[], &empty_inventory(), NOW);
         let mac = view
             .rows
             .iter()
@@ -920,7 +1020,7 @@ mod tests {
             "name": "nas1", "provider": "claude", "platform": "nas1", "machine": "nas1",
             "state": "unavailable", "fixCommand": "", "error": "credentials file missing or unreadable"
         })];
-        let view = compose(&[], Some(&report), &sign_in, &[], NOW);
+        let view = compose(&[], Some(&report), &sign_in, &[], &empty_inventory(), NOW);
         assert_eq!(view.rows.len(), 1);
         assert_eq!(view.rows[0].health, "needs_you");
         assert_eq!(view.rows[0].health_text, "Not signed in");
@@ -937,7 +1037,7 @@ mod tests {
             "loggedOutAt": iso(NOW - DAY_MS), "state": "logged_out", "fixCommand": "",
             "staticToken": "sha256:b5d781900a1859d1", "account": "me", "renewedBy": "none"
         })];
-        let view = compose(&[], Some(&report), &sign_in, &[], NOW);
+        let view = compose(&[], Some(&report), &sign_in, &[], &empty_inventory(), NOW);
         assert_eq!(view.rows[0].health, "ended");
         assert_eq!(view.rows[0].health_text, "Static token ended");
         assert_eq!(view.rows[0].ends_text, "ended 1 day ago");
@@ -983,7 +1083,27 @@ mod tests {
             json!({"id": "zai:2", "provider": "zai", "label": "Verified", "platform": "ubuntu",
                    "source": "Verified quota on Ubuntu /home/u/.zai sk-SECRET", "status": "ok"}),
         ];
-        let view = compose(&accounts, Some(&report), &sign_in, &[], NOW);
+        let mut inventory = empty_inventory();
+        for (index, provider, location) in [
+            (0, "codex", Location::T3Home),
+            (1, "codex", Location::SavedCopy),
+            (2, "antigravity", Location::AntigravityCli),
+        ] {
+            inventory
+                .get_mut(&("ubuntu".into(), provider))
+                .expect("fixture tool")
+                .last_read
+                .as_mut()
+                .expect("read")
+                .rows
+                .push(ToolLogin {
+                    account: accounts[index]["email"].as_str().map(str::to_owned),
+                    location,
+                    ends_at: None,
+                    changed_at: None,
+                });
+        }
+        let view = compose(&accounts, Some(&report), &sign_in, &[], &inventory, NOW);
         let place = |account: &str| {
             view.rows
                 .iter()
@@ -996,14 +1116,14 @@ mod tests {
         assert_eq!(place("party"), "Claude settings");
         assert_eq!(place("c@example.com"), "T3 instance home");
         assert_eq!(place("d@example.com"), "AAC saved copy");
-        assert_eq!(place("e@example.com"), "Antigravity app");
+        assert_eq!(place("e@example.com"), "Antigravity CLI");
         assert_eq!(place("Qwen"), "Pasted browser session");
         assert_eq!(place("Qwen 2"), "Browser session");
         assert_eq!(place("Z key"), "AAC key store");
         assert_eq!(place("K key"), "Environment variable");
         assert_eq!(place("O key"), "OpenCode settings");
         assert_eq!(place("f@example.com"), "Claude desktop app");
-        assert_eq!(place("Cursor"), "Cursor app");
+        assert_eq!(place("Cursor"), "AAC key store");
         assert_eq!(place("Verified"), "Not published");
         let out = serde_json::to_string(&view).expect("test value");
         assert!(!out.contains("SECRET") && !out.contains("/home/"), "{out}");
@@ -1035,7 +1155,7 @@ mod tests {
             json!({"id": "claude:s", "provider": "claude", "email": "s@example.com",
                                "host": "nas1", "status": "ok"}),
         ];
-        let view = compose(&accounts, None, &sign_in, &[], NOW);
+        let view = compose(&accounts, None, &sign_in, &[], &empty_inventory(), NOW);
         let ids: Vec<&str> = view.rows.iter().map(|r| r.id.as_str()).collect();
         assert_eq!(
             ids,
@@ -1087,7 +1207,7 @@ mod tests {
             json!({"name": "spare", "provider": "claude", "platform": "odroid", "machine": "odroid",
                    "loggedOutAt": iso(NOW + 12 * DAY_MS), "state": "ok", "fixCommand": ""}),
         ];
-        let view = compose(&[], Some(&report), &sign_in, &[], NOW);
+        let view = compose(&[], Some(&report), &sign_in, &[], &empty_inventory(), NOW);
         assert_eq!(view.rows.len(), 2);
         let me = view
             .rows
@@ -1112,7 +1232,14 @@ mod tests {
         let incomplete = json!({"name": "saved-profiles", "provider": "claude", "configDir": "discovery",
             "platform": "mac", "machine": "mac", "state": "unavailable", "fixCommand": "",
             "error": "profile discovery was incomplete; this machine's list may be missing homes"});
-        let view = compose(&[], None, &[incomplete.clone(), incomplete], &[], NOW);
+        let view = compose(
+            &[],
+            None,
+            &[incomplete.clone(), incomplete],
+            &[],
+            &empty_inventory(),
+            NOW,
+        );
         assert!(view.rows.is_empty());
         assert_eq!(view.notes.len(), 2);
         assert_eq!(
@@ -1172,6 +1299,7 @@ mod tests {
             ),
             &[],
             &[token],
+            &empty_inventory(),
             NOW,
         );
         assert_eq!(view.rows.len(), 2);
@@ -1208,6 +1336,7 @@ mod tests {
             ),
             &[],
             &[key, rotating],
+            &empty_inventory(),
             NOW,
         );
         let mac = view

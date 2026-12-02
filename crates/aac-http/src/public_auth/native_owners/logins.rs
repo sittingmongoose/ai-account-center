@@ -1,11 +1,11 @@
 //! GET /api/accounts/logins (Central Logins step 1): every account x computer x tool with its kind, end, renewer and
-//! health, read-only. It reads only what AAC already holds: the dashboard cache's account rows and the Claude
-//! renewal runner's published report. It never collects, refreshes or writes, and its view type
-//! (`aac_api::logins`) has no field for a secret.
+//! health, read-only.
 use super::NativeOwners;
 use crate::public_auth::{Method, Reply, Request, error, json_bytes, lifecycle, now, storage};
 use aac_renewal::claude::ClaudeSignInRenewalReader;
+use aac_views::logins::tool_inventory::ToolInventory;
 use serde_json::Value;
+use std::collections::BTreeMap;
 
 pub(super) const PATH: &str = "/api/accounts/logins";
 
@@ -21,10 +21,11 @@ pub(super) fn render(
     renewal: Option<&Value>,
     sign_in: &[Value],
     delivered: &[aac_api::login_delivery::DeliveredLogin],
+    inventory: &BTreeMap<(String, &'static str), ToolInventory>,
     at: i64,
 ) -> Vec<u8> {
     serde_json::to_vec(&aac_views::logins::compose(
-        accounts, renewal, sign_in, delivered, at,
+        accounts, renewal, sign_in, delivered, inventory, at,
     ))
     .unwrap_or_default()
 }
@@ -56,6 +57,7 @@ pub(super) async fn handle(native: &NativeOwners, request: Request) -> Reply {
         // Cache only: a missing generation lists no accounts rather than starting a collection.
         let accounts = cache.merged_accounts(&stamp, at).unwrap_or_default();
         let delivered = super::login_delivery::delivered_logins(&root, &accounts, at);
+        let inventory = crate::signins::tool_inventory::load(&root);
         let renewal = ClaudeSignInRenewalReader::new(root, Default::default())
             .read()
             .map(|report| report.to_json());
@@ -64,6 +66,7 @@ pub(super) async fn handle(native: &NativeOwners, request: Request) -> Reply {
             renewal.as_ref(),
             &sign_in,
             &delivered,
+            &inventory,
             at,
         ))
     })
@@ -98,6 +101,39 @@ mod tests {
         assert!(!route(&Method::GET, "/api/accounts/logins/x"));
     }
 
+    #[test]
+    fn login_inventory_reply_shows_last_read_dates_and_distinguishes_unread_computers() {
+        use aac_views::logins::tool_inventory::{Location, Read, ToolLogin};
+        const NOW: i64 = 1_796_236_800_000;
+        let inventory = BTreeMap::from([(
+            ("nas1".into(), "cursor"),
+            ToolInventory {
+                attempted_at: NOW,
+                last_read: Some(Read {
+                    started_at: NOW - 20_000,
+                    read_at: NOW - 10_000,
+                    rows: vec![ToolLogin {
+                        account: None,
+                        location: Location::Cursor,
+                        changed_at: None,
+                        ends_at: None,
+                    }],
+                }),
+            },
+        )]);
+        let bytes = render(&[], None, &[], &[], &inventory, NOW);
+        let view: Value = serde_json::from_slice(&bytes).expect("valid view");
+        let row = &view["rows"][0];
+        assert_eq!(row["computer"], "Nas1");
+        assert_eq!(row["healthText"], "Last seen");
+        assert!(row["readAt"].is_string());
+        assert!(row.get("lastChangedAt").is_none());
+        assert!(view["notes"].as_array().expect("notes").iter().any(|note| {
+            note.as_str()
+                .is_some_and(|note| note.starts_with("Mac ·") && note.ends_with("not read yet."))
+        }));
+    }
+
     /// The bytes the route answers with carry no secret any input held: only the allowlisted row fields.
     #[test]
     fn the_reply_never_carries_a_secret_field() {
@@ -110,7 +146,14 @@ mod tests {
             "host": "ubuntu", "status": "ok", "tokens": {"access_token": token}, "authPath": "/home/u/.codex",
             "cookie": "ROUTESECRET", "apiKey": token, "label": token}),
         ];
-        let bytes = render(&accounts, Some(&renewal), &[], &[], 1_795_000_000_000);
+        let bytes = render(
+            &accounts,
+            Some(&renewal),
+            &[],
+            &[],
+            &BTreeMap::new(),
+            1_795_000_000_000,
+        );
         let text = String::from_utf8(bytes).expect("test value");
         for leak in [
             "ROUTESECRET",
@@ -127,6 +170,6 @@ mod tests {
             assert!(!text.contains(leak), "{leak} leaked: {text}");
         }
         let view: Value = serde_json::from_str(&text).expect("test value");
-        assert_eq!(view["rows"].as_array().map(Vec::len), Some(2));
+        assert_eq!(view["rows"].as_array().map(Vec::len), Some(1));
     }
 }

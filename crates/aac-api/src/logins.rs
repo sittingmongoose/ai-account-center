@@ -90,6 +90,12 @@ pub struct LoginRow {
     /// The last renewal in words, when one is known.
     #[serde(deserialize_with = "nullable")]
     pub last_renewal: String,
+    #[allow(missing_docs)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub read_at: Option<String>,
+    #[allow(missing_docs)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_changed_at: Option<String>,
 }
 
 #[cfg(test)]
