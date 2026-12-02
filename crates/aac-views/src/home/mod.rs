@@ -799,6 +799,8 @@ fn codex_section(cx: &Ctx, accounts: &[Acc]) -> R<SectionView> {
         let mut weekly_cell = meter(cx, account, weekly, "Weekly")?;
         if weekly.is_none() {
             weekly_cell.key = format!("{}|seven_day", text(account.get("id")));
+            weekly_cell.value = None;
+            weekly_cell.na_text = missing_words(account, "Not reported").into();
         }
         cells.push(weekly_cell);
         let amounts = codex_amounts(cx, account)?;
@@ -916,15 +918,25 @@ fn antigravity_section(
     for (account, own) in accounts.iter().zip(&meters) {
         let id = text(account.get("id"));
         let bound = native.accounts.iter().rev().find(|b| b.id == id);
-        let no_quota = if antigravity::no_quota(account) {
+        let no_quota_plan = antigravity::no_quota(account);
+        let explains_no_quota = no_quota_plan && normal(account);
+        let no_quota = if explains_no_quota {
             "No Antigravity quota on this plan"
         } else {
             ""
         };
         let mut cells = Vec::new();
         for col in &columns {
-            if !no_quota.is_empty() {
-                cells.push(windows::empty_cell());
+            if no_quota_plan {
+                let cell = if explains_no_quota {
+                    windows::empty_cell()
+                } else {
+                    MeterView {
+                        na_text: missing_words(account, "Not reported").into(),
+                        ..MeterView::default()
+                    }
+                };
+                cells.push(cell);
                 continue;
             }
             let w = own.iter().find(|w| w.key() == Some(col.key.as_str()));

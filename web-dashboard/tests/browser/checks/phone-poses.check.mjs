@@ -402,6 +402,51 @@ export const tests = {
 		}
 	},
 
+	async 'phone poses: a failed Antigravity read leaves each quota cell Unavailable'(t) {
+		const cases = JSON.parse(fs.readFileSync(new URL('../../../../tests/spec/views/home/cases.json', import.meta.url), 'utf8'));
+		const { dashboard } = cases.cases.find(({ name }) => name === 'antigravity-plan#9');
+		const [enterprise, pro] = dashboard.accounts;
+		const noQuotaText = 'No Antigravity quota on this plan';
+		const now = new Date().toISOString();
+		const resetAt = new Date(Date.now() + 60 * 60_000).toISOString();
+		const live = { ...enterprise, plan: 'Gemini Enterprise Business', fetchedAt: now, sampledAt: now };
+		const failed = [['error', 'Refresh failed'], ['needs_sign_in', 'Sign-in needed']].map(([status, label]) => ({
+			label,
+			account: {
+				...live, id: `${live.id}-${status}`, email: `${status}@example.test`, status, sampledAt: null,
+				capabilities: { ...live.capabilities, antigravityProfileId: `workspace-${status}` },
+			},
+		}));
+		const quota = { ...pro, fetchedAt: now, sampledAt: now, windows: pro.windows.map((window) => ({ ...window, resetAt })) };
+		for (const p of [POSE.iphonePortrait, POSE.duoOpenLandscape]) {
+			await t.step(p.name, async () => {
+				await poseContext(t, p);
+				await t.app.stub('/api/accounts/dashboard', { ...dashboard, updatedAt: now, accounts: [live, quota, ...failed.map(({ account }) => account)] });
+				await t.app.stub('/api/claude/desktop-profiles', { profiles: [] });
+				await t.app.stub('/api/antigravity/profiles', { schemaVersion: 1, hostId: 'ubuntu', profiles: [] });
+				await t.app.open({ page: 'home', query: `safe=${p.safe}` });
+				const rowSelector = (id) => `.route:not([hidden]) .hrow[data-row="${id}"]`;
+				await t.page.locator(rowSelector(live.id)).waitFor({ state: 'visible', timeout: 45000 });
+				const readRow = (id) => t.page.locator(rowSelector(id)).evaluate((row) => ({
+					meta: row.querySelector('.hmeta').textContent,
+					explanation: row.querySelector('.hamts')?.textContent.trim() ?? '',
+					cells: [...row.querySelectorAll('.hcell')].map((cell) => ({
+						words: cell.querySelector('.hcell-nr, .um-na')?.textContent.trim() ?? '',
+						hasReading: !!cell.querySelector('.um-track, .um-num'),
+					})),
+				}));
+				const liveRow = await readRow(live.id);
+				await t.equal(`${p.name}: the live Enterprise read explains the plan`, liveRow.explanation, noQuotaText);
+				await t.check(`${p.name}: the live Enterprise read has four blank quota cells`, liveRow.cells.length === 4 && liveRow.cells.every((cell) => !cell.words && !cell.hasReading), JSON.stringify(liveRow));
+				for (const { label, account } of failed) {
+					const row = await readRow(account.id);
+					await t.check(`${p.name}: ${label} has four Unavailable cells without quota values`, row.meta.includes(label) && row.cells.length === 4 && row.cells.every((cell) => cell.words === 'Unavailable' && !cell.hasReading), JSON.stringify(row));
+					await t.equal(`${p.name}: ${label} does not explain the plan`, row.explanation, '');
+				}
+			});
+		}
+	},
+
 	// DEVICE-PROD M1 on Accounts: tapping an account card's body opens Details through the native details view. Opt in
 	// with --set homeDetails=1: it reads the kit server's own (temporary-home) accounts, unstubbed, like
 	// home-server-view's Home Details check.

@@ -25,6 +25,15 @@ fn case(name: &str) -> Value {
 
 /// The five-hour cell of `codex:a` after `edit` changes its windows.
 fn five_cell(edit: impl FnOnce(&mut Vec<Value>), only_failed_five: bool) -> Result<Value, String> {
+    codex_cell("five", if only_failed_five { "error" } else { "ok" }, edit, only_failed_five)
+}
+
+fn codex_cell(
+    column_key: &str,
+    read_status: &str,
+    edit: impl FnOnce(&mut Vec<Value>),
+    only_failed_five: bool,
+) -> Result<Value, String> {
     let case = case("view-model#10");
     let mut dashboard = case["dashboard"].clone();
     let mut presentation = case["presentation"].clone();
@@ -49,9 +58,7 @@ fn five_cell(edit: impl FnOnce(&mut Vec<Value>), only_failed_five: bool) -> Resu
         .iter_mut()
         .find(|account| account["id"] == "codex:a")
         .ok_or("codex:a")?;
-    if only_failed_five {
-        account["status"] = "error".into();
-    }
+    account["status"] = json!(read_status);
     edit(account["windows"].as_array_mut().ok_or("windows")?);
     let envelope: Envelope = serde_json::from_value(json!({
         "data": {
@@ -76,8 +83,8 @@ fn five_cell(edit: impl FnOnce(&mut Vec<Value>), only_failed_five: bool) -> Resu
         .as_array()
         .ok_or("columns")?
         .iter()
-        .position(|column| column["key"] == "five")
-        .ok_or("the 5-hour column")?;
+        .position(|column| column["key"] == column_key)
+        .ok_or_else(|| format!("the {column_key} column"))?;
     let row = section["rows"]
         .as_array()
         .ok_or("rows")?
@@ -137,4 +144,34 @@ fn assert_unavailable_five_cell(
     assert_eq!(cell["resetExact"], "", "no tooltip reset time: {cell}");
     assert_eq!(cell["resetSoon"], false, "no reset urgency: {cell}");
     Ok(())
+}
+
+fn assert_primary_only_weekly(read_status: &str, expected_words: &str) -> Result<(), String> {
+    let cell = codex_cell("weekly", read_status, |windows| {
+        *windows = vec![json!({
+            "key": "five_hour", "label": "5h", "usedPercent": 24,
+            "remainingPercent": 76, "resetAt": "2026-10-02T15:16:00.000Z", "windowMinutes": 300,
+        })];
+    }, false)?;
+    assert_eq!(cell["key"], "codex:a|seven_day", "{cell}");
+    assert_eq!(cell["hasValue"], false, "{cell}");
+    assert_eq!(cell["naText"], expected_words, "{cell}");
+    assert_eq!(cell["value"], Value::Null, "{cell}");
+    assert_eq!(cell["valueText"], "", "{cell}");
+    Ok(())
+}
+
+#[test]
+fn live_primary_only_weekly_is_not_reported() -> Result<(), String> {
+    assert_primary_only_weekly("ok", "Not reported")
+}
+
+#[test]
+fn cached_primary_only_weekly_is_not_reported() -> Result<(), String> {
+    assert_primary_only_weekly("cached", "Not reported")
+}
+
+#[test]
+fn failed_primary_only_weekly_is_unavailable() -> Result<(), String> {
+    assert_primary_only_weekly("error", "Unavailable")
 }

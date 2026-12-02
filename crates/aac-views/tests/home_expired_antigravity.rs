@@ -4,6 +4,7 @@
 //! meters passed-reset readings. A passed reset no longer describes the window, so it is not
 //! evidence of a live reading: the missing cell must read "Unavailable", never "Not reported"
 //! (the JavaScript view's `antigravityHasLiveReading`, web-dashboard/public/antigravity-data.mjs).
+use aac_api::home::{HomeView, RowView};
 use aac_status::read_context::Envelope;
 use aac_views::home::build;
 use serde_json::{Value, json};
@@ -25,6 +26,20 @@ fn case(name: &str) -> Value {
         .unwrap_or_else(|| panic!("case {name}"))
 }
 
+fn build_case(case: &Value, dashboard: Value) -> Result<HomeView, String> {
+    let envelope: Envelope = serde_json::from_value(json!({
+        "data": {
+            "ctx": case["ctx"],
+            "dashboard": dashboard,
+            "profiles": case["profiles"],
+            "antigravity": case["antigravity"],
+        },
+        "presentation": case["presentation"],
+    }))
+    .map_err(|error| format!("envelope: {error}"))?;
+    build(envelope).map_err(|decline| decline.0.to_string())
+}
+
 #[test]
 fn a_passed_reset_reading_is_not_live_for_an_extra_pool() -> Result<(), String> {
     let case = case("antigravity-plan#3");
@@ -41,18 +56,8 @@ fn a_passed_reset_reading_is_not_live_for_an_extra_pool() -> Result<(), String> 
     for window in windows {
         window["resetPassed"] = json!(true);
     }
-    let envelope: Envelope = serde_json::from_value(json!({
-        "data": {
-            "ctx": case["ctx"],
-            "dashboard": dashboard,
-            "profiles": case["profiles"],
-            "antigravity": case["antigravity"],
-        },
-        "presentation": case["presentation"],
-    }))
-    .map_err(|error| format!("envelope: {error}"))?;
-    let view = serde_json::to_value(build(envelope).map_err(|decline| decline.0)?)
-        .map_err(|error| error.to_string())?;
+    let view =
+        serde_json::to_value(build_case(&case, dashboard)?).map_err(|error| error.to_string())?;
     let section = view["sections"]
         .as_array()
         .ok_or("sections")?
@@ -77,5 +82,68 @@ fn a_passed_reset_reading_is_not_live_for_an_extra_pool() -> Result<(), String> 
         "a passed-reset meter is not a live reading: {cell}"
     );
     assert_eq!(cell["hasValue"], false, "{cell}");
+    Ok(())
+}
+
+fn enterprise_quota_row(read_status: &str) -> Result<RowView, String> {
+    let case = case("antigravity-plan#9");
+    let mut dashboard = case["dashboard"].clone();
+    let account_id = "antigravity:profile:workspace";
+    let account = dashboard["accounts"]
+        .as_array_mut()
+        .ok_or("dashboard.accounts")?
+        .iter_mut()
+        .find(|account| account["id"] == account_id)
+        .ok_or("the Enterprise account")?;
+    account["status"] = json!(read_status);
+    let section = build_case(&case, dashboard)?
+        .sections
+        .into_iter()
+        .find(|section| section.id == "antigravity")
+        .ok_or("the Antigravity section")?;
+    assert_eq!(section.columns.len(), 4);
+    let row = section
+        .rows
+        .into_iter()
+        .find(|row| row.id == account_id)
+        .ok_or("the Enterprise row")?;
+    assert_eq!(row.cells.len(), 4);
+    Ok(row)
+}
+
+fn assert_unavailable_enterprise_quota(
+    read_status: &str,
+    status_label: &str,
+) -> Result<(), String> {
+    let row = enterprise_quota_row(read_status)?;
+    assert_eq!(row.status, status_label);
+    for cell in &row.cells {
+        assert_eq!(cell.na_text, "Unavailable");
+        assert!(!cell.has_value);
+        assert_eq!(cell.value, None);
+    }
+    assert!(row.amounts_line.is_empty());
+    assert!(row.amounts_runs.is_empty());
+    Ok(())
+}
+
+#[test]
+fn failed_enterprise_quota_is_unavailable() -> Result<(), String> {
+    assert_unavailable_enterprise_quota("error", "Refresh failed")
+}
+
+#[test]
+fn enterprise_quota_requiring_sign_in_is_unavailable() -> Result<(), String> {
+    assert_unavailable_enterprise_quota("needs_sign_in", "Sign-in needed")
+}
+
+#[test]
+fn live_and_cached_enterprise_reads_explain_the_no_quota_plan() -> Result<(), String> {
+    for read_status in ["ok", "cached"] {
+        let row = enterprise_quota_row(read_status)?;
+        assert_eq!(row.amounts_line, "No Antigravity quota on this plan");
+        assert_eq!(row.amounts_runs[0].text, row.amounts_line);
+        assert!(row.cells.iter().all(|cell| cell.key.is_empty()));
+    }
     Ok(())
 }
