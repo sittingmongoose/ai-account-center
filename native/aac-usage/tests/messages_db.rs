@@ -294,7 +294,11 @@ fn zcode_changed_store_sends_only_the_new_row() {
         .unwrap();
     let grown = scan(home.path(), &["zcode"], Some(&first), true);
     let sent = messages(&grown);
-    assert_eq!(sent.len(), 2, "the mark row repeats (deduped by key), nothing older may: {grown}");
+    assert_eq!(
+        sent.len(),
+        2,
+        "the mark row repeats (deduped by key), nothing older may: {grown}"
+    );
     assert!(sent.iter().any(|m| m["at"] == 1_794_430_980_000u64), "{sent:?}");
 }
 
@@ -401,9 +405,14 @@ fn devin_changed_store_sends_only_the_new_reply() {
         .unwrap();
     let grown = scan(home.path(), &["devin"], Some(&first), true);
     let sent = messages(&grown);
-    assert_eq!(sent.len(), 2, "the mark reply repeats (deduped by key), plus the new one: {grown}");
+    assert_eq!(
+        sent.len(),
+        2,
+        "the mark reply repeats (deduped by key), plus the new one: {grown}"
+    );
     assert!(
-        sent.iter().any(|m| m["key"] == key16("aac-msg-v1:devin:devin-session-1:m-2")),
+        sent.iter()
+            .any(|m| m["key"] == key16("aac-msg-v1:devin:devin-session-1:m-2")),
         "{sent:?}"
     );
 }
@@ -419,7 +428,11 @@ fn antigravity_changed_store_sends_only_the_new_step() {
     drop(connection);
     let grown = scan(home.path(), &["antigravity"], Some(&first), true);
     let sent = messages(&grown);
-    assert_eq!(sent.len(), 2, "the mark step repeats (deduped by key), plus the new one: {grown}");
+    assert_eq!(
+        sent.len(),
+        2,
+        "the mark step repeats (deduped by key), plus the new one: {grown}"
+    );
     assert!(
         sent.iter()
             .any(|m| m["key"] == key16("aac-msg-v1:antigravity:antigravity:11:rec-2")),
@@ -445,8 +458,8 @@ fn zcode_row_appended_at_the_mark_still_sends() {
     let grown = scan(home.path(), &["zcode"], Some(&first), true);
     let sent = messages(&grown);
     assert!(
-        sent.iter().any(|m| m["s"]
-            == util::session_key("zcode", Some("s-four")).unwrap().as_str()),
+        sent.iter()
+            .any(|m| m["s"] == util::session_key("zcode", Some("s-four")).unwrap().as_str()),
         "the row at the mark arrives: {sent:?}"
     );
 }
