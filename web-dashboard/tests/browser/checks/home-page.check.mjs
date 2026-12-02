@@ -248,7 +248,7 @@ export const tests = {
 		await t.text('.hsec[data-sec="claude"] .plate-meta', /5\s*accounts/);
 		await t.text('.hsec[data-sec="codex"] .plate-meta', /3\s*accounts/);
 		await t.check('Home loads no Slint dashboard: no iframe, no bridge.js, no dashboard wasm', async () => t.page.evaluate(() => !document.querySelector('iframe.slint-frame') && !performance.getEntriesByType('resource').some((e) => /\/bridge\.js|ccs_account_dashboard/.test(e.name))));
-		const meters = await t.page.evaluate(() => [...document.querySelectorAll(`.hrow .um`)].map((m) => ({ sev: m.dataset.sev, num: m.querySelector('.um-num')?.textContent || '', na: m.querySelector('.um-na')?.textContent || '' })));
+		const meters = await t.page.evaluate(() => [...document.querySelectorAll(`.hrow .um`)].map((m) => ({ sev: m.dataset.sev, num: m.querySelector('.um-num')?.textContent || '', na: m.querySelector('.um-na')?.innerText || '' })));
 		await t.check('every reading shows its number, settled (no count-up left over)', meters.filter((m) => m.sev !== 'na').every((m) => /^\d+(\.\d+)?%$/.test(m.num)), JSON.stringify(meters.slice(0, 6)));
 		await t.check('a window with no reading says so, never 0%', meters.some((m) => m.na === 'Not reported yet'));
 		await t.check('severity follows the reading: warn at 93 and 94, crit at 97, over past 100',
