@@ -750,6 +750,32 @@ fn require_rust_version(rust: &str) -> Result<()> {
     Ok(())
 }
 
+fn require_browser_toolchain(
+    crate_dir: &Path,
+    mut capture: impl FnMut(&mut Command) -> Result<String>,
+) -> Result<()> {
+    let rust = capture(tool("rustc").arg("--version").current_dir(crate_dir))?;
+    require_rust_version(&rust)?;
+    if !capture(
+        tool("rustup")
+            .args(["target", "list", "--installed"])
+            .current_dir(crate_dir),
+    )?
+    .split_whitespace()
+    .any(|s| s == "wasm32-unknown-unknown")
+    {
+        return Err(
+            "Install the browser target with rustup target add wasm32-unknown-unknown.".into(),
+        );
+    }
+    if capture(tool("wasm-pack").arg("--version").current_dir(crate_dir))?.trim()
+        != "wasm-pack 0.15.1"
+    {
+        return Err("The dashboard requires wasm-pack 0.15.1. Run cargo install wasm-pack --version 0.15.1 --locked.".into());
+    }
+    Ok(())
+}
+
 /// Validate toolchain and pins, serialize compilation, then package its output.
 pub fn build_ui(root: &Path) -> Result<Value> {
     if std::env::var("AAC_NO_LOCAL_RUST_BUILD").as_deref() == Ok("1") {
@@ -761,25 +787,7 @@ pub fn build_ui(root: &Path) -> Result<Value> {
         return Err("Missing the Leptos dashboard crate: web-dashboard/leptos/Cargo.toml.".into());
     }
     assert_pins(&crate_dir)?;
-    let rust = capture(tool("rustc").arg("--version").current_dir(&crate_dir))?;
-    require_rust_version(&rust)?;
-    if !capture(
-        tool("rustup")
-            .args(["target", "list", "--installed"])
-            .current_dir(&crate_dir),
-    )?
-    .split_whitespace()
-    .any(|s| s == "wasm32-unknown-unknown")
-    {
-        return Err(
-            "Install the browser target with rustup target add wasm32-unknown-unknown.".into(),
-        );
-    }
-    if capture(tool("wasm-pack").arg("--version").current_dir(&crate_dir))?.trim()
-        != "wasm-pack 0.15.1"
-    {
-        return Err("The dashboard requires wasm-pack 0.15.1. Run cargo install wasm-pack --version 0.15.1 --locked.".into());
-    }
+    require_browser_toolchain(&crate_dir, capture)?;
     let cache = cache_root();
     let wait = lock_wait(std::env::var("AAC_UI_BUILD_LOCK_WAIT_S").ok().as_deref());
     with_build_lock(&cache.join("ui-build.lock"), wait, || {
@@ -910,6 +918,66 @@ mod tests {
         }
         for version in ["rustc 1.99.1 (fixture)", "rustc 1.100.0", "rustc 2.0.0"] {
             require_rust_version(version).expect(version);
+        }
+    }
+
+    #[test]
+    fn browser_tools_are_checked_in_the_pinned_crate_before_packaging() {
+        let fixture = tempfile::tempdir().expect("fixture");
+        let crate_dir = fixture.path();
+        for (wasm_version, wasm_target, expected) in [
+            ("0.15.1", true, None),
+            ("0.14.0", true, Some("requires wasm-pack 0.15.1")),
+            (
+                "0.15.1",
+                false,
+                Some("rustup target add wasm32-unknown-unknown"),
+            ),
+        ] {
+            let mut seen = Vec::new();
+            let result = require_browser_toolchain(crate_dir, |command| {
+                assert_eq!(command.get_current_dir(), Some(crate_dir));
+                let name = Path::new(command.get_program())
+                    .file_stem()
+                    .and_then(|stem| stem.to_str())
+                    .expect("tool name");
+                let args = command.get_args().collect::<Vec<_>>();
+                seen.push(name.to_owned());
+                match name {
+                    "rustc" => {
+                        assert_eq!(args, ["--version"]);
+                        Ok("rustc 1.99.1 (fixture)".to_string())
+                    }
+                    "rustup" => {
+                        assert_eq!(args, ["target", "list", "--installed"]);
+                        Ok(if wasm_target {
+                            "wasm32-unknown-unknown\nx86_64-unknown-linux-gnu"
+                        } else {
+                            "x86_64-unknown-linux-gnu"
+                        }
+                        .to_string())
+                    }
+                    "wasm-pack" => {
+                        assert_eq!(args, ["--version"]);
+                        Ok(format!("wasm-pack {wasm_version}\n"))
+                    }
+                    _ => panic!("unexpected tool: {name}"),
+                }
+            });
+            if let Some(expected) = expected {
+                let error = result.expect_err("refuse incomplete toolchain").to_string();
+                assert!(error.contains(expected), "{error}");
+            } else {
+                result.expect("pinned toolchain");
+            }
+            assert_eq!(
+                seen,
+                if wasm_target {
+                    &["rustc", "rustup", "wasm-pack"][..]
+                } else {
+                    &["rustc", "rustup"][..]
+                }
+            );
         }
     }
 

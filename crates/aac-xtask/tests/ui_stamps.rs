@@ -231,6 +231,15 @@ fn identical_shell_inputs_produce_identical_worker_bytes() {
     let shell = shell_fixture();
     let first = shell_stamp(shell.path(), WASM_ID, "body{}");
     assert_eq!(first, shell_stamp(shell.path(), WASM_ID, "body{}"));
+    // Recorded with the legacy build-ui shellFingerprint and stampedSwSource at 05f967a77.
+    assert_eq!(
+        first.0,
+        json!({
+            "sha256":"cc0b7b5570860c56a5b49ffe7ad72513a11872d07b456ab82742cad4ab0d3d28",
+            "files":5
+        })
+    );
+    assert_eq!(first.1, "var BUILD_ID = 'cc0b7b557086';");
     let id = &first.0["sha256"].as_str().expect("shell hash")[..12];
     assert!(id.bytes().all(|digit| digit.is_ascii_hexdigit()));
 }

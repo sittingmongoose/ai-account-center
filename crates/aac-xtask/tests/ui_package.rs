@@ -86,6 +86,36 @@ fn is_worker(path: &Value) -> bool {
 }
 
 #[test]
+fn precache_matches_the_legacy_pages_and_versioned_public_assets() {
+    let files = [
+        "sw.js",
+        "app/index.html",
+        "app/app.css",
+        "a.mjs",
+        "b.d.ts",
+        "z.txt",
+        "README.md",
+        "a.mjs.gz",
+        "a.mjs.br",
+    ]
+    .map(str::to_string);
+    // The six pages, sorted assets and stylesheet version were captured from the old builder.
+    assert_eq!(
+        ui::precache_list(&files, b"body{}"),
+        [
+            "/",
+            "/app/home",
+            "/app/analytics",
+            "/app/accounts",
+            "/app/status",
+            "/app/scoreboard",
+            "/a.mjs",
+            "/app/app.css?v=7c98040a5416",
+        ]
+    );
+}
+
+#[test]
 fn whole_ui_package_matches_the_legacy_builder() {
     let fixture = fixture();
     let root = fixture.path();
