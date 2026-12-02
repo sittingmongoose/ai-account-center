@@ -78,11 +78,16 @@ fn zcode_emits_one_message_per_usage_row() {
     assert_eq!(one["k"], "zcode");
     assert_eq!(one["m"], "fixture-model");
     assert_eq!(one["p"], "fixture-provider");
-    assert_eq!((one["i"].as_u64(), one["o"].as_u64(), one["cr"].as_u64(), one["cw"].as_u64()), (Some(50), Some(7), Some(0), Some(0)));
     assert_eq!(
-        one["s"],
-        util::session_key("zcode", Some("s-two")).unwrap().as_str()
+        (
+            one["i"].as_u64(),
+            one["o"].as_u64(),
+            one["cr"].as_u64(),
+            one["cw"].as_u64()
+        ),
+        (Some(50), Some(7), Some(0), Some(0))
     );
+    assert_eq!(one["s"], util::session_key("zcode", Some("s-two")).unwrap().as_str());
     // The cache read is taken out of the input, exactly as the hourly rows count it.
     let dup = sent
         .iter()
@@ -149,9 +154,7 @@ fn field_bytes(field: u64, value: &[u8]) -> Vec<u8> {
 #[cfg(unix)]
 fn antigravity_home() -> tempfile::TempDir {
     let home = tempfile::tempdir().unwrap();
-    let db = home
-        .path()
-        .join(".gemini/antigravity/conversations/fixture.db");
+    let db = home.path().join(".gemini/antigravity/conversations/fixture.db");
     fs::create_dir_all(db.parent().unwrap()).unwrap();
     let connection = Connection::open(&db).unwrap();
     connection
@@ -191,7 +194,12 @@ fn antigravity_emits_one_message_per_counted_step() {
     assert_eq!(step["at"], 1_794_430_860_000u64);
     assert_eq!(step["m"], "claude-opus-4-6");
     assert_eq!(
-        (step["i"].as_u64(), step["o"].as_u64(), step["cr"].as_u64(), step["cw"].as_u64()),
+        (
+            step["i"].as_u64(),
+            step["o"].as_u64(),
+            step["cr"].as_u64(),
+            step["cw"].as_u64()
+        ),
         (Some(100), Some(20), Some(30), Some(7))
     );
     assert_eq!(step["key"], key16("aac-msg-v1:antigravity:antigravity:11:rec-1"));

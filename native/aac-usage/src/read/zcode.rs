@@ -85,8 +85,8 @@ fn scan_db(collector: &mut Collector, db: &Path, immutable: bool) -> &'static st
         collector.wal_unread = true;
         current.wal_unread = Some(true);
     }
-    let unchanged = same(collector.prior_print("zcode", &filekey), &current)
-        && !collector.store_messages_unsent("zcode", &filekey);
+    let unchanged =
+        same(collector.prior_print("zcode", &filekey), &current) && !collector.store_messages_unsent("zcode", &filekey);
     collector
         .pending
         .entry("zcode".into())
@@ -254,53 +254,48 @@ fn scan_db(collector: &mut Collector, db: &Path, immutable: bool) -> &'static st
                     // Cut short: unconfirmed below, so the records can send next scan.
                     return Ok(false);
                 }
-            let raw = match &event[0] {
-                Sql::Text(text) => Some(text.clone()),
-                _ => None,
-            };
-            let Some(model) = text(&event[1]).and_then(|t| util::clean_model(Some(&t))) else {
-                continue;
-            };
-            let provider = text(&event[2]).and_then(|t| util::clean_provider(Some(&t)));
-            let Some(started) = int(&event[3]).filter(|at| *at >= collector.min_date_ms) else {
-                continue;
-            };
-            let counts: Vec<Option<f64>> = event[4..8].iter().map(number).collect();
-            if counts.iter().any(Option::is_none) {
-                continue;
-            }
-            let counts: Vec<u64> = counts
-                .into_iter()
-                .map(|v| util::int_of(v.unwrap_or(0.0)))
-                .collect();
-            let tokens = [counts[0].saturating_sub(counts[2]), counts[1], counts[2], counts[3]];
-            let session = util::session_key("zcode", raw.as_deref());
-            let unit = format!(
-                "z:{}|{started}|{model}|{}|[{}, {}, {}, {}]",
-                raw.as_deref().unwrap_or(""),
-                provider.as_deref().unwrap_or(""),
-                tokens[0],
-                tokens[1],
-                tokens[2],
-                tokens[3]
-            );
-            let ordinal = seen.entry(unit.clone()).or_default();
-            let key = util::sha256_hex(format!("aac-msg-v1:zcode:{unit}|{ordinal}").as_bytes())
-                [..16]
-                .to_string();
-            *ordinal += 1;
-            collector.message(
-                "zcode",
-                &filekey,
-                key,
-                started,
-                session.as_deref(),
-                &model,
-                provider.as_deref(),
-                tokens,
-                0.0,
-                None,
-            );
+                let raw = match &event[0] {
+                    Sql::Text(text) => Some(text.clone()),
+                    _ => None,
+                };
+                let Some(model) = text(&event[1]).and_then(|t| util::clean_model(Some(&t))) else {
+                    continue;
+                };
+                let provider = text(&event[2]).and_then(|t| util::clean_provider(Some(&t)));
+                let Some(started) = int(&event[3]).filter(|at| *at >= collector.min_date_ms) else {
+                    continue;
+                };
+                let counts: Vec<Option<f64>> = event[4..8].iter().map(number).collect();
+                if counts.iter().any(Option::is_none) {
+                    continue;
+                }
+                let counts: Vec<u64> = counts.into_iter().map(|v| util::int_of(v.unwrap_or(0.0))).collect();
+                let tokens = [counts[0].saturating_sub(counts[2]), counts[1], counts[2], counts[3]];
+                let session = util::session_key("zcode", raw.as_deref());
+                let unit = format!(
+                    "z:{}|{started}|{model}|{}|[{}, {}, {}, {}]",
+                    raw.as_deref().unwrap_or(""),
+                    provider.as_deref().unwrap_or(""),
+                    tokens[0],
+                    tokens[1],
+                    tokens[2],
+                    tokens[3]
+                );
+                let ordinal = seen.entry(unit.clone()).or_default();
+                let key = util::sha256_hex(format!("aac-msg-v1:zcode:{unit}|{ordinal}").as_bytes())[..16].to_string();
+                *ordinal += 1;
+                collector.message(
+                    "zcode",
+                    &filekey,
+                    key,
+                    started,
+                    session.as_deref(),
+                    &model,
+                    provider.as_deref(),
+                    tokens,
+                    0.0,
+                    None,
+                );
             }
             Ok(true)
         })();
