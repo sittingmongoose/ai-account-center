@@ -2747,6 +2747,7 @@ details.block > summary { cursor: pointer; font-weight: 560; font-variation-sett
 .um-cap { margin-left: 4px; }
 .um-cap.example { color: var(--accent-text); }
 .um-overtext { margin-left: auto; font-size: 12px; color: var(--over-text); font-weight: 640; font-variation-settings: 'wght' 640; }
+.um-compact { display: none; }
 .um-na { font-size: 13px; color: var(--ink-3); font-weight: 520; font-variation-settings: 'wght' 520; white-space: normal; }
 .um-bar { position: relative; height: 10px; margin-top: 8px; }
 .um-bar.over .um-track { margin-right: 30px; }
@@ -2869,6 +2870,9 @@ details.block > summary { cursor: pointer; font-weight: 560; font-variation-sett
   .htable.cols-3 > .hhead, .htable.cols-3 .hcells {
     grid-template-columns: repeat(3, minmax(0, 1fr)); column-gap: 8px;
   }
+  .htable.cols-3 .um-full { display: none; }
+  .htable.cols-3 .um-compact { display: inline; white-space: nowrap; }
+  .htable.cols-3 .um-na { font-size: var(--fs-small); }
 }
 /* Table rows, once the section is wide enough for its columns: one column per window, the account and the slot sized
    to their content, the heads and rows on the same tracks (subgrid). */

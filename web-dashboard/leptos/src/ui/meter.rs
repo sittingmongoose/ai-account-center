@@ -335,6 +335,18 @@ fn position_tip(anchor: &web_sys::HtmlElement, card: &web_sys::HtmlElement) {
     );
 }
 
+fn meter_text(full: &str, short: &str) -> impl IntoView + use<> {
+    if full == short {
+        full.to_owned().into_any()
+    } else {
+        view! {
+            <span class="um-full">{full.to_owned()}</span>
+            <span class="um-compact">{short.to_owned()}</span>
+        }
+        .into_any()
+    }
+}
+
 /// One meter bound to a reading that may change; `owner` names whose reading it is in the hover card ("Claude ·
 /// a@example.com").
 #[component]
@@ -445,9 +457,15 @@ pub fn UsageMeter(
             v.na_sub.clone()
         };
         (!text.is_empty() || !v.amount.is_empty()).then(|| {
+            let short = match text.as_str() {
+                "no reset reported" => "No reset",
+                "New reading pending" => "Pending",
+                text => text.strip_prefix("resets in ").unwrap_or(text),
+            };
+            let copy = meter_text(&text, short);
             view! {
                 <div class="um-sub">
-                    <span class:soon=v.reset_soon>{text}</span>
+                    <span class:soon=v.reset_soon>{copy}</span>
                     {(!v.amount.is_empty()).then(|| view! { <span class="um-amt">{v.amount.clone()}</span> })}
                 </div>
             }
@@ -462,6 +480,8 @@ pub fn UsageMeter(
                 format!(" · {}", v.amount)
             };
             format!("{}%{amount}", v.value_text)
+        } else if v.na_text == "Not reported yet" {
+            v.na_text.clone()
         } else {
             "Unavailable".to_string()
         };
@@ -508,10 +528,18 @@ pub fn UsageMeter(
                 </div>
             }
             .into_any(),
-            (MeterMode::Cell, false) => view! {
-                <div class="um-top"><span class="um-na">{if v.na_text.is_empty() { "Unavailable".to_string() } else { v.na_text.clone() }}</span></div>
+            (MeterMode::Cell, false) => {
+                let full = match v.na_text.as_str() {
+                    "" => "Unavailable",
+                    text => text,
+                };
+                let short = match full {
+                    "Not reported yet" => "Not reported",
+                    text => text.strip_prefix("Reset at ").unwrap_or(text),
+                };
+                let copy = meter_text(full, short);
+                view! { <div class="um-top"><span class="um-na">{copy}</span></div> }.into_any()
             }
-            .into_any(),
             (MeterMode::Inline, has) => view! {
                 <div class="um-top">
                     <span class="um-label">{v.label.clone()}</span>

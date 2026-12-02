@@ -770,7 +770,11 @@ pub fn meter_view(cx: &Ctx, account: Acc, w: Option<&Win>, opts: MeterOpts) -> R
         }
         _ => String::new(),
     };
-    let reset_at = w.and_then(|w| w.get("resetAt"));
+    let reset_at = if failed {
+        None
+    } else {
+        w.and_then(|w| w.get("resetAt"))
+    };
     let reset_ms = valid_date(reset_at)?;
     let label = if !opts.label.is_empty() {
         opts.label.to_string()
@@ -835,6 +839,7 @@ pub fn meter_view(cx: &Ctx, account: Acc, w: Option<&Win>, opts: MeterOpts) -> R
         },
         reset_exact: match &pending_clock {
             Some(clock) => format!("Reset at {clock} · new reading pending"),
+            None if failed => String::new(),
             None => kept(cx, w, Part::ResetExact, || exact(cx, reset_at, "Resets "))?,
         },
         reset_soon: reset_ms.is_some_and(|t| t - cx.fmt.now < 7_200_000 && t > cx.fmt.now),
