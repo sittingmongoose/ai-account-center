@@ -142,6 +142,7 @@ fn every_pre_send_refusal_is_current_after_refresh_with_or_without_an_earlier_at
         ("stale read", "stale-inventory", "too old"),
         ("cooldown", "cooldown", "wait"),
         ("rate limited", "rate-limited", "Too many"),
+        ("already running", "already-running", "already running"),
         ("signed out", "signed-out", "signed out"),
     ];
     for prior in [false, true] {

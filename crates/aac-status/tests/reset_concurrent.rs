@@ -101,6 +101,10 @@ fn concurrent_checks_must_not_append_unconfirmed_after_a_confirmed_settlement() 
         unconfirmed.observed_at_ms += 1;
         let mut a = Store::open(&db_path).unwrap();
         let mut b = Store::open(&db_path).unwrap();
+        // A capture is one-per-account: take both tickets first, then race the two check
+        // transactions (the behavior this test drives) without racing the capture step.
+        confirmed.read_ticket = Some(a.captured_ticket("route").unwrap());
+        unconfirmed.read_ticket = Some(b.captured_ticket("route").unwrap());
         let locker = rusqlite::Connection::open(&db_path).unwrap();
         locker.execute_batch("BEGIN IMMEDIATE").unwrap();
         let barrier = Arc::new(Barrier::new(3));
@@ -108,13 +112,13 @@ fn concurrent_checks_must_not_append_unconfirmed_after_a_confirmed_settlement() 
         let aa = attempt.clone();
         let wa = std::thread::spawn(move || {
             ba.wait();
-            a.read_check("route", &aa, &confirmed, NOW + 2)
+            a.check("route", &aa, &confirmed, NOW + 2)
         });
         let bb = barrier.clone();
         let ab = attempt.clone();
         let wb = std::thread::spawn(move || {
             bb.wait();
-            b.read_check("route", &ab, &unconfirmed, NOW + 2)
+            b.check("route", &ab, &unconfirmed, NOW + 2)
         });
         barrier.wait();
         std::thread::sleep(std::time::Duration::from_millis(250));

@@ -477,15 +477,6 @@ fn request_admission_cannot_reorder_actual_captures_in_either_delivery_order() {
     }
 }
 
-fn claude_identity(account: &str) -> Identity {
-    Identity {
-        provider: "claude".into(),
-        account: account.into(),
-        organization: format!("org-{account}"),
-        profile: "reused".into(),
-        host: "fixture-host".into(),
-    }
-}
 fn guarded_dir() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -526,74 +517,49 @@ fn a_stalled_credential_capture_does_not_delay_an_unrelated_store_write() {
 }
 
 #[test]
-fn an_older_capture_refuses_instead_of_rolling_back_a_newer_binding() {
+fn two_concurrent_captures_for_one_account_run_exactly_one() {
     let dir = guarded_dir();
     let db = dir.path().join("claims.sqlite");
     let mut a = Store::open(&db).unwrap();
     let mut b = Store::open(&db).unwrap();
-    let older = claude_identity("account-old");
-    let newer = claude_identity("account-new");
-    // A's slow capture reads the OLD login; while it runs outside the transaction,
-    // B captures and binds the NEW login on the same route.
-    let mut b_result: Option<Result<((), ReadTicket)>> = None;
-    let mut bound_key = Value::Null;
-    let stalled = a.capture_identity_read("claude:reused", || {
-        b_result = Some(b.capture_identity_read("claude:reused", || Ok(((), newer.clone()))));
-        bound_key = b.pending("claude:reused", now()).unwrap()["canonicalAccountKey"].clone();
-        std::thread::sleep(Duration::from_millis(50));
-        Ok(((), older.clone()))
-    });
-    assert!(
-        b_result.unwrap().is_ok(),
-        "the newer capture must bind while the older one runs"
-    );
-    assert_eq!(stalled.unwrap_err(), "identity-changed");
-    // The newer binding survives: the stored key must still be the one B bound
-    // while A ran, not the older login a rolled-back refusal would leave behind.
-    // The refused capture allocated no read order.
-    let after = a.pending("claude:reused", now()).unwrap();
-    assert!(!bound_key.is_null(), "B must have bound a canonical key");
-    assert_eq!(after["canonicalAccountKey"], bound_key);
-    let (_, ticket) = a
-        .capture_identity_read("claude:reused", || Ok(((), newer.clone())))
+    let mut second_ran = false;
+    let mut second: Option<Result<((), ReadTicket)>> = None;
+    let (_, first) = a
+        .capture_read("claude:one", || {
+            // B is a second connection on the same claims file, so it takes its own
+            // lease; it must be refused while A holds this account's lease.
+            second = Some(b.capture_read("claude:one", || {
+                second_ran = true;
+                Ok(())
+            }));
+            Ok(())
+        })
         .unwrap();
-    assert_eq!(ticket.sequence, "2");
+    assert_eq!(second.unwrap().unwrap_err(), "already-running");
+    assert!(!second_ran, "the second capture's step must not run");
+    assert_eq!(first.sequence, "1");
+    // The refused capture allocated no ticket and left no transaction behind.
+    let (_, next) = a.capture_read("claude:one", || Ok(())).unwrap();
+    assert_eq!(next.sequence, "2");
 }
 
 #[test]
-fn an_aba_capture_cannot_replace_the_newer_binding_with_its_read() {
+fn captures_for_different_accounts_proceed_in_parallel() {
     let dir = guarded_dir();
     let db = dir.path().join("claims.sqlite");
     let mut a = Store::open(&db).unwrap();
     let mut b = Store::open(&db).unwrap();
-    let x = claude_identity("account-x");
-    let y = claude_identity("account-y");
-    // Bind X first, so the route has a binding before A's capture starts.
-    a.capture_identity_read("claude:reused", || Ok(((), x.clone())))
+    let mut other: Option<Result<((), ReadTicket)>> = None;
+    let (_, first) = a
+        .capture_read("claude:one", || {
+            other = Some(b.capture_read("claude:two", || Ok(())));
+            Ok(())
+        })
         .unwrap();
-    let bound_x = a.pending("claude:reused", now()).unwrap()["canonicalAccountKey"].clone();
-    // A's slow capture reads Y; while it runs outside the transaction, B binds Y and then
-    // X again on the same route (X -> Y -> X). The canonical value ends where it started,
-    // but a newer capture moved the binding while A ran.
-    let mut b_result: Option<Result<((), ReadTicket)>> = None;
-    let stalled = a.capture_identity_read("claude:reused", || {
-        b_result = Some(b.capture_identity_read("claude:reused", || Ok(((), y.clone()))));
-        b.capture_identity_read("claude:reused", || Ok(((), x.clone())))
-            .unwrap();
-        std::thread::sleep(Duration::from_millis(50));
-        Ok(((), y.clone()))
-    });
-    assert!(
-        b_result.unwrap().is_ok(),
-        "the intermediate capture must bind while the older one runs"
-    );
-    // A read Y, but the newer binding is X: A must be refused, not bind Y over it.
-    assert_eq!(stalled.unwrap_err(), "identity-changed");
-    let after = a.pending("claude:reused", now()).unwrap();
-    assert_eq!(
-        after["canonicalAccountKey"], bound_x,
-        "the route must stay bound to X, not the Y that A read"
-    );
+    let (_, other) = other.unwrap().unwrap();
+    // B commits inside A's capture step, before A allocates its own read order.
+    assert_eq!(other.sequence, "1");
+    assert_eq!(first.sequence, "2");
 }
 
 #[test]

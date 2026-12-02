@@ -181,8 +181,12 @@ login (X -> Y -> X). Codex captures `auth.json` locally. Claude's
 credential-host helper captures saved credentials without OAuth, then pins its
 separate provider read to that account, organization and hash. A failed capture
 allocates no ticket and opens no transaction. The bounded helper never holds the
-store's write lock, so a stalled capture delays neither unrelated writers nor
-other captures on its own route; process exit or unwinding rolls back an open
+store's write lock, so a stalled capture delays no unrelated writer. One capture
+per route account runs at a time across its step and binding record, under a
+per-account kernel lease (an empty `reset-capture-<hash>.lock` beside the claims
+file): a concurrent capture for the same account is refused as `already-running`
+instead of racing the binding, other accounts proceed in parallel, and the kernel
+releases a crashed holder's lease; process exit or unwinding rolls back an open
 commit transaction.
 The private snapshot carries a capture-version marker, decimal sequence and route
 hash; provider-returned metadata cannot override them. A captured canonical

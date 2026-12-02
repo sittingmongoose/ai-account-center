@@ -1056,6 +1056,16 @@ fn open_lock(path: &Path) -> Result<File, Failure> {
     Ok(file)
 }
 
+/// Take a nonblocking kernel lease on one lock file, the same `open_lock` + exclusive-lock
+/// scheme [`OwnedStore`] holds for its writer lease. The parent folder must already exist.
+/// The returned file is the lease: dropping it (or the process ending, however it ends)
+/// releases the lock. A held lease is [`Cause::Busy`], never a wait.
+pub fn try_lock_file(path: &Path) -> Result<File, Failure> {
+    let file = open_lock(path)?;
+    FileExt::try_lock_exclusive(&file).map_err(|_| Failure::new(Cause::Busy, "file lease busy"))?;
+    Ok(file)
+}
+
 /// The folder itself as a lease descriptor: a real folder, never a link.
 fn open_folder(path: &Path) -> Result<File, Failure> {
     #[cfg(unix)]
@@ -1211,6 +1221,27 @@ mod tests {
 
     fn store(root: &Path, parents: Parents, lease: Lease) -> OwnedStore {
         OwnedStore::open(root, Path::new("d/state.json"), 64, parents, lease).unwrap()
+    }
+
+    #[test]
+    fn try_lock_file_is_busy_while_held_and_free_after_drop() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("capture.lock");
+        let held = try_lock_file(&path).unwrap();
+        assert_eq!(try_lock_file(&path).unwrap_err().cause, Cause::Busy);
+        // A different lock file is unaffected, and the held file stays empty and private.
+        let _other = try_lock_file(&dir.path().join("other.lock")).unwrap();
+        assert_eq!(fs::metadata(&path).unwrap().len(), 0);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        drop(held);
+        let _again = try_lock_file(&path).unwrap();
     }
 
     fn names(folder: &Path) -> Vec<String> {

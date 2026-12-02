@@ -91,6 +91,17 @@ fn many_connections_restarts_and_alias_forms() {
         }
         let path = dir.path().join("claims.sqlite");
         let workers: Vec<_> = (0..8).map(|_| Store::open(&path).unwrap()).collect();
+        // One capture per account: take each check's ticket before the locker holds the
+        // writer, then race the verification transactions (the behavior this test drives).
+        let mut tickets: Vec<_> = (0..8)
+            .map(|i| {
+                (i != 0).then(|| {
+                    store
+                        .captured_ticket(if i % 2 == 0 { "route-0" } else { "route-a" })
+                        .unwrap()
+                })
+            })
+            .collect();
         let barrier = Arc::new(Barrier::new(9));
         let locker = rusqlite::Connection::open(&path).unwrap();
         locker.execute_batch("BEGIN IMMEDIATE").unwrap();
@@ -104,12 +115,14 @@ fn many_connections_restarts_and_alias_forms() {
                 after.grants[0].left = 0;
                 after.windows.insert("primary".into(), 0.);
             }
+            after.read_ticket = tickets[i].take();
             handles.push(std::thread::spawn(move || {
                 b.wait();
+                let route = if i % 2 == 0 { "route-0" } else { "route-a" };
                 if i == 0 {
                     s.read_finish("route-a", &a, Outcome::Reset, None, NOW + 2, None)
                 } else {
-                    s.read_check(if i % 2 == 0 { "route-0" } else { "route-a" }, &a, &after, NOW + 2)
+                    s.check(route, &a, &after, NOW + 2)
                 }
             }));
         }

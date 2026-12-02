@@ -316,6 +316,7 @@ pub fn why_not(reason: &str, provider: &str) -> String {
         "rate-limited" if provider == "claude" => "Claude is limiting reset requests. Try again later.".into(),
         "rate-limited" => "Too many reset tries in a short time; wait a minute.".into(),
         "claim-token-outstanding" => "A claim started on another page may still arrive. Check again before using another reset.".into(),
+        "already-running" => "A reset read for this account is already running. Try again in a moment.".into(),
         "check-again-required" => "A reset claim on this account is still unconfirmed.".into(),
         _ => "AAC can't use this reset from here right now.".into(),
     }

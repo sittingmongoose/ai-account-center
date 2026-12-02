@@ -6,7 +6,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub type Result<T> = std::result::Result<T, &'static str>;
 fn hash(v: &str) -> String {
@@ -149,6 +149,8 @@ fn fingerprint(s: &Snapshot, g: &Grant) -> Result<String> {
 /// Each call must supply fresh 32-byte CSPRNG hex. It is not written to audit history.
 pub struct Store {
     db: Connection,
+    // The claims file this store opened; per-account capture leases live beside it.
+    path: PathBuf,
     // Direct Store tests inject their explicit clock; production refreshes after every lock.
     clock: fn(i64) -> Result<i64>,
 }
@@ -247,7 +249,11 @@ impl Store {
             Self::advance(&tx, &canonical)?;
         }
         sql(tx.commit())?;
-        Ok(Self { db, clock: Ok })
+        Ok(Self {
+            db,
+            path: path.to_path_buf(),
+            clock: Ok,
+        })
     }
     fn audit(
         tx: &Connection,
@@ -353,9 +359,12 @@ impl Store {
     /// read order and bind the identity in one immediate transaction that opens
     /// only after the callback returns. The callback must do only bounded
     /// credential capture, never provider I/O, and must not open its own store.
-    /// The helper holds no store lock while it runs, so a stalled capture delays
-    /// neither the store's other writers nor other captures on the same route.
-    /// Process exit or unwinding still rolls an open transaction back.
+    /// One capture per route account runs at a time across the step and its
+    /// binding record (the per-account capture lease); a concurrent capture for
+    /// the same account is refused as `already-running` instead of racing the
+    /// binding, while other accounts and the store's other writers proceed.
+    /// Process exit or unwinding still rolls an open transaction back, and the
+    /// kernel releases the lease with the process.
     pub fn capture_read<T>(&mut self, account: &str, capture: impl FnOnce() -> Result<T>) -> Result<(T, ReadTicket)> {
         self.capture_inner(account, || Ok((capture()?, None)))
     }
@@ -373,11 +382,37 @@ impl Store {
         })
     }
 
+    /// The per-account capture lease: one empty private lock file per route account beside
+    /// the claims file, named by the account's hash so no account text reaches the folder.
+    /// Held from before the capture step until its ticket/binding transaction commits, so
+    /// no two captures for one account can interleave their step and record.
+    fn capture_lease(db_path: &Path, account: &str) -> Result<std::fs::File> {
+        let dir = db_path.parent().ok_or("storage-unavailable")?;
+        let lock = dir.join(format!("reset-capture-{}.lock", hash(account)));
+        // A few short retries absorb a lock released microseconds ago (a prior capture on
+        // another connection) without weakening the refusal: a real concurrent capture
+        // holds the lease for its whole bounded helper run.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(100);
+        loop {
+            match aac_files::try_lock_file(&lock) {
+                Ok(file) => return Ok(file),
+                Err(failure) if failure.cause == aac_core::Cause::Busy => {
+                    if std::time::Instant::now() >= deadline {
+                        return Err("already-running");
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                Err(_) => return Err("storage-unavailable"),
+            }
+        }
+    }
+
     fn capture_inner<T>(
         &mut self,
         account: &str,
         capture: impl FnOnce() -> Result<(T, Option<Identity>)>,
     ) -> Result<(T, ReadTicket)> {
+        let _lease = Self::capture_lease(&self.path, account)?;
         // The bounded credential capture runs before the exclusive section, so a
         // stalled helper cannot delay the store's unrelated writers. The binding's
         // forward-only revision snapshot taken here is what bind_capture compares inside

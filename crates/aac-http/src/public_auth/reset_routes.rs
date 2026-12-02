@@ -277,6 +277,7 @@ const SAFE_REASONS: &[&str] = &[
     "no-matching-code-login",
     "ambiguous-code-login",
     "rate-limited",
+    "already-running",
     "stale-inventory",
     "provider-read-only",
     "unknown-grant-kind",

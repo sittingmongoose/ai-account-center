@@ -86,6 +86,13 @@ fn mixed_finish_and_alias_checks_remain_monotone_after_restart() {
         for _ in 0..6 {
             connections.push(Store::open(&dir.path().join("claims.sqlite")).unwrap());
         }
+        // One capture per account: take every check's ticket before the locker holds the
+        // writer, then race the verification transactions (the behavior this test drives).
+        let mut tickets_a = (0..4)
+            .map(|_| store.captured_ticket("route-a").unwrap())
+            .collect::<Vec<_>>()
+            .into_iter();
+        let mut ticket_b = Some(store.captured_ticket("route-b").unwrap());
         let locker = rusqlite::Connection::open(dir.path().join("claims.sqlite")).unwrap();
         locker.execute_batch("BEGIN IMMEDIATE").unwrap();
         let mut workers = Vec::new();
@@ -93,18 +100,24 @@ fn mixed_finish_and_alias_checks_remain_monotone_after_restart() {
         for (i, mut connection) in connections.into_iter().enumerate() {
             let barrier = barrier.clone();
             let attempt = attempt.clone();
-            let good = confirmed(&before);
-            let wrong_alias = confirmed(&alias);
+            let mut good = confirmed(&before);
+            let mut wrong_alias = confirmed(&alias);
             let mut stale = before.clone();
             stale.observed_at_ms += 1;
+            match i {
+                1 | 2 => good.read_ticket = tickets_a.next(),
+                3 => wrong_alias.read_ticket = ticket_b.take(),
+                4 | 5 => stale.read_ticket = tickets_a.next(),
+                _ => {}
+            }
             let answers_tx = answers_tx.clone();
             workers.push(std::thread::spawn(move || {
                 barrier.wait();
                 let answer = match i {
                     0 => connection.read_finish("route-a", &attempt, Outcome::Reset, None, NOW + 2, None),
-                    1 | 2 => connection.read_check("route-a", &attempt, &good, NOW + 2),
-                    3 => connection.read_check("route-b", &attempt, &wrong_alias, NOW + 2),
-                    _ => connection.read_check("route-a", &attempt, &stale, NOW + 2),
+                    1 | 2 => connection.check("route-a", &attempt, &good, NOW + 2),
+                    3 => connection.check("route-b", &attempt, &wrong_alias, NOW + 2),
+                    _ => connection.check("route-a", &attempt, &stale, NOW + 2),
                 }
                 .unwrap();
                 answers_tx.send(answer).unwrap();

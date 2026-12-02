@@ -831,31 +831,36 @@ fn missing_wrong_route_and_unissued_tickets_do_not_mutate_account_evidence() {
 }
 
 #[test]
-fn concurrent_read_issuance_is_unique_and_does_not_advance_account_revisions() {
+fn concurrent_read_issuance_runs_one_capture_and_keeps_orders_unique() {
     let (dir, mut store) = open();
+    let db = dir.path().join("claims.sqlite");
     let inv = store
         .read_inventory("route", &snap("x", "p", "h"), NOW, &nonce(1140))
         .unwrap();
-    // Open (and migrate) the stores first: on a loaded machine four schema migrations racing on one file can
-    // exceed the 5 s busy timeout and read as `storage-unavailable`. The claim here is about ticket issuance.
-    let stores: Vec<_> = (0..4)
-        .map(|_| Store::open(&dir.path().join("claims.sqlite")).unwrap())
-        .collect();
-    let barrier = std::sync::Arc::new(std::sync::Barrier::new(stores.len()));
-    let workers: Vec<_> = stores
-        .into_iter()
-        .map(|mut store| {
-            let barrier = barrier.clone();
-            std::thread::spawn(move || {
-                barrier.wait();
-                store.captured_ticket("route").unwrap()
-            })
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let holder_db = db.clone();
+    let holder = std::thread::spawn(move || {
+        let mut store = Store::open(&holder_db).unwrap();
+        store.capture_read("route", || {
+            entered_tx.send(()).unwrap();
+            release_rx.recv().unwrap();
+            Ok(())
         })
-        .collect();
-    let mut orders: Vec<_> = workers
-        .into_iter()
-        .map(|w| w.join().unwrap().sequence.parse::<u64>().unwrap())
-        .collect();
+    });
+    entered_rx.recv().unwrap();
+    // While the holder is inside its step, other connections are refused honestly.
+    for _ in 0..3 {
+        let mut other = Store::open(&db).unwrap();
+        assert_eq!(other.captured_ticket("route").unwrap_err(), "already-running");
+    }
+    release_tx.send(()).unwrap();
+    let (_, held) = holder.join().unwrap().unwrap();
+    // Successive captures still issue unique rising orders and change no account revision.
+    let mut orders = vec![held.sequence.parse::<u64>().unwrap()];
+    for _ in 0..3 {
+        orders.push(store.captured_ticket("route").unwrap().sequence.parse::<u64>().unwrap());
+    }
     orders.sort_unstable();
     orders.dedup();
     assert_eq!(orders.len(), 4);
@@ -968,7 +973,7 @@ fn admission_only_inflight_tickets_cannot_override_captured_identity_after_upgra
 }
 
 #[test]
-fn captures_overlap_outside_the_transaction_and_allocation_still_serializes() {
+fn captures_for_different_accounts_overlap_outside_the_transaction_and_allocation_still_serializes() {
     let (dir, _) = open();
     let db = dir.path().join("claims.sqlite");
     let (captured, seen) = std::sync::mpsc::channel();
@@ -977,7 +982,7 @@ fn captures_overlap_outside_the_transaction_and_allocation_still_serializes() {
     let first = std::thread::spawn(move || {
         Store::open(&first_db)
             .unwrap()
-            .capture_read("route", || {
+            .capture_read("route:a", || {
                 captured.send(()).unwrap();
                 wait.recv().unwrap();
                 Ok("identity-x")
@@ -989,7 +994,7 @@ fn captures_overlap_outside_the_transaction_and_allocation_still_serializes() {
     let second = std::thread::spawn(move || {
         Store::open(&db)
             .unwrap()
-            .capture_read("route", || {
+            .capture_read("route:b", || {
                 second_captured.send(()).unwrap();
                 Ok("identity-y")
             })

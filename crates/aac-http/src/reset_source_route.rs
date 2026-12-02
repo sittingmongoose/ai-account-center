@@ -2066,6 +2066,13 @@ mod tests {
         }
     }
     #[test]
+    fn already_running_capture_never_falls_back_to_another_host() {
+        // The per-account capture lease is per account, not per host: while one capture
+        // runs, the read must say so honestly instead of trying the next host.
+        assert!(!claude_read_fallback_allowed("already-running"));
+    }
+
+    #[test]
     fn mac_only_claude_profile_resolves_for_reset_claims() {
         let root = tempfile::tempdir().unwrap();
         std::fs::write(

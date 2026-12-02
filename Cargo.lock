@@ -256,6 +256,7 @@ dependencies = [
 name = "aac-status"
 version = "0.1.0"
 dependencies = [
+ "aac-core",
  "aac-files",
  "aac-num",
  "aac-presentation",
