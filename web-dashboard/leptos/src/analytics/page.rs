@@ -669,6 +669,7 @@ pub fn composition_key(d: Option<&Value>, zone: &str) -> String {
                     json!([
                         a["id"].as_str().unwrap_or(""),
                         a["status"].as_str().unwrap_or(""),
+                        a["plan"].as_str().unwrap_or(""),
                         windows
                     ])
                 })

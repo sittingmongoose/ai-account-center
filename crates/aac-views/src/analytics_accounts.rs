@@ -267,6 +267,12 @@ pub fn accounts(
         for w in &reported {
             windows.push(window_of(a, w, provider, now)?);
         }
+        if text(a.get("status")) == "needs_sign_in" {
+            for w in &mut windows {
+                w.used = None;
+                w.reset_at = None;
+            }
+        }
         let (email, _) = crate::home::account_name(a, "Identity unavailable");
         out.push(Account {
             id: id.to_owned(),
