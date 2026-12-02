@@ -221,6 +221,50 @@ fn a_resumed_archive_prepares_one_private_seekable_copy() {
     );
 }
 
+
+#[test]
+fn decoded_copy_is_removed_after_a_warm_read_finishes() {
+    let home = tempfile::tempdir().unwrap();
+    let ccs = home.path().join("test-ccs");
+    fs::create_dir(&ccs).unwrap();
+    let env = persistent_env(home.path(), &ccs);
+    write_log(home.path(), 120, 16_000, "gpt-6.1-sol", true);
+    let mut prints = Map::new();
+    let mut totals = Totals::default();
+    for _ in 0..2 {
+        assert!(!persistent_step(home.path(), &env, &mut prints, &mut totals, 60_000, Some(25)).0);
+    }
+
+    let cache = ccs.join("analytics-scan-index-v1-decoded");
+    assert_eq!(fs::read_dir(&cache).unwrap().count(), 1);
+    assert_ne!(saved_through(&prints) % 32, 0);
+    assert!(persistent_step(home.path(), &env, &mut prints, &mut totals, 60_000, None).0);
+    assert_eq!(totals.sessions[4], 120);
+    assert_eq!(fs::read_dir(&cache).unwrap().count(), 0, "completed copy remains");
+}
+
+#[test]
+fn deleted_archive_loses_its_decoded_copy_without_another_resume() {
+    let home = tempfile::tempdir().unwrap();
+    let ccs = home.path().join("test-ccs");
+    fs::create_dir(&ccs).unwrap();
+    let env = persistent_env(home.path(), &ccs);
+    let (source, _) = write_log(home.path(), 120, 16_000, "gpt-6.1-sol", true);
+    let mut prints = Map::new();
+    let mut totals = Totals::default();
+    for _ in 0..2 {
+        assert!(!persistent_step(home.path(), &env, &mut prints, &mut totals, 60_000, Some(25)).0);
+    }
+
+    let cache = ccs.join("analytics-scan-index-v1-decoded");
+    assert_eq!(fs::read_dir(&cache).unwrap().count(), 1);
+    fs::remove_file(source).unwrap();
+    let mut ask = protocol::parse_request(br#"{"kinds":["claude"],"minDateMs":1790000000000}"#).unwrap();
+    ask.line_budget = Some(0);
+    protocol::scan_persistent(&ask, home.path(), &env);
+    assert_eq!(fs::read_dir(&cache).unwrap().count(), 0, "deleted archive copy remains");
+}
+
 #[test]
 fn a_corrupted_archive_invents_no_usage_and_reports_partial() {
     let home = tempfile::tempdir().unwrap();

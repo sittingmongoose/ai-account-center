@@ -1610,6 +1610,117 @@ mod tests {
         assert_eq!(calls_saved[1].3["ccsDir"], json!(root));
     }
 
+    #[tokio::test]
+    async fn step3_codex_looks_for_missing_pins_on_the_next_registered_computer() {
+        let dir = tempfile::tempdir().expect("fixture root");
+        let owners = aac_files::registry::Owners::defaults(
+            aac_files::registry::rows().expect("bundled private files"),
+        );
+        let pins = ["work", "primary", "unavailable"]
+            .into_iter()
+            .zip(['a', 'b', 'c'])
+            .map(|(name, key)| {
+                (
+                    name.to_owned(),
+                    aac_files::login_rollback::CodexPin {
+                        identity: key.to_string().repeat(64),
+                        email: "fixture@example.test".into(),
+                    },
+                )
+            })
+            .collect();
+        let profiles = ["work", "primary", "unavailable"]
+            .into_iter()
+            .map(|name| SavedCodex {
+                name: name.into(),
+                last_used: String::new(),
+                label: None,
+            })
+            .collect();
+        let login = |key: char, locator: char, selectors: &[&str]| {
+            json!({
+                "locator": locator.to_string().repeat(64),
+                "selectors": selectors,
+                "identity": {"kind": "codex-principal-v1", "key": key.to_string().repeat(64)},
+                "revision": "9".repeat(64),
+                "email": "fixture@example.test",
+                "plan": "pro"
+            })
+        };
+        let mut producer = Producer::new(dir.path().to_path_buf(), owners).with_home(None);
+        producer.dashboard_computer_fixture = Some(None);
+        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let recorded = calls.clone();
+        producer.ask_fixture = Some(Arc::new(move |platform, alias, verb, args| {
+            assert_eq!(platform, "ubuntu");
+            assert!(args.get("ccsDir").is_none());
+            let host = alias.expect("off-host computer");
+            recorded.lock().unwrap().push((host.to_owned(), verb.to_owned()));
+            if verb == "failover-inventory" {
+                let candidates = match host {
+                    "ubuntu" => vec![login('b', '2', &["t3"])],
+                    "odroid" => vec![
+                        login('a', '3', &["codex-profile:work", "t3"]),
+                        login('d', '4', &["t3"]),
+                    ],
+                    "1070ti" => vec![login('a', '5', &["t3"]), login('b', '6', &["t3"])],
+                    "nas1" => return Err("transport fixture unavailable"),
+                    _ => panic!("unexpected host"),
+                };
+                return Ok(json!({"version":1,"action":"inventory","candidates":candidates}));
+            }
+            let locator = args["candidate"]["locator"].as_str().expect("collect locator");
+            let failure = match host {
+                "ubuntu" if locator == "2".repeat(64) => Some("needs_sign_in"),
+                "1070ti" if locator == "5".repeat(64) => None,
+                _ => panic!("wrong host or login for collect"),
+            };
+            Ok(json!({
+                "version": 1,
+                "action": "collect",
+                "candidate": args["candidate"],
+                "failureCode": failure,
+                "sample": failure.is_none().then(|| json!({
+                    "provider": "codex",
+                    "platform": "ubuntu",
+                    "status": "ok",
+                    "sampledAt": "2026-11-29T14:00:00.000Z",
+                    "fetchedAt": "2026-11-29T14:00:00.000Z",
+                    "windows": [{
+                        "key": "five_hour",
+                        "label": "5-hour usage",
+                        "usedPercent": 18.0,
+                        "remainingPercent": 82.0,
+                        "resetAt": "2026-11-29T19:00:00.000Z",
+                        "windowMinutes": 300
+                    }]
+                }))
+            }))
+        }));
+
+        let rows = producer
+            .codex_rows(
+                profiles,
+                &HashMap::new(),
+                1_795_280_400_000,
+                codex_instances::Mode::Instance(pins),
+            )
+            .await;
+        assert_eq!(rows[0]["status"], "ok");
+        assert_eq!(rows[0]["source"], "Codex T3 login on 1070ti");
+        assert_eq!(rows[0]["windows"][0]["usedPercent"], 18.0);
+        assert_eq!(rows[1]["status"], "needs_sign_in");
+        assert_eq!(rows[2]["status"], "unavailable");
+        let calls = calls.lock().unwrap();
+        let inventories: Vec<_> = calls
+            .iter()
+            .filter(|(_, verb)| verb == "failover-inventory")
+            .map(|(host, _)| host.as_str())
+            .collect();
+        assert_eq!(inventories, ["ubuntu", "odroid", "1070ti", "nas1"]);
+        assert_eq!(calls.iter().filter(|(_, verb)| verb == "failover-collect").count(), 2);
+    }
+
     /// Round-2 Findings 2 & 3 (usage): off-host step-3 Codex usage refuses YAML sequence tables,
     /// Hostname/transport overrides, IPv6 routes, and renewal-alias != dashboard-alias with an
     /// unavailable row naming the plain reason and zero agent calls; plain matching alias works.
