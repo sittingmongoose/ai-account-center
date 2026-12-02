@@ -51,7 +51,7 @@ export const tests = {
 		const tall = await t.page.locator(ROWS).first().evaluate((el) => el.getBoundingClientRect().height);
 		await t.check('a phone row is three short lines, four when a value wraps', tall > 30 && tall < 85, tall);
 		const measured = await t.page.evaluate((rows) => {
-			const names = ['lg-comp', 'lg-tool', 'lg-ends', 'lg-kind', 'lg-where', 'lg-renew'];
+			const names = ['lg-comp', 'lg-tool', 'lg-ends', 'lg-kind', 'lg-where', 'lg-renew', 'lg-h'];
 			const cells = [...document.querySelectorAll(rows)].flatMap((row) => [...row.children].filter((c) => names.some((n) => c.classList.contains(n))));
 			const textWidth = (el) => {
 				const range = document.createRange();
@@ -60,7 +60,26 @@ export const tests = {
 			};
 			return { cells: cells.length, cut: cells.filter((c) => c.scrollWidth > c.clientWidth + 1 || textWidth(c) > c.clientWidth + 1).map((c) => `${c.textContent} ${Math.round(textWidth(c))}/${c.clientWidth}`) };
 		}, ROWS);
-		await t.check('no value under the account is cut at 390', measured.cells === FIXTURE.rows.length * 6 && measured.cut.length === 0, JSON.stringify(measured));
+		await t.check('no value or health word is cut at 390', measured.cells === FIXTURE.rows.length * 7 && measured.cut.length === 0, JSON.stringify(measured));
+		const longest = await t.page.evaluate((rows) => {
+			const row = document.querySelector(rows);
+			const words = { 'lg-h': ['Another computer answered', 'Another login under this id', 'Keychain not readable'], 'lg-renew': ['AAC runner on Ubuntu'] };
+			const found = [];
+			for (const [cls, list] of Object.entries(words)) {
+				const cell = row.querySelector(`:scope > .${cls}`);
+				const before = cell.textContent;
+				for (const word of list) {
+					cell.textContent = word;
+					const range = document.createRange();
+					range.selectNodeContents(cell);
+					const width = range.getBoundingClientRect().width;
+					if (cell.scrollWidth > cell.clientWidth + 1 || width > cell.clientWidth + 1) found.push(`${word} ${Math.round(width)}/${cell.clientWidth}`);
+				}
+				cell.textContent = before;
+			}
+			return found;
+		}, ROWS);
+		await t.check('the longest health and renewer words the server sends wrap instead of being cut at 390', longest.length === 0, JSON.stringify(longest));
 		const renewers = await t.page.locator(`${ROWS} .lg-renew`).allInnerTexts();
 		await t.check('every renewer reads in full at 390', renewers.length === FIXTURE.rows.length && renewers.every((r, i) => r.replace(/\s+/g, ' ') === FIXTURE.rows[i].renewer), renewers);
 		const dates = t.page.locator(`${ROWS} .lg-dates time`);

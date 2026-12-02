@@ -368,10 +368,22 @@ fn scan_host(row: &Value) -> Option<String> {
     name(row.get("machine")).or_else(|| name(row.get("platform")))
 }
 
+const UNREAD_SCAN_ERRORS: [&str; 3] = [
+    "collection unavailable",
+    "no collection route from this host",
+    "expiry times unreadable",
+];
+
 fn scan_incomplete(row: &Value) -> bool {
-    row.get("provider").and_then(Value::as_str) == Some("claude")
-        && row.get("name").and_then(Value::as_str) == Some("saved-profiles")
-        && row.get("configDir").and_then(Value::as_str) == Some("discovery")
+    let claude = row.get("provider").and_then(Value::as_str) == Some("claude");
+    let discovery = row.get("name").and_then(Value::as_str) == Some("saved-profiles")
+        && row.get("configDir").and_then(Value::as_str) == Some("discovery");
+    let unread = row.get("state").and_then(Value::as_str) == Some("unavailable")
+        && row
+            .get("error")
+            .and_then(Value::as_str)
+            .is_some_and(|error| UNREAD_SCAN_ERRORS.iter().any(|e| error.contains(e)));
+    claude && (discovery || unread)
 }
 
 fn scan_row(
@@ -463,10 +475,12 @@ fn delivered_row(
         .filter(|words| words != "Not on the Accounts page")
         .or_else(|| text(Some(&Value::String(login.account.clone())), 128))
         .unwrap_or_else(|| "Unnamed account".into());
+    let matches = state == "ok";
     let ends = instant(
         login
             .expires_at
             .as_ref()
+            .filter(|_| matches)
             .map(|at| Value::String(at.clone()))
             .as_ref(),
     );
@@ -477,7 +491,8 @@ fn delivered_row(
             "unknown" => ("unknown", "End not known"),
             _ => ("ok", "Delivered"),
         },
-        "differs" => ("needs_you", "Older copy here"),
+        "differs" if login.fingerprint.is_empty() => ("needs_you", "Computers disagree"),
+        "differs" => ("needs_you", "Different copy here"),
         "unreadable" => ("unknown", "Not readable"),
         "other-account" => ("needs_you", "Another login under this id"),
         "wrong-computer" => ("needs_you", "Another computer answered"),
@@ -499,7 +514,7 @@ fn delivered_row(
         kind_label: if claude { "Static token" } else { "API key" }.into(),
         ends_text: match &ends {
             Some((_, at)) => relative(*at, now),
-            None if claude => "Not known".into(),
+            None if claude || !matches => "Not known".into(),
             None => "No set end".into(),
         },
         ends_at: ends.map(|(iso, _)| iso),
@@ -507,6 +522,7 @@ fn delivered_row(
         health: health.into(),
         health_text: health_text.into(),
         last_renewal: instant(Some(&Value::String(delivered_at.to_owned())))
+            .filter(|_| matches)
             .map(|(_, at)| format!("delivered {}", ago(at, now)))
             .unwrap_or_default(),
         ..LoginRow::default()
@@ -1245,8 +1261,12 @@ mod tests {
         assert_eq!(view.rows[2].health_text, "Keychain not readable");
         assert_eq!(view.counts.needs_you, 1);
         assert_eq!(view.counts.expiring, 1);
-        assert_eq!(view.notes.len(), 1);
+        assert_eq!(view.notes.len(), 2, "{:?}", view.notes);
         assert!(view.notes[0].contains("sign-in scan"), "{:?}", view.notes);
+        assert_eq!(
+            view.notes[1],
+            "The sign-in scan on Ubuntu was incomplete: some of its Claude profiles may be missing."
+        );
         let out = serde_json::to_string(&view).expect("test value");
         assert!(
             !out.contains(".claude-me") && !out.contains("auth.json"),
@@ -1366,6 +1386,9 @@ mod tests {
         assert_eq!(nas1.id, "static:0a1b2c3d:nas1");
         assert_eq!(nas1.health, "unknown");
         assert_eq!(nas1.health_text, "Not readable");
+        assert_eq!(nas1.ends_at, None);
+        assert_eq!(nas1.ends_text, "Not known");
+        assert_eq!(nas1.last_renewal, "");
         let mac = &view.rows[1];
         assert_eq!(mac.id, "static:0a1b2c3d:mac");
         assert_eq!(mac.account, "me@example.com");
@@ -1381,6 +1404,75 @@ mod tests {
         assert_eq!(mac.last_renewal, "delivered 3 days ago");
         let out = serde_json::to_string(&view).expect("test value");
         assert!(!out.contains("b5d781900a1859d1"), "{out}");
+    }
+
+    #[test]
+    fn fix_m1_only_a_matching_copy_carries_the_end_and_a_different_copy_is_not_called_older() {
+        let mut key = delivered("api-key", "zai", Some(iso(NOW + 30 * DAY_MS)), "ok");
+        for (holder, state) in key.holders.iter_mut().zip(["differs", "unchecked"]) {
+            holder.state = state.into();
+            holder.fingerprint = "sha256:5566778899aabbcc".into();
+        }
+        for state in ["other-account", "wrong-computer"] {
+            key.holders.push(aac_api::login_delivery::LoginHolder {
+                computer: format!("{state}-host"),
+                delivered_at: iso(NOW - DAY_MS),
+                state: state.into(),
+                ..Default::default()
+            });
+        }
+        let view = compose(&[], None, &[], &[key.clone()], NOW);
+        let statics: Vec<&LoginRow> = view.rows.iter().filter(|r| r.kind == "static").collect();
+        assert_eq!(statics.len(), 4);
+        for row in &statics {
+            assert_eq!(row.ends_at, None, "{}", row.id);
+            assert_eq!(row.ends_text, "Not known", "{}", row.id);
+            assert_eq!(row.last_renewal, "", "{}", row.id);
+        }
+        let mac = statics
+            .iter()
+            .find(|r| r.id == "static:0a1b2c3d:mac")
+            .expect("test value");
+        assert_eq!(mac.health_text, "Different copy here");
+        assert!(
+            !serde_json::to_string(&view)
+                .expect("test value")
+                .contains("Older copy")
+        );
+        key.fingerprint = String::new();
+        let view = compose(&[], None, &[], &[key], NOW);
+        let mac = view
+            .rows
+            .iter()
+            .find(|r| r.id == "static:0a1b2c3d:mac")
+            .expect("test value");
+        assert_eq!(mac.health_text, "Computers disagree");
+    }
+
+    #[test]
+    fn fix_m2_a_computer_the_scan_could_not_read_gets_a_note_and_no_row() {
+        let sign_in = [
+            json!({"name": "nas1", "provider": "claude", "platform": "nas1", "machine": "nas1",
+                   "state": "unavailable", "fixCommand": "", "error": "collection unavailable"}),
+            json!({"name": "ubuntu", "provider": "claude", "platform": "ubuntu", "machine": "ubuntu",
+                   "state": "unavailable", "fixCommand": "", "error": "no collection route from this host"}),
+            json!({"name": "nas1", "provider": "claude", "platform": "nas1", "machine": "nas1",
+                   "state": "unavailable", "fixCommand": "", "error": "collection unavailable"}),
+        ];
+        let view = compose(&[], None, &sign_in, &[], NOW);
+        assert!(view.rows.is_empty(), "{:?}", view.rows);
+        let unread: Vec<&String> = view
+            .notes
+            .iter()
+            .filter(|n| n.starts_with("The sign-in scan on"))
+            .collect();
+        assert_eq!(
+            unread,
+            [
+                "The sign-in scan on Nas1 was incomplete: some of its Claude profiles may be missing.",
+                "The sign-in scan on Ubuntu was incomplete: some of its Claude profiles may be missing."
+            ]
+        );
     }
 
     #[test]
