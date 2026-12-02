@@ -4,9 +4,9 @@
 //! not change (the line readers' unsent rule, for databases). Synthetic homes only.
 
 use aac_usage::{discover::Env, protocol, util};
-use rusqlite::Connection;
+use rusqlite::{Connection, params};
 use serde_json::{Value, json};
-use std::{fs, path::Path};
+use std::{collections::BTreeSet, fs, path::Path, time::UNIX_EPOCH};
 
 fn scan(home: &Path, kinds: &[&str], prior: Option<&Value>, messages: bool) -> Value {
     scan_from(home, kinds, prior, messages, 0)
@@ -346,8 +346,12 @@ fn zcode_capped_store_continues_on_the_next_scan() {
     let rest = messages(&second);
     assert_eq!(
         rest.len(),
-        1,
-        "only the capped row, never the sent mark row again: {second}"
+        2,
+        "the capped row and one replay of the last delivered row: {second}"
+    );
+    assert!(
+        rest.iter().any(|m| m["at"] == 1_794_430_879_999u64),
+        "the resume is inclusive at the last delivered millisecond: {rest:?}"
     );
     assert!(
         rest.iter().any(|m| m["at"] == 1_794_430_880_000u64),
@@ -1261,4 +1265,67 @@ fn cursor_incremental_messages_false_pass_keeps_the_mark() {
     let sent = messages(&after);
     assert_eq!(sent.len(), 1, "{after}");
     assert_eq!(sent[0]["key"], key16("aac-msg-v1:cursor:run-three").as_str());
+}
+
+fn zcode_fixture_key(session: &str, ms: i64) -> String {
+    key16(&format!(
+        "aac-msg-v1:zcode:z:{session}|{ms}|fixture-model|fixture-provider|[10, 1, 0, 0]|0"
+    ))
+}
+
+fn message_keys(answer: &Value) -> BTreeSet<String> {
+    messages(answer)
+        .iter()
+        .map(|value| value["key"].as_str().unwrap_or("").to_string())
+        .collect()
+}
+
+#[test]
+fn zcode_late_row_at_the_last_delivered_millisecond_survives_the_cut() {
+    let home = tempfile::tempdir().unwrap();
+    let db = home.path().join(".zcode/cli/db/db.sqlite");
+    fs::create_dir_all(db.parent().unwrap()).unwrap();
+    let mut conn = Connection::open(&db).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE model_usage (session_id TEXT, model_id TEXT, provider_id TEXT,
+          started_at INTEGER, input_tokens INTEGER, output_tokens INTEGER,
+          cache_read_input_tokens INTEGER, cache_creation_input_tokens INTEGER);",
+    )
+    .unwrap();
+    let last_delivered = UNIX_EPOCH.elapsed().unwrap().as_millis() as i64 - 7_200_000;
+    let first_omitted = last_delivered + 3_600_000;
+    let insert = "INSERT INTO model_usage VALUES (?1, 'fixture-model', 'fixture-provider', ?2, 10, 1, 0, 0)";
+    let tx = conn.transaction().unwrap();
+    {
+        let mut statement = tx.prepare(insert).unwrap();
+        for n in 0..20_000i64 {
+            statement
+                .execute(params![
+                    format!("fixture-session-{:02}", n % 16),
+                    last_delivered - (19_999 - n) * 60_000
+                ])
+                .unwrap();
+        }
+        statement.execute(params!["later-session", first_omitted]).unwrap();
+    }
+    tx.commit().unwrap();
+
+    let first = scan(home.path(), &["zcode"], None, true);
+    let mut delivered = message_keys(&first);
+    assert_eq!(delivered.len(), 20_000);
+    assert_eq!(first["messagesCut"], true, "{first}");
+    assert!(delivered.contains(&zcode_fixture_key("fixture-session-15", last_delivered)));
+    conn.execute(insert, params!["late-session", last_delivered]).unwrap();
+
+    let second = scan(home.path(), &["zcode"], Some(&first), true);
+    delivered.extend(message_keys(&second));
+    let third = scan(home.path(), &["zcode"], Some(&second), true);
+    delivered.extend(message_keys(&third));
+    assert!(
+        delivered.contains(&zcode_fixture_key("late-session", last_delivered)),
+        "a row inserted at the last delivered millisecond after the cut is sent: {second}"
+    );
+    assert!(delivered.contains(&zcode_fixture_key("later-session", first_omitted)));
+    assert_eq!(delivered.len(), 20_002);
+    assert!(messages(&third).is_empty(), "steady state must be quiet: {third}");
 }

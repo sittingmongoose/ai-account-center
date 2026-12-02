@@ -1576,8 +1576,9 @@ fn bounded_bytes_hours_only_fallback_keeps_old_files_unsettled_until_messages_se
     );
     let fp1 = print(&answer1);
     let first_turn = (HEADER.len() + MODEL.len() + 2) as u64;
-    assert!(
-        fp1["msgThrough"].as_u64().is_some_and(|through| through <= first_turn),
+    assert_eq!(
+        fp1["msgThrough"].as_u64(),
+        Some(first_turn),
         "hours-only fallback must rewind the fresh print to its first dropped message: {fp1}"
     );
     assert!(
@@ -1710,10 +1711,16 @@ fn hours_only_fallback_keeps_the_cursor_of_a_file_whose_messages_were_already_se
     ))
     .expect("answer after the fallback");
     let sent = after["messages"].as_array().expect("messages after the fallback");
-    let sent_key = aac_usage::util::filekey("codex", &sent_path);
+    let sent_key = aac_usage::read::codex::file_key_for("fallback-sent");
+    let grown_key = aac_usage::read::codex::file_key_for("fallback-grown");
     assert!(
         !sent.iter().any(|m| m["f"] == sent_key.as_str()),
         "a file whose messages were all sent before the fallback is not sent again: {after}"
     );
     assert_eq!(sent.len(), 1, "only the grown file's new turn: {after}");
+    assert_eq!(
+        sent[0]["f"],
+        grown_key.as_str(),
+        "the one message is the grown file's: {after}"
+    );
 }

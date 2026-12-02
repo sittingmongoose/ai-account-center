@@ -323,15 +323,13 @@ fn scan_db(collector: &mut Collector, db: &Path, immutable: bool) -> &'static st
                     tokens[2],
                     tokens[3]
                 );
-                if started != mark.0 {
-                    mark = (started, 0);
-                }
+                let at = if started == mark.0 { mark } else { (started, 0) };
                 let ordinal = seen.entry(unit.clone()).or_default();
                 let nth = *ordinal;
                 *ordinal += 1;
                 if skip > 0 && started == bound {
                     skip -= 1;
-                    mark.1 += 1;
+                    mark = (at.0, at.1 + 1);
                     continue;
                 }
                 let key = util::sha256_hex(format!("aac-msg-v1:zcode:{unit}|{nth}").as_bytes())[..16].to_string();
@@ -352,7 +350,7 @@ fn scan_db(collector: &mut Collector, db: &Path, immutable: bool) -> &'static st
                     // The answer cap took this row: stop here; the mark below resumes at it.
                     return Ok(false);
                 }
-                mark.1 += 1;
+                mark = (at.0, at.1 + 1);
             }
             Ok(true)
         })();
