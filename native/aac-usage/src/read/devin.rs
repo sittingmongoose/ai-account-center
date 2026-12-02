@@ -144,11 +144,16 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
     // message time itself may come from the reply's own stamp). Completed changed-store
     // resumes look back 30 minutes (matching seconds vs milliseconds) so streaming replies and
     // overlapping sessions still emit; cap-cut resumes stay exact and inclusive at the mark.
+    // A window that moved earlier than the one the mark was chosen for re-reads every row in
+    // the new window: the later mark must not gate replies it never covered.
+    let widened = sqlite::window_widened(collector, "devin", &filekey);
     let (prior_mark, lookback) = collector
         .store_message_mark("devin", &filekey)
         .map(|(mark, complete)| (mark as i64, complete))
         .unwrap_or((i64::MIN, false));
-    let floor = if lookback {
+    let floor = if widened {
+        i64::MIN
+    } else if lookback {
         let window = if prior_mark > 1_000_000_000_000 {
             Collector::STORE_RESUME_LOOKBACK_MS
         } else {

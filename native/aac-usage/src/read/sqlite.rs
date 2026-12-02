@@ -139,6 +139,16 @@ pub fn note_db(collector: &mut Collector, kind: &str, filekey: &str, mut current
     unchanged
 }
 
+/// True when this scan's window starts earlier than the one the prior print was read with. The
+/// prior print's message cursor was chosen for the narrower window, so it may sit past rows this
+/// scan now includes; a reader resuming from it must re-read the newly covered range instead.
+pub fn window_widened(collector: &Collector, kind: &str, filekey: &str) -> bool {
+    collector
+        .prior_print(kind, filekey)
+        .and_then(PriorPrint::sqlite_min_date_ms)
+        .is_some_and(|previous| previous > collector.min_date_ms)
+}
+
 /// A non-negative whole number from a JSON-extracted SQLite value (integers, or reals that are).
 /// A missing counter (NULL) is not a number: the record is unreadable, never 0 (FIX-ROUND-BIG 5).
 pub fn count(value: &rusqlite::types::Value) -> Option<u64> {

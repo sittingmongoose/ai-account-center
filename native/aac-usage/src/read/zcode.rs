@@ -72,6 +72,27 @@ fn text(value: &Sql) -> Option<Value> {
     }
 }
 
+/// A message resume mark packs the last sent row's `started_at` (milliseconds) above a count of
+/// the rows already sent at that same millisecond. The count breaks the tie a bare timestamp
+/// cannot: with more rows in one millisecond than the answer cap, an inclusive timestamp resume
+/// would repeat the capped page forever. A release-66 mark holds only the timestamp (its shifted
+/// value stays below `1_000_000_000`), so it decodes as itself with no tie.
+const MSG_TIE_BITS: u32 = 22;
+const MSG_TIE_MASK: u64 = (1 << MSG_TIE_BITS) - 1;
+
+fn mark_of(started: i64, tie: u64) -> u64 {
+    ((started.max(0) as u64) << MSG_TIE_BITS) | tie.min(MSG_TIE_MASK)
+}
+
+fn mark_split(mark: u64) -> (i64, u64) {
+    let started = mark >> MSG_TIE_BITS;
+    if started >= 1_000_000_000 {
+        (started as i64, mark & MSG_TIE_MASK)
+    } else {
+        (mark as i64, 0)
+    }
+}
+
 fn scan_db(collector: &mut Collector, db: &Path, immutable: bool) -> &'static str {
     let filekey = util::filekey("zcode", db);
     // Only probed databases reach here, so a print that cannot be taken is a named read
@@ -234,20 +255,26 @@ fn scan_db(collector: &mut Collector, db: &Path, immutable: bool) -> &'static st
     // the cells' rule: the boundary hour the hour rows drop whole sends no messages either.
     if collector.messages_wanted && collector.capture.is_none() {
         let window = (collector.min_date_ms + 3_599_999).div_euclid(3_600_000) * 3_600_000;
-        let (prior_mark, lookback) = collector
-            .store_message_mark("zcode", &filekey)
-            .map(|(mark, complete)| (mark as i64, complete))
-            .unwrap_or((i64::MIN, false));
+        let (prior_mark, prior_tie, lookback) = match collector.store_message_mark("zcode", &filekey) {
+            Some((mark, complete)) => {
+                let (started, tie) = mark_split(mark);
+                (started, tie, complete)
+            }
+            None => (i64::MIN, 0, false),
+        };
         // Completed changed-store resumes look back 30 minutes so slower overlapping turns
         // stamped before the shared watermark still emit (Store key dedupe absorbs repeats).
-        // Cap-cut resumes stay exact and inclusive at the mark.
+        // Cap-cut resumes stay exact and inclusive at the mark, and count how many rows at that
+        // millisecond were already sent so a tie larger than the answer cap still advances.
         let floor = if lookback {
             prior_mark.saturating_sub(Collector::STORE_RESUME_LOOKBACK_MS)
         } else {
             prior_mark
         };
         let bound = floor.max(window);
-        let mut mark = bound;
+        let mut skip = if !lookback && bound == floor { prior_tie } else { 0 };
+        // The last position sent, as (timestamp, rows sent at that timestamp).
+        let mut mark = (bound, 0u64);
         // Streamed like Devin's replies: an ungrouped history is never held whole.
         let sent = (|| -> rusqlite::Result<bool> {
             let connection = open(db, immutable, collector.deadline())?;
@@ -299,9 +326,19 @@ fn scan_db(collector: &mut Collector, db: &Path, immutable: bool) -> &'static st
                     tokens[2],
                     tokens[3]
                 );
+                if started != mark.0 {
+                    mark = (started, 0);
+                }
                 let ordinal = seen.entry(unit.clone()).or_default();
-                let key = util::sha256_hex(format!("aac-msg-v1:zcode:{unit}|{ordinal}").as_bytes())[..16].to_string();
+                let nth = *ordinal;
                 *ordinal += 1;
+                if skip > 0 && started == bound {
+                    // Sent by an earlier cap-cut scan; the key's ordinal still advanced above.
+                    skip -= 1;
+                    mark.1 += 1;
+                    continue;
+                }
+                let key = util::sha256_hex(format!("aac-msg-v1:zcode:{unit}|{nth}").as_bytes())[..16].to_string();
                 let before = collector.messages.len();
                 collector.message(
                     "zcode",
@@ -319,7 +356,7 @@ fn scan_db(collector: &mut Collector, db: &Path, immutable: bool) -> &'static st
                     // The answer cap took this row: stop here; the mark below resumes at it.
                     return Ok(false);
                 }
-                mark = mark.max(started);
+                mark.1 += 1;
             }
             Ok(true)
         })();
@@ -328,8 +365,14 @@ fn scan_db(collector: &mut Collector, db: &Path, immutable: bool) -> &'static st
                 if collector.expired() {
                     collector.truncated = true;
                 }
-                let next_mark = if complete { mark.max(prior_mark) } else { mark };
-                collector.note_store_message_mark("zcode", &filekey, next_mark.max(0) as u64, complete);
+                // A complete send resumes by timestamp alone (with its lookback); only a cap-cut
+                // mark needs the tie count.
+                let next_mark = if complete {
+                    mark_of(mark.0.max(prior_mark), 0)
+                } else {
+                    mark_of(mark.0, mark.1)
+                };
+                collector.note_store_message_mark("zcode", &filekey, next_mark, complete);
             }
             Err(_) => {
                 // The grouped reads above already answered; a failed record read never

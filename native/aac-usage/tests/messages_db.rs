@@ -344,10 +344,10 @@ fn zcode_capped_store_continues_on_the_next_scan() {
     assert_eq!(first["messagesCut"], true, "{first}");
     let second = scan(home.path(), &["zcode"], Some(&first), true);
     let rest = messages(&second);
-    assert!(
-        rest.len() <= 2,
-        "the mark row may repeat, nothing else may: {}",
-        rest.len()
+    assert_eq!(
+        rest.len(),
+        1,
+        "only the capped row, never the sent mark row again: {second}"
     );
     assert!(
         rest.iter().any(|m| m["at"] == 1_794_430_880_000u64),
@@ -671,8 +671,12 @@ fn zcode_future_dated_row_is_skipped_and_does_not_poison_mark() {
         .values()
         .next()
         .unwrap();
+    // The mark packs the last sent started_at above its same-millisecond tie count; the future
+    // row contributes neither, so its millisecond is absent from the mark.
+    let through = fp1["msgThrough"].as_u64().expect("msgThrough");
     assert_eq!(
-        fp1["msgThrough"], 1_794_430_860_000u64,
+        through >> 22,
+        1_794_430_860_000u64,
         "future row must not poison msgThrough: {fp1}"
     );
 
@@ -904,4 +908,253 @@ fn antigravity_messages_false_changed_read_preserves_mark_and_sends_new_step() {
 
     let pass4 = scan(home.path(), &["antigravity"], Some(&pass3), true);
     assert!(messages(&pass4).is_empty(), "steady state must be quiet: {pass4}");
+}
+
+// ---- Release 67 lows: one-millisecond cap, a widened window, a merged key, Cursor resume ----
+
+#[test]
+fn zcode_store_with_one_millisecond_past_the_cap_continues() {
+    let home = tempfile::tempdir().unwrap();
+    let db = home.path().join(".zcode/cli/db/db.sqlite");
+    fs::create_dir_all(db.parent().unwrap()).unwrap();
+    let mut connection = Connection::open(&db).unwrap();
+    let tx = connection.transaction().unwrap();
+    tx.execute_batch(
+        "CREATE TABLE model_usage (session_id TEXT, model_id TEXT, provider_id TEXT,
+          started_at INTEGER, input_tokens INTEGER, output_tokens INTEGER,
+          cache_read_input_tokens INTEGER, cache_creation_input_tokens INTEGER);",
+    )
+    .unwrap();
+    {
+        let mut insert = tx
+            .prepare(
+                "INSERT INTO model_usage VALUES (?1, 'fixture-model', 'fixture-provider', \
+                 1794430860000, 10, 1, 0, 0)",
+            )
+            .unwrap();
+        for i in 0..20_003i64 {
+            insert.execute([format!("s-{i:05}")]).unwrap();
+        }
+    }
+    tx.commit().unwrap();
+    drop(connection);
+
+    let first = scan(home.path(), &["zcode"], None, true);
+    let sent = messages(&first);
+    assert_eq!(sent.len(), 20_000, "the answer cap");
+    assert_eq!(first["messagesCut"], true, "{first}");
+
+    // Every row shares one started_at: a timestamp-only mark would repeat the same page forever.
+    let second = scan(home.path(), &["zcode"], Some(&first), true);
+    let rest = messages(&second);
+    assert_eq!(
+        rest.len(),
+        3,
+        "the tie mark continues past the capped page instead of repeating it: {second}"
+    );
+    let mut first_keys: Vec<&str> = sent.iter().map(|m| m["key"].as_str().unwrap_or("")).collect();
+    let mut rest_keys: Vec<&str> = rest.iter().map(|m| m["key"].as_str().unwrap_or("")).collect();
+    first_keys.sort();
+    rest_keys.sort();
+    assert!(
+        rest_keys.iter().all(|key| !first_keys.contains(key)),
+        "no page repeats: {rest:?}"
+    );
+
+    let third = scan(home.path(), &["zcode"], Some(&second), true);
+    assert!(messages(&third).is_empty(), "the completed send stays quiet: {third}");
+}
+
+#[test]
+fn devin_widened_window_sends_the_reply_it_now_includes() {
+    let home = devin_home();
+    let db = home.path().join(".local/share/devin/cli/sessions.db");
+    // Two hours before the fixture reply, so the completed send's 30-minute lookback cannot
+    // reach it: only a widened window may emit it.
+    let earlier = json!({"message_id": "m-0", "role": "assistant",
+        "metadata": {"created_at": "2026-09-18T20:48:23.537068954Z", "generation_model": "swe-2-max",
+                     "request_id": "r-m-0",
+                     "metrics": {"input_tokens": 300, "output_tokens": 10,
+                                 "cache_read_tokens": 1000, "cache_creation_tokens": null}}});
+    Connection::open(&db)
+        .unwrap()
+        .execute(
+            "INSERT INTO message_nodes VALUES (0, 'devin-session-1', 'node-0', NULL, ?1, 1789764503, NULL)",
+            [earlier.to_string()],
+        )
+        .unwrap();
+
+    let narrow = scan_from(home.path(), &["devin"], None, true, 1_789_768_000_000);
+    assert_eq!(
+        messages(&narrow).len(),
+        1,
+        "only the reply in the narrow window: {narrow}"
+    );
+
+    let widened = scan_from(home.path(), &["devin"], Some(&narrow), true, 0);
+    let sent = messages(&widened);
+    assert!(
+        sent.iter()
+            .any(|m| m["key"] == key16("aac-msg-v1:devin:devin-session-1:m-0")),
+        "the earlier reply the widened window now covers arrives: {sent:?}"
+    );
+}
+
+#[cfg(unix)]
+fn antigravity_step_ids(connection: &Connection, idx: i64, seconds: u64, field7: Option<&[u8]>, record11: &[u8]) {
+    let mut usage = [
+        field_number(2, 100),
+        field_number(5, 30),
+        field_number(4, 7),
+        field_number(3, 20),
+    ]
+    .concat();
+    if let Some(value) = field7 {
+        usage.extend(field_bytes(7, value));
+    }
+    usage.extend(field_bytes(11, record11));
+    let metadata = [
+        field_bytes(8, &field_number(1, seconds)),
+        field_bytes(24, &field_bytes(12, b"claude-opus-4-6")),
+        field_bytes(9, &usage),
+    ]
+    .concat();
+    connection
+        .execute("INSERT INTO steps VALUES (?1, ?2)", rusqlite::params![idx, metadata])
+        .unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn antigravity_later_record_cannot_rename_a_merged_step() {
+    let home = antigravity_home();
+    let first = scan(home.path(), &["antigravity"], None, true);
+    assert_eq!(messages(&first).len(), 1, "{first}");
+    assert_eq!(
+        messages(&first)[0]["key"],
+        key16("aac-msg-v1:antigravity:antigravity:11:rec-1").as_str()
+    );
+
+    // A later record shares 11:rec-1 and names a smaller id in field 7. The merged step keeps
+    // its field-11 identity; the lexicographic minimum would move the key to field 7.
+    let connection = Connection::open(antigravity_db(home.path())).unwrap();
+    antigravity_step_ids(&connection, 2, 1_794_430_920, Some(b"aaa"), b"rec-1");
+    drop(connection);
+
+    let grown = scan(home.path(), &["antigravity"], Some(&first), true);
+    let sent = messages(&grown);
+    let merged = key16("aac-msg-v1:antigravity:antigravity:11:rec-1");
+    let moved = key16("aac-msg-v1:antigravity:antigravity:07:aaa");
+    assert!(
+        sent.iter().any(|m| m["key"] == merged.as_str()),
+        "the merged step keeps the key it was sent with: {sent:?}"
+    );
+    assert!(
+        !sent.iter().any(|m| m["key"] == moved.as_str()),
+        "no key moves to the smaller field-7 id: {sent:?}"
+    );
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64
+}
+
+fn cursor_db(home: &Path) -> std::path::PathBuf {
+    home.join(".cursor/projects/project/sdk-agent-store/store/index.db")
+}
+
+fn cursor_home() -> tempfile::TempDir {
+    let home = tempfile::tempdir().unwrap();
+    let db = cursor_db(home.path());
+    fs::create_dir_all(db.parent().unwrap()).unwrap();
+    Connection::open(&db)
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE runs (run_id TEXT, agent_id TEXT, model TEXT, started_at TEXT,
+              finished_at TEXT, usage_json TEXT);",
+        )
+        .unwrap();
+    home
+}
+
+fn cursor_usage(input: u64) -> String {
+    json!({"inputTokens":input,"outputTokens":20,"cacheReadTokens":0,
+           "cacheWriteTokens":0,"totalTokens":input + 20})
+    .to_string()
+}
+
+fn cursor_run(db: &Path, id: &str, at_ms: i64, input: u64) {
+    Connection::open(db)
+        .unwrap()
+        .execute(
+            "INSERT INTO runs VALUES (?1, 'agent-one', 'fixture-model', ?2, ?2, ?3)",
+            rusqlite::params![id, util::iso_from_ms(at_ms), cursor_usage(input)],
+        )
+        .unwrap();
+}
+
+#[test]
+fn cursor_changed_store_sends_only_the_new_run() {
+    let home = cursor_home();
+    let db = cursor_db(home.path());
+    let now = now_ms();
+    cursor_run(&db, "run-one", now - 3 * 3_600_000, 100);
+    cursor_run(&db, "run-two", now - 2 * 3_600_000, 200);
+    let first = scan(home.path(), &["cursor"], None, true);
+    assert_eq!(messages(&first).len(), 2, "{first}");
+
+    // The store changed by an appended run: its prefix still stands, so only that run is new.
+    cursor_run(&db, "run-three", now - 3_600_000, 300);
+    let grown = scan(home.path(), &["cursor"], Some(&first), true);
+    let sent = messages(&grown);
+    assert_eq!(sent.len(), 1, "only the appended run: {grown}");
+    assert_eq!(sent[0]["key"], key16("aac-msg-v1:cursor:run-three").as_str());
+}
+
+#[test]
+fn cursor_capped_store_continues_past_the_cap_after_a_change() {
+    let home = cursor_home();
+    let db = cursor_db(home.path());
+    let now = now_ms();
+    let mut connection = Connection::open(&db).unwrap();
+    let tx = connection.transaction().unwrap();
+    {
+        let mut insert = tx
+            .prepare("INSERT INTO runs VALUES (?1, 'agent-one', 'fixture-model', ?2, ?2, ?3)")
+            .unwrap();
+        for i in 0..20_001i64 {
+            insert
+                .execute(rusqlite::params![
+                    format!("run-{i:05}"),
+                    util::iso_from_ms(now - 24 * 3_600_000 + i * 1000),
+                    cursor_usage(10),
+                ])
+                .unwrap();
+        }
+    }
+    tx.commit().unwrap();
+    drop(connection);
+
+    let first = scan(home.path(), &["cursor"], None, true);
+    assert_eq!(messages(&first).len(), 20_000, "the answer cap");
+    assert_eq!(first["messagesCut"], true, "{first}");
+
+    // The store changes after the capped send: the rowid mark still resumes after its last
+    // sent row instead of repeating the capped page.
+    cursor_run(&db, "run-extra", now - 3_600_000, 400);
+    let second = scan(home.path(), &["cursor"], Some(&first), true);
+    let rest = messages(&second);
+    assert_eq!(
+        rest.len(),
+        2,
+        "the one capped row and the appended run, not the capped page again: {second}"
+    );
+    assert!(
+        rest.iter()
+            .any(|m| m["key"] == key16("aac-msg-v1:cursor:run-extra").as_str()),
+        "{rest:?}"
+    );
 }

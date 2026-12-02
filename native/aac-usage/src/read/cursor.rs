@@ -487,6 +487,22 @@ enum ReadFull {
     RetryFromZero,
 }
 
+/// Whether a prior Cursor send's prefix still stands after the store changed: every row through
+/// the prior read's last rowid hashes to the digest the prior print recorded. Then each later row
+/// is new (or was never emitted) and messages resume at the prior rowid mark; an edited or
+/// rewritten earlier row fails this, and the read re-sends its window instead (Store key dedupe).
+fn prefix_holds(prior: &crate::prior::PriorPrint, store: &Store, join: &'static str, budget: &mut ReadBudget) -> bool {
+    let Some(end) = prior.read_through().and_then(|through| i64::try_from(through).ok()) else {
+        return false;
+    };
+    let mut prefix = Prefix::default();
+    let read = store.rows(join, true, Bound::Included(end), |rowid, row| {
+        budget.note()?;
+        prefix.note(rowid, row)
+    });
+    read.is_ok() && prefix.last == Some(end) && prior.tail_eq(&prefix.digest())
+}
+
 fn read_full_attempt(
     collector: &mut Collector,
     db: &Path,
@@ -505,7 +521,7 @@ fn read_full_attempt(
     let mut resume_mismatch = false;
     let read: rusqlite::Result<_> = (|| {
         if let Some((join, creation)) = store.schema(collector.capture_cwd, collector.messages_wanted)? {
-            let can_resume_msgs = allow_msg_resume
+            let resumable_prior = allow_msg_resume
                 && collector.messages_wanted
                 && creation.as_deref().is_some_and(|creation| {
                     collector.prior_print("cursor", key).is_some_and(|prior| {
@@ -522,10 +538,21 @@ fn read_full_attempt(
                                 .as_deref()
                                 .is_some_and(|id| prior.file_identity_eq_str(id))
                             && prior.head_eq(creation)
-                            && sqlite::same(Some(prior), &store.print)
                     })
                 });
-            let msg_from = if can_resume_msgs {
+            let same_msgs = resumable_prior
+                && collector
+                    .prior_print("cursor", key)
+                    .is_some_and(|prior| sqlite::same(Some(prior), &store.print));
+            // A store that changed after the send still resumes at its rowid mark while every row
+            // through the prior read's last rowid hashes the same: appended rows are new, a
+            // filled-in or rewritten earlier run is not and re-sends the window (prefix_holds).
+            let changed_msgs = resumable_prior
+                && !same_msgs
+                && collector
+                    .prior_print("cursor", key)
+                    .is_some_and(|prior| prefix_holds(prior, &store, join, budget));
+            let msg_from = if same_msgs || changed_msgs {
                 collector
                     .prior_print("cursor", key)
                     .and_then(|prior| prior.msg_through())
@@ -562,7 +589,7 @@ fn read_full_attempt(
             if let Some(creation) = creation.filter(|_| seal) {
                 store.print.head = creation;
                 finish_print(&mut store.print, prefix, collector.min_date_ms, None);
-                if can_resume_msgs {
+                if same_msgs {
                     let verified = collector.prior_print("cursor", key).is_some_and(|prior| {
                         prior.tail_eq(&store.print.tail)
                             && prior.read_through()
@@ -587,7 +614,9 @@ fn read_full_attempt(
                     } else if let Some(last) = collector.msg_cursor.remove(&("cursor".to_owned(), key.to_owned())) {
                         store.print.msg_through = Some(last.saturating_add(1));
                         store.print.msg_head = None;
-                    } else if can_resume_msgs && let Some(prior) = collector.prior_print("cursor", key) {
+                    } else if (same_msgs || changed_msgs)
+                        && let Some(prior) = collector.prior_print("cursor", key)
+                    {
                         store.print.msg_through = prior.msg_through();
                         store.print.msg_head = prior
                             .msg_head()
@@ -595,7 +624,7 @@ fn read_full_attempt(
                             .map(|head| head.to_hex_string());
                     }
                 }
-            } else if can_resume_msgs {
+            } else if same_msgs || changed_msgs {
                 resume_mismatch = true;
             }
         }
