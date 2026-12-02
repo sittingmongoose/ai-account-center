@@ -299,6 +299,79 @@ fn a_legacy_day_close_and_readings_retirement_preserve_ledgered_messages() {
 }
 
 #[test]
+fn a_failed_ledger_cell_commit_keeps_messages_pending_until_the_retry() {
+    use aac_store::engine::{Config, LogId, Projector};
+    use aac_store::error::{Error, Result};
+    use aac_store::event::Event;
+    use aac_store::log::Finding;
+    use redb::WriteTransaction;
+
+    struct FailLedgerCells;
+    impl Projector for FailLedgerCells {
+        fn name(&self) -> &'static str {
+            "activity"
+        }
+        fn version(&self) -> u32 {
+            activity::ACTIVITY_PROJECTOR_VERSION
+        }
+        fn reads(&self, _: LogId) -> bool {
+            true
+        }
+        fn apply(&self, txn: &WriteTransaction, log: LogId, event: &Event) -> Result<Vec<Finding>> {
+            if log == LogId::Ledger && event.event_type == "activity.cells" {
+                return Err(Error::new("fixture_io", "interrupted before closed-hour cells"));
+            }
+            activity::ActivityProjector.apply(txn, log, event)
+        }
+        fn reset(&self, txn: &WriteTransaction) -> Result<()> {
+            activity::ActivityProjector.reset(txn)
+        }
+    }
+
+    let dir = temp_dir("msg-log-boundary");
+    let engine = Engine::open(&dir, Config::default(), vec![Box::new(FailLedgerCells)]).unwrap();
+    let closed_hour = T0 + 40 * D;
+    let open_hour = closed_hour + D;
+    engine
+        .commit(LogId::Ledger, |batch| {
+            let payload = aac_store::msgpack::from_json(&json!({
+                "day": closed_hour / D, "part": 0, "parts": 1,
+            }))?;
+            batch.push(Event::new("activity.day_closed", open_hour, payload))?;
+            Ok(())
+        })
+        .unwrap();
+    let report = typed(complete(
+        open_hour + H,
+        vec![cell(closed_hour, 17), cell(open_hour, 23)],
+        vec![message(closed_hour, KEY_1, 17, 0), message(open_hour, KEY_2, 23, 0)],
+    ));
+    assert_eq!(
+        activity::ingest(&engine, std::slice::from_ref(&report))
+            .err()
+            .unwrap()
+            .code,
+        "fixture_io"
+    );
+    engine.close().unwrap();
+    drop(engine);
+
+    let engine = open(&dir);
+    let before = activity::hour_totals(
+        &engine,
+        "ubuntu",
+        "codex",
+        (closed_hour / H) as u32,
+        (open_hour / H) as u32,
+    )
+    .unwrap();
+    assert_eq!((before.cells, before.tokens, before.messages), (1, 23, 0));
+    let retried = activity::ingest(&engine, &[report]).unwrap();
+    assert_eq!((retried.put, retried.messages), (1, 2));
+    assert_eq!(messages(&engine, closed_hour, open_hour).len(), 2);
+}
+
+#[test]
 fn malformed_messages_refuse_the_whole_report() {
     let dir = temp_dir("msg-refuse");
     let engine = open(&dir);

@@ -1010,6 +1010,54 @@ fn message_report(
     Ok(Some(report))
 }
 
+/// Finish both hour commits before any outbox entries can be published. The next successful
+/// scan can rebuild its report from the rows kept in the same checkpoint as the outbox.
+fn ingest_live_reports(
+    engine: &aac_store::engine::Engine,
+    reports: &[aac_store::contract::Report],
+) -> aac_store::error::Result<HashSet<usize>> {
+    use aac_store::contract::{MAX_MESSAGES, Report};
+    let result = activity::ingest(engine, reports)?;
+    let refused: HashSet<usize> = result
+        .refused
+        .iter()
+        .filter_map(|r| r["index"].as_u64().map(|i| i as usize))
+        .collect();
+    for (index, report) in reports.iter().enumerate() {
+        if refused.contains(&index) || !matches!(report.state.as_str(), "ok" | "partial") {
+            continue;
+        }
+        let publish = || -> aac_store::error::Result<()> {
+            let messages = scan_state::pending_messages(engine, &report.computer, &report.tool)?;
+            let mut published = Vec::new();
+            for (batch, messages) in messages.chunks(MAX_MESSAGES).enumerate() {
+                let pending = Report {
+                    schema: report.schema.clone(),
+                    computer: report.computer.clone(),
+                    tool: report.tool.clone(),
+                    read_at: report.read_at.clone(),
+                    state: "partial".into(),
+                    messages: messages.to_vec(),
+                    ..Default::default()
+                };
+                published.extend(
+                    activity::ingest_scanner_messages(engine, &pending)?
+                        .into_iter()
+                        .map(|index| batch * MAX_MESSAGES + index),
+                );
+            }
+            scan_state::acknowledge_messages(engine, &report.computer, &report.tool, &published)
+        };
+        if let Err(error) = publish() {
+            tracing::warn!(
+                code = error.code,
+                "Pending Analytics messages could not be saved"
+            );
+        }
+    }
+    Ok(refused)
+}
+
 /// What [`apply_calls`] gave: the applied answers, and the save (None when not saved).
 type Saved = Option<aac_store::error::Result<(scan_state::Written, Option<[u8; 32]>)>>;
 
@@ -1214,20 +1262,6 @@ async fn activity_pass(
     let mut mapped_complete = false;
     'computers: for computer in &computers {
         let host = computer.id.as_str();
-        {
-            let guard = state.lock().unwrap_or_else(|p| p.into_inner());
-            if guard.generation != generation {
-                return;
-            }
-            if let Err(error) = scan_state::drain_messages(engine, host) {
-                tracing::warn!(
-                    code = error.code,
-                    "Pending Analytics messages could not be saved"
-                );
-                states.extend(failed_scan_states(host, &kinds, false));
-                continue;
-            }
-        }
         let mut checkpoint = match scan_state::Checkpoint::load(engine, host) {
             Ok(checkpoint) => checkpoint,
             Err(error) => {
@@ -1437,24 +1471,11 @@ async fn activity_pass(
     if let Some((typed, remember)) = shaped.finish()
         && !typed.is_empty()
     {
-        match activity::ingest(engine, &typed) {
-            Ok(result) => {
-                let refused: HashSet<usize> = result
-                    .refused
-                    .iter()
-                    .filter_map(|r| r["index"].as_u64().map(|i| i as usize))
-                    .collect();
+        match ingest_live_reports(engine, &typed) {
+            Ok(refused) => {
                 guard.ingestor.accept(remember, &refused);
             }
             Err(_) => guard.ingestor.forget(&remember),
-        }
-    }
-    for computer in &computers {
-        if let Err(error) = scan_state::drain_messages(engine, &computer.id) {
-            tracing::warn!(
-                code = error.code,
-                "Pending Analytics messages could not be saved"
-            );
         }
     }
     guard.states = states;
@@ -2498,8 +2519,58 @@ mod tests {
             args.value()["fingerprints"]["codex"]["file"]["msgThrough"],
             640
         );
-        scan_state::drain_messages(&engine, "ubuntu").unwrap();
-        scan_state::drain_messages(&engine, "ubuntu").unwrap();
+        let pending = || scan_state::pending_messages(&engine, "ubuntu", "codex").unwrap();
+        assert_eq!(pending().len(), 1);
+        let mut report: aac_store::contract::Report = serde_json::from_value(json!({
+            "schema": aac_store::contract::REPORT_SCHEMA,
+            "computer": "ubuntu", "tool": "codex", "readAt": aac_store::usage::iso(now),
+            "state": "partial",
+        }))
+        .unwrap();
+        // A restart and a report for this source alone are insufficient to publish messages.
+        assert!(
+            ingest_live_reports(&engine, std::slice::from_ref(&report))
+                .unwrap()
+                .is_empty()
+        );
+        assert!(activity::dump_messages(&engine).unwrap().is_empty());
+        assert_eq!(pending().len(), 1);
+
+        let hour = (now - 1000).div_euclid(DAY / 24) * (DAY / 24);
+        report.cells = serde_json::from_value(json!([{
+            "hour": aac_store::usage::iso(hour), "modelRaw": "gpt-6",
+            "inputTokens": 7, "outputTokens": 0, "cacheCreationTokens": 0, "cacheReadTokens": 0,
+            "costUsd": 0.0
+        }]))
+        .unwrap();
+        // Stop again after the hour ingest, before it has passed its outbox to the ledger.
+        assert_eq!(
+            activity::ingest(&engine, std::slice::from_ref(&report))
+                .unwrap()
+                .put,
+            1
+        );
+        engine.close().unwrap();
+        drop(engine);
+        let engine = open();
+        assert!(activity::dump_messages(&engine).unwrap().is_empty());
+        assert_eq!(
+            scan_state::pending_messages(&engine, "ubuntu", "codex")
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(
+            ingest_live_reports(&engine, std::slice::from_ref(&report))
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            scan_state::pending_messages(&engine, "ubuntu", "codex")
+                .unwrap()
+                .is_empty()
+        );
+        assert!(ingest_live_reports(&engine, &[report]).unwrap().is_empty());
         let kept = activity::dump_messages(&engine).unwrap();
         assert_eq!(kept.len(), 1);
         assert_eq!(kept[0].2.k, key);

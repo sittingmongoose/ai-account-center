@@ -9,7 +9,12 @@ use super::scan_answer::Answer;
 use super::scan_print::{self, Fingerprints, Identities, Print, Prints};
 use crate::agent_transport::ArgsText;
 use aac_store::scan_row::{Interner, ScanRow, with_interner};
-use aac_store::{activity, analytics_cache, contract::Report, engine::Engine, error::Result};
+use aac_store::{
+    analytics_cache,
+    contract::{Message, Report},
+    engine::Engine,
+    error::Result,
+};
 use serde::{Deserialize, Serialize, Serializer, ser::SerializeMap};
 use serde_json::value::RawValue;
 use serde_json::{Map, Value, json};
@@ -177,20 +182,51 @@ fn part_key(host: &str, kind: &str, bucket: u32) -> String {
     format!("live/scanner2/{host}/{kind}/{bucket:02x}")
 }
 
-fn messages_key(host: &str) -> String {
-    format!("live/scanner-messages/{host}")
+fn messages_key(host: &str, tool: &str) -> String {
+    format!("live/scanner-messages/{host}/{tool}")
 }
 
-/// Deliver the reports sealed with the checkpoint. If the process stops after ingest but before
-/// removal, the next scan tries them again and the Store dedupes by key.
-pub(super) fn drain_messages(store: &Engine, host: &str) -> Result<()> {
-    let key = messages_key(host);
-    if let Some(bytes) = analytics_cache::get(store, &key)? {
-        let reports: Vec<Report> = serde_json::from_slice(&bytes)?;
-        activity::ingest_scanner_messages(store, &reports)?;
-        analytics_cache::remove(store, &key)?;
+/// Pending messages for the next accepted hour report from this source.
+pub(super) fn pending_messages(store: &Engine, host: &str, tool: &str) -> Result<Vec<Message>> {
+    Ok(analytics_cache::get(store, &messages_key(host, tool))?
+        .map(|bytes| serde_json::from_slice(&bytes))
+        .transpose()?
+        .unwrap_or_default())
+}
+
+/// Remove the published entries. The activity generation lock serializes this with staging.
+pub(super) fn acknowledge_messages(
+    store: &Engine,
+    host: &str,
+    tool: &str,
+    published: &[usize],
+) -> Result<()> {
+    if published.is_empty() {
+        return Ok(());
     }
-    Ok(())
+    let key = messages_key(host, tool);
+    let (_, saved) = analytics_cache::rewrite(store, |txn| {
+        let Some(messages) =
+            txn.read(&key, |bytes| serde_json::from_slice::<Vec<Message>>(bytes))?
+        else {
+            return Ok(());
+        };
+        let remaining: Vec<_> = messages?
+            .into_iter()
+            .enumerate()
+            .filter_map(|(index, message)| {
+                published.binary_search(&index).is_err().then_some(message)
+            })
+            .collect();
+        if remaining.is_empty() {
+            txn.remove(&key)?;
+        } else {
+            txn.insert(&key, &serde_json::to_vec(&remaining)?)?;
+        }
+        txn.commit();
+        Ok(())
+    })?;
+    saved
 }
 
 /// A file's bucket: FNV-1a of its key.
@@ -1109,20 +1145,30 @@ impl Change<'_, '_, '_> {
         &mut self.checkpoint.strings
     }
 
-    /// Commit messages with the prints that advanced their cursors. The activity writer drains
-    /// this entry before scanning the computer again, so a newer response cannot overtake it.
+    /// Commit messages with the prints that advanced their cursors. Keep the earlier pending
+    /// records until the Store accepts the corresponding live report.
     pub fn stage_messages(&mut self, reports: &[Report]) -> Result<()> {
-        if reports.is_empty() {
-            return Ok(());
+        for report in reports {
+            let key = messages_key(self.host, &report.tool);
+            let pending: Vec<Message> = self
+                .txn
+                .read(&key, |bytes| serde_json::from_slice::<Vec<Message>>(bytes))?
+                .transpose()?
+                .unwrap_or_default();
+            // Match the Store's identity (hour and key). A later scan can revise a record
+            // while it waits for the cells; the next ingest needs only its latest value.
+            let mut merged = BTreeMap::new();
+            for message in pending.iter().chain(&report.messages) {
+                let hour = aac_store::contract::parse_iso(&message.at)
+                    .map(|at| at / aac_store::contract::HOUR_MS);
+                merged.insert((hour, &message.key), message);
+            }
+            let messages: Vec<_> = merged.into_values().collect();
+            let bytes = serde_json::to_vec(&messages)?;
+            self.txn.insert(&key, &bytes)?;
+            self.written.keys += 1;
+            self.written.bytes += bytes.len();
         }
-        let key = messages_key(self.host);
-        if self.txn.read(&key, |_| ())?.is_some() {
-            return Err(changed());
-        }
-        let bytes = serde_json::to_vec(reports)?;
-        self.txn.insert(&key, &bytes)?;
-        self.written.keys += 1;
-        self.written.bytes += bytes.len();
         Ok(())
     }
 

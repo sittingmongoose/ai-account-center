@@ -1807,11 +1807,35 @@ fn ingest_prepared_messages(engine: &Engine, prepared: &[Prepared<'_>]) -> Resul
     })
 }
 
-/// Drain a scanner's pending messages without changing its hour coverage, cells or read state.
-pub fn ingest_scanner_messages(engine: &Engine, reports: &[Report]) -> Result<()> {
-    let prepared = reports.iter().map(prepare).collect::<Result<Vec<_>>>()?;
-    ingest_prepared_messages(engine, &prepared)?;
-    Ok(())
+/// Publish a live scanner's pending messages only for source-hours with durable hour cells.
+/// Returns the input positions that can be erased from the outbox, including deduplicated ones.
+pub fn ingest_scanner_messages(engine: &Engine, report: &Report) -> Result<Vec<usize>> {
+    let mut p = prepare(report)?;
+    engine.commit(LogId::Ledger, |batch| {
+        let c = intern(batch.txn, K_COMPUTER, &report.computer)?;
+        let t = intern(batch.txn, K_TOOL, &report.tool)?;
+        let mut days = BTreeMap::new();
+        for &h in p.msgs.keys() {
+            if let std::collections::btree_map::Entry::Vacant(day) = days.entry(h / 24) {
+                let hours = load_day(batch.txn, h / 24, c, t)?
+                    .into_iter()
+                    .fold(0u32, |mask, cell| mask | (1 << cell.hour));
+                day.insert(hours);
+            }
+        }
+        p.msgs.retain(|h, _| days[&(h / 24)] & (1 << (h % 24)) != 0);
+        let puts = decide_messages(batch.txn, &p)?;
+        push_messages(batch, &report.computer, &report.tool, puts, Vec::new())?;
+        Ok(p.checked
+            .message_ats
+            .iter()
+            .enumerate()
+            .filter_map(|(index, at)| {
+                at.filter(|at| p.msgs.contains_key(&((*at / HOUR_MS) as u32)))
+                    .map(|_| index)
+            })
+            .collect())
+    })
 }
 
 fn counts_row(c: &contract::Counts) -> CountsRow {
@@ -1975,6 +1999,8 @@ pub fn ingest(engine: &Engine, reports: &[Report]) -> Result<IngestResult> {
         result.sessions += sess;
         result.events += events;
     }
+    // Recovering a complete frame beyond a watermark can preserve a prefix of either
+    // log commit. Write no message frames until the cell commits on both logs have finished.
     let (messages, events) = ingest_prepared_messages(engine, &prepared)?;
     result.messages = messages;
     result.events += events;
