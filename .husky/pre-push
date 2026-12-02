@@ -22,8 +22,7 @@ if [[ -n "$STDIN_CONTENT" ]]; then
   fi
 fi
 
-# On the VM (ubuntuserver) or any machine with AAC_NO_LOCAL_RUST_BUILD=1, the gate runs
-# only the cargo-free source guards and says so, so a push from there never needs
-# --no-verify; Nas1, the 1070ti and the PCs run the whole gate.
+# On a host that disables local Rust builds, the gate runs the source guards
+# and can run the fast bucket with a prebuilt runner. Build hosts run the full gate.
 echo "[i] Running AI Account Center source checks before push..."
 bun run validate:ci-parity

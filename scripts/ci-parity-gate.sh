@@ -58,6 +58,22 @@ fi
 # the landing gate and Push CI (guard_parity keeps the two in agreement).
 node scripts/personal-detail-guard.js
 
+# Child tests and Python imports use a private home and a clean environment.
+prepare_test_fixture() {
+  TEST_FIXTURE_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/ai-account-center-parity.XXXXXX")"
+  trap 'rm -rf "$TEST_FIXTURE_ROOT"' EXIT
+  mkdir -p "$TEST_FIXTURE_ROOT/.ccs" "$TEST_FIXTURE_ROOT/.config" \
+    "$TEST_FIXTURE_ROOT/.cache" "$TEST_FIXTURE_ROOT/.state"
+}
+
+run_fixture_check() {
+  env -i PATH="$PATH" HOME="$TEST_FIXTURE_ROOT" USERPROFILE="$TEST_FIXTURE_ROOT" \
+    CCS_HOME="$TEST_FIXTURE_ROOT" XDG_CONFIG_HOME="$TEST_FIXTURE_ROOT/.config" \
+    XDG_CACHE_HOME="$TEST_FIXTURE_ROOT/.cache" XDG_STATE_HOME="$TEST_FIXTURE_ROOT/.state" \
+    TMPDIR="${TMPDIR:-/tmp}" LANG="${LANG:-C.UTF-8}" TZ=UTC NODE_ENV=test \
+    PYTHONDONTWRITEBYTECODE=1 "$@"
+}
+
 # Rust never compiles on the VM (ubuntuserver), nor on any machine that sets
 # AAC_NO_LOCAL_RUST_BUILD=1. Every later step runs cargo there: build:server and
 # perf:memory through `cargo run -p aac-xtask`, ui:validate through cargo fmt, and the
@@ -93,9 +109,16 @@ if [[ "$(hostname)" == "ubuntuserver" || "${AAC_NO_LOCAL_RUST_BUILD:-}" == "1" ]
     echo "    This checkout has no installed natives at $M0_BIN; run bun run build on a build host, or the landing gate checks everything."
   fi
   echo "    Checked: branch ancestry, plans/ and the personal-detail guard."
+  if [[ -n "${AAC_XTASK_BINARY:-}" ]]; then
+    prepare_test_fixture
+    run_fixture_check "AAC_XTASK_BINARY=$AAC_XTASK_BINARY" AAC_NO_LOCAL_RUST_BUILD=1 bun run test:fast
+  else
+    echo "    Skipping the fast bucket: no AAC_XTASK_BINARY was provided."
+  fi
+  echo "    Skipping the slow bucket and build checks on this host."
   echo "    Run the full gate on the landing host (bun run validate:ci-parity on Nas1 or the 1070ti);"
   echo "    Push CI also runs it and cargo test --workspace after this push."
-  echo "[OK] CI parity gate: source guards passed; the build and test steps belong to the landing gate."
+  echo "[OK] CI parity gate: all applicable checks passed."
   exit 0
 fi
 echo "[i] Running CI-parity local checks..."
@@ -152,21 +175,40 @@ else
   echo "[!] cargo is not installed: skipping the dashboard's Leptos Rust tests."
 fi
 
-# Child tests and Python imports must start inside a private home with no
-# inherited provider credentials, config overrides, or production executables.
-TEST_FIXTURE_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/ai-account-center-parity.XXXXXX")"
-trap 'rm -rf "$TEST_FIXTURE_ROOT"' EXIT
-mkdir -p "$TEST_FIXTURE_ROOT/.ccs" "$TEST_FIXTURE_ROOT/.config" \
-  "$TEST_FIXTURE_ROOT/.cache" "$TEST_FIXTURE_ROOT/.state"
-run_fixture_check() {
-  env -i PATH="$PATH" HOME="$TEST_FIXTURE_ROOT" USERPROFILE="$TEST_FIXTURE_ROOT" \
-    CCS_HOME="$TEST_FIXTURE_ROOT" XDG_CONFIG_HOME="$TEST_FIXTURE_ROOT/.config" \
-    XDG_CACHE_HOME="$TEST_FIXTURE_ROOT/.cache" XDG_STATE_HOME="$TEST_FIXTURE_ROOT/.state" \
-    TMPDIR="${TMPDIR:-/tmp}" LANG="${LANG:-C.UTF-8}" TZ=UTC NODE_ENV=test \
-    PYTHONDONTWRITEBYTECODE=1 "$@"
-}
-run_fixture_check bun run test:fast
-run_fixture_check bun run test:slow
+# Resolve the binary while Cargo can use the host's toolchain and target
+# directory. Cargo reports the executable path even with a custom target dir.
+XTASK_BINARY="${AAC_XTASK_BINARY:-}"
+if [[ -z "$XTASK_BINARY" ]]; then
+  XTASK_BINARY="$(
+    cargo build --locked -p aac-xtask --bin aac-xtask --message-format=json-render-diagnostics |
+      node -e '
+        const output = require("node:fs").readFileSync(0, "utf8").trim();
+        let executable;
+        for (const line of output.split("\n").filter(Boolean)) {
+          const event = JSON.parse(line);
+          if (event.reason === "compiler-artifact" && event.target.name === "aac-xtask" && event.executable) {
+            executable = event.executable;
+            break;
+          }
+        }
+        if (executable) {
+          console.log(executable);
+        } else {
+          console.error("[X] Cargo did not report an aac-xtask executable.");
+          process.exitCode = 1;
+        }
+      '
+  )"
+fi
+
+# build:all must have produced the marker so the isolated slow run uses the built dist.
+if [[ ! -f dist/build-info.json ]]; then
+  echo "[X] build:all did not produce dist/build-info.json; the slow bucket requires built artifacts."
+  exit 1
+fi
+prepare_test_fixture
+run_fixture_check "AAC_XTASK_BINARY=$XTASK_BINARY" bun run test:fast
+run_fixture_check "AAC_XTASK_BINARY=$XTASK_BINARY" bun run test:slow
 case "$(uname -s)" in
   Linux|Darwin)
     run_fixture_check python3 macos-bar/Scripts/migration_check.py
