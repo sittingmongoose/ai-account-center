@@ -39,6 +39,18 @@ function runGate({ rustDiff = '', baseKnown = true, native = true, host = 'ubunt
     } else {
       nativePath = path.join(directory, 'missing-native');
     }
+    // The gate runs `node scripts/personal-detail-guard.js` before the early exit; link this
+    // machine's real node into the fixture PATH (Nas1 keeps node outside /usr/bin, and the
+    // test runner's own directory holds bun, not node) or every case dies with status 127.
+    const nodeDir = (process.env.PATH || '').split(path.delimiter).find((dir) => {
+      try {
+        fs.accessSync(path.join(dir, 'node'), fs.constants.X_OK);
+        return true;
+      } catch {
+        return false;
+      }
+    });
+    if (nodeDir) fs.symlinkSync(path.join(nodeDir, 'node'), path.join(directory, 'node'));
     const log = path.join(directory, 'calls');
     const result = spawnSync(gate, [], {
       cwd: directory,
