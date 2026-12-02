@@ -334,11 +334,7 @@ mod tests {
         fs::write(&path, &archive_a).unwrap();
         let mut cache = Cache::beside(&dir.path().join("scan"));
         assert_eq!(open_first(&mut cache, &path).0, b'a');
-        assert_eq!(
-            open_first(&mut cache, &path),
-            (b'a', Duration::ZERO),
-            "unchanged file reuses"
-        );
+        assert_eq!(open_first(&mut cache, &path), (b'a', Duration::ZERO), "unchanged file reuses");
 
         let stamp = fs::metadata(&path).unwrap().modified().unwrap();
         fs::write(&path, &archive_b).unwrap();
@@ -385,3 +381,4 @@ mod tests {
         assert_eq!(fs::read_dir(&cache.root).unwrap().count(), 0);
     }
 }
+
