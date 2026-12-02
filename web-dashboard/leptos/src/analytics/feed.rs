@@ -1,17 +1,22 @@
-//! Analytics' own data: the frame reads the served view (`GET /api/views/analytics` through `public/frame-analytics.mjs`),
-//! as Status reads `/api/status`, and the server composes it (`ANALYTICS_VIEW_VERSION` 7). No block is built here.
+//! Analytics' own data: the frame reads the served view (`GET /api/views/analytics`) through the Rust controller
+//! (`controller.rs`, once `public/frame-analytics.mjs`), as Status reads `/api/status`, and the server composes it
+//! (`ANALYTICS_VIEW_VERSION` 7). No block is built here.
 //!
-//! `index.html` installs `window.aacLoadAnalytics()` (a dynamic import, started early when the address opens it); it resolves
-//! to the module, and the page installs its controller (`installFrameAnalytics`, which makes it
-//! `window.aacFrameAnalytics`) only if it is still there. Its views arrive as `aac-analytics` events (`{key, json}`) and
-//! the page's actions go back through `aacFrameAnalytics.act(kind, value)`. A page drives and stops only the controller
-//! it installed (its `id`): a load that lands after sign-out never touches the next session's (review L4).
+//! `start` makes the page's controller (a previous one is stopped) with the browser as its host: fetch with the
+//! controller's lifetime, timers, localStorage and `Intl`. Its views land in the feed's signals and the page's
+//! actions go back through `Feed::act`. A page drives and stops only the controller it made (its id): a page gone
+//! after sign-out never touches the next session's (review L4). With `?e2e`, `window.__aacLastAnalytics` keeps the
+//! last view and `window.aacFrameAnalytics.state()` the controller's state (the browser kit reads both).
 
+use super::controller::{Analytics, Host, LocalFuture, Reply};
 use leptos::prelude::*;
 use serde::Deserialize;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use wasm_bindgen::{JsCast, JsValue};
+use serde_json::Value;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::time::Duration;
+use wasm_bindgen::JsValue;
 
 /// The latest of each view, as raw JSON (the page parses its own types). Empty until the first answer: the page shows
 /// its loading state, never zeros.
@@ -46,10 +51,6 @@ pub struct ChromeLine {
     pub status_more: String,
 }
 
-/// Said when the controller could not be loaded at all (no module, or an old page without the loader).
-const NO_START: &str =
-    r#"{"loading":false,"error":"The Analytics page could not start. Reload the app."}"#;
-
 impl Feed {
     pub fn new() -> Self {
         Feed {
@@ -78,31 +79,28 @@ impl Feed {
         });
     }
 
-    /// Runs one of the page's action kinds. False, and nothing done, until the controller has loaded (a layout report
-    /// is then sent again with the first view).
+    /// Runs one of the page's action kinds. False, and nothing done, when this page's controller is gone.
     pub fn act(&self, kind: &str, value: &str) -> bool {
         let id = self.controller.try_get_untracked().unwrap_or(0);
-        call_on(id, "act", &[kind.into(), value.into()])
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false)
+        controller_for(id).is_some_and(|c| c.act(kind, value, None))
     }
 
-    /// The header's Refresh on this tab: `done` is told once its reads have answered or failed (the controller's
-    /// callback), or at once when the controller has not loaded and nothing ran.
+    /// The header's Refresh on this tab: `done` is told once its reads have answered or failed, or at once when this
+    /// page's controller is gone and nothing ran.
     pub fn refresh_then(&self, done: crate::refreshing::Done) -> bool {
         let id = self.controller.try_get_untracked().unwrap_or(0);
-        let mut ran = false;
-        crate::refreshing::hand_over(vec![done], |callback| {
-            ran = call_on(
-                id,
-                "act",
-                &["analytics-refresh".into(), "".into(), callback.clone()],
+        // `Done` is `Copy`: the callback holds its own copy, told once the refresh finishes
+        let taken = controller_for(id).is_some_and(|c| {
+            c.act(
+                "analytics-refresh",
+                "",
+                Some(Box::new(move || done.finished())),
             )
-            .and_then(|v| v.as_bool())
-                == Some(true);
-            ran
         });
-        ran
+        if !taken {
+            done.finished();
+        }
+        taken
     }
 
     /// The frame header's line for this tab.
@@ -118,53 +116,6 @@ impl Default for Feed {
     fn default() -> Self {
         Self::new()
     }
-}
-
-fn controller() -> Option<JsValue> {
-    js_sys::Reflect::get(&window(), &"aacFrameAnalytics".into())
-        .ok()
-        .filter(|v| v.is_object())
-}
-
-/// A controller's id (`installFrameAnalytics` numbers them from 1); 0 for anything else.
-fn id_of(controller: &JsValue) -> u64 {
-    js_sys::Reflect::get(controller, &"id".into())
-        .ok()
-        .and_then(|v| v.as_f64())
-        .filter(|v| *v >= 1.0 && v.fract() == 0.0)
-        .map(|v| v as u64)
-        .unwrap_or(0)
-}
-
-/// Calls one of the current controller's methods, whichever page installed it.
-fn call(method: &str, args: &[JsValue]) -> Option<JsValue> {
-    apply(&controller()?, method, args)
-}
-
-/// Calls one of the controller's methods only if it is the one with this id (this page's).
-fn call_on(id: u64, method: &str, args: &[JsValue]) -> Option<JsValue> {
-    let target = controller()?;
-    if id == 0 || id_of(&target) != id {
-        return None;
-    }
-    apply(&target, method, args)
-}
-
-fn apply(target: &JsValue, method: &str, args: &[JsValue]) -> Option<JsValue> {
-    let f = js_sys::Reflect::get(target, &method.into()).ok()?;
-    let f = f.dyn_ref::<js_sys::Function>()?;
-    let list = js_sys::Array::new();
-    for a in args {
-        list.push(a);
-    }
-    f.apply(target, &list).ok()
-}
-
-fn read_str(data: &JsValue, key: &str) -> String {
-    js_sys::Reflect::get(data, &key.into())
-        .ok()
-        .and_then(|v| v.as_string())
-        .unwrap_or_default()
 }
 
 /// The ids a dashboard view shows (every string `id`: accounts and providers), sorted and once each. Hiding, showing
@@ -194,13 +145,27 @@ pub(crate) fn view_ids(json: &str) -> Vec<String> {
 }
 
 thread_local! {
+    /// The page's controller and its id (one at a time: making one stops the previous).
+    static CURRENT: RefCell<Option<(u64, Analytics)>> = const { RefCell::new(None) };
+    static NEXT_ID: Cell<u64> = const { Cell::new(0) };
     /// The ids of the last dashboard view the frame was sent.
-    static DASHBOARD_IDS: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
+    static DASHBOARD_IDS: RefCell<Option<Vec<String>>> = const { RefCell::new(None) };
 }
 
-/// The dashboard sent Home and Accounts a new view (frame-dashboard.mjs). When the accounts in it changed (one hidden, shown or
-/// removed), the Analytics controller reads the dashboard again while its tab is away, so it never comes back with an
-/// account drawn the old way (frame-analytics.mjs `dashboardChanged`); a view that only ticked reads nothing.
+/// The controller with this id, if it is still the page's.
+fn controller_for(id: u64) -> Option<Analytics> {
+    CURRENT.with(|c| {
+        c.borrow()
+            .as_ref()
+            .filter(|(own, _)| id != 0 && *own == id)
+            .map(|(_, a)| a.clone())
+    })
+}
+
+/// The dashboard sent Home and Accounts a new view (the dashboard controller). When the accounts in it changed (one
+/// hidden, shown or removed), the Analytics controller reads the dashboard again while its tab is away, so it never
+/// comes back with an account drawn the old way (`Analytics::dashboard_changed`); a view that only ticked reads
+/// nothing.
 pub(crate) fn dashboard_view(json: &str) {
     let ids = view_ids(json);
     let changed = DASHBOARD_IDS.with(|last| {
@@ -209,78 +174,261 @@ pub(crate) fn dashboard_view(json: &str) {
         *last = Some(ids);
         changed
     });
-    if changed {
-        call("dashboardChanged", &[]);
+    if changed && let Some(c) = CURRENT.with(|c| c.borrow().as_ref().map(|(_, a)| a.clone())) {
+        c.dashboard_changed();
     }
 }
 
-/// Loads the controller and follows its views. `shown` says whether the Analytics tab is on screen (reads and timers
-/// run only then); `ended` runs when a read found the session gone (its reason: revoked, or empty). Everything stops
-/// with the owner (sign-out).
+/// The browser, as the controller's host.
+struct Browser {
+    feed: Feed,
+    ended: Box<dyn Fn(String)>,
+    lifetime: Option<web_sys::AbortController>,
+    timers: Rc<RefCell<HashMap<u64, TimeoutHandle>>>,
+    next_timer: Cell<u64>,
+    headless: bool,
+    motion: Option<web_sys::MediaQueryList>,
+    storage: Option<web_sys::Storage>,
+    e2e: bool,
+}
+
+impl Host for Browser {
+    fn now(&self) -> f64 {
+        js_sys::Date::now()
+    }
+
+    fn get(&self, path: &str, context: Option<String>) -> LocalFuture<Option<Reply>> {
+        let path = path.to_string();
+        let signal = self.lifetime.as_ref().map(web_sys::AbortController::signal);
+        let context = context.map(|c| String::from(js_sys::encode_uri_component(&c)));
+        Box::pin(async move {
+            let headers: Vec<(&str, &str)> = context
+                .as_deref()
+                .map(|c| vec![("x-aac-analytics-context", c)])
+                .unwrap_or_default();
+            let reply = crate::api::send_dashboard("GET", &path, None, &headers, signal.as_ref())
+                .await
+                .ok()?;
+            let retry_after = reply
+                .headers
+                .iter()
+                .find(|(name, _)| name == "retry-after")
+                .map(|(_, v)| v.clone());
+            Some(Reply {
+                status: reply.status,
+                text: reply.text,
+                retry_after,
+            })
+        })
+    }
+
+    fn later(&self, ms: f64, run: Box<dyn FnOnce()>) -> u64 {
+        let id = self.next_timer.get() + 1;
+        self.next_timer.set(id);
+        let timers = self.timers.clone();
+        let wait = Duration::from_millis(if ms.is_finite() && ms > 0.0 {
+            ms as u64
+        } else {
+            0
+        });
+        if let Ok(handle) = set_timeout(
+            move || {
+                timers.borrow_mut().remove(&id);
+                run();
+            },
+            wait,
+        ) {
+            self.timers.borrow_mut().insert(id, handle);
+        }
+        id
+    }
+
+    fn cancel(&self, id: u64) {
+        if let Some(handle) = self.timers.borrow_mut().remove(&id) {
+            handle.clear();
+        }
+    }
+
+    fn spawn(&self, task: LocalFuture<()>) {
+        leptos::task::spawn_local(task);
+    }
+
+    fn visible(&self) -> bool {
+        document().visibility_state() != web_sys::VisibilityState::Hidden
+    }
+
+    fn reduced_motion(&self) -> bool {
+        self.headless
+            || self
+                .motion
+                .as_ref()
+                .is_some_and(web_sys::MediaQueryList::matches)
+    }
+
+    fn emit(&self, key: &str, json: &str) {
+        self.feed.receive(key, json.to_string());
+    }
+
+    fn signed_out(&self, reason: &str) {
+        (self.ended)(reason.to_string());
+    }
+
+    fn load(&self, key: &str) -> Option<String> {
+        self.storage.as_ref()?.get_item(key).ok().flatten()
+    }
+
+    fn keep(&self, key: &str, value: &str) -> bool {
+        self.storage
+            .as_ref()
+            .is_some_and(|s| s.set_item(key, value).is_ok())
+    }
+
+    fn has_storage(&self) -> bool {
+        self.storage.is_some()
+    }
+
+    fn abort(&self) {
+        if let Some(lifetime) = &self.lifetime {
+            lifetime.abort();
+        }
+    }
+
+    fn on_view(&self, view: &str) {
+        if self.e2e
+            && let Ok(view) = js_sys::JSON::parse(view)
+        {
+            let _ = js_sys::Reflect::set(&window(), &"__aacLastAnalytics".into(), &view);
+        }
+    }
+
+    fn wall(&self) -> &dyn crate::intl::Wall {
+        &crate::intl::DisplayWall
+    }
+
+    fn display_zone(&self) -> String {
+        crate::intl::display_time_zone()
+    }
+
+    fn set_display_zone(&self, zone: &str) {
+        crate::intl::set_display_time_zone(zone);
+    }
+
+    fn zone_name(&self, now: f64) -> String {
+        crate::intl::display_zone_name(now)
+    }
+
+    fn zone_facts(&self, zone: &str, now: f64) -> Value {
+        crate::intl::zone_facts(zone, now, crate::intl::ANALYTICS_ZONE_DAYS)
+    }
+
+    /// The probe and the zone name are asked for in en-US: the served view's words (aac-num) are en-US whatever the
+    /// browser's locale is, and the server declines any other punctuation.
+    fn probe(&self) -> Value {
+        crate::intl::home_format_probe(Some("en-US"))
+    }
+
+    fn chrome(&self, dashboard: &Value, now: f64, reading: bool) -> Option<Value> {
+        let ctx = serde_json::json!({"now": now as i64, "username": "", "host": ""}).to_string();
+        let line = crate::dash::chrome_view(&dashboard.to_string(), &ctx, reading);
+        serde_json::from_str(&line).ok()
+    }
+}
+
+/// `window.aacFrameAnalytics`: the controller's id and its state, for the browser kit.
+fn install_hook(id: u64, controller: &Analytics) {
+    let hook = js_sys::Object::new();
+    let _ = js_sys::Reflect::set(&hook, &"id".into(), &JsValue::from_f64(id as f64));
+    let held = controller.clone();
+    let state = wasm_bindgen::closure::Closure::<dyn Fn() -> JsValue>::new(move || {
+        js_sys::JSON::parse(&held.state().to_string()).unwrap_or(JsValue::NULL)
+    });
+    let _ = js_sys::Reflect::set(&hook, &"state".into(), &state.into_js_value());
+    let _ = js_sys::Reflect::set(&window(), &"aacFrameAnalytics".into(), &hook);
+}
+
+/// Makes the page's controller and follows its views. `shown` says whether the Analytics tab is on screen (reads
+/// and timers run only then); `ended` runs when a read found the session gone (its reason: revoked, or empty).
+/// Everything stops with the owner (sign-out).
 pub fn start(shown: Signal<bool>, ended: impl Fn(String) + 'static) -> Feed {
     let feed = Feed::new();
-    let ready = RwSignal::new(false);
-    // Whether the page is still there, and the controller it installed: read after its signals are gone (sign-out).
-    let alive = Arc::new(AtomicBool::new(true));
-    let own = Arc::new(AtomicU64::new(0));
-    let listener = window_event_listener_untyped("aac-analytics", move |event| {
-        let Some(event) = event.dyn_ref::<web_sys::CustomEvent>() else {
-            return;
-        };
-        let detail = event.detail();
-        let key = read_str(&detail, "key");
-        let json = read_str(&detail, "json");
-        if key == "signed-out" {
-            ended(json);
-            return;
-        }
-        feed.receive(&key, json);
-    });
-    let load = js_sys::Reflect::get(&window(), &"aacLoadAnalytics".into())
-        .ok()
-        .and_then(|f| f.dyn_into::<js_sys::Function>().ok())
-        .and_then(|f| f.call0(&JsValue::NULL).ok())
-        .and_then(|p| p.dyn_into::<js_sys::Promise>().ok());
-    match load {
-        Some(promise) => {
-            let (alive, own) = (alive.clone(), own.clone());
-            leptos::task::spawn_local(async move {
-                let module = wasm_bindgen_futures::JsFuture::from(promise).await;
-                // signed out while it loaded: this page is gone, and it installs nothing
-                if !alive.load(Ordering::Relaxed) {
-                    return;
-                }
-                let controller = module
-                    .ok()
-                    .and_then(|m| js_sys::Reflect::get(&m, &"installFrameAnalytics".into()).ok())
-                    .and_then(|f| f.dyn_into::<js_sys::Function>().ok())
-                    .and_then(|f| f.call1(&JsValue::NULL, &window()).ok())
-                    .map(|c| id_of(&c))
-                    .filter(|id| *id != 0);
-                let Some(id) = controller else {
-                    let _ = feed.loading.try_set(NO_START.into());
-                    return;
-                };
-                own.store(id, Ordering::Relaxed);
-                let _ = feed.controller.try_set(id);
-                let _ = ready.try_set(true);
-            });
-        }
-        None => feed.loading.set(NO_START.into()),
+    // a previous controller is stopped
+    if let Some((_, old)) = CURRENT.with(|c| c.borrow_mut().take()) {
+        old.stop();
     }
-    Effect::new(move |_| {
-        if !ready.get() {
-            return;
+    let search = window().location().search().unwrap_or_default();
+    let agent = window().navigator().user_agent().unwrap_or_default();
+    let motion = window()
+        .match_media("(prefers-reduced-motion: reduce)")
+        .ok()
+        .flatten();
+    let host = Browser {
+        feed,
+        ended: Box::new(ended),
+        lifetime: web_sys::AbortController::new().ok(),
+        timers: Rc::new(RefCell::new(HashMap::new())),
+        next_timer: Cell::new(0),
+        headless: agent.contains("HeadlessChrome") && !has_flag(&search, "motion"),
+        motion,
+        storage: window().local_storage().ok().flatten(),
+        e2e: has_flag(&search, "e2e"),
+    };
+    let platform = if agent.to_ascii_lowercase().contains("windows") {
+        "windows"
+    } else {
+        "mac"
+    };
+    let controller = Analytics::new(Box::new(host), platform);
+    let id = NEXT_ID.with(|n| {
+        n.set(n.get() + 1);
+        n.get()
+    });
+    CURRENT.with(|c| *c.borrow_mut() = Some((id, controller.clone())));
+    install_hook(id, &controller);
+    feed.controller.set(id);
+    let visibility = window_event_listener_untyped("visibilitychange", move |_| {
+        if let Some(c) = controller_for(id) {
+            if document().visibility_state() == web_sys::VisibilityState::Visible {
+                c.resumed();
+            } else {
+                c.suspended();
+            }
         }
-        let id = feed.controller.get_untracked();
-        call_on(id, if shown.get() { "show" } else { "hide" }, &[]);
+    });
+    Effect::new(move |_| {
+        let on = shown.get();
+        if let Some(c) = controller_for(id) {
+            if on {
+                c.show();
+            } else {
+                c.hide();
+            }
+        }
     });
     on_cleanup(move || {
-        alive.store(false, Ordering::Relaxed);
-        listener.remove();
-        call_on(own.load(Ordering::Relaxed), "stop", &[]);
+        visibility.remove();
+        let own = CURRENT.with(|c| {
+            let mut c = c.borrow_mut();
+            if c.as_ref().is_some_and(|(o, _)| *o == id) {
+                c.take().map(|(_, a)| a)
+            } else {
+                None
+            }
+        });
+        if let Some(c) = own {
+            c.stop();
+        }
     });
     feed
+}
+
+/// `/[?&]name\b/` over the address's search.
+fn has_flag(search: &str, name: &str) -> bool {
+    search.match_indices(name).any(|(at, _)| {
+        let before = search[..at].chars().last();
+        let after = search[at + name.len()..].chars().next();
+        matches!(before, Some('?') | Some('&'))
+            && !after.is_some_and(|c| c.is_alphanumeric() || c == '_')
+    })
 }
 
 #[cfg(test)]
@@ -338,10 +486,11 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_start_says_so_in_the_load_state() {
-        // the page reads this as its banner (view::LoadState), never as zeros
-        let state: super::super::view::LoadState =
-            serde_json::from_str(NO_START).expect("load state");
-        assert!(!state.loading && state.error.contains("could not start"));
+    fn address_flags_match_the_word() {
+        assert!(has_flag("?e2e", "e2e"));
+        assert!(has_flag("?x=1&e2e&y", "e2e"));
+        assert!(!has_flag("?e2ex", "e2e"));
+        assert!(!has_flag("?xe2e", "e2e"));
+        assert!(has_flag("?motion=1", "motion"));
     }
 }

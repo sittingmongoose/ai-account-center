@@ -29,7 +29,7 @@ pub struct AnalyticsView {
     pub agenda: Agenda,
 }
 
-/// The page state the Analytics controller keeps (frame-analytics.mjs, once bridge.js `analyticsPage`): the controls show it, the actions change it.
+/// The page state the Analytics controller keeps (analytics/page.rs, once bridge.js `analyticsPage`): the controls show it, the actions change it.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct PageState {

@@ -59,9 +59,9 @@ test('the stamp is taken from the real packaged shell and frame page and is dete
   const a = shellFingerprint(PUBLIC, stagedAppFiles(LEPTOS, WASM_ID));
   const b = shellFingerprint(PUBLIC, stagedAppFiles(LEPTOS, WASM_ID));
   assert.equal(a.sha256, b.sha256);
-  // The floor keeps the whole shell set in view; the remaining packaged public files plus the
-  // four staged app files are 24 after the dead data modules and transport/computers/auth-view retired.
-  assert.ok(a.files >= 24, `expected the whole shell set, hashed ${a.files} files`);
+  // The floor keeps the whole shell set in view: J-02a moved five page modules into the runtime (26 hashed with the
+  // four staged app files), and release 64 removes the four dead ones (22). Release 58's set was 38.
+  assert.ok(a.files >= 22, `expected the whole shell set, hashed ${a.files} files`);
   assert.notEqual(a.sha256.slice(0, 12), WASM_ID);
   // the staged page starts that build's runtime and its stylesheet by content
   const page = stagedAppFiles(LEPTOS, WASM_ID).get('app/index.html').toString('utf8');

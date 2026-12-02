@@ -116,7 +116,7 @@ pub fn browser_format(ms: f64, options: &[(&'static str, &'static str)], zone: &
 #[serde(default, rename_all = "camelCase")]
 pub struct Ctx {
     pub now: f64,
-    /// The display zone from Settings (`time-format.mjs`), `America/New_York` until one is saved.
+    /// The display zone from Settings (`crate::intl`), `America/New_York` until one is saved.
     pub zone: String,
     pub profiles: Vec<Value>,
     pub platform: String,

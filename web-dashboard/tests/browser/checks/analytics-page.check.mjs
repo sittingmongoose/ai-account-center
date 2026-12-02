@@ -1,5 +1,5 @@
 // The native Analytics page in the app frame (PLAN step 7, web-dashboard/leptos/src/analytics/): the frame reads its own
-// data (public/frame-analytics.mjs, no Slint dashboard), keeps the page state and builds the view with bridge.js's
+// data (the runtime's analytics controller, no Slint dashboard), keeps the page state and builds the view with bridge.js's
 // builders (ANALYTICS_VIEW_VERSION 7); the page draws it and sends its action kinds back. These check every block is drawn from made-up data
 // (../device/analytics-fixture.mjs), that the controls reach bridge.js and come back drawn, that the charts' labels
 // never overlap (DOM measurement), and the layout in each format with no sideways scroll.
@@ -117,22 +117,6 @@ async function overlaps(t) {
 
 // the frame's controller keeps the last view it built (?e2e)
 const viewState = (t) => t.page.evaluate(() => window.__aacLastAnalytics?.state ?? null);
-
-// The first session's Analytics module load is held for 4 s, as a slow phone might hold it, while the page signs out and
-// in again: when that late load lands, it must not touch the new session's controller (review L4).
-const SLOW_FIRST_LOAD = `(() => {
-	let wrapped = null, calls = 0;
-	Object.defineProperty(window, 'aacLoadAnalytics', {
-		configurable: true,
-		get: () => wrapped,
-		set: (load) => {
-			wrapped = () => {
-				const loaded = load();
-				return calls++ === 0 ? new Promise((done) => setTimeout(() => { window.__aacSlowLoadsLanded = (window.__aacSlowLoadsLanded || 0) + 1; done(loaded); }, 4000)) : loaded;
-			};
-		},
-	});
-})();`;
 
 /** The fixture while a scan runs on every computer: half the tools still scanning, the remote scans out. */
 const scanningEverywhere = (range) => {
@@ -358,20 +342,19 @@ export const tests = {
 		}
 	},
 
-	async "analytics: a late load from a session that ended never stops the next session's page"(t) {
+	// The controller is in the runtime (J-02a): no module load can land late. A session that ended stops only its own
+	// controller; the next session's runs and is shown (review L4).
+	async "analytics: a session that ended never stops the next session's page"(t) {
 		await t.newContext({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' });
-		await t.context.addInitScript(SLOW_FIRST_LOAD);
 		await t.app.signIn();
 		await stubData(t);
 		await t.goto('/app/analytics?e2e', { settleMs: 0 });
-		await t.until('the first session opens Analytics (its load held)', () => !!document.querySelector('.ax-page'), null, { timeout: 30000, hard: true });
+		await t.until('the first session opens Analytics', () => !!document.querySelector('.ax-page'), null, { timeout: 30000, hard: true });
 		await t.page.evaluate(() => window.aacFrameSession.signOut());
 		await t.until('signed out', () => !!document.querySelector('.signin-page'), null, { timeout: 15000, hard: true });
 		await t.app.signIn();
 		await t.page.evaluate(() => window.aacFrameSession.recheck());
 		await t.until('the next session draws Analytics', () => document.querySelectorAll('.ax-page .kpi').length === 5, null, { timeout: 30000, hard: true });
-		// the held load lands now; wait for the load's own marker, not a wall-clock nap
-		await t.until('the first session\'s held load lands', () => (window.__aacSlowLoadsLanded || 0) >= 1, null, { timeout: 15000, hard: true });
 		const state = await t.page.evaluate(() => window.aacFrameAnalytics?.state?.() ?? null);
 		await t.check('the next session\'s controller still runs, shown', !!state && state.stopped === false && state.shown === true, JSON.stringify(state));
 		await t.page.click('.ax-tools-row .seg button:has-text("30D")');

@@ -1,13 +1,15 @@
 //! Analytics, drawn natively in the app frame (PLAN step 7). The frame asks the dashboard for the served view
-//! (`public/frame-analytics.mjs`, GET /api/views/analytics, composed by aac-views as `ANALYTICS_VIEW_VERSION` 7) and
-//! keeps the page state, the reads and the timers. It sends the views (`feed.rs`: `analytics`, `analytics-motion`,
+//! (`controller.rs`, GET /api/views/analytics, composed by aac-views as `ANALYTICS_VIEW_VERSION` 7) and keeps the
+//! page state (`page.rs`), the reads and the timers. It sends the views (`feed.rs`: `analytics`, `analytics-motion`,
 //! `analytics-head`, `analytics-loading`) and this page lays them out and sends the page's action kinds back
 //! (`analytics-range`, `analytics-focus` ...). The charts that are laid out in pixels (the trend, daily cost and the
 //! focus chart) report their boxes (`analytics-layout`), as the Slint page did. No Slint dashboard is loaded for it.
 
+pub mod controller;
 pub mod feed;
 mod head;
 mod models;
+pub mod page;
 mod quota;
 mod stats;
 mod time;
@@ -36,7 +38,7 @@ pub struct Ax {
 }
 
 impl Ax {
-    /// Runs one of the page's action kinds (nothing is done until the controller has loaded).
+    /// Runs one of the page's action kinds (nothing is done once this page's controller is gone).
     pub fn act(&self, kind: &str, value: &str) {
         self.feed.act(kind, value);
     }

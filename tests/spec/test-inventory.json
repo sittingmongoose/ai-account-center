@@ -3455,6 +3455,13 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "web-dashboard/leptos/src/analytics/controller_tests.rs",
+      "kind": "HTTP",
+      "evidence": [
+        "HTTP"
+      ]
+    },
+    {
       "file": "web-dashboard/leptos/src/analytics/feed.rs",
       "kind": "internal",
       "evidence": [],
@@ -3474,6 +3481,12 @@
     },
     {
       "file": "web-dashboard/leptos/src/analytics/models.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "web-dashboard/leptos/src/analytics/page.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
@@ -3564,6 +3577,12 @@
     },
     {
       "file": "web-dashboard/leptos/src/host_labels.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "web-dashboard/leptos/src/intl.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
@@ -4002,12 +4021,6 @@
     },
     {
       "file": "web-dashboard/tests/duo-images.test.mjs",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
-    },
-    {
-      "file": "web-dashboard/tests/frame-analytics.test.mjs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"

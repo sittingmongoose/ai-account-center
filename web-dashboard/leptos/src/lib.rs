@@ -38,6 +38,7 @@ mod frame;
 mod hints;
 mod home;
 pub mod host_labels;
+pub mod intl;
 mod live;
 mod media;
 mod overlay_history;

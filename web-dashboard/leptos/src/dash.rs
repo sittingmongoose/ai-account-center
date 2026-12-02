@@ -7,7 +7,7 @@ use crate::refreshing::Done;
 use leptos::prelude::*;
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicU64, Ordering};
-use wasm_bindgen::{JsCast, JsValue};
+use wasm_bindgen::JsCast;
 
 thread_local! {
     static CURRENT: RefCell<Option<(u64, controller::Dashboard, crate::hints::Subscription)>> =
@@ -252,7 +252,7 @@ pub(crate) fn e2e() -> bool {
 /// runs. Empty when the page's locale or zone facts are not ones this build proves: the caller keeps its last line.
 ///
 /// Called from a function, never at a module body: page modules are evaluated before the instance is bound.
-#[allow(dead_code)] // exported to the page through the seam; the browser calls it, Rust does not
+/// Analytics' controller (analytics/controller.rs) calls it directly; the seam export stays for an older page.
 #[wasm_bindgen::prelude::wasm_bindgen(js_name = chromeView)]
 pub fn chrome_view(data_json: &str, ctx_json: &str, refreshing: bool) -> String {
     #[derive(Default, serde::Deserialize)]
@@ -272,31 +272,12 @@ pub fn chrome_view(data_json: &str, ctx_json: &str, refreshing: bool) -> String 
     serde_json::to_string(&line).unwrap_or_default()
 }
 
-/// One call into the facts module (`time-format.mjs`), as JSON: the function's answer as `JSON.stringify` writes it.
-fn facts_call(module: &JsValue, name: &str, args: &[JsValue]) -> Option<serde_json::Value> {
-    let function = js_sys::Reflect::get(module, &name.into())
-        .ok()?
-        .dyn_into::<js_sys::Function>()
-        .ok()?;
-    let answer = match args.len() {
-        0 => function.call0(module),
-        1 => function.call1(module, &args[0]),
-        2 => function.call2(module, &args[0], &args[1]),
-        _ => return None,
-    }
-    .ok()?;
-    let text = js_sys::JSON::stringify(&answer).ok()?.as_string()?;
-    serde_json::from_str(&text).ok()
-}
-
 /// The Home context a served Home or Details read carries (`X-AAC-Home-Context`, `aac-api` `HomeContext`), built here
 /// from the page's own facts: its clock, its platform, the tab's refresh interval, the signed-in user and host, and —
-/// from the page's own `time-format.mjs`, passed with each call — its display zone, its format probe and its zone
-/// offsets. That module is the browser's `Intl`; the runtime's copy of the facts must be the browser's, never a second
-/// implementation. Empty when the facts refuse: the caller then reads no served view rather than send a context this
-/// build cannot prove.
-///
-pub(crate) fn home_context(json: &str, module: &JsValue) -> String {
+/// from the browser's own `Intl` (`crate::intl`, once `public/time-format.mjs`) — its display zone, its format probe
+/// and its zone offsets. Those facts are read from `Intl` on every call, never a second implementation. Empty when
+/// the facts refuse: the caller then reads no served view rather than send a context this build cannot prove.
+pub(crate) fn home_context(json: &str) -> String {
     #[derive(Default, serde::Deserialize)]
     #[serde(rename_all = "camelCase", default)]
     struct In {
@@ -311,22 +292,12 @@ pub(crate) fn home_context(json: &str, module: &JsValue) -> String {
         return String::new();
     };
     let now = input.now;
-    let Some(time_zone) =
-        facts_call(module, "getDisplayTimeZone", &[]).and_then(|v| v.as_str().map(str::to_string))
-    else {
+    let time_zone = crate::intl::display_time_zone();
+    let probe = crate::intl::home_format_probe(None);
+    let zone = crate::intl::zone_facts(&time_zone, now as f64, crate::intl::HOME_ZONE_DAYS);
+    if zone.is_null() {
         return String::new();
-    };
-    let Some(probe) = facts_call(module, "homeFormatProbe", &[]) else {
-        return String::new();
-    };
-    // The page's `now` is a JS number: an `i64` becomes a BigInt on the way in, and `Date.UTC` refuses one.
-    let Some(zone) = facts_call(
-        module,
-        "homeZoneFacts",
-        &[time_zone.clone().into(), JsValue::from_f64(now as f64)],
-    ) else {
-        return String::new();
-    };
+    }
     crate::dash::home_context_json(
         now,
         &input.platform,
@@ -343,11 +314,11 @@ pub(crate) fn home_context(json: &str, module: &JsValue) -> String {
 
 /// The browser's proven facts, as `home_context_json` writes them into `HomeContext`.
 pub(crate) struct ContextFacts<'a> {
-    /// The display zone (`time-format.mjs` `getDisplayTimeZone`).
+    /// The display zone (`crate::intl::display_time_zone`).
     pub time_zone: &'a str,
-    /// The format probe (`homeFormatProbe`).
+    /// The format probe (`crate::intl::home_format_probe`).
     pub probe: &'a serde_json::Value,
-    /// The zone's offsets (`homeZoneFacts`).
+    /// The zone's offsets (`crate::intl::zone_facts`).
     pub zone: &'a serde_json::Value,
 }
 

@@ -82,12 +82,11 @@ async function openAccounts(t) {
 	await t.until('the Accounts page is drawn from the dashboard', () => document.querySelectorAll('.route:not([hidden]) .acc-item[data-row]').length >= 3, null, { timeout: 45000, hard: true });
 }
 
-/** The frame fetches its pages and modules for the offline copy 4 s after it starts (frame.rs warm_offline_copies). Let
+/** The frame fetches its pages for the offline copy 4 s after it starts (frame.rs warm_offline_copies). Let
  * them finish before the app is opened again, so the next open doesn't abort them (net::ERR_ABORTED). */
 async function warmCopiesDone(t) {
 	await t.page.waitForFunction(() => performance.now() > 4300, null, { timeout: 15000 });
 	await t.page.evaluate(async () => {
-		await Promise.allSettled([window.aacLoadAnalytics?.(), window.aacLoadTimeFormat?.()]);
 		const pages = ['/', '/app/home', '/app/analytics', '/app/accounts', '/app/status', '/app/scoreboard'];
 		for (let i = 0; i < 100 && !pages.every((p) => performance.getEntriesByName(location.origin + p).length); i++)
 			await new Promise((done) => setTimeout(done, 100));

@@ -3,7 +3,7 @@
 mod accounts;
 mod opens;
 
-use super::{DashCtx, Note, deliver, e2e, facts_call, hook_toast};
+use super::{DashCtx, Note, deliver, e2e, hook_toast};
 use crate::{
     Page,
     accounts::{controller as accounts_core, settings, update},
@@ -58,7 +58,6 @@ struct State {
     home_refusal: String,
     generation: u64,
     refreshing: bool,
-    facts: Option<JsValue>,
     seconds: u32,
     interval_known: bool,
     usage_timer: Option<IntervalHandle>,
@@ -231,7 +230,6 @@ impl Dashboard {
                 home_refusal: String::new(),
                 generation: 0,
                 refreshing: false,
-                facts: None,
                 seconds: 60,
                 interval_known: false,
                 usage_timer: None,
@@ -675,54 +673,22 @@ impl Dashboard {
         }
     }
 
-    async fn facts(&self) -> Option<JsValue> {
-        if let Some(facts) = self.0.state.borrow().facts.clone() {
-            return Some(facts);
-        }
-        if self.stopped() {
-            return None;
-        }
-        let load = call_js(window().as_ref(), "aacLoadTimeFormat", &[])?
-            .dyn_into::<js_sys::Promise>()
-            .ok()?;
-        let module = JsFuture::from(load).await.ok()?;
-        if self.stopped() {
-            return None;
-        }
-        self.0.state.borrow_mut().facts = Some(module.clone());
-        Some(module)
-    }
-
     fn zone(&self) -> String {
-        self.0
-            .state
-            .borrow()
-            .facts
-            .as_ref()
-            .and_then(|facts| facts_call(facts, "getDisplayTimeZone", &[]))
-            .and_then(|zone| zone.as_str().map(str::to_owned))
-            .unwrap_or_else(|| "America/New_York".into())
+        crate::intl::display_time_zone()
     }
 
     async fn set_zone(&self, zone: &str) {
-        if let Some(facts) = self.facts().await {
-            call_js(&facts, "setDisplayTimeZone", &[zone.into()]);
-        }
+        crate::intl::set_display_time_zone(zone);
     }
 
     async fn view_context(&self) -> Result<String, RequestError> {
-        let Some(facts) = self.facts().await else {
-            return Err(RequestError::other(
-                "This page could not prove its own time formats.",
-            ));
-        };
         let json = json!({
             "now": now() as i64, "platform": self.0.platform,
             "intervalSeconds": self.0.state.borrow().seconds,
             "username": self.0.username, "host": self.0.host,
         })
         .to_string();
-        let context = super::home_context(&json, &facts);
+        let context = super::home_context(&json);
         if context.is_empty() {
             return Err(RequestError::other(
                 "This page could not prove its own time formats.",

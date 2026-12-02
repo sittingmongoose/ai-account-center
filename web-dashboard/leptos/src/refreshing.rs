@@ -1,6 +1,6 @@
 //! The header's Refresh while a refresh runs (owner report 2026-11-20: "it should animate while it's refreshing").
 //! A press starts one refresh and the button spins until that refresh says it has finished: the dashboard controller's
-//! or Analytics' `done` callback (public/frame-dashboard.mjs `command`, public/frame-analytics.mjs `act`), or the page's
+//! or Analytics' `done` callback (the dashboard controller's `command`, analytics/controller.rs `act`), or the page's
 //! own read for Status and the Scoreboard (`ChromeInfo::refresh`). It spins for at least `MIN_MS`, so a fast refresh
 //! still shows, and at most `CAP_MS`: a refresh that never answers stops spinning then, and the page's own words
 //! (failed, old reading) say what happened. A press while one runs starts nothing.
@@ -10,7 +10,6 @@
 //! signal and this module arms the timers.
 
 use leptos::prelude::*;
-use wasm_bindgen::prelude::Closure;
 
 /// The shortest time the button spins.
 pub const MIN_MS: f64 = 600.0;
@@ -113,26 +112,6 @@ impl Done {
     }
 }
 
-/// Hands `done` to a controller as its JavaScript `done` callback: `call` makes the call with it and says whether the
-/// controller took the command. Taken, the callback is the controller's (it frees itself once called); refused, it is
-/// dropped here, never leaked, and every press finishes at once (review L3).
-pub fn hand_over(done: Vec<Done>, call: impl FnOnce(&wasm_bindgen::JsValue) -> bool) {
-    let told = done.clone();
-    let callback = Closure::once(move || {
-        for d in told {
-            d.finished();
-        }
-    });
-    if call(callback.as_ref()) {
-        let _ = callback.into_js_value();
-    } else {
-        drop(callback);
-        for d in done {
-            d.finished();
-        }
-    }
-}
-
 /// The page's monotonic clock in milliseconds (`performance.now()`); `Date.now()` only where there is none.
 #[cfg(target_arch = "wasm32")]
 fn clock() -> f64 {
@@ -176,7 +155,7 @@ pub fn press(state: RwSignal<Refreshing>) -> Option<Done> {
 /// spinning then if its time is up.
 #[cfg(target_arch = "wasm32")]
 fn arm(state: RwSignal<Refreshing>, run: u64, wait_ms: f64) {
-    use wasm_bindgen::JsCast;
+    use wasm_bindgen::{JsCast, prelude::Closure};
     let due = Closure::once_into_js(move || expire_now(state, run));
     let _ = window().set_timeout_with_callback_and_timeout_and_arguments_0(
         due.unchecked_ref(),

@@ -42,9 +42,9 @@
     </div>
     <script type="module">
       // Verify the runtime before loading mutable controllers, so an interrupted upgrade preserves the retained modules.
-      // The app frame's sign-in is Rust (leptos/src/session), a page inside today's shell (?embed=1) starts none.
-      // Analytics reads the served view (public/frame-analytics.mjs -> GET /api/views/analytics), Home and Accounts the
-      // Home's browser format facts: each module loads on first use, at once on its own address.
+      // The app frame's sign-in is Rust (leptos/src/session), a page inside today's shell (?embed=1) starts none. Every
+      // tab's controller and the browser's time facts are in the runtime too (J-02a): this runtime loads no page
+      // module. A saved older runtime (recoverRuntime) still loads its own from its retained copy.
       const startPage = ((path, search) => {
         const tab = (id) => /^(home|analytics|accounts|status|scoreboard)$/.test(id);
         const p = path.replace(/\/+$/, '');
@@ -65,7 +65,9 @@
         get exports() { return glue; },
         ready: new Promise((resolve, reject) => { settle.resolve = resolve; settle.reject = reject; }),
       });
-      const installControllers = async (loadModule = address => import(address)) => {
+      // A saved older runtime's page modules (Analytics' controller and the time facts), loaded once on first use. This
+      // runtime has none; `retained` names the ones that older runtime's copy holds, and only those get a loader.
+      const installControllers = async (loadModule = address => import(address), retained = new Set()) => {
         if (!/[?&]embed=1(&|$)/.test(location.search)) {
           // A page's module, loaded once. Offline it is not asked for early (the start page opens on the stored copy, and
           // the browser keeps a failed module); a load that failed is asked for again under a new address next time.
@@ -82,9 +84,8 @@
           };
           // The tab this address opens, as lib.rs page_from_location reads it (/app/<tab>, then ?view=, then the classic
           // app's addresses, else Home): its module is asked for at once.
-          // the module; the page that asked installs its controller only if it is still there (analytics/feed.rs)
-          window.aacLoadAnalytics = loader('/frame-analytics.mjs', startPage === 'analytics');
-          window.aacLoadTimeFormat = loader('/time-format.mjs', startPage === 'home' || startPage === 'accounts');
+          if (retained.has('/frame-analytics.mjs')) window.aacLoadAnalytics = loader('/frame-analytics.mjs', startPage === 'analytics');
+          if (retained.has('/time-format.mjs')) window.aacLoadTimeFormat = loader('/time-format.mjs', startPage === 'home' || startPage === 'accounts');
         }
       };
       // Historical controllers have relative static imports (including JSON). Resolve that known module graph
@@ -173,13 +174,20 @@
             try {
               const module = await WebAssembly.compile(await wasm.arrayBuffer());
               const modules = cachedModules(cache);
-              for (const address of ['/time-format.mjs', '/frame-analytics.mjs']) await modules.prepare(address);
+              // An older runtime's page modules, when its copy holds them (one from J-02a on has none): each must be
+              // complete, so a copy missing a dependency is passed over for another generation.
+              const retained = new Set();
+              for (const address of ['/time-format.mjs', '/frame-analytics.mjs']) {
+                if (!(await cache.match(address))?.ok) continue;
+                await modules.prepare(address);
+                retained.add(address);
+              }
               const runtime = await modules(pkg + '/aac_web.js');
               const { default: init } = runtime;
               glue = runtime;
               await retainedStyle(cache, css);
               document.querySelector('link[href="{{CSS}}"]')?.remove();
-              await installControllers(modules);
+              await installControllers(modules, retained);
               const kept = location.search.slice(1).split('&').filter(part => part &&
                 !['view', 'classic', 'content'].includes(new URLSearchParams(part).keys().next().value)).join('&');
               const destination = '/app/' + startPage + (kept ? '?' + kept : '') + location.hash;

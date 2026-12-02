@@ -17,17 +17,17 @@ leptos/src/session/         the sign-in page (a real HTML form) and its Rust ses
                             setup, limiter, ended and offline states (words.rs, machine.rs, tested on the host)
 leptos/src/home.rs, details.rs   Home and Details, from the dashboard's views
 leptos/src/accounts/        Accounts & Settings
-leptos/src/analytics/       Analytics (feed.rs talks to public/frame-analytics.mjs)
+leptos/src/analytics/       Analytics: controller.rs (reads, poll cadence, kept answers, strip), page.rs (page state),
+                            feed.rs (its views as signals); host-tested against a fake server
 leptos/src/status.rs, scoreboard.rs, cards.rs, pins.rs, resets.rs, ...   Status and the Model Scoreboard
 leptos/src/ui/              components, chrome (header, tab bar, Duo rail and band), device tiers, charts, meters, icons
 leptos/style/app.css        every style and the theme tokens (light and dark)
 leptos/src/dash/             Home, Accounts and Details reads, timers and actions for the signed-in frame
                              Accounts effects, explicit app updates and the Claude Open poller
 crates/aac-views/src/home/    the Home and Details server-side composers
-public/frame-analytics.mjs  Analytics' controller: its reads, poll cadence and page state
 leptos/src/page_actions.rs  the action kinds a page may run
-public/time-format.mjs      the display zone and the browser's own Intl facts: the served views' format probe and
-                            zone offsets (the proof the server builds Home and Analytics with)
+leptos/src/intl.rs          the display zone and the browser's own Intl facts (called through js_sys): the served
+                            views' format probe and zone offsets (the proof the server builds Home and Analytics with)
 leptos/src/accounts/view/   DTO -> Accounts & Settings view model v4, and the action words, in Rust (wave 3)
 leptos/src/accounts/controller/  the Accounts & Settings state machine, in Rust: the frame runs its effects
                             (requests, toasts, redraws, timers) and hands the answers back (wave 3)
@@ -135,8 +135,8 @@ The Analytics page (W3) is built like the concept's `app-analytics.js`. Four pur
   refuses another version). It keeps the earlier `head`, `kpis` and `quotaGroups` and adds `state`, `usage`,
   `quota` and `agenda`.
 
-`public/frame-analytics.mjs` reads `/api/accounts/analytics` (and the dashboard beside it), builds that view and
-sends it to the page (`leptos/src/analytics/`, as `aac-analytics` events). Page state lives in
+`leptos/src/analytics/controller.rs` (once `public/frame-analytics.mjs`, J-02a) reads the served view
+(`/api/views/analytics`, with the dashboard beside it) and hands it to the page (`analytics/feed.rs` signals). Page state lives in
 `public/analytics-page.mjs` (`createAnalyticsPage`): range, custom days, provider, the trend toggles, donut and
 heatmap modes, the Cost by model sort, the open donut legend groups, open focus rows, compare and collapsed groups.
 Kinds:

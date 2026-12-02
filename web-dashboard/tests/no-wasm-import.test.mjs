@@ -18,10 +18,9 @@ const modules = readdirSync(dir)
   .sort();
 
 test('every page module loads with no wasm seam published', async () => {
-  // The floor catches an empty or missing public dir; after the dead data modules and
-  // transport/computers/auth-view retired, the remaining packaged page modules are the
-  // Analytics frame and the time reader: two.
-  assert.ok(modules.length >= 2, `expected the packaged page modules, found ${modules.length}`);
+  // J-02a moved Analytics' controller, the time facts and the sign-in/transport/computer readers into the runtime:
+  // the packaged page modules left (if any) must still load with no seam. The directory itself must be there.
+  assert.ok(readdirSync(dir).includes('sw.js'), 'the packaged public dir is present');
   for (const file of modules) {
     const url = pathToFileURL(new URL(file, dir).pathname).href;
     try {

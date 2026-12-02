@@ -135,16 +135,17 @@ describe('the Antigravity column table owns every copy', () => {
   });
 
   it('the zone window constants match the Rust producer', () => {
-    const view = read('web-dashboard/public/time-format.mjs');
+    // The page's producer is the runtime's `crate::intl` (once public/time-format.mjs, J-02a).
+    const view = read('web-dashboard/leptos/src/intl.rs');
     const rust = read('crates/aac-http/src/zone_facts.rs');
-    const days = view.match(/export const HOME_ZONE_DAYS = \{ past: (\d+), future: (\d+) \}/);
+    const days = view.match(/pub const HOME_ZONE_DAYS: \(i64, i64\) = \((\d+), (\d+)\);/);
     expect(days?.[1]).toBe(rust.match(/const PAST_DAYS: i64 = (\d+);/)?.[1]);
     expect(days?.[2]).toBe(rust.match(/const FUTURE_DAYS: i64 = (\d+);/)?.[1]);
     const normal = (text: string | undefined) => text?.replace(/_/g, '').replace(/\s+/g, '');
-    expect(normal(view.match(/const ZONE_DAY = ([\d_]+);/)?.[1])).toBe(
+    expect(normal(view.match(/const ZONE_DAY: i64 = ([\d_]+);/)?.[1])).toBe(
       normal(rust.match(/const ZONE_DAY: i64 = ([\d_]+);/)?.[1])
     );
-    expect(normal(view.match(/const ZONE_STEP = ([\d_ *]+);/)?.[1])).toBe(
+    expect(normal(view.match(/const ZONE_STEP: i64 = ([\d_ *]+);/)?.[1])).toBe(
       normal(rust.match(/const ZONE_STEP: i64 = ([\d_ *]+);/)?.[1])
     );
   });

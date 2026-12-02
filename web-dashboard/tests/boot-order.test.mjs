@@ -4,7 +4,7 @@
 // browser, no wasm and no build.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 
 const page = readFileSync(new URL('../leptos/index.html', import.meta.url), 'utf8');
 /** The offset of `needle`, failing by name when the page no longer carries it. */
@@ -18,7 +18,7 @@ const fresh = at('const [module, glueModule] = await Promise.all([');
 const freshInstall = at('await installControllers();', fresh);
 const freshInit = at('await init({ module_or_path: module });', freshInstall);
 const recovered = at('const runtime = await modules(pkg + ');
-const recoveredInstall = at('await installControllers(modules);', recovered);
+const recoveredInstall = at('await installControllers(modules, retained);', recovered);
 const recoveredInit = at('await init({ module_or_path: module });', recoveredInstall);
 
 test('the seam is published before the controllers that read it', () => {
@@ -58,11 +58,15 @@ test('ready resolves inside both init() calls and rejects only when the page can
   );
 });
 
-test('no top-level await of ready: the two awaited modules would deadlock', () => {
-  for (const file of ['time-format.mjs', 'frame-analytics.mjs']) {
-    const source = readFileSync(new URL(`../public/${file}`, import.meta.url), 'utf8');
-    for (const bad of ['await globalThis.aacWasm.ready', 'await aacWasm.ready']) {
-      assert.ok(!source.includes(bad), `${file} must not await the seam at module body (${bad})`);
-    }
+test('this runtime loads no page module: only a saved older runtime gets a loader for its own (J-02a)', () => {
+  // Analytics' controller and the browser's time facts are in the runtime; the loaders exist for an older retained copy
+  // only, and only for a module that copy holds.
+  for (const [name, file] of [['aacLoadAnalytics', 'frame-analytics.mjs'], ['aacLoadTimeFormat', 'time-format.mjs']]) {
+    const install = at(`window.${name} = loader('/${file}'`);
+    assert.ok(page.lastIndexOf(`if (retained.has('/${file}'))`, install) > install - 80, `${name} is installed only for a retained copy`);
+  }
+  assert.ok(at('if (!(await cache.match(address))?.ok) continue;', recovered - 2000) < recoveredInstall, 'a copy without the module is not asked for it');
+  for (const file of ['frame-analytics.mjs']) {
+    assert.ok(!existsSync(new URL(`../public/${file}`, import.meta.url)), `public/${file} is retired (J-02a)`);
   }
 });
