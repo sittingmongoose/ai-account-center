@@ -434,7 +434,7 @@ docker exec "$CONTAINER" /app/dist/native/aac-usage/x86_64-unknown-linux-gnu/aac
 # silently skipping every checkout check (REVIEW-r17a B2). --skip-checkout-verify remains the
 # deliberate bypass.
 if [[ "$VERIFY_AGAINST_CHECKOUT" != "off" ]]; then
-  for tool in node cargo; do
+  for tool in cargo; do
     if ! command -v "$tool" >/dev/null 2>&1; then
       echo "ERROR: the checkout verification needs '$tool', which is not on PATH. Install it, or pass --skip-checkout-verify to skip the check on purpose." >&2
       exit 1

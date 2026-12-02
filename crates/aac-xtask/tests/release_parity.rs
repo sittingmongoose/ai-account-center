@@ -41,7 +41,6 @@ fn node_module(code: &str) -> Value {
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     serde_json::from_slice(&o.stdout).expect("fixture")
 }
-/// Run CommonJS code that must throw; return the message it prints on stderr.
 #[test]
 fn lineage_parser_normalizes_and_refuses() {
     let a = "a".repeat(40);
@@ -553,31 +552,74 @@ fn stamped_dashboard(root: &Path, dir: &Path) -> Value {
     fs::write(dir.join("ui-build-manifest.json"), m.to_string()).expect("fixture");
     m
 }
+#[cfg(unix)]
 #[test]
-fn packaged_artifact_verifier_checks_copied_ui_and_scanner_manifests() {
-    let dir = scratch();
-    let package = dir.join("package");
+fn container_package_requires_the_current_local_scanner() {
+    use aac_xtask::{build, release::verify_packaged_artifacts};
+    let dir = tempfile::tempdir().expect("fixture");
+    let checkout = dir.path().join("checkout");
+    let source = checkout.join("native/aac-usage");
+    fs::create_dir_all(source.join(".cargo")).expect("config folder");
+    fs::create_dir_all(source.join("src")).expect("source folder");
+    for file in ["Cargo.lock", "rust-toolchain.toml", ".cargo/config.toml"] {
+        fs::write(source.join(file), "").expect("build input");
+    }
+    fs::write(
+        source.join("Cargo.toml"),
+        "[package]\nversion = \"0.1.0\"\n",
+    )
+    .expect("manifest");
+    fs::write(
+        source.join("src/protocol.rs"),
+        "pub const PROTOCOL: u64 = 7;\n",
+    )
+    .expect("protocol");
+
+    let package = dir.path().join("package");
     let ui = package.join("dist/ui");
     fs::create_dir_all(&ui).expect("fixture");
     let id = sha(&[0, 97, 115, 109, 1, 0, 0, 0]);
     ui_fixture(&ui, &id[..12], "123456789abc");
-    let target = aac_xtask::build::TARGETS[0];
-    let binary = format!("{target}/aac-usage-scan");
     let scanner = package.join("dist/native/aac-usage");
+    let target = build::local_target().expect("target");
+    let binary = format!("{target}/{}", build::Kind::Usage.binary(target));
     fs::create_dir_all(scanner.join(target)).expect("fixture");
-    fs::write(scanner.join(&binary), b"scanner").expect("fixture");
-    aac_xtask::build::write_json(
-        &scanner.join("manifest.json"),
-        &json!({"name":"aac-usage","version":"0.1.0","targets":{target:{"file":binary,"sha256":sha(b"scanner"),"size":7}}}),
-    )
-    .expect("fixture");
-    aac_xtask::release::verify_packaged_artifacts(&package).expect("valid package");
-    fs::write(scanner.join(&binary), b"corrupt").expect("fixture");
+    let record = scanner.join("manifest.json");
+    build::write_json(&record, &json!({"name":"aac-usage-scan","targets":{}})).expect("manifest");
+    let error =
+        verify_packaged_artifacts(&checkout, &package).expect_err("no scanner for this host");
+    assert!(error.to_string().contains("scanner entry"), "{error}");
+
+    let answer = json!({"name":"aac-usage-scan","target":target,"version":"0.1.0","protocol":7});
+    let script = format!("#!/bin/sh\nprintf '%s\\n' '{answer}'\n");
+    fs::write(scanner.join(&binary), &script).expect("scanner");
+    build::mode(&scanner.join(&binary), 0o755).expect("executable");
+    let mut manifest = json!({
+        "name": "aac-usage-scan",
+        "version": "0.1.0",
+        "protocol": 7,
+        "sourceSha256": build::source_hash(&checkout, build::Kind::Usage).expect("source hash"),
+        "targets": {target: {"file": binary, "sha256": sha(script.as_bytes()), "size": script.len()}}
+    });
+    build::write_json(&record, &manifest).expect("manifest");
+    verify_packaged_artifacts(&checkout, &package).expect("valid package");
+
+    let source_hash = manifest["sourceSha256"].clone();
+    manifest["sourceSha256"] = json!("stale-but-internally-consistent");
+    build::write_json(&record, &manifest).expect("stale manifest");
+    let error = verify_packaged_artifacts(&checkout, &package).expect_err("stale scanner");
     assert!(
-        aac_xtask::release::verify_packaged_artifacts(&package)
-            .expect_err("scanner drift is refused")
-            .to_string()
-            .contains("does not match its manifest")
+        error.to_string().contains("current source or protocol"),
+        "{error}"
+    );
+    manifest["sourceSha256"] = source_hash;
+    build::write_json(&record, &manifest).expect("restore manifest");
+
+    fs::write(scanner.join(&binary), b"corrupt").expect("fixture");
+    let error = verify_packaged_artifacts(&checkout, &package).expect_err("corrupt scanner");
+    assert!(
+        error.to_string().contains("does not match its manifest"),
+        "{error}"
     );
 }
 
@@ -590,6 +632,7 @@ fn bundle_complete_fixture_oracle() {
     let m = ui_fixture(&dir, id, shell);
     let pkg = dir.join(format!("pkg/{id}"));
     let actual = bundle::verify(&dir).expect("fixture");
+    assert_eq!(actual["manifest"], m);
     let baseline: Value =
         serde_json::from_str(include_str!("fixtures/bundle-size-baseline.json")).expect("fixture");
     // Measured gzipped bytes of the whole fixture bundle from the reviewed Node oracle capture.

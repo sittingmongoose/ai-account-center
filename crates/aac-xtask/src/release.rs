@@ -287,7 +287,7 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
         },
         "verify-agent-pins" => crate::pins::run(root, rest),
         "verify-package-artifacts" => match rest {
-            [dir] => verify_packaged_artifacts(Path::new(dir)),
+            [dir] => verify_packaged_artifacts(root, Path::new(dir)),
             _ => Err("Usage: aac-xtask release verify-package-artifacts <package>".into()),
         },
         "postinstall" => {
@@ -303,23 +303,16 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
         _ => Err(format!("Unknown release command: {cmd}").into()),
     }
 }
-/// Verify the copied UI and scanner manifests inside an installed or container package.
-pub fn verify_packaged_artifacts(package: &Path) -> Result<()> {
+/// Verify the container's UI payload and the scanner for this checkout and host.
+pub fn verify_packaged_artifacts(root: &Path, package: &Path) -> Result<()> {
+    build::verify_local_dist_within(root, &package.join("dist/native/aac-usage"), package)?;
     let ui = bundle::verify(&package.join("dist/ui"))?;
     println!(
-        "[OK] Packaged Leptos {} bundle ({}) verified.",
+        "[OK] Container Leptos {} bundle ({}): {:.1}KB gzipped.",
         ui["manifest"]["version"].as_str().unwrap_or(""),
-        ui["manifest"]["buildId"].as_str().unwrap_or("")
+        ui["manifest"]["buildId"].as_str().unwrap_or(""),
+        ui["totalSize"].as_f64().unwrap_or(0.0) / 1024.0
     );
-    let scanners = build::verify_dist(
-        package,
-        build::Kind::Usage,
-        &package.join("dist/native/aac-usage"),
-    )?;
-    if scanners["present"] != true {
-        return Err("Packaged usage scanner manifest is missing.".into());
-    }
-    println!("[OK] Packaged usage scanners match their manifest.");
     Ok(())
 }
 

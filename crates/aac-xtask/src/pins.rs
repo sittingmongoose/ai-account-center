@@ -59,12 +59,16 @@ fn check(root: &Path, prebuilt_root: &Path) -> Result<PinCheck> {
         .as_array()
         .ok_or("Missing agent pins")?
     {
-        let file = artifact["file"].as_str().unwrap_or("");
+        let file = artifact["file"].as_str().ok_or("Missing artifact file")?;
         if !file.starts_with("dist/agent/") {
             continue;
         }
-        let target = artifact["target"].as_str().unwrap_or("").to_owned();
-        let note = prebuilt_note(prebuilt_root, &target);
+        let target = artifact["target"].as_str().ok_or("Missing pin target")?;
+        if !build::TARGETS.contains(&target) {
+            return Err(format!("Unknown agent target {target}.").into());
+        }
+        let sha256 = artifact["sha256"].as_str().ok_or("Missing pin hash")?;
+        let note = prebuilt_note(prebuilt_root, target);
         let built_from = note
             .as_ref()
             .and_then(|note| note["sourceSha256"].as_str().map(str::to_owned));
@@ -72,13 +76,13 @@ fn check(root: &Path, prebuilt_root: &Path) -> Result<PinCheck> {
             PinState::Missing
         } else if built_from.as_deref() != Some(current.as_str()) {
             PinState::Stale
-        } else if note.as_ref().and_then(|n| n["sha256"].as_str()) != artifact["sha256"].as_str() {
+        } else if note.as_ref().and_then(|n| n["sha256"].as_str()) != Some(sha256) {
             PinState::Unpinned
         } else {
             PinState::Pinned
         };
         rows.push(PinRow {
-            target,
+            target: target.to_owned(),
             built_from,
             state,
         });
@@ -98,23 +102,24 @@ fn closure_paths() -> Vec<String> {
 }
 
 fn short(hash: Option<&str>) -> &str {
-    hash.map(|hash| &hash[..hash.len().min(12)])
-        .unwrap_or("none")
+    let Some(hash) = hash.filter(|hash| !hash.is_empty()) else {
+        return "none";
+    };
+    let end = hash
+        .char_indices()
+        .nth(12)
+        .map_or(hash.len(), |(index, _)| index);
+    &hash[..end]
 }
 
 fn report(result: &PinCheck) {
     println!("agent sources: {}", short(Some(&result.source_sha256)));
     for row in &result.rows {
-        let note = if row.state == PinState::Pinned {
-            &result.source_sha256
-        } else {
-            row.built_from.as_deref().unwrap_or("")
-        };
         println!(
             "  {:<26} {:<8} note {}",
             row.target,
             row.state.name(),
-            short(Some(note))
+            short(row.built_from.as_deref())
         );
     }
 }
@@ -171,8 +176,8 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{PinState, check, closure_paths};
-    use crate::build::{CRATES, write_json};
+    use super::{PinState, check, closure_paths, short};
+    use crate::build::{CRATES, EMBEDDED, write_json};
     use serde_json::json;
     use std::fs;
 
@@ -198,39 +203,69 @@ mod tests {
             &json!({"artifacts":[{"target":target,"file":"dist/agent/x86_64-unknown-linux-gnu/aac-agent","sha256":"pinnedsha","version":"1"}]}),
         )
         .expect("catalog");
-        let result = check(root.path(), root.path()).expect("check");
+        let prebuilt = tempfile::tempdir().expect("separate prebuilt checkout");
+        let result = check(root.path(), prebuilt.path()).expect("check");
         assert_eq!(result.rows[0].state, PinState::Missing);
         let source = result.source_sha256.clone();
-        let note = root.path().join("crates/aac-agent/prebuilt").join(target);
+        let note = prebuilt
+            .path()
+            .join("crates/aac-agent/prebuilt")
+            .join(target);
         fs::create_dir_all(&note).expect("prebuilt");
         write_json(
             &note.join("aac-agent.json"),
             &json!({"sourceSha256":"other","sha256":"pinnedsha"}),
         )
         .expect("note");
-        let result = check(root.path(), root.path()).expect("check");
+        let result = check(root.path(), prebuilt.path()).expect("check");
         assert_eq!(result.rows[0].state, PinState::Stale);
         write_json(
             &note.join("aac-agent.json"),
             &json!({"sourceSha256":source,"sha256":"other"}),
         )
         .expect("note");
-        let result = check(root.path(), root.path()).expect("check");
+        let result = check(root.path(), prebuilt.path()).expect("check");
         assert_eq!(result.rows[0].state, PinState::Unpinned);
         write_json(
             &note.join("aac-agent.json"),
             &json!({"sourceSha256":result.source_sha256,"sha256":"pinnedsha"}),
         )
         .expect("note");
-        let result = check(root.path(), root.path()).expect("check");
+        let result = check(root.path(), prebuilt.path()).expect("check");
         assert_eq!(result.rows[0].state, PinState::Pinned);
         assert!(result.ok());
     }
 
     #[test]
-    fn closure_names_crate_sources_and_embedded_inputs() {
+    fn a_catalog_with_no_agent_cannot_pass() {
+        let root = fixture_root();
+        write_json(
+            &root.path().join("config/agent-artifacts.json"),
+            &json!({"artifacts":[{"file":"dist/native/not-an-agent"}]}),
+        )
+        .expect("catalog");
+        let result = check(root.path(), root.path()).expect("check");
+        assert!(result.rows.is_empty());
+        assert!(!result.ok());
+    }
+
+    #[test]
+    fn closure_names_every_crate_source_and_embedded_input() {
         let closure = closure_paths();
-        assert!(closure.iter().any(|p| p == "crates/aac-agent/src/"));
-        assert!(closure.iter().any(|p| p == "tests/spec/wire-words.json"));
+        assert_eq!(closure.len(), CRATES.len() + EMBEDDED.len());
+        for path in CRATES {
+            assert!(closure.contains(&format!("{path}/src/")), "{path}");
+        }
+        for &path in EMBEDDED {
+            assert!(closure.iter().any(|entry| entry == path), "{path}");
+        }
+    }
+
+    #[test]
+    fn absent_notes_report_none_and_hashes_can_be_shortened_safely() {
+        assert_eq!(short(None), "none");
+        assert_eq!(short(Some("")), "none");
+        assert_eq!(short(Some("0123456789abcdef")), "0123456789ab");
+        assert_eq!(short(Some("0123456789aéabc")), "0123456789aé");
     }
 }

@@ -17,7 +17,7 @@ pub const TARGETS: &[&str] = &[
     "x86_64-pc-windows-msvc",
 ];
 /// Production crates whose sources form the agent fingerprint closure.
-pub const CRATES: &[&str] = &[
+pub(crate) const CRATES: &[&str] = &[
     "crates/aac-agent",
     "crates/aac-core",
     "crates/aac-files",
@@ -29,7 +29,7 @@ pub const CRATES: &[&str] = &[
     "native/aac-usage",
 ];
 /// Shared files embedded into the agent fingerprint closure.
-pub const EMBEDDED: &[&str] = &[
+pub(crate) const EMBEDDED: &[&str] = &[
     "config/private-files.json",
     "config/tables/providers.json",
     "config/tables/tools.json",
@@ -276,7 +276,7 @@ fn parse_cargo_lock_packages(normalized: &str) -> Vec<LockPackage> {
 
 /// Canonical dependency subgraph of `aac-agent` extracted from workspace `Cargo.lock`.
 ///
-/// Rule (must stay identical to `scripts/build-agent.js::agentLockSubgraph`):
+/// Rule for preserving the agent lock fingerprint:
 /// - Normalize CRLF to LF and parse every `[[package]]` entry (`name`, `version`, `source`,
 ///   `checksum`, `dependencies`).
 /// - Start from the workspace root package `name = "aac-agent"` (`source = ""`). If absent

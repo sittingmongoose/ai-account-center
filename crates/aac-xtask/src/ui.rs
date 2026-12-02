@@ -118,7 +118,7 @@ pub const EMBEDDED_TABLES: &[&str] = &[
 /// Every path the page's source stamp hashes, relative to the checkout: the crate's own inputs,
 /// the shared view and number types it compiles against, the provider tables, and the tables the
 /// runtime embeds. `EMBEDDED_TABLES` is the only place an embedded table is named, so no input is
-/// hashed twice - `scripts/build-ui.js` lists the same set once, and the parity test pins that.
+/// hashed twice. The fixture tests pin both the input list and the emitted fingerprint.
 fn leptos_inputs() -> Vec<String> {
     let mut inputs: Vec<_> = INPUTS
         .iter()
@@ -150,8 +150,7 @@ fn leptos_inputs() -> Vec<String> {
     inputs.extend(EMBEDDED_TABLES.iter().map(|p| p.to_string()));
     inputs
 }
-/// Source stamp includes shared view and number types and the embedded page tables, as in the
-/// JavaScript oracle.
+/// Source stamp includes shared view and number types and the embedded page tables.
 pub fn leptos_fingerprint(root: &Path) -> Result<Value> {
     fingerprint_inputs(
         &root.join("web-dashboard/leptos"),
@@ -313,6 +312,7 @@ pub fn strip_names(bytes: &[u8]) -> Result<Vec<u8>> {
 }
 fn cache_root() -> PathBuf {
     std::env::var_os("XDG_CACHE_HOME")
+        .filter(|path| !path.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| {
             std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
@@ -435,14 +435,43 @@ pub fn try_owner_file(file: &Path, now: u64) -> Result<Option<OwnerLock>> {
     }
     Ok(None)
 }
-/// Shared kernel lock, released on process death, with the original bounded wait.
+fn wait_for_build_lock<T>(
+    wait: std::time::Duration,
+    mut try_acquire: impl FnMut() -> Result<Option<T>>,
+) -> Result<T> {
+    use std::time::{Duration, Instant};
+    let start = Instant::now();
+    let mut next_notice = Duration::from_secs(60);
+    loop {
+        if let Some(guard) = try_acquire()? {
+            return Ok(guard);
+        }
+        let elapsed = start.elapsed();
+        if elapsed >= wait {
+            return Err(
+                "UI build lane busy (another release wasm build is running); retry later".into(),
+            );
+        }
+        if elapsed >= next_notice {
+            println!(
+                "[i] Waiting for the UI build lane: another release wasm build is running ({:.0}s of {:.0}s).",
+                elapsed.as_secs_f64(),
+                wait.as_secs_f64()
+            );
+            next_notice += Duration::from_secs(60);
+        }
+        std::thread::sleep(Duration::from_secs(3).min(wait.saturating_sub(elapsed)));
+    }
+}
+
+/// Shared kernel lock, released on process death, with an owner-file fallback.
 pub fn with_build_lock<T>(
     file: &Path,
     wait: std::time::Duration,
     run: impl FnOnce() -> Result<T>,
 ) -> Result<T> {
     use fs2::FileExt;
-    // Match the legacy script's backend while both implementations coexist.
+    // Older checkouts use flock on Linux when it is available. Share their lock.
     let use_flock = cfg!(target_os = "linux")
         && Command::new("flock")
             .arg("--version")
@@ -451,21 +480,8 @@ pub fn with_build_lock<T>(
             .status()
             .is_ok_and(|s| s.success());
     if !use_flock {
-        let start = std::time::Instant::now();
-        loop {
-            if let Some(_guard) = try_owner_file(file, now_millis())? {
-                return run();
-            }
-            if start.elapsed() >= wait {
-                return Err(
-                    "UI build lane busy (another release wasm build is running); retry later"
-                        .into(),
-                );
-            }
-            std::thread::sleep(
-                std::time::Duration::from_secs(3).min(wait.saturating_sub(start.elapsed())),
-            );
-        }
+        let _guard = wait_for_build_lock(wait, || try_owner_file(file, now_millis()))?;
+        return run();
     }
     fs::create_dir_all(file.parent().ok_or("Missing lock parent")?)?;
     let lock = fs::OpenOptions::new()
@@ -474,34 +490,16 @@ pub fn with_build_lock<T>(
         .read(true)
         .write(true)
         .open(file)?;
-    let start = std::time::Instant::now();
-    let mut next = std::time::Duration::from_secs(60);
-    loop {
-        match lock.try_lock_exclusive() {
-            Ok(()) => break,
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => (),
-            Err(e) => return Err(e.into()),
-        }
-        let elapsed = start.elapsed();
-        if elapsed >= wait {
-            return Err(
-                "UI build lane busy (another release wasm build is running); retry later".into(),
-            );
-        }
-        if elapsed >= next {
-            println!(
-                "[i] Waiting for the UI build lane: another release wasm build is running ({}s of {}s).",
-                elapsed.as_secs(),
-                wait.as_secs()
-            );
-            next += std::time::Duration::from_secs(60);
-        }
-        std::thread::sleep(std::time::Duration::from_secs(3).min(wait.saturating_sub(elapsed)));
-    }
+    wait_for_build_lock(wait, || match lock.try_lock_exclusive() {
+        Ok(()) => Ok(Some(())),
+        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Ok(None),
+        Err(e) => Err(e.into()),
+    })?;
     let result = run();
     lock.unlock()?;
     result
 }
+
 fn capture(command: &mut Command) -> Result<String> {
     let out = command.output()?;
     if !out.status.success() {
@@ -729,6 +727,29 @@ pub fn package_ui(root: &Path) -> Result<Value> {
     normalize_modes(&out)?;
     Ok(manifest)
 }
+fn lock_wait(raw: Option<&str>) -> std::time::Duration {
+    use std::time::Duration;
+    raw.filter(|raw| !raw.is_empty())
+        .and_then(|raw| raw.trim().parse::<f64>().ok())
+        .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok())
+        .unwrap_or(Duration::from_secs(600))
+}
+
+fn require_rust_version(rust: &str) -> Result<()> {
+    let format = regex::Regex::new(r"^rustc ([0-9]+)\.([0-9]+)\.([0-9]+)")?;
+    let version = format.captures(rust).and_then(|captures| {
+        Some((
+            captures[1].parse::<u64>().ok()?,
+            captures[2].parse::<u64>().ok()?,
+            captures[3].parse::<u64>().ok()?,
+        ))
+    });
+    if version.is_none_or(|version| version < (1, 99, 1)) {
+        return Err("The dashboard requires Rust 1.99.1 or newer. Install the pinned browser toolchain with rustup toolchain install 1.99.1.".into());
+    }
+    Ok(())
+}
+
 /// Validate toolchain and pins, serialize compilation, then package its output.
 pub fn build_ui(root: &Path) -> Result<Value> {
     if std::env::var("AAC_NO_LOCAL_RUST_BUILD").as_deref() == Ok("1") {
@@ -736,14 +757,12 @@ pub fn build_ui(root: &Path) -> Result<Value> {
     }
     let crate_dir = root.join("web-dashboard/leptos");
     leptos_fingerprint(root)?;
+    if !crate_dir.join("Cargo.toml").is_file() {
+        return Err("Missing the Leptos dashboard crate: web-dashboard/leptos/Cargo.toml.".into());
+    }
     assert_pins(&crate_dir)?;
     let rust = capture(tool("rustc").arg("--version").current_dir(&crate_dir))?;
-    let re = regex::Regex::new(r"^rustc ([0-9]+)\.([0-9]+)\.")?;
-    let caps = re.captures(&rust).ok_or("Missing Rust toolchain version")?;
-    let major = caps[1].parse::<u64>()?;
-    if major < 1 || (major == 1 && caps[2].parse::<u64>()? < 99) {
-        return Err("The dashboard requires Rust 1.99.1 or newer.".into());
-    }
+    require_rust_version(&rust)?;
     if !capture(
         tool("rustup")
             .args(["target", "list", "--installed"])
@@ -759,43 +778,36 @@ pub fn build_ui(root: &Path) -> Result<Value> {
     if capture(tool("wasm-pack").arg("--version").current_dir(&crate_dir))?.trim()
         != "wasm-pack 0.15.1"
     {
-        return Err("The dashboard requires wasm-pack 0.15.1.".into());
+        return Err("The dashboard requires wasm-pack 0.15.1. Run cargo install wasm-pack --version 0.15.1 --locked.".into());
     }
     let cache = cache_root();
-    let wait = std::env::var("AAC_UI_BUILD_LOCK_WAIT_S")
-        .ok()
-        .and_then(|s| s.parse::<f64>().ok())
-        .filter(|n| n.is_finite() && *n >= 0.0)
-        .unwrap_or(600.0);
-    with_build_lock(
-        &cache.join("ui-build.lock"),
-        std::time::Duration::from_secs_f64(wait),
-        || {
-            execute(
-                tool("wasm-pack")
-                    .arg("build")
-                    .arg(&crate_dir)
-                    .args([
-                        "--release",
-                        "--target",
-                        "web",
-                        "--out-dir",
-                        "pkg",
-                        "--out-name",
-                        "aac_web",
-                        "--",
-                        "--locked",
-                    ])
-                    .current_dir(root)
-                    .env(
-                        "CARGO_TARGET_DIR",
-                        std::env::var_os("CARGO_TARGET_DIR")
-                            .map(PathBuf::from)
-                            .unwrap_or_else(|| cache.join("cargo-target-wasm")),
-                    ),
-            )
-        },
-    )?;
+    let wait = lock_wait(std::env::var("AAC_UI_BUILD_LOCK_WAIT_S").ok().as_deref());
+    with_build_lock(&cache.join("ui-build.lock"), wait, || {
+        execute(
+            tool("wasm-pack")
+                .arg("build")
+                .arg(&crate_dir)
+                .args([
+                    "--release",
+                    "--target",
+                    "web",
+                    "--out-dir",
+                    "pkg",
+                    "--out-name",
+                    "aac_web",
+                    "--",
+                    "--locked",
+                ])
+                .current_dir(root)
+                .env(
+                    "CARGO_TARGET_DIR",
+                    std::env::var_os("CARGO_TARGET_DIR")
+                        .filter(|path| !path.is_empty())
+                        .map(PathBuf::from)
+                        .unwrap_or_else(|| cache.join("cargo-target-wasm")),
+                ),
+        )
+    })?;
     let m = package_ui(root)?;
     println!(
         "[OK] Leptos {LEPTOS_VERSION} dashboard: {} bytes of WebAssembly.",
@@ -832,7 +844,7 @@ pub fn validate_stamps(root: &Path) -> Result<Value> {
     }
     Ok(source)
 }
-/// UI validation entry point, retaining the release lane's oracle until its port lands.
+/// UI validation entry point using the release package verifier.
 pub fn run(root: &Path, _args: &[String]) -> Result<()> {
     validate_with(root, |dir| crate::bundle::verify(dir).map(|_| ()))
 }
@@ -874,6 +886,32 @@ pub fn validate_with(root: &Path, verify_bundle: impl FnOnce(&Path) -> Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lock_wait_keeps_the_default_and_accepts_an_explicit_budget() {
+        use std::time::Duration;
+        for invalid in [None, Some(""), Some("-5"), Some("junk"), Some("1e40")] {
+            assert_eq!(lock_wait(invalid), Duration::from_secs(600));
+        }
+        assert_eq!(lock_wait(Some("0")), Duration::ZERO);
+        assert_eq!(lock_wait(Some("30.5")), Duration::from_millis(30_500));
+    }
+
+    #[test]
+    fn ui_build_requires_the_pinned_rust_patch() {
+        for version in ["rustc 1.98.9", "rustc 1.99.0"] {
+            assert!(
+                require_rust_version(version)
+                    .expect_err(version)
+                    .to_string()
+                    .contains("1.99.1"),
+                "{version}"
+            );
+        }
+        for version in ["rustc 1.99.1 (fixture)", "rustc 1.100.0", "rustc 2.0.0"] {
+            require_rust_version(version).expect(version);
+        }
+    }
 
     /// A scratch checkout holding the tables and words the runtime embeds, and nothing else.
     fn tables_checkout() -> PathBuf {

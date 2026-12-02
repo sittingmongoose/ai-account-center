@@ -10,7 +10,7 @@ set -e
 # of starting a build; Push CI and the landing gate still run the real validation.
 # It also validates the already-built assets, so a checkout with no dist/ui cannot run it: that
 # commit warns instead of compiling Rust to end in "no dist/ui".
-if git diff --cached --name-only | grep -qE '^(web-dashboard/|package\.json)'; then
+if git diff --cached --name-only | grep -qE '^(web-dashboard/|crates/aac-xtask/src/(ui|bundle|release|sw_route)\.rs|package\.json)'; then
   if [ "$(hostname)" = "ubuntuserver" ] || [ "${AAC_NO_LOCAL_RUST_BUILD:-}" = "1" ]; then
     echo "[!] pre-commit: ui:validate NOT CHECKED: no local Rust build on $(hostname) (AAC_NO_LOCAL_RUST_BUILD)."
   elif [ ! -d dist/ui ]; then
