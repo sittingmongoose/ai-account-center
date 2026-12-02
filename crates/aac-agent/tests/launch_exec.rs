@@ -163,14 +163,16 @@ fn direct_route_reports_a_spawn_failure() {
     assert_eq!(event["failure"]["cause"], "refused");
 }
 
+/// G-02: the TS launcher is deleted, so unknown arguments are refused, never delegated.
 #[test]
-fn unknown_arguments_delegate_to_the_ts_launcher() {
+fn unknown_arguments_are_refused_never_a_python_fallback() {
     let (code, event) = call(
         env!("CARGO_BIN_EXE_aac-agent"),
         json!({"app": "app", "exe": "/bin/true", "args": [], "extra": 1}),
     );
-    assert_eq!(code, Some(0));
-    assert_eq!(result_value(&event), json!({"fallback": "python"}));
+    assert_eq!(code, Some(1));
+    assert_eq!(event["type"], "failure");
+    assert_eq!(event["failure"]["cause"], "refused");
 }
 
 #[cfg(feature = "parity-fixtures")]

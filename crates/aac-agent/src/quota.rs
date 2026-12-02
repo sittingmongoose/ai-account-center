@@ -1478,6 +1478,19 @@ mod table_tests {
         ))
     }
 
+    /// G-02: at the verb boundary an unproven request is refused, never delegated.
+    #[test]
+    fn an_unproven_quota_request_is_refused_never_a_python_fallback() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("runtime");
+        let answer = runtime.block_on(run(&json!({"provider": "kimi-code", "extra": 1})));
+        assert!(
+            matches!(answer, Err(ref failure) if failure.cause == Cause::Refused),
+            "{answer:?}"
+        );
+    }
+
     #[test]
     fn synthetic_quota_row_declines_and_unknown_ids_are_refused() {
         assert!(ask("retired-provider").is_err());

@@ -174,3 +174,18 @@ pub(crate) fn run(args: &Value) -> Result<Value, Failure> {
         Ok(proof::fallback())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// G-02: an unproven key-store request is refused, never delegated.
+    #[test]
+    fn an_unproven_key_store_request_is_refused_never_a_python_fallback() {
+        let answer = run(&json!({"action": "put", "extra": 1}));
+        assert!(
+            matches!(answer, Err(ref failure) if failure.cause == Cause::Refused),
+            "{answer:?}"
+        );
+    }
+}

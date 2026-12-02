@@ -28,10 +28,23 @@ async fn signin_with_userdata_mode(mode: u32) -> Value {
     let code = aac_agent::run(tokio::io::BufReader::new(payload.as_bytes()), &mut output).await;
     fs::set_permissions(&userdata, fs::Permissions::from_mode(0o700)).expect("restore fixture");
     assert_eq!(reference_can_read, mode != 0, "fixture permission control");
-    assert_eq!(code.expect("NDJSON dispatch"), 0);
+    let code = code.expect("NDJSON dispatch");
     let event: Value = serde_json::from_slice(&output).expect("one terminal NDJSON event");
-    assert_eq!(event["type"], "result");
     assert_eq!(event["id"], "review");
+    // A proven read answers as a result; a declined verb answers as a refused failure
+    // (G-02: never a Python fallback). Callers say which one this mode must be.
+    if event["type"] == "failure" {
+        assert_eq!(code, 1);
+        assert_eq!(event["failure"]["cause"], "refused", "{event}");
+    } else {
+        assert_eq!(code, 0);
+        assert_eq!(event["type"], "result", "{event}");
+    }
+    event
+}
+
+fn signin_value(event: &Value) -> Value {
+    assert_eq!(event["type"], "result", "{event}");
     event["value"].clone()
 }
 
@@ -41,8 +54,8 @@ async fn search_only_ancestors_keep_the_configured_signin_profile() {
         return; // Root bypasses the fixture's directory permission control.
     }
     for mode in [0o300, 0o100] {
-        let value = signin_with_userdata_mode(mode).await;
-        // Platforms without a search-capable descriptor must label a whole-verb decline.
+        let event = signin_with_userdata_mode(mode).await;
+        // Platforms without a search-capable descriptor refuse the whole verb.
         // Linux and the supported O_SEARCH platforms must actually read the fixture.
         if !cfg!(any(
             target_os = "linux",
@@ -52,10 +65,11 @@ async fn search_only_ancestors_keep_the_configured_signin_profile() {
             target_os = "netbsd",
             target_os = "solaris",
             target_os = "illumos"
-        )) && value == json!({"fallback":"python"})
+        )) && event["type"] == "failure"
         {
             continue;
         }
+        let value = signin_value(&event);
         let profiles = value["profiles"].as_array().expect("proven inventory");
         assert!(
             profiles
@@ -67,13 +81,13 @@ async fn search_only_ancestors_keep_the_configured_signin_profile() {
     }
 }
 
+/// G-02: a denied chain refuses the whole verb, never a Python fallback.
 #[tokio::test]
 async fn permission_denied_in_the_chain_declines_the_whole_signin_verb() {
     if aac_files::path::uid() == 0 {
         return;
     }
-    assert_eq!(
-        signin_with_userdata_mode(0).await,
-        json!({"fallback":"python"})
-    );
+    let event = signin_with_userdata_mode(0).await;
+    assert_eq!(event["type"], "failure", "{event}");
+    assert_eq!(event["failure"]["cause"], "refused", "{event}");
 }

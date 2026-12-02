@@ -268,16 +268,11 @@ async fn an_unreadable_settings_leaf_is_incomplete_discovery_not_a_verb_decline(
     let code = aac_agent::run(tokio::io::BufReader::new(payload.as_bytes()), &mut output).await;
     // Restore before asserting so the private fixture can always be removed.
     std::fs::set_permissions(&settings, std::fs::Permissions::from_mode(0o600)).unwrap();
-    assert_eq!(code.unwrap(), 0);
     let event: serde_json::Value = serde_json::from_slice(&output).unwrap();
-    assert_eq!(event["type"], "result");
-    let value = &event["value"];
     if aac_files::read::search_capable() {
-        assert_ne!(
-            value,
-            &json!({"fallback":"python"}),
-            "the leaf alone never declines the verb"
-        );
+        assert_eq!(code.unwrap(), 0);
+        assert_eq!(event["type"], "result");
+        let value = &event["value"];
         let profiles = value["profiles"].as_array().expect("an inventory answers");
         assert!(
             profiles
@@ -287,12 +282,10 @@ async fn an_unreadable_settings_leaf_is_incomplete_discovery_not_a_verb_decline(
         );
     } else {
         // Without O_PATH/O_SEARCH the chain open needs read access, so a leaf denial may
-        // be the chain's: production intentionally declines the whole verb there.
-        assert_eq!(
-            value,
-            &json!({"fallback":"python"}),
-            "a non-search platform declines the ambiguous denial"
-        );
+        // be the chain's: production refuses the whole verb there (G-02: never delegated).
+        assert_eq!(code.unwrap(), 1);
+        assert_eq!(event["type"], "failure", "{event}");
+        assert_eq!(event["failure"]["cause"], "refused", "{event}");
     }
 }
 
