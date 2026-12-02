@@ -240,6 +240,7 @@ type ChangedSource = (usize, &'static str, [u8; 32], [u8; 32], Arc<Generation>);
 #[derive(Default)]
 struct PublisherCache {
     held: HashMap<&'static str, HeldSource>,
+    login_attention: crate::public_auth::native_owners::LoginAttention,
 }
 
 struct CollectingGuard<'a>(&'a AtomicBool);
@@ -1070,7 +1071,9 @@ impl Produce {
             .current_published()
             .as_ref()
             .is_some_and(|held| held.matches_zone(&zone.name, &zone.zone));
-        if !need_sources && matches_published {
+        let login_attention =
+            crate::public_auth::native_owners::login_attention(&self.ccs_dir, clamp_i64(now));
+        if !need_sources && matches_published && cache.login_attention == login_attention {
             return false;
         }
         let owned_reports = Arc::new(OwnedReportsView::new(
@@ -1114,7 +1117,11 @@ impl Produce {
             "quota": snap.quota.as_ref(),
             "spendByStream": spend_panel,
         }));
-        let pinned_text = js_text(&json!({"pinned": pinned.as_ref()}));
+        let mut pinned_data = json!({"pinned": pinned.as_ref()});
+        if !login_attention.is_empty() {
+            pinned_data["loginAttention"] = json!(login_attention);
+        }
+        let pinned_text = js_text(&pinned_data);
         let answers_text = js_text(&answers.to_json());
         let facts_data = aac_status::produce::sources::facts_data(&zone.name);
         let facts_data_text = js_text(&facts_data);
@@ -1339,6 +1346,7 @@ impl Produce {
             .collect::<Option<Vec<_>>>()
             .and_then(|vec| vec.try_into().ok());
         if let Some(generations) = generations {
+            cache.login_attention = login_attention;
             if prewarm_compose
                 && (any_changed || !matches_published)
                 && let Some((clock, day)) = zone.zone.words(clamp_i64(now))

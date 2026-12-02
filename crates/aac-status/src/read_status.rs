@@ -795,6 +795,7 @@ fn view(i: &Inputs) -> Option<V> {
     if let Some(p) = i.data.get("pinned") {
         view["pinned"] = p.clone();
     }
+    copy_login_attention(&mut view, &i.data["loginAttention"]);
     if let Some(s) = i.data.get("spendByStream") {
         view["spendByStream"] = s.clone();
     }
@@ -813,6 +814,20 @@ fn view(i: &Inputs) -> Option<V> {
 /// port of the same rule, so the two are read together.
 pub fn headline_strip(view: &V) -> Option<V> {
     strip::compose(view)
+}
+
+pub fn copy_login_attention(view: &mut V, attention: &V) {
+    if let (Some(ending_soon), Some(unapplied)) = (
+        attention["endingSoon"].as_u64(),
+        attention["unapplied"].as_u64(),
+    ) && (ending_soon > 0 || unapplied > 0)
+    {
+        view["loginAttention"] = json!({"endingSoon": ending_soon, "unapplied": unapplied});
+    }
+}
+
+pub fn login_attention_item(attention: &V) -> Option<V> {
+    strip::login_attention_item(attention)
 }
 
 #[cfg(test)]

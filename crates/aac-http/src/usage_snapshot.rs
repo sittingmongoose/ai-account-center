@@ -75,6 +75,7 @@ impl UsageSnapshot {
         let facts: Arc<Mutex<Option<Facts>>> = Arc::new(Mutex::new(None));
         let settings_root = ccs_dir.clone();
         let refresh_root = ccs_dir.clone();
+        let login_root = ccs_dir.clone();
         let client_root = crate::agent_transport::package_root().unwrap_or_else(|| ccs_dir.clone());
         let sign_in_facts = Arc::clone(&facts);
         let renewal_facts = Arc::clone(&facts);
@@ -107,6 +108,10 @@ impl UsageSnapshot {
             sign_in_renewal: Arc::new(move || {
                 let guard = renewal_facts.lock().unwrap_or_else(|e| e.into_inner());
                 guard.as_ref().and_then(|facts| facts.renewal.clone())
+            }),
+            login_attention: Arc::new(move |at| {
+                let attention = crate::public_auth::native_owners::login_attention(&login_root, at);
+                (!attention.is_empty()).then(|| json!(attention))
             }),
             rollup_write: Arc::new(move |event, directory, write| {
                 // R2: the publisher calls this only when the hourly write is due. Build the

@@ -470,6 +470,30 @@ fn render_renewal_markdown(renewal: &Value, now: i64) -> Vec<String> {
     lines
 }
 
+pub(crate) fn login_attention_text(snapshot: &Value) -> Option<String> {
+    let attention = &snapshot["loginAttention"];
+    let ending_soon = attention["endingSoon"].as_u64()?;
+    let unapplied = attention["unapplied"].as_u64()?;
+    if ending_soon == 0 && unapplied == 0 {
+        return None;
+    }
+    let mut text = String::from("Login attention. ");
+    match ending_soon {
+        0 => {}
+        1 => text.push_str("1 static login ends within 30 days. "),
+        n => text.push_str(&format!("{n} static logins end within 30 days. ")),
+    }
+    match unapplied {
+        0 => {}
+        1 => text.push_str("1 computer holds a delivered Claude token that no profile uses. "),
+        n => text.push_str(&format!(
+            "{n} delivered Claude token copies are unused by any profile on their computers. "
+        )),
+    }
+    text.push_str("Open Logins in Accounts & Settings.");
+    Some(text)
+}
+
 /// `renderSnapshotMarkdown`: the same snapshot in plain words, one provider section and one
 /// line per window. `signInNow` is the publish-time clock the sign-in section reads against.
 pub fn render_snapshot_markdown(snapshot: &Value, sign_in_now: i64) -> String {
@@ -490,6 +514,10 @@ pub fn render_snapshot_markdown(snapshot: &Value, sign_in_now: i64) -> String {
         ),
         String::new(),
     ];
+    if let Some(attention) = login_attention_text(snapshot) {
+        lines.push(attention);
+        lines.push(String::new());
+    }
     let accounts = member(snapshot, "accounts")
         .as_array()
         .cloned()

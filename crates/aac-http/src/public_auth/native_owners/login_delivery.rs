@@ -39,6 +39,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::{collections::BTreeMap, future::Future, pin::Pin as Pin_};
 
+mod activity;
+
+pub(crate) use activity::LoginAttention;
+
 pub(super) const PATH: &str = "/api/accounts/logins/delivery";
 const REGISTRY_ROW: &str = "login-registry";
 const DEADLINE_MS: u64 = 20_000;
@@ -180,6 +184,8 @@ pub(super) struct Registry {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) never_deliver: Vec<String>,
     pub(super) logins: Vec<Entry>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pending_events: Vec<aac_store::logins::Record>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -236,6 +242,7 @@ impl Registry {
         let fp = |f: &Option<String>| f.as_deref().is_none_or(credential::valid_fingerprint);
         let valid = doc.version == 1
             && doc.logins.len() <= MAX_LOGINS
+            && doc.pending_events.len() <= aac_store::logins::BATCH_LIMIT
             && doc
                 .computers
                 .iter()
@@ -1654,6 +1661,75 @@ fn save_registry(store: &aac_files::OwnedStore, registry: &Registry) -> Result<(
     store.write(&bytes).map_err(|_| Refuse::Registry)
 }
 
+pub(super) fn attention(root: &std::path::Path, at: i64) -> LoginAttention {
+    load_registry(root).map_or_else(|_| LoginAttention::default(), |r| activity::attention(&r, at))
+}
+
+async fn flush_activity(
+    host: &super::super::owner_host::OwnerHost,
+    store: &std::sync::Arc<aac_files::OwnedStore>,
+    registry: &mut Registry,
+    at: i64,
+) {
+    if !registry.pending_events.is_empty()
+        && host.record_login_events(&registry.pending_events).await
+    {
+        let mut saved = registry.clone();
+        saved.pending_events.clear();
+        if tokio::task::spawn_blocking({
+            let store = store.clone();
+            move || save_registry(&store, &saved)
+        })
+        .await
+        .is_ok_and(|outcome| outcome.is_ok())
+        {
+            registry.pending_events.clear();
+        }
+    }
+    let records = activity::expiry_records(registry, at);
+    for batch in records.chunks(aac_store::logins::BATCH_LIMIT) {
+        if !host.record_login_events(batch).await {
+            break;
+        }
+    }
+}
+
+pub(super) async fn activity_job(native: NativeOwners, cancel: aac_transport::CancellationToken) {
+    let mut ticker = tokio::time::interval(std::time::Duration::from_secs(60));
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        tokio::select! {
+            _ = cancel.cancelled() => return,
+            _ = ticker.tick() => (),
+        }
+        let Some(host) = native.login_event_host.upgrade() else {
+            return;
+        };
+        let root = native.agents.root().to_owned();
+        let at = now();
+        let due = tokio::task::spawn_blocking(move || {
+            load_registry(&root).is_ok_and(|registry| {
+                !registry.pending_events.is_empty() || activity::attention(&registry, at).ending_soon > 0
+            })
+        })
+        .await
+        .unwrap_or(false);
+        if due {
+            let _ = native
+                .queues
+                .run("logins", async {
+                    let owner = native.clone();
+                    if let Ok(Ok((store, mut registry))) =
+                        tokio::task::spawn_blocking(move || read_registry(&owner)).await
+                    {
+                        flush_activity(&host, &std::sync::Arc::new(store), &mut registry, now()).await;
+                    }
+                })
+                .await;
+        }
+    }
+}
+
 async fn known_targets(native: &NativeOwners) -> Vec<Target> {
     native
         .agents
@@ -1753,7 +1829,27 @@ pub(super) async fn handle(native: &NativeOwners, action: Action, request: Reque
                     tokio::task::spawn_blocking(move || read_registry(&native2))
                         .await
                         .map_err(|_| Refuse::Registry)??;
+                let store = std::sync::Arc::new(store);
                 let at = now();
+                let host = native.login_event_host.upgrade();
+                let operation = if let Some(host) = &host
+                    && !matches!(action, Action::View | Action::Check | Action::Trust)
+                {
+                    if registry.pending_events.len() + known.len() > aac_store::logins::BATCH_LIMIT {
+                        flush_activity(host, &store, &mut registry, at).await;
+                    }
+                    if registry.pending_events.len() + known.len() > aac_store::logins::BATCH_LIMIT {
+                        return Err(Refuse::Registry);
+                    }
+                    Some(storage::hex(&storage::random::<16>().map_err(|_| Refuse::Registry)?))
+                } else {
+                    None
+                };
+                let prior = body
+                    .get("loginId")
+                    .and_then(Value::as_str)
+                    .and_then(|id| registry.entry(id))
+                    .cloned();
                 let receipt = match action {
                     Action::Put => match put {
                         Some(put) => {
@@ -1783,10 +1879,22 @@ pub(super) async fn handle(native: &NativeOwners, action: Action, request: Reque
                     }
                     Action::View => None,
                 };
+                if let (Some(operation), Some(receipt)) = (operation, receipt.as_ref()) {
+                    let records = activity::receipt_records(
+                        prior.as_ref(), &registry, receipt, &operation, at,
+                    );
+                    registry.pending_events.extend(records);
+                }
                 let saved = registry.clone();
-                tokio::task::spawn_blocking(move || save_registry(&store, &saved))
-                    .await
-                    .map_err(|_| Refuse::Registry)??;
+                tokio::task::spawn_blocking({
+                    let store = store.clone();
+                    move || save_registry(&store, &saved)
+                })
+                .await
+                .map_err(|_| Refuse::Registry)??;
+                if let Some(host) = host {
+                    flush_activity(&host, &store, &mut registry, at).await;
+                }
                 native.changed();
                 Ok(match receipt {
                     Some(receipt) => serde_json::to_value(receipt).unwrap_or(Value::Null),
@@ -1938,6 +2046,78 @@ mod tests {
             json!({"loginId":id,"kind":"claude-token","provider":"claude","account":"claude:me",
             "secret":secret,"expiresOn":null,"targets":targets(list),"confirm":"replace"}),
         )
+    }
+
+    #[tokio::test]
+    async fn login_events_track_successful_receipts_per_computer_and_generation() {
+        use aac_store::logins::{Transition, account_key};
+        let mut fake = Fake::new(&["ubuntu", "nas1"]);
+        let known = known();
+        let mut registry = enrolled(&fake, &known).await;
+        fake.down.push("nas1".into());
+        let mut delivery_body = put_body(TOKEN, &["ubuntu", "nas1"]);
+        delivery_body.insert("expiresOn".into(), json!("2026-11-19"));
+        let put = parse_put(&delivery_body, &accounts(), &known).unwrap();
+        let receipt = deliver(&fake, &mut registry, &known, put, AT).await.unwrap();
+        let operation = "abcdef0123456789abcdef0123456789";
+        let records = activity::receipt_records(None, &registry, &receipt, operation, AT);
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].transition, Transition::Delivered);
+        assert_eq!(records[0].fact.computer, "ubuntu");
+        assert_eq!(records[0].fact.account, account_key("claude:me"));
+        assert_eq!(records[0].fact.fingerprint, fp(TOKEN));
+        assert_eq!(records[0].fact.expires_at.as_deref(), Some("2026-11-19T00:00:00Z"));
+        let prior = registry.logins[0].clone();
+        let applied = DeliveryReceipt {
+            login_id: receipt.login_id.clone(),
+            fingerprint: receipt.fingerprint.clone(),
+            results: vec![
+                result("ubuntu:first", "applied"),
+                result("ubuntu:second", "applied"),
+                result("nas1:third", "unreadable"),
+            ],
+        };
+        let records = activity::receipt_records(None, &registry, &applied, operation, AT);
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].transition, Transition::Applied);
+        assert_eq!(records[0].fact.computer, "ubuntu");
+        let remove_body = body(json!({
+            "loginId": receipt.login_id,
+            "targets": [{"computer": "ubuntu", "expect": receipt.fingerprint}],
+            "confirm": "remove"
+        }));
+        let removed = remove(&fake, &mut registry, &known, &remove_body).await.unwrap();
+        assert!(registry.logins.is_empty());
+        let records = activity::receipt_records(Some(&prior), &registry, &removed, operation, AT);
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].transition, Transition::Removed);
+        assert_eq!(records[0].fact.fingerprint, fp(TOKEN));
+        assert_eq!(records[0].fact.expires_at, prior.expires_at);
+    }
+
+    #[tokio::test]
+    async fn login_expiry_warning_and_event_cross_the_exact_thirty_day_boundary() {
+        use aac_store::logins::{Transition, WINDOW_MS};
+        let fake = Fake::new(&["ubuntu", "nas1"]);
+        let known = known();
+        let mut registry = enrolled(&fake, &known).await;
+        let mut body = put_body(TOKEN, &["ubuntu", "nas1"]);
+        body.insert("expiresOn".into(), json!("2026-11-19"));
+        let put = parse_put(&body, &accounts(), &known).unwrap();
+        deliver(&fake, &mut registry, &known, put, AT).await.unwrap();
+        let end = aac_num::ecma::parse_instant("2026-11-19T00:00:00Z").unwrap();
+        let boundary = end - WINDOW_MS;
+        assert_eq!(activity::attention(&registry, boundary - 1).ending_soon, 0);
+        assert!(activity::expiry_records(&registry, boundary - 1).is_empty());
+        assert_eq!(activity::attention(&registry, boundary).ending_soon, 1);
+        let records = activity::expiry_records(&registry, boundary);
+        assert_eq!(records.len(), 2);
+        assert!(records.iter().all(|record| record.transition == Transition::Expiring));
+        assert_eq!(activity::attention(&registry, end).ending_soon, 0);
+        assert!(activity::expiry_records(&registry, end).is_empty());
+        registry.logins[0].expires_at = None;
+        assert_eq!(activity::attention(&registry, boundary).ending_soon, 0);
+        assert!(activity::expiry_records(&registry, boundary).is_empty());
     }
 
     fn registry() -> Registry {

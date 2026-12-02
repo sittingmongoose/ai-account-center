@@ -24,6 +24,37 @@ fn owner(update: &V) -> String {
         s(&update["title"]).into()
     }
 }
+pub(super) fn login_attention_item(attention: &V) -> Option<V> {
+    let ending_soon = attention["endingSoon"].as_u64()?;
+    let unapplied = attention["unapplied"].as_u64()?;
+    let warnings = ending_soon.checked_add(unapplied)?;
+    if warnings == 0 {
+        return None;
+    }
+    let mut detail = String::new();
+    if ending_soon == 1 {
+        detail.push_str("1 static login ends within 30 days. ");
+    } else if ending_soon > 1 {
+        detail.push_str(&format!("{ending_soon} static logins end within 30 days. "));
+    }
+    if unapplied == 1 {
+        detail.push_str("1 computer holds a delivered Claude token that no profile uses. ");
+    } else if unapplied > 1 {
+        detail.push_str(&format!(
+            "{unapplied} delivered Claude token copies are unused by any profile on their computers. "
+        ));
+    }
+    detail.push_str("Open Logins in Accounts & Settings.");
+    Some(json!({
+        "key": "login-attention",
+        "value": warnings.to_string(),
+        "label": if warnings == 1 { "login warning" } else { "login warnings" },
+        "short": "logins",
+        "tone": "warn",
+        "detail": detail,
+    }))
+}
+
 pub(super) fn compose(view: &V) -> Option<V> {
     let counts = &view["headline"]["counts"];
     let n = counts["questions"].as_u64()? as usize;
@@ -39,6 +70,7 @@ pub(super) fn compose(view: &V) -> Option<V> {
     if decisions > 0 {
         items.push(json!({"key":"decisions","value":decisions.to_string(),"label":one(decisions,"decision to look at","decisions to look at"),"short":one(decisions,"decision","decisions"),"tone":"warn","section":"questions","detail":format!("{decisions} {} to look at.",one(decisions,"decision","decisions"))}));
     }
+    items.extend(login_attention_item(&view["loginAttention"]));
     let mut loops: Vec<V> = Vec::new();
     let mut loop_keys = Vec::new();
     let mut waiting = Vec::new();
@@ -184,6 +216,22 @@ pub(super) fn compose(view: &V) -> Option<V> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn login_attention_is_in_the_status_strip_with_both_reasons() {
+        let mut view = view();
+        view["loginAttention"] = json!({"endingSoon": 2, "unapplied": 1});
+        let strip = compose(&view).expect("Status strip");
+        let warning = item(&strip, "login-attention").expect("login attention");
+        assert_eq!(warning["value"], "3");
+        assert_eq!(warning["tone"], "warn");
+        let detail = warning["detail"].as_str().expect("warning detail");
+        assert!(detail.contains("2 static logins end within 30 days."));
+        assert!(detail.contains("1 computer holds a delivered Claude token that no profile uses."));
+        view["loginAttention"] = json!({"endingSoon": 0, "unapplied": 0});
+        let strip = compose(&view).expect("quiet Status strip");
+        assert!(item(&strip, "login-attention").is_none());
+    }
 
     fn counts(total: u64, blocked: u64, landed: u64, done: u64, todo: u64, working: u64) -> V {
         json!({

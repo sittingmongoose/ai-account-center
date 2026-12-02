@@ -19,6 +19,7 @@ pub mod fsx;
 pub mod kimi_history;
 pub mod legacy;
 pub mod log;
+pub mod logins;
 pub mod msgpack;
 pub mod observe;
 pub mod ops;

@@ -49,6 +49,8 @@ pub struct Deps {
     pub sign_in: Arc<dyn Fn() -> Result<Vec<Value>, ()> + Send + Sync>,
     /// The renewal runner's summary, best effort.
     pub sign_in_renewal: Arc<dyn Fn() -> Option<Value> + Send + Sync>,
+    #[allow(missing_docs)]
+    pub login_attention: Arc<dyn Fn(i64) -> Option<Value> + Send + Sync>,
     /// Write the store's hourly and daily rollup files for one sample, streaming each file's
     /// JSON text straight to the share writer (no full `Value` tree is held). Called only when
     /// the hourly write is due. Ok(()) wrote both (or there is no store); Err retries next sample.
@@ -206,6 +208,9 @@ impl SnapshotPublisher {
             renewal.as_ref(),
         );
         drop(recent);
+        if let Some(attention) = (deps.login_attention)((deps.now_ms)()) {
+            snapshot["loginAttention"] = attention;
+        }
         let mut history_text = history.to_json();
         drop(history);
         history_text.push('\n');
@@ -379,6 +384,7 @@ mod tests {
             sync_client: Arc::new(|_| Ok(())),
             sign_in: Arc::new(|| Ok(vec![])),
             sign_in_renewal: Arc::new(|| None),
+            login_attention: Arc::new(|_| None),
             rollup_write: Arc::new(|_, _, _| Ok(())),
             now_ms: Arc::new(|| NOW),
             hostname: Arc::new(|| "fixture".into()),
@@ -421,6 +427,25 @@ mod tests {
                 SNAPSHOT_LOCATIONS
             ]
         );
+    }
+
+    #[test]
+    fn login_attention_is_published_in_the_usage_json_and_markdown() {
+        let writes = Arc::new(Mutex::new(Vec::new()));
+        let mut d = deps(Arc::clone(&writes));
+        d.login_attention = Arc::new(|at| {
+            assert_eq!(at, NOW);
+            Some(serde_json::json!({"endingSoon": 1, "unapplied": 2}))
+        });
+        let publisher = SnapshotPublisher::new(d);
+        assert!(publisher.publish(&event()));
+        let writes = writes.lock().expect("writes");
+        let json = writes.iter().find(|(name, _)| name == SNAPSHOT_JSON).expect("usage JSON");
+        let snapshot: Value = serde_json::from_str(&json.1).expect("JSON snapshot");
+        assert_eq!(snapshot["loginAttention"], serde_json::json!({"endingSoon": 1, "unapplied": 2}));
+        let markdown = writes.iter().find(|(name, _)| name == SNAPSHOT_MARKDOWN).expect("usage markdown");
+        assert!(markdown.1.contains("1 static login ends within 30 days."));
+        assert!(markdown.1.contains("2 delivered Claude token copies are unused"));
     }
 
     #[test]

@@ -386,6 +386,9 @@ pub(super) fn show(
     if let Some(v) = signins {
         out.push_str(&notices(v, now));
     }
+    if let Some(attention) = crate::markdown::login_attention_text(v) {
+        let _ = writeln!(out, "{attention}");
+    }
     let accounts = rows(v, "accounts")
         .iter()
         .filter(|a| matches(a, o, "id"))

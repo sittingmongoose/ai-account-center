@@ -299,6 +299,8 @@ def cmd_show(args):
         print(note)
     for line in signins_notice(folder, now):
         print(line)
+    for line in login_attention_lines(snapshot):
+        print(line)
     if not accounts:
         # Quota rows can match nothing while sign-in health still applies to
         # this machine: the section prints on, scoped only by --provider.
@@ -336,6 +338,29 @@ def cmd_show(args):
             for window in account.get("windows", []):
                 print(window_line(window, now, account.get("sampledAt"), stale_after))
     sign_in_lines(snapshot, provider)
+
+
+def login_attention_lines(snapshot):
+    attention = snapshot.get("loginAttention")
+    if not isinstance(attention, dict):
+        return []
+    ending_soon = attention.get("endingSoon")
+    unapplied = attention.get("unapplied")
+    if type(ending_soon) is not int or type(unapplied) is not int:
+        return []
+    details = []
+    if ending_soon == 1:
+        details.append("1 static login ends within 30 days.")
+    elif ending_soon > 1:
+        details.append("%s static logins end within 30 days." % ending_soon)
+    if unapplied == 1:
+        details.append("1 computer holds a delivered Claude token that no profile uses.")
+    elif unapplied > 1:
+        details.append("%s delivered Claude token copies are unused by any profile "
+                       "on their computers." % unapplied)
+    if not details:
+        return []
+    return ["Login attention. " + " ".join(details) + " Open Logins in Accounts & Settings."]
 
 
 def ascii(value):

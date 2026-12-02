@@ -670,12 +670,26 @@ impl StoreHost {
         serde_json::to_string(&result).map_err(|_| "invalid: dashboard sample reply".to_string())
     }
 
+    fn record_login_events(&self, args: &str) -> Result<String, String> {
+        if args.len() > 128 * 1024 {
+            return Err("too_large: login event request too large".into());
+        }
+        let records: Vec<aac_store::logins::Record> = serde_json::from_str(args)
+            .map_err(|_| "invalid: invalid login event request".to_string())?;
+        let engine = self
+            .engine()
+            .ok_or_else(|| "service_down: the store host is closed".to_string())?;
+        let stored = aac_store::logins::record(&engine, &records).map_err(|e| e.to_string())?;
+        Ok(json!({ "stored": stored }).to_string())
+    }
+
     fn call_blocking(&self, method: &str, args: &str) -> Result<String, String> {
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.wait_ready();
             match method {
                 "open" => self.open_idempotent(args),
                 "recordDashboard" => self.record_dashboard(args),
+                "recordLoginEvents" => self.record_login_events(args),
                 "hostJobs" => Ok(self.jobs_json()),
                 "hostIdentity" => Ok(aac_store::build_identity().to_string()),
                 "activityPricingFacts" => self.pricing_facts_json(),

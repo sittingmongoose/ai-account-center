@@ -42,6 +42,7 @@ mod lifecycle_sessions;
 mod lifecycle_trash;
 mod login_delivery;
 mod logins;
+pub(crate) use login_delivery::LoginAttention;
 pub(super) mod recheck;
 
 /// The delivered Claude static tokens under a boot root, by computer and fingerprint: the account
@@ -50,6 +51,10 @@ pub(crate) fn static_claude_logins(
     root: &std::path::Path,
 ) -> std::collections::BTreeMap<(String, String), crate::signins::StaticToken> {
     login_delivery::static_logins(root)
+}
+
+pub(crate) fn login_attention(root: &std::path::Path, at: i64) -> LoginAttention {
+    login_delivery::attention(root, at)
 }
 
 #[derive(Clone, Copy, Default)]
@@ -102,6 +107,7 @@ pub(crate) struct NativeOwners {
     trash: Option<Arc<lifecycle_trash::Trash>>,
     events: DashboardEvents,
     usage: Option<Arc<Usage>>,
+    login_event_host: std::sync::Weak<super::owner_host::OwnerHost>,
     writes: bool,
     limits: Limits,
 }
@@ -111,6 +117,7 @@ pub(crate) struct Jobs {
     sampling: Option<JoinHandle<()>>,
     signins: Option<JoinHandle<()>>,
     maintenance: Option<JoinHandle<()>>,
+    login_activity: Option<JoinHandle<()>>,
 }
 
 impl Jobs {
@@ -124,6 +131,9 @@ impl Jobs {
             let _ = task.await;
         }
         if let Some(task) = self.maintenance {
+            let _ = task.await;
+        }
+        if let Some(task) = self.login_activity {
             let _ = task.await;
         }
     }
@@ -346,6 +356,7 @@ impl NativeOwners {
             sampling: None,
             signins: None,
             maintenance: None,
+            login_activity: None,
         };
         let rows = registry::rows().map_err(io::Error::other)?;
         let files = rows
@@ -397,6 +408,11 @@ impl NativeOwners {
                 cancel.clone(),
             ));
         }
+        let login_event_host = if groups.writes && !crate::store_host::disabled_for_public(&root) {
+            status.clone()
+        } else {
+            std::sync::Weak::new()
+        };
         let usage = if groups.collection {
             let build = env!("AAC_BUILD_COMMIT");
             let commit = build.get(..8).filter(|_| {
@@ -446,28 +462,31 @@ impl NativeOwners {
                 share: crate::usage_snapshot::UsageSnapshot::new(root, None),
             };
             let sampler = usage.clone();
+            let sampling_cancel = cancel.clone();
             jobs.sampling = Some(tokio::spawn(async move {
                 let _lease = collection_lease;
-                sampler.sample(cancel, Arc::new(sampling)).await;
+                sampler.sample(sampling_cancel, Arc::new(sampling)).await;
             }));
             Some(usage)
         } else {
             None
         };
-        Ok((
-            Self {
-                agents,
-                owners,
-                queues,
-                lifecycle_jobs,
-                trash,
-                events,
-                usage,
-                writes: groups.writes,
-                limits: Limits::new(),
-            },
-            jobs,
-        ))
+        let native = Self {
+            agents,
+            owners,
+            queues,
+            lifecycle_jobs,
+            trash,
+            events,
+            usage,
+            login_event_host,
+            writes: groups.writes,
+            limits: Limits::new(),
+        };
+        if native.login_event_host.upgrade().is_some() {
+            jobs.login_activity = Some(tokio::spawn(login_delivery::activity_job(native.clone(), cancel)));
+        }
+        Ok((native, jobs))
     }
 
     #[cfg(test)]
@@ -584,6 +603,7 @@ impl NativeOwners {
                 trash: Some(trash),
                 events,
                 usage: Some(Arc::new(usage)),
+                login_event_host: std::sync::Weak::new(),
                 writes: true,
                 limits: Limits::new(),
             },
@@ -592,6 +612,7 @@ impl NativeOwners {
                 sampling: None,
                 signins: Some(signins),
                 maintenance: Some(maintenance),
+                login_activity: None,
             },
         )
     }

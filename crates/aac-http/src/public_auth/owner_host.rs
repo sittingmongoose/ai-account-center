@@ -361,6 +361,32 @@ impl OwnerHost {
         }
     }
 
+    pub(super) async fn record_login_events(&self, records: &[aac_store::logins::Record]) -> bool {
+        let Ok(body) = serde_json::to_string(records) else {
+            return false;
+        };
+        #[cfg(unix)]
+        {
+            let principal = r#"{"kind":"session","id":"front-door","role":"service"}"#;
+            self.request(
+                "POST",
+                "/internal/store/recordLoginEvents",
+                principal,
+                &[("content-type", "application/json")],
+                Some(body.as_bytes()),
+            )
+            .await
+            .is_some_and(|reply| reply.status == 200)
+        }
+        #[cfg(not(unix))]
+        {
+            let Some(store) = self.local().await.and_then(|owners| owners.store.clone()) else {
+                return false;
+            };
+            store.call("recordLoginEvents".into(), body).await.is_ok()
+        }
+    }
+
     /// The public owners this boot started, for the routes that answer from them.
     pub(super) fn public_owners(&self) -> Option<native_owners::NativeOwners> {
         self.public

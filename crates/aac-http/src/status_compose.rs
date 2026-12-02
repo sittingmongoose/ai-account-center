@@ -3227,6 +3227,7 @@ fn strip_compose(view: &V) -> Option<V> {
             "detail": format!("{decisions} {} to look at.", one(decisions, "decision", "decisions"))
         }));
     }
+    items.extend(aac_status::read_status::login_attention_item(&view["loginAttention"]));
     let mut loops: Vec<V> = Vec::new();
     let mut loop_keys = Vec::new();
     let mut waiting = Vec::new();
@@ -3520,6 +3521,7 @@ fn compose_view(i: &Inputs) -> Option<V> {
     if let Some(p) = i.parts.get("pinned") {
         view["pinned"] = p.clone();
     }
+    aac_status::read_status::copy_login_attention(&mut view, i.parts.index("loginAttention"));
     if let Some(s) = i.parts.get("spendByStream") {
         view["spendByStream"] = s.clone();
     }

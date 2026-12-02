@@ -93,6 +93,7 @@ pub fn open_engine_with(
             Box::new(capture::CaptureProjector),
             Box::new(activity::ActivityProjector),
             Box::new(runs::RunsProjector),
+            Box::new(crate::logins::LoginProjector),
         ],
     )
 }
