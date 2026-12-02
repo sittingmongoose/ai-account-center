@@ -18,6 +18,10 @@ struct Server {
 
 impl Server {
     fn start(fixture: Option<&Path>) -> Self {
+        Self::start_in(&root(), fixture)
+    }
+
+    fn start_in(workspace: &Path, fixture: Option<&Path>) -> Self {
         let mut command = Command::new(env!("CARGO_BIN_EXE_aac-xtask"));
         command.args(["dev", "serve", "0"]);
         if let Some(fixture) = fixture {
@@ -25,7 +29,7 @@ impl Server {
         }
         let mut server = Self {
             child: command
-                .current_dir(root())
+                .current_dir(workspace)
                 .stdout(Stdio::piped())
                 .spawn()
                 .expect("spawn fixture server"),
@@ -114,14 +118,39 @@ fn analytics(server: &Server, query: &str) -> Reply {
 
 #[test]
 fn serves_packaged_computers_byte_for_byte() {
+    let packaged = read_packaged("computers.json");
     let server = Server::start(None);
     let reply = server.get("/computers.json");
     assert_eq!(reply.status, 200);
     assert_eq!(reply.header("cache-control"), Some("no-cache"));
-    assert_eq!(
-        reply.body,
-        std::fs::read(root().join("dist/ui/computers.json")).expect("packaged computers"),
-    );
+    assert_eq!(reply.body, packaged);
+}
+
+#[test]
+fn serves_the_dev_frame_without_a_worker_when_the_package_is_incomplete() {
+    let workspace = tempfile::tempdir().expect("fixture workspace");
+    for (name, contents) in [
+        ("Cargo.toml", "[workspace]\n"),
+        ("config/tables/providers.json", "{}"),
+        (
+            "web-dashboard/leptos/fixtures/status-design-view.json",
+            "{}",
+        ),
+        ("web-dashboard/leptos/index.html", "{{PKG}} {{CSS}}"),
+        ("dist/ui/sw.js", "incomplete worker"),
+        ("dist/ui/sw-runtime.js", "incomplete runtime"),
+    ] {
+        let path = workspace.path().join(name);
+        std::fs::create_dir_all(path.parent().expect("fixture parent")).expect("fixture directory");
+        std::fs::write(path, contents).expect("fixture file");
+    }
+
+    let server = Server::start_in(workspace.path(), None);
+    let reply = server.get("/app/status");
+    assert_eq!(reply.status, 200);
+    assert_eq!(reply.body, b"/app/pkg /app/app.css");
+    assert_eq!(server.get("/sw.js").status, 404);
+    assert_eq!(server.get("/sw-runtime.js").status, 404);
 }
 
 #[test]
@@ -258,12 +287,12 @@ fn invalid_analytics_ranges_and_zones_return_the_product_errors() {
 
 #[test]
 fn serves_shells_and_media_ranges() {
+    let packaged = read_packaged("app/index.html");
     let server = Server::start(None);
     let template = std::fs::read_to_string(root().join("web-dashboard/leptos/index.html"))
         .expect("frame template")
         .replace("{{PKG}}", "/app/pkg")
         .replace("{{CSS}}", "/app/app.css");
-    let packaged = std::fs::read(root().join("dist/ui/app/index.html")).expect("packaged frame");
     for path in [
         "/",
         "/app/home",
@@ -337,18 +366,18 @@ fn missing_routes_keep_the_plain_404_without_a_media_type() {
     }
 }
 
+fn read_packaged(name: &str) -> Vec<u8> {
+    let path = root().join("dist/ui").join(name);
+    std::fs::read(&path).unwrap_or_else(|err| {
+        panic!(
+            "Cannot read {}: {err}. Run `bun run build` before running the fixture server tests.",
+            path.display()
+        )
+    })
+}
+
 #[test]
 fn serves_the_packaged_service_worker_and_its_import_byte_for_byte() {
-    let ui = root().join("dist/ui");
-    let read_packaged = |name| {
-        let path = ui.join(name);
-        std::fs::read(&path).unwrap_or_else(|err| {
-            panic!(
-                "Cannot read {}: {err}. Run `bun run build` before running the fixture server tests.",
-                path.display()
-            )
-        })
-    };
     let loader = read_packaged("sw.js");
     let script = std::str::from_utf8(&loader).expect("UTF-8 service worker loader");
     assert!(
@@ -377,6 +406,7 @@ fn serves_the_packaged_service_worker_and_its_import_byte_for_byte() {
 
 #[test]
 fn installs_the_packaged_service_worker_from_real_fixture_responses() {
+    read_packaged("ui-build-manifest.json");
     let server = Server::start(None);
     let output = Command::new("node")
         .arg(root().join("crates/aac-xtask/tests/oracles/dev-worker-install.mjs"))
