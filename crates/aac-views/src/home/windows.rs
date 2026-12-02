@@ -861,15 +861,8 @@ pub fn meter_view(cx: &Ctx, account: Acc, w: Option<&Win>, opts: MeterOpts) -> R
         } else {
             String::new()
         },
-        source: kept(
-            cx,
-            w,
-            if has_value {
-                Part::Source
-            } else {
-                Part::SourceWithoutReading
-            },
-            || {
+        source: {
+            let compute = || {
                 let status = if failed {
                     status_label(window_status)?
                 } else if window_status == Some("cached") {
@@ -888,8 +881,26 @@ pub fn meter_view(cx: &Ctx, account: Acc, w: Option<&Win>, opts: MeterOpts) -> R
                     status.into(),
                 ]
                 .join(" · "))
-            },
-        )?,
+            };
+            // Whether the meter is pending reads `now`, which the memo must never serve
+            // across (R25 L1): a pending meter's source is computed, never kept. A source
+            // kept while not pending is never read back once pending, and pending never
+            // un-flips for a held window, so the kept word stays honest.
+            if pending {
+                compute()?
+            } else {
+                kept(
+                    cx,
+                    w,
+                    if has_value {
+                        Part::Source
+                    } else {
+                        Part::SourceWithoutReading
+                    },
+                    compute,
+                )?
+            }
+        },
         caption: String::new(),
         caption_tip: String::new(),
     })
