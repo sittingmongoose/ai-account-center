@@ -1,7 +1,7 @@
 use aac_core::{Cause, Failure};
+use serde_json::Value;
 #[cfg(any(target_os = "macos", test))]
 use serde_json::json;
-use serde_json::Value;
 
 fn home_id(args: &Value) -> Result<Option<&str>, Failure> {
     let invalid = || Failure::new(Cause::Refused, "invalid Muse identity request");
