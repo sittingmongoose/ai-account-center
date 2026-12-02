@@ -32,7 +32,10 @@ leptos/src/accounts/view/   DTO -> Accounts & Settings view model v4, and the ac
 leptos/src/accounts/controller/  the Accounts & Settings state machine, in Rust: the frame runs its effects
                             (requests, toasts, redraws, timers) and hands the answers back (wave 3)
 leptos/src/transport.rs     the address labels and network notes, from config/words/transport.json
-public/sw.js, sw-route.js   the service worker (offline copy) and its pure routing rules
+public/sw.js                the service worker's entry: loads sw-runtime.js and starts the worker
+crates/aac-sw/              the service worker itself, in Rust: policy.rs (every routing, store and install rule,
+                            tested natively) and worker.rs (fetch and CacheStorage), compiled by `build ui` into
+                            sw-runtime.js (wasm-bindgen glue with the module inlined; generated, not committed)
 public/bridge.js            the classic page's upgrade module: forgets aac-frame=classic, opens /app/<tab>#fragment
 ```
 
