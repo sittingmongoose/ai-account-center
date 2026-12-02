@@ -128,6 +128,8 @@ fn leptos_inputs() -> Vec<String> {
         [
             "web-dashboard/public/computers.json",
             "Cargo.toml",
+            // The service worker resolves dependencies against the workspace lockfile.
+            "Cargo.lock",
             "crates/aac-api/Cargo.toml",
             "crates/aac-api/src",
             "crates/aac-num/Cargo.toml",

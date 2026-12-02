@@ -101,6 +101,18 @@ fn refuses_a_source_change_after_the_build() {
 }
 
 #[test]
+fn refuses_a_workspace_lock_change_after_the_build() {
+    let (_tmp, root) = fixture();
+    let workspace_lock = root.join("Cargo.lock");
+    let lock = "version = 4\n\n[[package]]\nname = \"pin-project-lite\"\nversion = \"0.2.17\"\n";
+    fs::write(&workspace_lock, lock).expect("workspace lock");
+    package(&root);
+    ui::validate_stamps(&root).expect("built with these dependencies");
+    fs::write(&workspace_lock, lock.replace("0.2.17", "0.2.18")).expect("workspace lock change");
+    assert_refused(&root, "source changed");
+}
+
+#[test]
 fn refuses_a_changed_shared_computer_registry_after_the_build() {
     let (_tmp, root) = fixture();
     let registry = root.join("web-dashboard/public/computers.json");
