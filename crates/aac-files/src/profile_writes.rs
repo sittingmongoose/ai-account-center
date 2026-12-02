@@ -1,9 +1,9 @@
 //! Provider files whose existing transaction lock also coordinates the TypeScript fallback.
-use super::{read_bounded, require_absolute, set_private, sync_directory};
+use super::{read_bounded, require_absolute, sync_directory};
 use std::fs::{self, File};
 use std::io::{self, Write};
 #[cfg(unix)]
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 #[cfg(windows)]
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -12,7 +12,6 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 use std::time::{Duration, Instant, SystemTime};
-use tempfile::NamedTempFile;
 
 /// Upper bound for individual private provider inputs.
 pub const MAX_PROFILE_BYTES: usize = 1024 * 1024;
@@ -22,16 +21,175 @@ fn refused() -> io::Error {
 }
 
 pub(crate) fn owned_directory(dir: &Path) -> io::Result<()> {
+    open_owned_dir(dir).map(|_| ())
+}
+
+pub(crate) fn random_hex_16() -> io::Result<String> {
+    let mut bytes = [0u8; 8];
+    getrandom::fill(&mut bytes).map_err(|_| refused())?;
+    let mut out = String::with_capacity(16);
+    for byte in bytes {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    Ok(out)
+}
+
+pub(crate) fn open_owned_dir(dir: &Path) -> io::Result<File> {
     require_absolute(dir).map_err(|_| refused())?;
-    let meta = fs::symlink_metadata(dir)?;
-    if !meta.is_dir() || super::path::foreign(&meta) || !is_this_directory(dir)? {
-        return Err(refused());
-    }
     #[cfg(unix)]
-    if meta.mode() & 0o002 != 0 {
-        return Err(refused());
+    {
+        use rustix::fs::{Mode, OFlags};
+        let fd = rustix::fs::open(
+            dir,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(io::Error::from)?;
+        let file = File::from(fd);
+        let meta = file.metadata()?;
+        if !meta.is_dir()
+            || super::path::foreign(&meta)
+            || meta.mode() & 0o002 != 0
+            || !is_this_directory(dir)?
+        {
+            return Err(refused());
+        }
+        Ok(file)
     }
-    Ok(())
+    #[cfg(windows)]
+    {
+        let file = super::windows_acl::open_dir(dir)?;
+        if !is_this_directory(dir)? {
+            return Err(refused());
+        }
+        Ok(file)
+    }
+}
+
+pub(crate) fn open_owned_child_dir(parent: &File, name: &str, private: bool) -> io::Result<File> {
+    #[cfg(unix)]
+    {
+        use rustix::fs::{Mode, OFlags};
+        let fd = rustix::fs::openat(
+            parent,
+            name,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(io::Error::from)?;
+        let file = File::from(fd);
+        let meta = file.metadata()?;
+        let forbidden = if private { 0o077 } else { 0o002 };
+        if !meta.is_dir() || super::path::foreign(&meta) || meta.mode() & forbidden != 0 {
+            return Err(refused());
+        }
+        Ok(file)
+    }
+    #[cfg(windows)]
+    {
+        let _ = private;
+        super::windows_acl::open_dir_at(parent, std::ffi::OsStr::new(name))
+    }
+}
+
+pub(crate) fn create_private_dir_at(parent: &File, name: &str) -> io::Result<File> {
+    create_private_dir_at_with(parent, name, &mut || {})
+}
+
+pub(crate) fn create_private_dir_at_with(
+    parent: &File,
+    name: &str,
+    between: &mut dyn FnMut(),
+) -> io::Result<File> {
+    #[cfg(unix)]
+    {
+        use rustix::fs::{AtFlags, Mode, OFlags};
+        rustix::fs::mkdirat(parent, name, Mode::from_raw_mode(0o700)).map_err(io::Error::from)?;
+        let opened = rustix::fs::openat(
+            parent,
+            name,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(io::Error::from);
+        let dir = match opened {
+            Ok(fd) => File::from(fd),
+            Err(error) => {
+                let _ = rustix::fs::unlinkat(parent, name, AtFlags::REMOVEDIR);
+                return Err(error);
+            }
+        };
+        between();
+        if let Err(error) = rustix::fs::fchmod(&dir, Mode::from_raw_mode(0o700))
+            .map_err(io::Error::from)
+            .and_then(|()| {
+                let meta = dir.metadata()?;
+                if !meta.is_dir() || super::path::foreign(&meta) || meta.mode() & 0o777 != 0o700 {
+                    return Err(refused());
+                }
+                Ok(())
+            })
+        {
+            let _ = rustix::fs::unlinkat(parent, name, AtFlags::REMOVEDIR);
+            return Err(error);
+        }
+        Ok(dir)
+    }
+    #[cfg(windows)]
+    {
+        let dir = super::windows_acl::create_owner_only_dir_at(parent, std::ffi::OsStr::new(name))?;
+        between();
+        Ok(dir)
+    }
+}
+
+pub(crate) fn ensure_owned_child_dir(parent: &File, name: &str, private: bool) -> io::Result<File> {
+    match create_private_dir_at(parent, name) {
+        Ok(dir) => Ok(dir),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            open_owned_child_dir(parent, name, private)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+pub(crate) fn create_file_at(
+    parent: &File,
+    name: &str,
+    content: &[u8],
+    mode: u32,
+) -> io::Result<File> {
+    #[cfg(unix)]
+    {
+        use rustix::fs::{AtFlags, Mode, OFlags};
+        let fd = rustix::fs::openat(
+            parent,
+            name,
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::from_raw_mode(mode),
+        )
+        .map_err(io::Error::from)?;
+        let mut file = File::from(fd);
+        let written = rustix::fs::fchmod(&file, Mode::from_raw_mode(mode))
+            .map_err(io::Error::from)
+            .and_then(|()| file.write_all(content))
+            .and_then(|()| file.sync_all());
+        if let Err(error) = written {
+            let _ = rustix::fs::unlinkat(parent, name, AtFlags::empty());
+            return Err(error);
+        }
+        Ok(file)
+    }
+    #[cfg(windows)]
+    {
+        let _ = mode;
+        let mut file =
+            super::windows_acl::create_owner_only_file_at(parent, std::ffi::OsStr::new(name))?;
+        file.write_all(content)?;
+        file.sync_all()?;
+        Ok(file)
+    }
 }
 
 /// True when the canonical spelling of `dir` still names `dir` itself, so a link or junction that
@@ -302,75 +460,42 @@ pub struct AntigravityMaintenanceLease {
 impl AntigravityMaintenanceLease {
     /// Create the private registry directory for a first dashboard sign-in.
     pub fn initialize(root: &Path) -> io::Result<()> {
-        owned_directory(root)?;
-        ensure_profile_directory(&root.join("antigravity-profiles"))
+        let root_dir = open_owned_dir(root)?;
+        let _ = ensure_owned_child_dir(&root_dir, "antigravity-profiles", true)?;
+        Ok(())
     }
 
     /// Reserve the same name as the compatibility registry. A present marker
     /// belongs to that transaction and must be left for its recovery path.
     pub fn claim(root: &Path, holder_record: &[u8]) -> io::Result<Self> {
+        let root_dir = open_owned_dir(root)?;
+        let parent_dir = open_owned_child_dir(&root_dir, "antigravity-profiles", true)?;
         let parent = root.join("antigravity-profiles");
-        private_profile_directory(&parent)?;
         if holder_record.is_empty() || holder_record.len() > 512 {
             return Err(refused());
         }
         let marker = parent.join(".transaction-lock");
-        if fs::symlink_metadata(&marker).is_ok() {
+        if lock_entry_exists(&parent_dir, &marker, ".transaction-lock") {
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
                 "transaction lock held",
             ));
         }
-        let stage = tempfile::Builder::new()
-            .prefix(".transaction-lock.new-")
-            .tempdir_in(&parent)?;
-        #[cfg(unix)]
-        fs::set_permissions(stage.path(), fs::Permissions::from_mode(0o700))?;
-        let mut options = fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        options.mode(0o600);
-        let mut holder = options.open(stage.path().join("holder.json"))?;
-        set_private(&holder).map_err(|_| refused())?;
-        holder.write_all(holder_record)?;
-        holder.sync_all()?;
-        // Every legitimate hold has a holder file already staged, so rename
-        // cannot replace a competing holder's nonempty directory.
-        #[cfg(windows)]
-        let (directory, holder) = {
-            // Windows refuses to rename a directory that has an open handle, and a move cannot
-            // carry an open child handle either (both answer Access denied). Prove the staged
-            // folder and its holder by identity, close both, rename, then reopen the marker and
-            // require the same volume and file ids before trusting either name.
-            let staged = file_key(&open_leaf(stage.path(), true)?)?;
-            let staged_holder = file_key(&holder)?;
-            drop(holder);
-            fs::rename(stage.path(), &marker)?;
-            let directory = open_leaf(&marker, true)?;
-            if file_key(&directory)? != staged {
-                return Err(refused());
-            }
-            let reopened = open_leaf(&marker.join("holder.json"), false)?;
-            if file_key(&reopened)? != staged_holder {
-                return Err(refused());
-            }
-            (directory, reopened)
-        };
-        #[cfg(not(windows))]
-        let directory = {
-            let directory = open_leaf(stage.path(), true)?;
-            #[cfg(target_os = "linux")]
-            rustix::fs::renameat_with(
-                rustix::fs::CWD,
-                stage.path(),
-                rustix::fs::CWD,
-                &marker,
-                rustix::fs::RenameFlags::NOREPLACE,
-            )?;
-            #[cfg(not(target_os = "linux"))]
-            fs::rename(stage.path(), &marker)?;
-            directory
-        };
+        let staged = stage_lock_folder_at_with(
+            &parent_dir,
+            &parent,
+            ".transaction-lock.new-",
+            holder_record,
+            &mut || {},
+        )?;
+        let (directory, holder) =
+            place_lock_folder_at(staged, ".transaction-lock").map_err(|error| {
+                if error.kind() == io::ErrorKind::AlreadyExists {
+                    io::Error::new(io::ErrorKind::WouldBlock, "transaction lock held")
+                } else {
+                    error
+                }
+            })?;
         let lease = LegacyLease::verify(&marker, directory)?;
         Ok(Self {
             marker,
@@ -422,10 +547,11 @@ impl AntigravityMaintenanceLease {
             Err(err) if err.kind() == io::ErrorKind::WouldBlock => {}
             Err(err) => return Err(err),
         }
+        let root_dir = open_owned_dir(root)?;
+        let parent_dir = open_owned_child_dir(&root_dir, "antigravity-profiles", true)?;
         let parent = root.join("antigravity-profiles");
-        private_profile_directory(&parent)?;
         let marker = parent.join(".transaction-lock");
-        let judged = match open_leaf(&marker, true) {
+        let judged = match open_lock_dir_at(&parent_dir, ".transaction-lock") {
             Ok(dir) => dir,
             Err(_) => {
                 return Err(io::Error::new(
@@ -441,37 +567,55 @@ impl AntigravityMaintenanceLease {
             ));
         };
         let claim_path = parent.join(".transaction-lock.takeover");
-        // Acquire takeover claim folder (reclaiming an abandoned claim older than stale_after_ms).
-        let claim_stage =
-            stage_lock_folder(&parent, ".transaction-lock.takeover.new-", holder_record)?;
-        let mut claim_placed = place_lock_folder(claim_stage.0.path(), &claim_path);
-        if !claim_placed
-            && stale_lock_reason(&claim_path, now_ms, stale_after_ms, &mut is_stale).is_some()
-            && let Ok(claim_judged) = open_leaf(&claim_path, true)
-            && let Some(aside) = move_lock_aside(
-                &parent,
-                &claim_path,
-                &claim_judged,
-                ".transaction-lock.takeover.stale-",
-            )
-        {
-            discard_stale_lock_dir(&aside);
-            claim_placed = place_lock_folder(claim_stage.0.path(), &claim_path);
-        }
-        if !claim_placed {
+        let claim_stage = stage_lock_folder_at_with(
+            &parent_dir,
+            &parent,
+            ".transaction-lock.takeover.new-",
+            holder_record,
+            &mut || {},
+        )?;
+        let placed = match place_lock_folder_at(claim_stage, ".transaction-lock.takeover") {
+            Ok(placed) => Some(placed),
+            Err(_)
+                if stale_lock_reason(&claim_path, now_ms, stale_after_ms, &mut is_stale)
+                    .is_some() =>
+            {
+                if let Ok(claim_judged) =
+                    open_lock_dir_at(&parent_dir, ".transaction-lock.takeover")
+                    && let Some(aside) = move_lock_aside(
+                        &parent_dir,
+                        &parent,
+                        ".transaction-lock.takeover",
+                        claim_judged,
+                        ".transaction-lock.takeover.stale-",
+                    )
+                {
+                    discard_stale_lock_dir(&aside);
+                    let retry_stage = stage_lock_folder_at_with(
+                        &parent_dir,
+                        &parent,
+                        ".transaction-lock.takeover.new-",
+                        holder_record,
+                        &mut || {},
+                    )?;
+                    place_lock_folder_at(retry_stage, ".transaction-lock.takeover").ok()
+                } else {
+                    None
+                }
+            }
+            Err(_) => None,
+        };
+        let Some((claim_dir, claim_holder)) = placed else {
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
                 "transaction lock held",
             ));
-        }
-        let claim_dir = open_leaf(&claim_path, true).ok();
-        let claim_holder = claim_stage.1;
+        };
         let _claim_guard = ClaimDropGuard {
             path: claim_path,
-            dir: claim_dir,
+            dir: Some(claim_dir),
             holder: Some(claim_holder),
         };
-        // Re-verify the judged lock identity and staleness under the takeover claim.
         if !matches_named(&judged, &marker, true).unwrap_or(false)
             || stale_lock_reason(&marker, now_ms, stale_after_ms, &mut is_stale).is_none()
         {
@@ -480,8 +624,13 @@ impl AntigravityMaintenanceLease {
                 "transaction lock held",
             ));
         }
-        let Some(aside) = move_lock_aside(&parent, &marker, &judged, ".transaction-lock.stale-")
-        else {
+        let Some(aside) = move_lock_aside(
+            &parent_dir,
+            &parent,
+            ".transaction-lock",
+            judged,
+            ".transaction-lock.stale-",
+        ) else {
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
                 "transaction lock held",
@@ -532,41 +681,218 @@ impl Drop for ClaimDropGuard {
     }
 }
 
-fn stage_lock_folder(
-    parent: &Path,
-    prefix: &str,
-    holder_record: &[u8],
-) -> io::Result<(tempfile::TempDir, File)> {
-    let stage = tempfile::Builder::new().prefix(prefix).tempdir_in(parent)?;
+fn lock_entry_exists(parent_dir: &File, target: &Path, name: &str) -> bool {
     #[cfg(unix)]
-    fs::set_permissions(stage.path(), fs::Permissions::from_mode(0o700))?;
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    options.mode(0o600);
-    let mut holder = options.open(stage.path().join("holder.json"))?;
-    set_private(&holder).map_err(|_| refused())?;
-    holder.write_all(holder_record)?;
-    holder.sync_all()?;
-    Ok((stage, holder))
+    {
+        let _ = target;
+        rustix::fs::statat(parent_dir, name, rustix::fs::AtFlags::SYMLINK_NOFOLLOW).is_ok()
+    }
+    #[cfg(windows)]
+    {
+        let _ = (parent_dir, name);
+        fs::symlink_metadata(target).is_ok()
+    }
 }
 
-fn place_lock_folder(staged: &Path, target: &Path) -> bool {
-    if fs::symlink_metadata(target).is_ok() {
-        return false;
+fn open_lock_dir_at(parent_dir: &File, name: &str) -> io::Result<File> {
+    #[cfg(unix)]
+    {
+        use rustix::fs::{Mode, OFlags};
+        let fd = rustix::fs::openat(
+            parent_dir,
+            name,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(io::Error::from)?;
+        let dir = File::from(fd);
+        if !dir.metadata()?.is_dir() {
+            return Err(refused());
+        }
+        Ok(dir)
     }
-    #[cfg(target_os = "linux")]
-    let res = rustix::fs::renameat_with(
-        rustix::fs::CWD,
-        staged,
-        rustix::fs::CWD,
-        target,
-        rustix::fs::RenameFlags::NOREPLACE,
-    )
-    .is_ok();
-    #[cfg(not(target_os = "linux"))]
-    let res = fs::rename(staged, target).is_ok();
-    res
+    #[cfg(windows)]
+    {
+        super::windows_acl::open_dir_at(parent_dir, std::ffi::OsStr::new(name))
+    }
+}
+
+struct StagedLockFolder<'a> {
+    parent_dir: &'a File,
+    #[cfg(windows)]
+    parent_path: &'a Path,
+    name: String,
+    #[cfg(unix)]
+    dir: Option<File>,
+    #[cfg(unix)]
+    holder: Option<File>,
+    #[cfg(windows)]
+    dir_key: (u64, u64, u64),
+    #[cfg(windows)]
+    holder_key: (u64, u64, u64),
+    armed: bool,
+}
+
+impl Drop for StagedLockFolder<'_> {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        #[cfg(unix)]
+        {
+            if let Some(dir) = &self.dir {
+                let _ = rustix::fs::unlinkat(dir, "holder.json", rustix::fs::AtFlags::empty());
+            }
+            let _ =
+                rustix::fs::unlinkat(self.parent_dir, &self.name, rustix::fs::AtFlags::REMOVEDIR);
+        }
+        #[cfg(windows)]
+        {
+            let stage = self.parent_path.join(&self.name);
+            let _ = fs::remove_file(stage.join("holder.json"));
+            let _ = fs::remove_dir(stage);
+        }
+    }
+}
+
+fn stage_lock_folder_at_with<'a>(
+    parent_dir: &'a File,
+    parent_path: &'a Path,
+    prefix: &str,
+    holder_record: &[u8],
+    between: &mut dyn FnMut(),
+) -> io::Result<StagedLockFolder<'a>> {
+    #[cfg(unix)]
+    let _ = parent_path;
+    let mut name = String::new();
+    let mut created_dir = None;
+    for _ in 0..16 {
+        let candidate = format!("{prefix}{}", random_hex_16()?);
+        match create_private_dir_at_with(parent_dir, &candidate, between) {
+            Ok(dir) => {
+                name = candidate;
+                created_dir = Some(dir);
+                break;
+            }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    let dir = created_dir.ok_or_else(refused)?;
+    #[cfg(unix)]
+    {
+        let mut staged = StagedLockFolder {
+            parent_dir,
+            name,
+            dir: Some(dir),
+            holder: None,
+            armed: true,
+        };
+        let stage_dir = staged.dir.as_ref().ok_or_else(refused)?;
+        let holder = create_file_at(stage_dir, "holder.json", holder_record, 0o600)?;
+        rustix::fs::fsync(stage_dir).map_err(io::Error::from)?;
+        staged.holder = Some(holder);
+        Ok(staged)
+    }
+    #[cfg(windows)]
+    {
+        let holder = match create_file_at(&dir, "holder.json", holder_record, 0o600) {
+            Ok(file) => file,
+            Err(error) => {
+                drop(dir);
+                let _ = fs::remove_dir(parent_path.join(&name));
+                return Err(error);
+            }
+        };
+        let keys = file_key(&dir).and_then(|d| Ok((d, file_key(&holder)?)));
+        drop(holder);
+        drop(dir);
+        let (dir_key, holder_key) = match keys {
+            Ok(keys) => keys,
+            Err(error) => {
+                let stage = parent_path.join(&name);
+                let _ = fs::remove_file(stage.join("holder.json"));
+                let _ = fs::remove_dir(stage);
+                return Err(error);
+            }
+        };
+        Ok(StagedLockFolder {
+            parent_dir,
+            parent_path,
+            name,
+            dir_key,
+            holder_key,
+            armed: true,
+        })
+    }
+}
+
+fn place_lock_folder_at(
+    mut staged: StagedLockFolder<'_>,
+    target_name: &str,
+) -> io::Result<(File, File)> {
+    #[cfg(unix)]
+    {
+        match rustix::fs::statat(
+            staged.parent_dir,
+            target_name,
+            rustix::fs::AtFlags::SYMLINK_NOFOLLOW,
+        ) {
+            Ok(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "transaction lock held",
+                ));
+            }
+            Err(rustix::io::Errno::NOENT) => {}
+            Err(error) => return Err(io::Error::from(error)),
+        }
+        #[cfg(target_os = "linux")]
+        rustix::fs::renameat_with(
+            staged.parent_dir,
+            &staged.name,
+            staged.parent_dir,
+            target_name,
+            rustix::fs::RenameFlags::NOREPLACE,
+        )
+        .map_err(io::Error::from)?;
+        #[cfg(not(target_os = "linux"))]
+        rustix::fs::renameat(
+            staged.parent_dir,
+            &staged.name,
+            staged.parent_dir,
+            target_name,
+        )
+        .map_err(io::Error::from)?;
+        staged.armed = false;
+        let _ = rustix::fs::fsync(staged.parent_dir);
+        let directory = staged.dir.take().ok_or_else(refused)?;
+        let holder = staged.holder.take().ok_or_else(refused)?;
+        Ok((directory, holder))
+    }
+    #[cfg(windows)]
+    {
+        let target = staged.parent_path.join(target_name);
+        if fs::symlink_metadata(&target).is_ok() {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "transaction lock held",
+            ));
+        }
+        fs::rename(staged.parent_path.join(&staged.name), &target)?;
+        staged.armed = false;
+        let directory =
+            super::windows_acl::open_dir_at(staged.parent_dir, std::ffi::OsStr::new(target_name))?;
+        if file_key(&directory)? != staged.dir_key {
+            return Err(refused());
+        }
+        let holder =
+            super::windows_acl::open_file_at(&directory, std::ffi::OsStr::new("holder.json"))?;
+        if file_key(&holder)? != staged.holder_key {
+            return Err(refused());
+        }
+        Ok((directory, holder))
+    }
 }
 
 fn stale_lock_reason(
@@ -604,26 +930,48 @@ fn stale_lock_reason(
         .then(|| format!("lock is older than {stale_after_ms}ms without a holder record"))
 }
 
-fn move_lock_aside(parent: &Path, lock: &Path, judged: &File, prefix: &str) -> Option<PathBuf> {
-    if !matches_named(judged, lock, true).unwrap_or(false) {
+fn move_lock_aside(
+    parent_dir: &File,
+    parent: &Path,
+    lock_name: &str,
+    judged: File,
+    prefix: &str,
+) -> Option<PathBuf> {
+    let lock = parent.join(lock_name);
+    if !matches_named(&judged, &lock, true).unwrap_or(false) {
         return None;
     }
     let nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let aside = parent.join(format!("{prefix}{}-{nonce}", std::process::id()));
-    #[cfg(target_os = "linux")]
-    let moved = rustix::fs::renameat_with(
-        rustix::fs::CWD,
-        lock,
-        rustix::fs::CWD,
-        &aside,
-        rustix::fs::RenameFlags::NOREPLACE,
-    )
-    .is_ok();
-    #[cfg(not(target_os = "linux"))]
-    let moved = fs::rename(lock, &aside).is_ok();
+    let aside_name = format!("{prefix}{}-{nonce}", std::process::id());
+    let aside = parent.join(&aside_name);
+    #[cfg(unix)]
+    let moved = {
+        let _ = judged;
+        #[cfg(target_os = "linux")]
+        let ok = rustix::fs::renameat_with(
+            parent_dir,
+            lock_name,
+            parent_dir,
+            &aside_name,
+            rustix::fs::RenameFlags::NOREPLACE,
+        )
+        .is_ok();
+        #[cfg(not(target_os = "linux"))]
+        let ok = rustix::fs::renameat(parent_dir, lock_name, parent_dir, &aside_name).is_ok();
+        if ok {
+            let _ = rustix::fs::fsync(parent_dir);
+        }
+        ok
+    };
+    #[cfg(windows)]
+    let moved = {
+        let _ = parent_dir;
+        drop(judged);
+        fs::rename(&lock, &aside).is_ok()
+    };
     moved.then_some(aside)
 }
 
@@ -739,14 +1087,20 @@ impl LegacyLease {
         if codex_removal_name(backup, ".preserved.") != Some(profile) {
             return Err(refused());
         }
+        let root_dir = open_owned_dir(root)?;
+        let parent_dir = open_owned_child_dir(&root_dir, "codex-instances", false)?;
+        let source_dir = open_owned_child_dir(&parent_dir, staged, false)?;
         let parent = root.join("codex-instances");
         let source = parent.join(staged);
         let target = parent.join(backup);
-        owned_directory(&source)?;
-        super::private_builder().create(&target)?;
-        match copy_profile_entries(&source, &target) {
+        let target_dir = create_private_dir_at(&parent_dir, backup)?;
+        let copied = copy_profile_entries_at(&source_dir, &source, &target_dir, &target);
+        drop(target_dir);
+        drop(source_dir);
+        match copied {
             Ok(()) => {
-                let _ = sync_directory(&parent);
+                #[cfg(unix)]
+                let _ = rustix::fs::fsync(&parent_dir);
                 Ok(())
             }
             Err(error) => {
@@ -851,13 +1205,16 @@ impl LegacyLease {
         {
             return Err(refused());
         }
-        let instances = root.join("antigravity-instances");
-        let profile = instances.join(profile);
-        let parent = profile.join("ubuntu");
-        for directory in [&instances, &profile, &parent] {
-            ensure_profile_directory(directory)?;
-        }
-        let file = parent.join(format!("credential-{fingerprint}.bin"));
+        let root_dir = open_owned_dir(root)?;
+        let instances_dir = ensure_owned_child_dir(&root_dir, "antigravity-instances", true)?;
+        let profile_dir = ensure_owned_child_dir(&instances_dir, profile, true)?;
+        let host_dir = ensure_owned_child_dir(&profile_dir, "ubuntu", true)?;
+        let parent = root
+            .join("antigravity-instances")
+            .join(profile)
+            .join("ubuntu");
+        let file_name = format!("credential-{fingerprint}.bin");
+        let file = parent.join(&file_name);
         match fs::symlink_metadata(&file) {
             Ok(meta)
                 if meta.is_file()
@@ -875,18 +1232,20 @@ impl LegacyLease {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             _ => return Err(refused()),
         }
-        publish(&parent, &file, bytes)
+        publish_at(host_dir, &parent, &file_name, bytes)
     }
 
     /// Publish a validated Antigravity state revision without ever replacing a revision.
     pub fn antigravity_index(&self, root: &Path, generation: &str, bytes: &[u8]) -> io::Result<()> {
+        let root_dir = open_owned_dir(root)?;
+        let parent_dir = open_owned_child_dir(&root_dir, "antigravity-profiles", true)?;
         let parent = root.join("antigravity-profiles");
         self.check(&parent.join(".transaction-lock"))?;
         if generation.len() != 12 || !generation.bytes().all(|byte| byte.is_ascii_digit()) {
             return Err(refused());
         }
-        let file = parent.join(format!("registry-{generation}.json"));
-        publish(&parent, &file, bytes)
+        let file_name = format!("registry-{generation}.json");
+        publish_at(parent_dir, &parent, &file_name, bytes)
     }
 
     /// Keep the current generation and the reviewed previous generation. A
@@ -1006,18 +1365,24 @@ fn codex_removal_name<'a>(name: &'a str, divider: &str) -> Option<&'a str> {
     codex_location(name).then_some(profile)
 }
 
-fn copy_profile_entries(source: &Path, target: &Path) -> io::Result<()> {
+fn copy_profile_entries_at(
+    source_dir: &File,
+    source: &Path,
+    target_dir: &File,
+    target: &Path,
+) -> io::Result<()> {
     for entry in fs::read_dir(source)? {
         let entry = entry?;
+        let file_name = entry.file_name();
+        let name = file_name.to_str().ok_or_else(refused)?;
         let from = entry.path();
-        let to = target.join(entry.file_name());
+        let to = target.join(&file_name);
         let expected = fs::symlink_metadata(&from)?;
         if expected.file_type().is_symlink() {
             let link = fs::read_link(&from)?;
-            // Match the legacy copy's absolute link destination, without following it.
             let link = crate::path::node::resolve(source, &link).map_err(|_| refused())?;
             #[cfg(unix)]
-            std::os::unix::fs::symlink(link, &to)?;
+            rustix::fs::symlinkat(link, target_dir, name).map_err(io::Error::from)?;
             #[cfg(windows)]
             {
                 use std::os::windows::fs::{FileTypeExt, symlink_dir, symlink_file};
@@ -1028,34 +1393,62 @@ fn copy_profile_entries(source: &Path, target: &Path) -> io::Result<()> {
                 }
             }
         } else if expected.is_dir() {
-            owned_directory(&from)?;
-            super::private_builder().create(&to)?;
-            copy_profile_entries(&from, &to)?;
+            let child_source = open_owned_child_dir(source_dir, name, false)?;
+            let child_target = create_private_dir_at(target_dir, name)?;
+            copy_profile_entries_at(&child_source, &from, &child_target, &to)?;
         } else if expected.is_file() {
-            let mut input = open_leaf(&from, false)?;
             #[cfg(unix)]
             {
+                use rustix::fs::{Mode, OFlags};
+                let in_fd = rustix::fs::openat(
+                    source_dir,
+                    name,
+                    OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+                    Mode::empty(),
+                )
+                .map_err(io::Error::from)?;
+                let mut input = File::from(in_fd);
                 let actual = input.metadata()?;
                 if !actual.is_file()
                     || (actual.dev(), actual.ino()) != (expected.dev(), expected.ino())
                 {
                     return Err(refused());
                 }
+                let mode = actual.mode() & 0o777;
+                let out_fd = rustix::fs::openat(
+                    target_dir,
+                    name,
+                    OFlags::WRONLY
+                        | OFlags::CREATE
+                        | OFlags::EXCL
+                        | OFlags::NOFOLLOW
+                        | OFlags::CLOEXEC,
+                    Mode::from_raw_mode(mode),
+                )
+                .map_err(io::Error::from)?;
+                let mut output = File::from(out_fd);
+                rustix::fs::fchmod(&output, Mode::from_raw_mode(mode)).map_err(io::Error::from)?;
+                io::copy(&mut input, &mut output)?;
+                output.sync_all()?;
             }
-            let mut options = fs::OpenOptions::new();
-            options.write(true).create_new(true);
-            #[cfg(unix)]
-            options.mode(expected.mode() & 0o777);
-            let mut output = options.open(&to)?;
-            io::copy(&mut input, &mut output)?;
-            #[cfg(unix)]
-            output.set_permissions(fs::Permissions::from_mode(expected.mode() & 0o777))?;
-            output.sync_all()?;
+            #[cfg(windows)]
+            {
+                let _ = source_dir;
+                let mut input = open_leaf(&from, false)?;
+                let mut output =
+                    super::windows_acl::create_owner_only_file_at(target_dir, &file_name)?;
+                io::copy(&mut input, &mut output)?;
+                output.sync_all()?;
+            }
         } else {
             return Err(refused());
         }
     }
-    sync_directory(target).map_err(|_| refused())
+    #[cfg(unix)]
+    rustix::fs::fsync(target_dir).map_err(|_| refused())?;
+    #[cfg(windows)]
+    let _ = target_dir;
+    Ok(())
 }
 
 fn antigravity_profile(name: &str) -> bool {
@@ -1067,21 +1460,11 @@ fn antigravity_profile(name: &str) -> bool {
 }
 
 fn private_profile_directory(directory: &Path) -> io::Result<()> {
-    owned_directory(directory)?;
-    if !mode_is(&fs::symlink_metadata(directory)?, 0o077, 0) {
+    let dir = open_owned_dir(directory)?;
+    if !mode_is(&dir.metadata()?, 0o077, 0) {
         return Err(refused());
     }
     Ok(())
-}
-
-fn ensure_profile_directory(directory: &Path) -> io::Result<()> {
-    match super::private_builder().create(directory) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-            private_profile_directory(directory)
-        }
-        Err(error) => Err(error),
-    }
 }
 
 fn discard_antigravity_files(profile: &Path) -> usize {
@@ -1117,32 +1500,120 @@ fn discard_antigravity_files(profile: &Path) -> usize {
     left
 }
 
-fn stage(parent: &Path, bytes: &[u8]) -> io::Result<NamedTempFile> {
+struct StagedFile {
+    #[cfg(unix)]
+    parent: File,
+    #[cfg(unix)]
+    name: String,
+    #[cfg(windows)]
+    path: PathBuf,
+    armed: bool,
+}
+
+impl Drop for StagedFile {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        #[cfg(unix)]
+        let _ = rustix::fs::unlinkat(&self.parent, &self.name, rustix::fs::AtFlags::empty());
+        #[cfg(windows)]
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+fn stage_at(parent_dir: File, parent_path: &Path, bytes: &[u8]) -> io::Result<StagedFile> {
+    #[cfg(unix)]
+    let _ = parent_path;
     if bytes.is_empty() || bytes.len() > MAX_PROFILE_BYTES {
         return Err(refused());
     }
-    owned_directory(parent)?;
-    let mut file = tempfile::Builder::new()
-        .prefix(".aac-profile-")
-        .tempfile_in(parent)?;
-    set_private(file.as_file()).map_err(|_| refused())?;
-    file.write_all(bytes)?;
-    file.as_file().sync_all()?;
-    Ok(file)
+    for _ in 0..16 {
+        let name = format!(".aac-profile-{}", random_hex_16()?);
+        match create_file_at(&parent_dir, &name, bytes, 0o600) {
+            Ok(file) => {
+                drop(file);
+                #[cfg(unix)]
+                return Ok(StagedFile {
+                    parent: parent_dir,
+                    name,
+                    armed: true,
+                });
+                #[cfg(windows)]
+                {
+                    drop(parent_dir);
+                    return Ok(StagedFile {
+                        path: parent_path.join(name),
+                        armed: true,
+                    });
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Err(refused())
 }
 
-fn replace(file: NamedTempFile, target: &Path) -> io::Result<()> {
-    file.persist(target).map_err(|error| error.error)?;
-    let _ = sync_directory(target.parent().ok_or_else(refused)?);
-    Ok(())
+fn stage(parent: &Path, bytes: &[u8]) -> io::Result<StagedFile> {
+    let parent_dir = open_owned_dir(parent)?;
+    stage_at(parent_dir, parent, bytes)
 }
 
-fn publish(parent: &Path, target: &Path, bytes: &[u8]) -> io::Result<()> {
-    stage(parent, bytes)?
-        .persist_noclobber(target)
-        .map_err(|error| error.error)?;
-    sync_directory(parent).map_err(|_| refused())?;
-    Ok(())
+fn replace(mut file: StagedFile, target: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        let leaf = target.file_name().ok_or_else(refused)?;
+        rustix::fs::renameat(&file.parent, &file.name, &file.parent, leaf)
+            .map_err(io::Error::from)?;
+        file.armed = false;
+        let _ = rustix::fs::fsync(&file.parent);
+        Ok(())
+    }
+    #[cfg(windows)]
+    {
+        fs::rename(&file.path, target)?;
+        file.armed = false;
+        Ok(())
+    }
+}
+
+fn publish_at(parent_dir: File, parent_path: &Path, leaf: &str, bytes: &[u8]) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        let mut file = stage_at(parent_dir, parent_path, bytes)?;
+        #[cfg(target_os = "linux")]
+        {
+            rustix::fs::renameat_with(
+                &file.parent,
+                &file.name,
+                &file.parent,
+                leaf,
+                rustix::fs::RenameFlags::NOREPLACE,
+            )
+            .map_err(io::Error::from)?;
+            file.armed = false;
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            rustix::fs::linkat(
+                &file.parent,
+                &file.name,
+                &file.parent,
+                leaf,
+                rustix::fs::AtFlags::empty(),
+            )
+            .map_err(io::Error::from)?;
+        }
+        rustix::fs::fsync(&file.parent).map_err(|_| refused())?;
+        Ok(())
+    }
+    #[cfg(windows)]
+    {
+        let file = stage_at(parent_dir, parent_path, bytes)?;
+        fs::hard_link(&file.path, parent_path.join(leaf))?;
+        Ok(())
+    }
 }
 
 /// The saved-file and live-file result keeps the existing public job error mapping.
@@ -1164,7 +1635,7 @@ fn install_login(
     profile: &Path,
     live: Option<&Path>,
     bytes: &[u8],
-    mut rename: impl FnMut(NamedTempFile, &Path) -> io::Result<()>,
+    mut rename: impl FnMut(StagedFile, &Path) -> io::Result<()>,
 ) -> Result<(), LoginInstallError> {
     let auth_folder = profile.parent().ok_or_else(refused)?;
     let Some(live) = live else {
@@ -1235,6 +1706,294 @@ mod tests {
             assert!(fs::read(&live)? == old);
             assert_eq!(fs::read_dir(root.path())?.count(), 2);
         }
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn lock_staging_restricts_and_writes_through_the_open_handle()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        AntigravityMaintenanceLease::initialize(&root)?;
+        let parent = root.join("antigravity-profiles");
+        let elsewhere = root.join("elsewhere");
+        fs::create_dir(&elsewhere)?;
+        fs::set_permissions(&elsewhere, fs::Permissions::from_mode(0o755))?;
+        let moved = root.join("moved-stage");
+        let root_dir = open_owned_dir(&root)?;
+        let parent_dir = open_owned_child_dir(&root_dir, "antigravity-profiles", true)?;
+        let mut swapped = false;
+        let staged = stage_lock_folder_at_with(
+            &parent_dir,
+            &parent,
+            ".transaction-lock.new-",
+            b"fixture-holder",
+            &mut || {
+                if !swapped {
+                    swapped = true;
+                    if let Ok(entries) = fs::read_dir(&parent) {
+                        for entry in entries.flatten() {
+                            let name = entry.file_name();
+                            if name.to_string_lossy().starts_with(".transaction-lock.new-") {
+                                let path = entry.path();
+                                let _ = fs::rename(&path, &moved);
+                                let _ = symlink(&elsewhere, &path);
+                                break;
+                            }
+                        }
+                    }
+                }
+            },
+        )?;
+        assert!(swapped);
+        assert_eq!(
+            fs::symlink_metadata(&elsewhere)?.permissions().mode() & 0o777,
+            0o755
+        );
+        assert_eq!(fs::read_dir(&elsewhere)?.count(), 0);
+        assert_eq!(
+            fs::symlink_metadata(&moved)?.permissions().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(
+            fs::symlink_metadata(moved.join("holder.json"))?
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+        assert_eq!(fs::read(moved.join("holder.json"))?, b"fixture-holder");
+        drop(staged);
+        Ok(())
+    }
+
+    #[test]
+    fn maintenance_lease_claims_recovers_and_restricts_holder_file()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        AntigravityMaintenanceLease::initialize(&root)?;
+        let lease = AntigravityMaintenanceLease::claim(&root, b"first-holder")?;
+        let holder = root.join("antigravity-profiles/.transaction-lock/holder.json");
+        let policy = crate::read::ReadPolicy::capped(512)
+            .mode(crate::read::Mode::OwnerOnly)
+            .ancestors(crate::read::Ancestors::NoLinkBelow(&root));
+        assert!(matches!(
+            crate::read::read(&holder, &policy),
+            crate::read::Read::Bytes(ref bytes, _) if bytes == b"first-holder"
+        ));
+        let busy = AntigravityMaintenanceLease::claim(&root, b"second-holder");
+        assert!(busy.is_err_and(|error| error.kind() == io::ErrorKind::WouldBlock));
+        drop(lease);
+        assert!(!root.join("antigravity-profiles/.transaction-lock").exists());
+
+        let stale_dir = root.join("antigravity-profiles/.transaction-lock");
+        fs::create_dir(&stale_dir)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&stale_dir, fs::Permissions::from_mode(0o700))?;
+            fs::write(stale_dir.join("holder.json"), b"dead-holder")?;
+            fs::set_permissions(
+                stale_dir.join("holder.json"),
+                fs::Permissions::from_mode(0o600),
+            )?;
+        }
+        #[cfg(windows)]
+        {
+            let mut file = crate::windows_acl::create_owner_only(&stale_dir.join("holder.json"))?;
+            file.write_all(b"dead-holder")?;
+            file.sync_all()?;
+        }
+        let (recovered, reason) = AntigravityMaintenanceLease::claim_or_recover(
+            &root,
+            b"recovered-holder",
+            10_000,
+            1_000,
+            |bytes, _| Some(bytes == b"dead-holder"),
+        )?;
+        assert_eq!(reason.as_deref(), Some("stale holder"));
+        assert!(matches!(
+            crate::read::read(&holder, &policy),
+            crate::read::Read::Bytes(ref bytes, _) if bytes == b"recovered-holder"
+        ));
+        drop(recovered);
+        assert!(!root.join("antigravity-profiles/.transaction-lock").exists());
+        assert!(
+            !root
+                .join("antigravity-profiles/.transaction-lock.takeover")
+                .exists()
+        );
+        let _next = AntigravityMaintenanceLease::claim(&root, b"third-holder")?;
+        Ok(())
+    }
+
+    #[test]
+    fn staged_profile_writes_publish_owner_only_files() -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        AntigravityMaintenanceLease::initialize(&root)?;
+        let lease = AntigravityMaintenanceLease::claim(&root, b"writer-holder")?;
+        let fingerprint = "a".repeat(64);
+        lease
+            .writer()
+            .antigravity_credential(&root, "fixture", &fingerprint, b"cred-bytes")?;
+        lease
+            .writer()
+            .antigravity_index(&root, "000000000001", b"{\"v\":1}")?;
+        assert!(
+            lease
+                .writer()
+                .antigravity_index(&root, "000000000001", b"{\"v\":2}")
+                .is_err()
+        );
+        let policy = crate::read::ReadPolicy::capped(1024)
+            .mode(crate::read::Mode::OwnerOnly)
+            .ancestors(crate::read::Ancestors::NoLinkBelow(&root));
+        let cred = root
+            .join("antigravity-instances/fixture/ubuntu")
+            .join(format!("credential-{fingerprint}.bin"));
+        let index = root.join("antigravity-profiles/registry-000000000001.json");
+        assert!(matches!(
+            crate::read::read(&cred, &policy),
+            crate::read::Read::Bytes(ref bytes, _) if bytes == b"cred-bytes"
+        ));
+        assert!(matches!(
+            crate::read::read(&index, &policy),
+            crate::read::Read::Bytes(ref bytes, _) if bytes == b"{\"v\":1}"
+        ));
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn antigravity_staging_pins_its_handle_against_a_folder_swap()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::profile_staging::{antigravity_root, prepare_antigravity_with};
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        antigravity_root(&root)?;
+        let elsewhere = root.join("elsewhere");
+        fs::create_dir(&elsewhere)?;
+        fs::set_permissions(&elsewhere, fs::Permissions::from_mode(0o755))?;
+        let name = ".staging-0123456789abcdef";
+        let stage = root.join("antigravity-signin").join(name);
+        let moved = root.join("moved-antigravity-stage");
+        let mut swapped = false;
+        prepare_antigravity_with(&root, name, b"<busconfig/>", &mut || {
+            if !swapped {
+                swapped = true;
+                let _ = fs::rename(&stage, &moved);
+                let _ = symlink(&elsewhere, &stage);
+            }
+        })?;
+        assert!(swapped);
+        assert_eq!(
+            fs::symlink_metadata(&elsewhere)?.permissions().mode() & 0o777,
+            0o755
+        );
+        assert_eq!(fs::read_dir(&elsewhere)?.count(), 0);
+        assert_eq!(
+            fs::symlink_metadata(&moved)?.permissions().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(
+            fs::symlink_metadata(moved.join("session-bus.conf"))?
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+        assert_eq!(
+            fs::symlink_metadata(moved.join("browser-stubs/xdg-open"))?
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
+        );
+        assert_eq!(fs::read(moved.join("session-bus.conf"))?, b"<busconfig/>");
+        Ok(())
+    }
+
+    #[test]
+    fn staged_profiles_and_markers_are_owner_only() -> Result<(), Box<dyn std::error::Error>> {
+        use crate::profile_staging::{
+            antigravity_root, claim_antigravity_marker, marker_identity, prepare,
+            prepare_antigravity, remove_antigravity_marker,
+        };
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        let shared = root.join("config.toml");
+        fs::write(&shared, b"model = \"fixture\"\n")?;
+        prepare(&root, ".staging-job_0123456789abcdef", &shared)?;
+        assert!(
+            root.join("codex-instances/.staging-job_0123456789abcdef")
+                .is_dir()
+        );
+
+        antigravity_root(&root)?;
+        let stage_name = ".staging-0123456789abcdef";
+        prepare_antigravity(&root, stage_name, b"<busconfig/>")?;
+        let policy = crate::read::ReadPolicy::capped(4096)
+            .mode(crate::read::Mode::OwnerOnly)
+            .ancestors(crate::read::Ancestors::NoLinkBelow(&root));
+        let bus = root
+            .join("antigravity-signin")
+            .join(stage_name)
+            .join("session-bus.conf");
+        let stub = root
+            .join("antigravity-signin")
+            .join(stage_name)
+            .join("browser-stubs/xdg-open");
+        assert!(matches!(
+            crate::read::read(&bus, &policy),
+            crate::read::Read::Bytes(ref bytes, _) if bytes == b"<busconfig/>"
+        ));
+        assert!(matches!(
+            crate::read::read(&stub, &policy),
+            crate::read::Read::Bytes(ref bytes, _) if bytes == b"#!/bin/sh\nexit 0\n"
+        ));
+
+        assert!(claim_antigravity_marker(
+            &root,
+            "fixture.running",
+            ".marker-0123456789abcdef",
+            b"holder-one"
+        )?);
+        assert!(!claim_antigravity_marker(
+            &root,
+            "fixture.running",
+            ".marker-fedcba9876543210",
+            b"holder-two"
+        )?);
+        assert!(
+            !root
+                .join("antigravity-signin/.marker-fedcba9876543210")
+                .exists()
+        );
+        let marker = root.join("antigravity-signin/fixture.running");
+        assert!(matches!(
+            crate::read::read(&marker, &policy),
+            crate::read::Read::Bytes(ref bytes, _) if bytes == b"holder-one"
+        ));
+        let (dev, ino) = marker_identity(&marker)?;
+        assert!(!remove_antigravity_marker(
+            &root,
+            "fixture.running",
+            dev,
+            ino.wrapping_add(1)
+        )?);
+        assert!(marker.exists());
+        assert!(remove_antigravity_marker(
+            &root,
+            "fixture.running",
+            dev,
+            ino
+        )?);
+        assert!(!marker.exists());
         Ok(())
     }
 }

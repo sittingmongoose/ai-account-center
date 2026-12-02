@@ -12,25 +12,53 @@ use std::{
     path::Path,
     ptr::{addr_of, null_mut},
 };
-use windows_sys::Win32::{
-    Foundation::{ERROR_SUCCESS, GENERIC_WRITE, INVALID_HANDLE_VALUE, LocalFree},
-    Security::{
-        ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, ACL_REVISION, AddAccessAllowedAce,
-        Authorization::{GetSecurityInfo, SE_FILE_OBJECT},
-        DACL_SECURITY_INFORMATION, EqualSid, GetAce, GetLengthSid, GetTokenInformation,
-        InitializeAcl, InitializeSecurityDescriptor, OWNER_SECURITY_INFORMATION, PSID,
-        SE_DACL_PROTECTED, SECURITY_ATTRIBUTES, SECURITY_DESCRIPTOR, SECURITY_MAX_SID_SIZE,
-        SetSecurityDescriptorControl, SetSecurityDescriptorDacl, SetSecurityDescriptorOwner,
-        TOKEN_QUERY, TOKEN_USER, TokenUser,
-    },
-    Storage::FileSystem::{CREATE_NEW, CreateFileW, FILE_ALL_ACCESS, FILE_ATTRIBUTE_NORMAL},
-    System::{
-        SystemServices::{
-            ACCESS_ALLOWED_ACE_TYPE, ACCESS_DENIED_ACE_TYPE, SECURITY_DESCRIPTOR_REVISION,
+use windows_sys::{
+    Wdk::{
+        Foundation::OBJECT_ATTRIBUTES,
+        Storage::FileSystem::{
+            FILE_CREATE, FILE_DIRECTORY_FILE, FILE_NON_DIRECTORY_FILE, FILE_OPEN_REPARSE_POINT,
+            FILE_SYNCHRONOUS_IO_NONALERT, NtCreateFile, NtOpenFile,
         },
-        Threading::{GetCurrentProcess, OpenProcessToken},
+    },
+    Win32::{
+        Foundation::{
+            ERROR_SUCCESS, GENERIC_WRITE, INVALID_HANDLE_VALUE, LocalFree, OBJ_CASE_INSENSITIVE,
+            RtlNtStatusToDosError, UNICODE_STRING,
+        },
+        Security::{
+            ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, ACL_REVISION, AddAccessAllowedAce,
+            AddAccessAllowedAceEx,
+            Authorization::{GetSecurityInfo, SE_FILE_OBJECT},
+            CONTAINER_INHERIT_ACE, DACL_SECURITY_INFORMATION, EqualSid, GetAce, GetLengthSid,
+            GetTokenInformation, InitializeAcl, InitializeSecurityDescriptor, OBJECT_INHERIT_ACE,
+            OWNER_SECURITY_INFORMATION, PSID, SE_DACL_PROTECTED, SECURITY_ATTRIBUTES,
+            SECURITY_DESCRIPTOR, SECURITY_MAX_SID_SIZE, SetSecurityDescriptorControl,
+            SetSecurityDescriptorDacl, SetSecurityDescriptorOwner, TOKEN_QUERY, TOKEN_USER,
+            TokenUser,
+        },
+        Storage::FileSystem::{
+            CREATE_NEW, CreateFileW, FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_ALL_ACCESS,
+            FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT,
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_WRITE,
+            FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
+            FILE_SHARE_WRITE, FILE_TRAVERSE, SYNCHRONIZE,
+        },
+        System::{
+            IO::IO_STATUS_BLOCK,
+            SystemServices::{
+                ACCESS_ALLOWED_ACE_TYPE, ACCESS_DENIED_ACE_TYPE, SECURITY_DESCRIPTOR_REVISION,
+            },
+            Threading::{GetCurrentProcess, OpenProcessToken},
+        },
     },
 };
+
+const DIR_ACCESS: u32 = FILE_LIST_DIRECTORY
+    | FILE_ADD_FILE
+    | FILE_ADD_SUBDIRECTORY
+    | FILE_TRAVERSE
+    | FILE_READ_ATTRIBUTES
+    | SYNCHRONIZE;
 
 fn with_user_sid<T>(use_sid: impl FnOnce(PSID) -> T) -> io::Result<T> {
     let mut token = null_mut();
@@ -121,6 +149,217 @@ pub(crate) fn admit_owner_only(file: &File) -> Result<(), Read> {
     }
 }
 
+fn with_owner_only_sd<T>(
+    inherit: bool,
+    use_sd: impl FnOnce(*const SECURITY_DESCRIPTOR) -> io::Result<T>,
+) -> io::Result<T> {
+    with_user_sid(|user| {
+        const ACL_CAP: usize =
+            size_of::<ACL>() + size_of::<ACCESS_ALLOWED_ACE>() + SECURITY_MAX_SID_SIZE as usize;
+        let mut acl_bytes = [0u32; ACL_CAP.div_ceil(size_of::<u32>())];
+        let acl = acl_bytes.as_mut_ptr().cast::<ACL>();
+        let mut descriptor = SECURITY_DESCRIPTOR::default();
+        let sd = (&mut descriptor as *mut SECURITY_DESCRIPTOR).cast();
+        unsafe {
+            let acl_size = (size_of::<ACL>() + size_of::<ACCESS_ALLOWED_ACE>() - size_of::<u32>())
+                as u32
+                + GetLengthSid(user);
+            if InitializeAcl(acl, acl_size, ACL_REVISION) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let added = if inherit {
+                AddAccessAllowedAceEx(
+                    acl,
+                    ACL_REVISION,
+                    OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE,
+                    FILE_ALL_ACCESS,
+                    user,
+                )
+            } else {
+                AddAccessAllowedAce(acl, ACL_REVISION, FILE_ALL_ACCESS, user)
+            };
+            if added == 0
+                || InitializeSecurityDescriptor(sd, SECURITY_DESCRIPTOR_REVISION) == 0
+                || SetSecurityDescriptorOwner(sd, user, 0) == 0
+                || SetSecurityDescriptorDacl(sd, 1, acl, 0) == 0
+                || SetSecurityDescriptorControl(sd, SE_DACL_PROTECTED, SE_DACL_PROTECTED) == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            use_sd(&descriptor)
+        }
+    })?
+}
+
+fn encode_component(name: &std::ffi::OsStr) -> io::Result<Vec<u16>> {
+    let wide: Vec<u16> = name.encode_wide().collect();
+    if wide.is_empty()
+        || wide == [u16::from(b'.')]
+        || wide == [u16::from(b'.'), u16::from(b'.')]
+        || [0, b'/', b':', b'\\']
+            .into_iter()
+            .any(|ch| wide.contains(&u16::from(ch)))
+    {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    Ok(wide)
+}
+
+fn nt_open_at(dir: &File, name: &std::ffi::OsStr, access: u32, options: u32) -> io::Result<File> {
+    let mut wide = encode_component(name)?;
+    let length =
+        u16::try_from(wide.len().saturating_mul(2)).map_err(|_| io::ErrorKind::InvalidInput)?;
+    let mut object_name = UNICODE_STRING {
+        Length: length,
+        MaximumLength: length,
+        Buffer: wide.as_mut_ptr(),
+    };
+    let attributes = OBJECT_ATTRIBUTES {
+        Length: size_of::<OBJECT_ATTRIBUTES>() as u32,
+        RootDirectory: dir.as_raw_handle(),
+        ObjectName: &mut object_name,
+        Attributes: OBJ_CASE_INSENSITIVE,
+        ..Default::default()
+    };
+    let mut handle = null_mut();
+    let mut status_block = IO_STATUS_BLOCK::default();
+    let status = unsafe {
+        NtOpenFile(
+            &mut handle,
+            access,
+            &attributes,
+            &mut status_block,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            options,
+        )
+    };
+    if status < 0 {
+        return Err(io::Error::from_raw_os_error(
+            unsafe { RtlNtStatusToDosError(status) } as i32,
+        ));
+    }
+    Ok(unsafe { File::from_raw_handle(handle) })
+}
+
+fn nt_create_owner_only_at(
+    dir: &File,
+    name: &std::ffi::OsStr,
+    access: u32,
+    file_attributes: u32,
+    share: u32,
+    options: u32,
+    inherit: bool,
+) -> io::Result<File> {
+    let mut wide = encode_component(name)?;
+    let length =
+        u16::try_from(wide.len().saturating_mul(2)).map_err(|_| io::ErrorKind::InvalidInput)?;
+    let mut object_name = UNICODE_STRING {
+        Length: length,
+        MaximumLength: length,
+        Buffer: wide.as_mut_ptr(),
+    };
+    with_owner_only_sd(inherit, |sd| {
+        let attributes = OBJECT_ATTRIBUTES {
+            Length: size_of::<OBJECT_ATTRIBUTES>() as u32,
+            RootDirectory: dir.as_raw_handle(),
+            ObjectName: &mut object_name,
+            Attributes: OBJ_CASE_INSENSITIVE,
+            SecurityDescriptor: sd,
+            SecurityQualityOfService: null_mut(),
+        };
+        let mut handle = null_mut();
+        let mut status_block = IO_STATUS_BLOCK::default();
+        let status = unsafe {
+            NtCreateFile(
+                &mut handle,
+                access,
+                &attributes,
+                &mut status_block,
+                std::ptr::null(),
+                file_attributes,
+                share,
+                FILE_CREATE,
+                options,
+                std::ptr::null(),
+                0,
+            )
+        };
+        if status < 0 {
+            return Err(io::Error::from_raw_os_error(
+                unsafe { RtlNtStatusToDosError(status) } as i32,
+            ));
+        }
+        Ok(unsafe { File::from_raw_handle(handle) })
+    })
+}
+
+pub(crate) fn open_dir(path: &Path) -> io::Result<File> {
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    let file = fs::OpenOptions::new()
+        .access_mode(DIR_ACCESS)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    let meta = file.metadata()?;
+    if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 || !meta.is_dir() {
+        return Err(io::Error::other("provider file write refused"));
+    }
+    Ok(file)
+}
+
+pub(crate) fn open_dir_at(dir: &File, name: &std::ffi::OsStr) -> io::Result<File> {
+    use std::os::windows::fs::MetadataExt;
+    let file = nt_open_at(
+        dir,
+        name,
+        DIR_ACCESS,
+        FILE_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT,
+    )?;
+    let meta = file.metadata()?;
+    if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 || !meta.is_dir() {
+        return Err(io::Error::other("provider file write refused"));
+    }
+    Ok(file)
+}
+
+pub(crate) fn open_file_at(dir: &File, name: &std::ffi::OsStr) -> io::Result<File> {
+    use std::os::windows::fs::MetadataExt;
+    let file = nt_open_at(
+        dir,
+        name,
+        FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+        FILE_NON_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT,
+    )?;
+    let meta = file.metadata()?;
+    if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 || !meta.is_file() {
+        return Err(io::Error::other("provider file write refused"));
+    }
+    Ok(file)
+}
+
+pub(crate) fn create_owner_only_dir_at(dir: &File, name: &std::ffi::OsStr) -> io::Result<File> {
+    nt_create_owner_only_at(
+        dir,
+        name,
+        DIR_ACCESS,
+        FILE_ATTRIBUTE_DIRECTORY,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        FILE_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT,
+        true,
+    )
+}
+
+pub(crate) fn create_owner_only_file_at(dir: &File, name: &std::ffi::OsStr) -> io::Result<File> {
+    nt_create_owner_only_at(
+        dir,
+        name,
+        FILE_GENERIC_WRITE | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+        FILE_ATTRIBUTE_NORMAL,
+        0,
+        FILE_NON_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT,
+        false,
+    )
+}
+
 /// Create a new Windows file with a protected DACL granting access only to the current user.
 /// The ACL is installed at creation, before anyone can open the file through inherited grants.
 pub fn create_owner_only(path: &Path) -> io::Result<File> {
@@ -136,46 +375,24 @@ pub fn create_owner_only(path: &Path) -> io::Result<File> {
     }
     name.push(0);
 
-    with_user_sid(|user| {
-        const ACL_CAP: usize =
-            size_of::<ACL>() + size_of::<ACCESS_ALLOWED_ACE>() + SECURITY_MAX_SID_SIZE as usize;
-        let mut acl_bytes = [0u32; ACL_CAP.div_ceil(size_of::<u32>())];
-        let acl = acl_bytes.as_mut_ptr().cast::<ACL>();
-        let mut descriptor = SECURITY_DESCRIPTOR::default();
-        let sd = (&mut descriptor as *mut SECURITY_DESCRIPTOR).cast();
-        // SAFETY: all buffers are aligned and live for the call. The user SID is valid and
-        // borrowed from with_user_sid. CreateFileW consumes the descriptor synchronously.
-        unsafe {
-            let acl_size = (size_of::<ACL>() + size_of::<ACCESS_ALLOWED_ACE>() - size_of::<u32>())
-                as u32
-                + GetLengthSid(user);
-            if InitializeAcl(acl, acl_size, ACL_REVISION) == 0
-                || AddAccessAllowedAce(acl, ACL_REVISION, FILE_ALL_ACCESS, user) == 0
-                || InitializeSecurityDescriptor(sd, SECURITY_DESCRIPTOR_REVISION) == 0
-                || SetSecurityDescriptorOwner(sd, user, 0) == 0
-                || SetSecurityDescriptorDacl(sd, 1, acl, 0) == 0
-                || SetSecurityDescriptorControl(sd, SE_DACL_PROTECTED, SE_DACL_PROTECTED) == 0
-            {
-                return Err(io::Error::last_os_error());
-            }
-            let attributes = SECURITY_ATTRIBUTES {
-                nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
-                lpSecurityDescriptor: sd,
-                bInheritHandle: 0,
-            };
-            let handle = CreateFileW(
-                name.as_ptr(),
-                GENERIC_WRITE,
-                0,
-                &attributes,
-                CREATE_NEW,
-                FILE_ATTRIBUTE_NORMAL,
-                null_mut(),
-            );
-            if handle == INVALID_HANDLE_VALUE {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(File::from_raw_handle(handle))
+    with_owner_only_sd(false, |sd| unsafe {
+        let attributes = SECURITY_ATTRIBUTES {
+            nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: sd.cast_mut().cast(),
+            bInheritHandle: 0,
+        };
+        let handle = CreateFileW(
+            name.as_ptr(),
+            GENERIC_WRITE,
+            0,
+            &attributes,
+            CREATE_NEW,
+            FILE_ATTRIBUTE_NORMAL,
+            null_mut(),
+        );
+        if handle == INVALID_HANDLE_VALUE {
+            return Err(io::Error::last_os_error());
         }
-    })?
+        Ok(File::from_raw_handle(handle))
+    })
 }

@@ -1,16 +1,18 @@
 //! The Codex job owns its unique staging name from prepare through cleanup.
 use super::{
     path,
-    profile_writes::{file_key, open_leaf, owned_directory},
-    require_absolute, sync_directory,
+    profile_writes::{
+        create_file_at, create_private_dir_at, create_private_dir_at_with, ensure_owned_child_dir,
+        file_key, open_leaf, open_owned_child_dir, open_owned_dir, owned_directory,
+    },
+    require_absolute,
 };
 #[cfg(unix)]
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, symlink as symlink_file};
+use std::os::unix::fs::MetadataExt;
 #[cfg(windows)]
 use std::os::windows::fs::symlink_file;
 use std::{
-    fs,
-    io::{self, Write},
+    fs, io,
     path::Path,
     time::{Duration, UNIX_EPOCH},
 };
@@ -26,24 +28,28 @@ fn stage_name(name: &str) -> bool {
 
 /// The unique staging folder is private before the CLI is allowed to start.
 pub fn prepare(root: &Path, name: &str, shared: &Path) -> io::Result<()> {
-    owned_directory(root)?;
+    let root_dir = open_owned_dir(root)?;
     if !stage_name(name) || require_absolute(shared).is_err() {
         return Err(io::Error::other("invalid staging layout"));
     }
-    let parent = root.join("codex-instances");
-    match super::private_builder().create(&parent) {
-        Ok(()) => {}
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-        Err(error) => return Err(error),
-    }
-    owned_directory(&parent)?;
-    let stage = parent.join(name);
-    private_folder(&stage)?;
-    // The unchanged optional config link is owned by this job.
+    let parent_dir = ensure_owned_child_dir(&root_dir, "codex-instances", false)?;
+    let stage_dir = create_private_dir_at(&parent_dir, name)?;
     if fs::metadata(shared).is_ok_and(|value| value.is_file()) {
-        let _ = symlink_file(shared, stage.join("config.toml"));
+        #[cfg(unix)]
+        let _ = rustix::fs::symlinkat(shared, &stage_dir, "config.toml");
+        #[cfg(windows)]
+        let _ = symlink_file(
+            shared,
+            root.join("codex-instances").join(name).join("config.toml"),
+        );
     }
-    let _ = sync_directory(&parent);
+    #[cfg(unix)]
+    {
+        let _ = rustix::fs::fsync(&stage_dir);
+        let _ = rustix::fs::fsync(&parent_dir);
+    }
+    #[cfg(windows)]
+    let _ = stage_dir;
     Ok(())
 }
 
@@ -121,82 +127,74 @@ fn antigravity_name(name: &str) -> bool {
     })
 }
 
-fn private_folder(target: &Path) -> io::Result<()> {
-    super::private_builder().create(target)?;
-    #[cfg(unix)]
-    fs::set_permissions(target, fs::Permissions::from_mode(0o700))?;
-    Ok(())
-}
-
 /// Prepare the common terminal and dashboard sign-in directory.
 pub fn antigravity_root(root: &Path) -> io::Result<()> {
-    owned_directory(root)?;
-    let parent = root.join("antigravity-signin");
-    match private_folder(&parent) {
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => owned_directory(&parent)?,
-        other => other?,
-    }
+    let root_dir = open_owned_dir(root)?;
+    let dir = match create_private_dir_at(&root_dir, "antigravity-signin") {
+        Ok(dir) => dir,
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            open_owned_child_dir(&root_dir, "antigravity-signin", false)?
+        }
+        Err(error) => return Err(error),
+    };
     #[cfg(unix)]
-    if fs::symlink_metadata(parent)?.mode() & 0o077 != 0 {
+    if dir.metadata()?.mode() & 0o077 != 0 {
         return Err(io::Error::other("sign-in directory is not private"));
     }
+    #[cfg(windows)]
+    let _ = dir;
     Ok(())
 }
 
-fn create_file(path: &Path, content: &[u8], mode: u32) -> io::Result<()> {
-    let mut options = fs::OpenOptions::new();
-    options.create_new(true).write(true);
-    #[cfg(unix)]
-    options.mode(mode);
-    #[cfg(windows)]
-    let _ = mode;
-    let mut file = options.open(path)?;
-    #[cfg(unix)]
-    file.set_permissions(fs::Permissions::from_mode(mode))?;
-    file.write_all(content)?;
-    file.sync_all()
-}
-
-/// Create the isolated Antigravity home and fixed browser stubs, never a login file.
-pub fn prepare_antigravity(root: &Path, name: &str, bus: &[u8]) -> io::Result<()> {
-    let parent = root.join("antigravity-signin");
-    owned_directory(&parent)?;
+pub(crate) fn prepare_antigravity_with(
+    root: &Path,
+    name: &str,
+    bus: &[u8],
+    between: &mut dyn FnMut(),
+) -> io::Result<()> {
+    let root_dir = open_owned_dir(root)?;
+    let parent_dir = open_owned_child_dir(&root_dir, "antigravity-signin", false)?;
     if !antigravity_name(name) || bus.is_empty() || bus.len() > 4096 {
         return Err(io::Error::other("invalid staging layout"));
     }
-    let stage = parent.join(name);
-    private_folder(&stage)?;
-    let home = stage.join("home");
-    let mask = home.join(".gemini");
-    let cli = mask.join("antigravity-cli");
-    let stubs = stage.join("browser-stubs");
-    let create = || -> io::Result<()> {
-        for path in [
-            &home,
-            &mask,
-            &cli,
-            &cli.join("log"),
-            &mask.join("AAC-signin"),
-            &stubs,
-        ] {
-            private_folder(path)?;
-        }
-        for name in [
+    let stage_dir = create_private_dir_at_with(&parent_dir, name, between)?;
+    let created = (|| -> io::Result<()> {
+        let home_dir = create_private_dir_at(&stage_dir, "home")?;
+        let mask_dir = create_private_dir_at(&home_dir, ".gemini")?;
+        let cli_dir = create_private_dir_at(&mask_dir, "antigravity-cli")?;
+        let _log_dir = create_private_dir_at(&cli_dir, "log")?;
+        let _signin_dir = create_private_dir_at(&mask_dir, "AAC-signin")?;
+        let stubs_dir = create_private_dir_at(&stage_dir, "browser-stubs")?;
+        for stub in [
             "xdg-open",
             "open",
             "sensible-browser",
             "x-www-browser",
             "www-browser",
         ] {
-            create_file(&stubs.join(name), b"#!/bin/sh\nexit 0\n", 0o700)?;
+            let _ = create_file_at(&stubs_dir, stub, b"#!/bin/sh\nexit 0\n", 0o700)?;
         }
-        create_file(&stage.join("session-bus.conf"), bus, 0o600)
-    };
-    if let Err(error) = create() {
-        let _ = remove(&parent, name, antigravity_name);
+        let _ = create_file_at(&stage_dir, "session-bus.conf", bus, 0o600)?;
+        #[cfg(unix)]
+        {
+            let _ = rustix::fs::fsync(&stage_dir);
+            let _ = rustix::fs::fsync(&parent_dir);
+        }
+        Ok(())
+    })();
+    drop(stage_dir);
+    drop(parent_dir);
+    drop(root_dir);
+    if let Err(error) = created {
+        let _ = remove(&root.join("antigravity-signin"), name, antigravity_name);
         return Err(error);
     }
     Ok(())
+}
+
+/// Create the isolated Antigravity home and fixed browser stubs, never a login file.
+pub fn prepare_antigravity(root: &Path, name: &str, bus: &[u8]) -> io::Result<()> {
+    prepare_antigravity_with(root, name, bus, &mut || {})
 }
 
 /// Remove only the Antigravity staging folder named by this job.
@@ -240,48 +238,90 @@ pub fn claim_antigravity_marker(
     temp: &str,
     holder: &[u8],
 ) -> io::Result<bool> {
-    let parent = root.join("antigravity-signin");
-    owned_directory(&parent)?;
+    let root_dir = open_owned_dir(root)?;
+    let parent_dir = open_owned_child_dir(&root_dir, "antigravity-signin", false)?;
     if !marker_name(name) || !marker_temp(temp) || holder.is_empty() || holder.len() > 512 {
         return Err(io::Error::other("invalid sign-in marker"));
     }
-    let path = parent.join(temp);
-    let mut options = fs::OpenOptions::new();
-    options.create_new(true).write(true);
+    let file = create_file_at(&parent_dir, temp, holder, 0o600)?;
     #[cfg(unix)]
-    options.mode(0o600);
-    let mut file = options.open(&path)?;
-    let result = (|| {
-        super::set_private(&file).map_err(|_| io::Error::other("sign-in marker is not private"))?;
-        file.write_all(holder)?;
-        file.sync_all()?;
-        match fs::hard_link(&path, parent.join(name)) {
+    {
+        drop(file);
+        let result = match rustix::fs::linkat(
+            &parent_dir,
+            temp,
+            &parent_dir,
+            name,
+            rustix::fs::AtFlags::empty(),
+        ) {
+            Ok(()) => Ok(true),
+            Err(rustix::io::Errno::EXIST) => Ok(false),
+            Err(error) => Err(io::Error::from(error)),
+        };
+        let _ = rustix::fs::unlinkat(&parent_dir, temp, rustix::fs::AtFlags::empty());
+        let _ = rustix::fs::fsync(&parent_dir);
+        result
+    }
+    #[cfg(windows)]
+    {
+        drop(file);
+        let parent = root.join("antigravity-signin");
+        let path = parent.join(temp);
+        let result = match fs::hard_link(&path, parent.join(name)) {
             Ok(()) => Ok(true),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(false),
             Err(error) => Err(error),
-        }
-    })();
-    let _ = fs::remove_file(path);
-    let _ = sync_directory(&parent);
-    result
+        };
+        let _ = fs::remove_file(path);
+        result
+    }
 }
 
 /// Remove only the previously judged marker inode, never an intervening claim.
 pub fn remove_antigravity_marker(root: &Path, name: &str, dev: u64, ino: u64) -> io::Result<bool> {
-    let parent = root.join("antigravity-signin");
-    owned_directory(&parent)?;
+    let root_dir = open_owned_dir(root)?;
+    let parent_dir = open_owned_child_dir(&root_dir, "antigravity-signin", false)?;
     if !marker_name(name) && !marker_temp(name) {
         return Err(io::Error::other("invalid sign-in marker"));
     }
-    let file = parent.join(name);
-    match marker_identity(&file) {
-        Ok(key) if key == (dev, ino) => {
-            fs::remove_file(file)?;
-            let _ = sync_directory(&parent);
-            Ok(true)
+    #[cfg(unix)]
+    {
+        use rustix::fs::{AtFlags, Mode, OFlags};
+        let file = match rustix::fs::openat(
+            &parent_dir,
+            name,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        ) {
+            Ok(fd) => fs::File::from(fd),
+            Err(rustix::io::Errno::NOENT) => return Ok(false),
+            Err(error) => return Err(io::Error::from(error)),
+        };
+        if !file.metadata()?.is_file() {
+            return Ok(false);
         }
-        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-        _ => Ok(false),
+        let (device, inode, _) = file_key(&file)?;
+        if (device, inode) != (dev, ino) {
+            return Ok(false);
+        }
+        rustix::fs::unlinkat(&parent_dir, name, AtFlags::empty()).map_err(io::Error::from)?;
+        let _ = rustix::fs::fsync(&parent_dir);
+        Ok(true)
+    }
+    #[cfg(windows)]
+    {
+        let file = match super::windows_acl::open_file_at(&parent_dir, std::ffi::OsStr::new(name)) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(error),
+        };
+        let (device, inode, _) = file_key(&file)?;
+        drop(file);
+        if (device, inode) != (dev, ino) {
+            return Ok(false);
+        }
+        fs::remove_file(root.join("antigravity-signin").join(name))?;
+        Ok(true)
     }
 }
 
