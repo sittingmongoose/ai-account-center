@@ -65,8 +65,33 @@ node scripts/personal-detail-guard.js
 # guards above, with a clear note instead of a cargo build (or a forced --no-verify).
 # The full gate runs on the Nas1/1070ti landing host, and Push CI runs it plus
 # `cargo test --workspace` on every push.
+# precheck-m0-blind-T1: when this branch has no Rust change, the M0 spec steps below
+# still run here against the installed main natives (dist/native/aac-http), so a
+# catalog/table change cannot pass this gate and fail the landing gate. Any Rust
+# change makes those natives stale, so the steps are then named precisely as
+# NOT CHECKED instead of running against the wrong binaries. M0_BIN defaults to the
+# installed natives; AAC_M0_NATIVE_BINARY only overrides it (the gate test uses it).
 if [[ "$(hostname)" == "ubuntuserver" || "${AAC_NO_LOCAL_RUST_BUILD:-}" == "1" ]]; then
-  echo "[!] No local Rust builds on this machine ($(hostname)): the build, cargo and test steps are NOT CHECKED here."
+  M0_STEPS="the spec inventory, shared tables, number vectors, tray parity and public-contract replay (tests/spec/run.mjs)"
+  M0_BIN="${AAC_M0_NATIVE_BINARY:-$ROOT_DIR/dist/native/aac-http}"
+  if [[ -f "$M0_BIN" && -x "$M0_BIN" ]]; then
+    if git show-ref --verify --quiet "refs/remotes/origin/$BASE_BRANCH"; then
+      if [[ -z "$(git diff --name-only "origin/$BASE_BRANCH...HEAD" -- crates/ Cargo.toml Cargo.lock 2>/dev/null || true)" ]]; then
+        echo "[i] No Rust change on this branch and installed natives exist ($M0_BIN); running M0 against them..."
+        AAC_RUST_PUBLIC_BINARY="$M0_BIN" bun test tests/integration/web-server/m0-spec.test.ts
+        echo "[OK] M0 passed against the installed natives; $M0_STEPS were checked here."
+      else
+        echo "[!] No local Rust builds on this machine ($(hostname)): $M0_STEPS and the build, cargo and test steps are NOT CHECKED here."
+        echo "    This branch has a Rust change, so the installed natives would be stale; the landing gate builds them."
+      fi
+    else
+      echo "[!] No local Rust builds on this machine ($(hostname)): $M0_STEPS and the build, cargo and test steps are NOT CHECKED here."
+      echo "    The base branch is unknown, so a no-Rust-change branch cannot be proven; the landing gate checks everything."
+    fi
+  else
+    echo "[!] No local Rust builds on this machine ($(hostname)): $M0_STEPS and the build, cargo and test steps are NOT CHECKED here."
+    echo "    This checkout has no installed natives at $M0_BIN; run bun run build on a build host, or the landing gate checks everything."
+  fi
   echo "    Checked: branch ancestry, plans/ and the personal-detail guard."
   echo "    Run the full gate on the landing host (bun run validate:ci-parity on Nas1 or the 1070ti);"
   echo "    Push CI also runs it and cargo test --workspace after this push."
