@@ -484,7 +484,7 @@ pub fn UsageMeter(
                 <dt>"Used"</dt><dd>{used}{used_note.map(|n| view! { <small>{n}</small> })}</dd>
                 {(!v.left.is_empty()).then(|| view! { <dt>"Left"</dt><dd>{v.left.clone()}</dd> })}
                 <dt>"Reset"</dt><dd>{reset}{reset_note.map(|n| view! { <small>{n}</small> })}</dd>
-                <dt>"Sampled"</dt><dd>{if v.sampled.is_empty() { "Never".to_string() } else { v.sampled.clone() }}</dd>
+                <dt>"Sampled"</dt><dd>{if v.sampled.is_empty() { "No current reading".to_string() } else { v.sampled.clone() }}</dd>
                 <dt>"Source"</dt><dd>{if v.source.is_empty() { "Unknown".to_string() } else { v.source.clone() }}</dd>
             </dl>
         }

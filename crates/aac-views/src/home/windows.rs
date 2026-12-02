@@ -754,7 +754,7 @@ pub fn meter_view(cx: &Ctx, account: Acc, w: Option<&Win>, opts: MeterOpts) -> R
         |w| matches!(w.get("limit"), Some(Value::Number(n)) if n.as_f64() == Some(100.0)),
     ) && unit.is_empty();
     let amount = match (num("used"), num("limit")) {
-        (Some(used), Some(limit)) if !pending && !restates && limit > 0.0 => {
+        (Some(used), Some(limit)) if !failed && !pending && !restates && limit > 0.0 => {
             kept(cx, w, Part::Amount, || {
                 Ok(format!(
                     "{} of {}{}",
@@ -851,7 +851,7 @@ pub fn meter_view(cx: &Ctx, account: Acc, w: Option<&Win>, opts: MeterOpts) -> R
         },
         amount,
         left: match num("remaining") {
-            Some(r) if !pending && !unit.is_empty() => kept(cx, w, Part::Left, || {
+            Some(r) if !failed && !pending && !unit.is_empty() => kept(cx, w, Part::Left, || {
                 Ok(format!("{} left", unit_amount(Some(r), Some(unit))?))
             })?,
             _ => String::new(),
@@ -876,7 +876,9 @@ pub fn meter_view(cx: &Ctx, account: Acc, w: Option<&Win>, opts: MeterOpts) -> R
                     "Cached window"
                 } else {
                     match status_word(account)? {
-                        "Live" if !has_value => "Unavailable",
+                        // A pending-reset meter on a healthy account is between readings,
+                        // not unavailable (R23 Opus L2); a real no-value meter stays so (M2).
+                        "Live" if !has_value && !pending => "Unavailable",
                         status => status,
                     }
                 };
