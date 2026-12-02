@@ -295,7 +295,16 @@ for (const [name, envKey] of [
 
 await Promise.all(started.map(({ name, child, port: p }) => waitForHealth(name, child, p)));
 
-const state = { oldWorker: false, uiVersion: 'current', delayClassicMs: 0, failPath: null };
+// A served Home response captured from the Rust composer with one synthetic Claude account.
+// The worker can fetch it from this origin even when browser page routes cannot see the request.
+const homeView = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures/home-view.json'), 'utf8'));
+const homeReads = new Map([
+  ['/api/views/home', homeView],
+  ['/api/accounts/dashboard', homeView.dashboard],
+  ['/api/claude/desktop-profiles', { profiles: homeView.profiles }],
+  ['/api/antigravity/profiles', homeView.antigravity],
+]);
+const state = { oldWorker: false, uiVersion: 'current', delayClassicMs: 0, failPath: null, homeFixture: false };
 const isApiPath = (pathname) => /^\/(?:api|v0)(?:\/|$)|^\/ws$/i.test(pathname);
 
 function readJsonBody(req) {
@@ -367,6 +376,7 @@ const server = http.createServer(async (req, res) => {
       try {
         const body = await readJsonBody(req);
         if (typeof body.oldWorker === 'boolean') state.oldWorker = body.oldWorker;
+        if (typeof body.homeFixture === 'boolean') state.homeFixture = body.homeFixture;
         if (typeof body.uiVersion === 'string') state.uiVersion = body.uiVersion;
         if (typeof body.delayClassicMs === 'number' && Number.isFinite(body.delayClassicMs) && body.delayClassicMs >= 0) {
           state.delayClassicMs = body.delayClassicMs;
@@ -400,6 +410,12 @@ const server = http.createServer(async (req, res) => {
     const source = fs.readFileSync(path.join(OLD, 'sw-route.js'));
     res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-cache' });
     res.end(source);
+    return;
+  }
+
+  if (state.homeFixture && req.method === 'GET' && homeReads.has(pathname)) {
+    res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+    res.end(JSON.stringify(homeReads.get(pathname)));
     return;
   }
 

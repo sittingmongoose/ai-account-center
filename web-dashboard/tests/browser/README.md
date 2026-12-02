@@ -24,8 +24,9 @@ cached classic page (`upgrade/fixtures/previous`, never edited), delaying classi
 - `upgrade.check.mjs`: covers a slow first launch from a cached classic start page (moves itself to `/app/<tab>` via
   `/bridge.js`), updating from the previous worker, closing the last client, an offline launch of the new copy, and a
   failed download leaving the installed copy in charge.
-- `consistent.check.mjs`: opt-in cross-version regressions taking retained, genuine packaged UIs served unmodified by
-  `aac-http --public` (their wasm SHA-256 is verified against their manifest):
+- `consistent.check.mjs` checks that a controlling worker can read a synthetic Home view from the upgrade server.
+  Its opt-in cross-version checks take retained, genuine packaged UIs served unmodified by `aac-http --public`
+  (their wasm SHA-256 is verified against their manifest):
   `browser-check run web-dashboard/tests/browser/upgrade --set previousUi=/path/to/c281-ui --set fix1Ui=/path/to/fix1-ui`.
 - `captions.check.mjs`: synthetic Analytics KPI caption bounds at 382, 390 and 466 CSS pixels, including the Duo rail.
 

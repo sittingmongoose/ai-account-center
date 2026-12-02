@@ -67,7 +67,9 @@ Chrome's checks passed while these were wrong on the phone; test WebKit before c
   shipped; since Slint was retired (2026-11-14) it is the source. `web-dashboard/tests/leptos-style.test.mjs` keeps
   its light and dark sets complete and alike and fails on pills, chips, dots, side bars or tinted boxes.
 - **Dev data:** From the repository root, run `cargo run --locked -p aac-xtask -- dev serve [port] [fixture.json]`.
-  The default port is 8790. Open `http://127.0.0.1:8790/app/status` after building `web-dashboard/leptos/pkg`.
+  The default port is 8790. Open `http://127.0.0.1:8790/app/status` after building the UI. When `dist/ui`
+  has a packaged worker, the fixture server uses its matching frame and assets. A local `web-dashboard/leptos/pkg`
+  build can serve the fixture without a worker.
   The server loads `fixtures/status-design-view.json` by default with the companion Spend by Stream and Scoreboard
   by Model fixtures. Answers edit the in-memory Status view. Visit `/__reset` to reload the fixture.
 - **Whole-page images:** `tests/browser/frames/` shoots both pages in the five formats (`--set out=<folder>`).
