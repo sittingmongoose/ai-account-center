@@ -1506,6 +1506,103 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn unix_owner_only_and_ancestor_chain_enforce_their_descriptor_boundary() -> io::Result<()> {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+        let dir = tempfile::tempdir()?;
+        let base = dir.path().join("base");
+        let sub = base.join("sub");
+        fs::create_dir_all(&sub)?;
+        let secret = sub.join("key.json");
+        fs::write(&secret, b"owner-only")?;
+        fs::set_permissions(&secret, fs::Permissions::from_mode(0o600))?;
+
+        let linked_base = dir.path().join("base-link");
+        symlink(&base, &linked_base)?;
+        let linked_sub = base.join("sub-link");
+        symlink(&sub, &linked_sub)?;
+
+        let owner_any = plain(64).mode(Mode::OwnerOnly);
+        let owner_below = |root| {
+            plain(64)
+                .mode(Mode::OwnerOnly)
+                .ancestors(Ancestors::NoLinkBelow(root))
+        };
+
+        assert!(matches!(
+            read(&secret, &owner_any),
+            Read::Bytes(ref bytes, _) if bytes == b"owner-only"
+        ));
+        assert!(matches!(
+            read(&secret, &owner_below(&base)),
+            Read::Bytes(ref bytes, _) if bytes == b"owner-only"
+        ));
+        assert!(matches!(
+            read(&linked_base.join("sub/key.json"), &owner_below(&linked_base)),
+            Read::Bytes(ref bytes, _) if bytes == b"owner-only"
+        ));
+        assert!(matches!(
+            read(&linked_sub.join("key.json"), &owner_below(&base)),
+            Read::Link
+        ));
+        assert!(matches!(
+            read(&linked_sub.join("key.json"), &owner_any),
+            Read::Bytes(ref bytes, _) if bytes == b"owner-only"
+        ));
+
+        for loose in [0o640, 0o604] {
+            fs::set_permissions(&secret, fs::Permissions::from_mode(loose))?;
+            assert!(matches!(read(&secret, &owner_any), Read::BadMode));
+            assert!(matches!(read(&secret, &owner_below(&base)), Read::BadMode));
+        }
+
+        fs::set_permissions(&secret, fs::Permissions::from_mode(0o600))?;
+        let mut loosen = |stage| {
+            if stage == Stage::Open {
+                let _ = fs::set_permissions(&secret, fs::Permissions::from_mode(0o644));
+            }
+        };
+        assert!(matches!(
+            read_with(&secret, &owner_below(&base), &mut loosen),
+            Read::BadMode
+        ));
+
+        let system = Path::new("/etc/passwd");
+        let foreign = if fs::symlink_metadata(system)?.uid() == path::uid() {
+            let file = dir.path().join("foreign.json");
+            fs::write(&file, b"{}")?;
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o600))?;
+            std::os::unix::fs::chown(&file, Some(65534), Some(65534))?;
+            file
+        } else {
+            system.to_path_buf()
+        };
+        assert!(matches!(
+            read(&foreign, &plain(1 << 20).mode(Mode::OwnerOnly)),
+            Read::Foreign
+        ));
+
+        let attacker = dir.path().join("attacker");
+        fs::create_dir(&attacker)?;
+        fs::write(attacker.join("key.json"), b"attacker")?;
+        fs::set_permissions(attacker.join("key.json"), fs::Permissions::from_mode(0o600))?;
+        fs::set_permissions(&secret, fs::Permissions::from_mode(0o600))?;
+        let moved = dir.path().join("sub-moved");
+        let mut swap = |stage| {
+            if stage == Stage::Walk {
+                let _ = fs::rename(&sub, &moved);
+                let _ = symlink(&attacker, &sub);
+            }
+        };
+        assert!(matches!(
+            read_with(&secret, &owner_below(&base), &mut swap),
+            Read::Bytes(ref bytes, _) if bytes == b"owner-only"
+        ));
+        assert!(matches!(read(&secret, &owner_below(&base)), Read::Link));
+        Ok(())
+    }
+
     #[cfg(windows)]
     #[test]
     fn a_windows_read_keeps_the_directory_checked_at_the_walk() -> io::Result<()> {
@@ -1580,6 +1677,138 @@ mod tests {
         assert!(
             matches!(read(&path, &approved_base), Read::Bytes(ref bytes, _) if bytes == b"fixture")
         );
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_owner_only_reads_are_admitted_at_the_descriptor() -> io::Result<()> {
+        use std::io::Write as _;
+        let dir = tempfile::tempdir()?;
+        let base = dir.path().canonicalize()?;
+        let sub = base.join("sub");
+        fs::create_dir(&sub)?;
+
+        let owner_only = sub.join("owner-only.json");
+        {
+            let mut file = crate::windows_acl::create_owner_only(&owner_only)?;
+            file.write_all(b"owner-only")?;
+            file.sync_all()?;
+        }
+        let extra_grant = sub.join("extra-grant.json");
+        {
+            let mut file = crate::windows_acl::create_owner_only(&extra_grant)?;
+            file.write_all(b"extra-grant")?;
+            file.sync_all()?;
+        }
+        let granted = std::process::Command::new("icacls")
+            .arg(&extra_grant)
+            .args(["/grant", "*S-1-1-0:R"])
+            .output()?;
+        assert!(granted.status.success(), "grant read to Everyone");
+        let inherited = sub.join("inherited.json");
+        fs::write(&inherited, b"inherited")?;
+
+        let owner_any = plain(64).mode(Mode::OwnerOnly);
+        let owner_below = |root| {
+            plain(64)
+                .mode(Mode::OwnerOnly)
+                .ancestors(Ancestors::NoLinkBelow(root))
+        };
+
+        assert!(matches!(
+            read(&owner_only, &owner_any),
+            Read::Bytes(ref bytes, _) if bytes == b"owner-only"
+        ));
+        assert!(matches!(
+            read(&owner_only, &owner_below(&base)),
+            Read::Bytes(ref bytes, _) if bytes == b"owner-only"
+        ));
+        assert!(matches!(read(&extra_grant, &owner_any), Read::BadMode));
+        assert!(matches!(
+            read(&extra_grant, &owner_below(&base)),
+            Read::BadMode
+        ));
+        assert!(matches!(
+            read(&inherited, &owner_any),
+            Read::BadMode | Read::Foreign
+        ));
+        assert!(matches!(
+            read(&inherited, &owner_below(&base)),
+            Read::BadMode | Read::Foreign
+        ));
+        assert!(matches!(
+            read(
+                &extra_grant,
+                &plain(64).mode(Mode::Private).owner(Owner::Mine)
+            ),
+            Read::Bytes(ref bytes, _) if bytes == b"extra-grant"
+        ));
+
+        let junction = base.join("sub-junction");
+        let created = std::process::Command::new("cmd.exe")
+            .args(["/d", "/c", "mklink", "/J"])
+            .arg(&junction)
+            .arg(&sub)
+            .output()?;
+        assert!(created.status.success(), "create fixture junction");
+        assert!(matches!(
+            read(&junction.join("owner-only.json"), &owner_below(&base)),
+            Read::Link
+        ));
+        assert!(matches!(
+            read(&junction.join("owner-only.json"), &owner_below(&junction)),
+            Read::Bytes(ref bytes, _) if bytes == b"owner-only"
+        ));
+        assert!(matches!(
+            read(&junction.join("extra-grant.json"), &owner_below(&junction)),
+            Read::BadMode
+        ));
+
+        let swappable = sub.join("swappable.json");
+        {
+            let mut file = crate::windows_acl::create_owner_only(&swappable)?;
+            file.write_all(b"strict")?;
+            file.sync_all()?;
+        }
+        let mut swap_to_loose = |stage| {
+            if stage == Stage::Open {
+                let replacement = sub.join("replacement-loose.json");
+                if let Ok(mut file) = crate::windows_acl::create_owner_only(&replacement) {
+                    let _ = file.write_all(b"loose");
+                    let _ = file.sync_all();
+                    drop(file);
+                    let _ = std::process::Command::new("icacls")
+                        .arg(&replacement)
+                        .args(["/grant", "*S-1-1-0:R"])
+                        .output();
+                    let _ = fs::rename(&replacement, &swappable);
+                }
+            }
+        };
+        assert!(matches!(
+            read_with(&swappable, &owner_any, &mut swap_to_loose),
+            Read::BadMode
+        ));
+
+        let loosened = sub.join("loosened.json");
+        {
+            let mut file = crate::windows_acl::create_owner_only(&loosened)?;
+            file.write_all(b"strict")?;
+            file.sync_all()?;
+        }
+        let mut loosen_acl = |stage| {
+            if stage == Stage::Open {
+                let _ = std::process::Command::new("icacls")
+                    .arg(&loosened)
+                    .args(["/grant", "*S-1-1-0:R"])
+                    .output();
+            }
+        };
+        assert!(matches!(
+            read_with(&loosened, &owner_below(&base), &mut loosen_acl),
+            Read::BadMode
+        ));
         Ok(())
     }
 
