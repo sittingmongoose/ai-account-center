@@ -1421,7 +1421,14 @@ mod tests {
                 ..Default::default()
             });
         }
-        let view = compose(&[], None, &[], &[key.clone()], NOW);
+        let view = compose(
+            &[],
+            None,
+            &[],
+            std::slice::from_ref(&key),
+            &empty_inventory(),
+            NOW,
+        );
         let statics: Vec<&LoginRow> = view.rows.iter().filter(|r| r.kind == "static").collect();
         assert_eq!(statics.len(), 4);
         for row in &statics {
@@ -1440,7 +1447,7 @@ mod tests {
                 .contains("Older copy")
         );
         key.fingerprint = String::new();
-        let view = compose(&[], None, &[], &[key], NOW);
+        let view = compose(&[], None, &[], &[key], &empty_inventory(), NOW);
         let mac = view
             .rows
             .iter()
@@ -1459,7 +1466,7 @@ mod tests {
             json!({"name": "nas1", "provider": "claude", "platform": "nas1", "machine": "nas1",
                    "state": "unavailable", "fixCommand": "", "error": "collection unavailable"}),
         ];
-        let view = compose(&[], None, &sign_in, &[], NOW);
+        let view = compose(&[], None, &sign_in, &[], &empty_inventory(), NOW);
         assert!(view.rows.is_empty(), "{:?}", view.rows);
         let unread: Vec<&String> = view
             .notes
