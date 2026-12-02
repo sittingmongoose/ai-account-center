@@ -415,9 +415,9 @@ the production off/on/shadow bridge with exact TS-call and reply/fallback counte
 The table covers fractional rounding, exponents, huge numbers, negative zero,
 strings, duplicate/out-of-domain values, top-level JSON shapes, nested arrays,
 extra keys, and the canonical writer integers.
-Unsupported shadow responses also log a fallback rather than compare a guessed
-value. `bun tests/spec/settings-parity.ts --ts-only` checks the real TS side
-without running Rust; the full spec runner selects that on the VM in off mode.
+Unsupported shadow responses also logged a fallback rather than compare a guessed
+value. *(Historical, retired 2026-11-27 in `b30b40a19`:* `bun tests/spec/settings-parity.ts --ts-only`
+was deleted with `src/`.)*
 
 The fixture permits only that exact existing binary to cross its otherwise closed
 process boundary. On/shadow checks fail when the binary is missing, and assert
@@ -433,10 +433,9 @@ media, and checks exact serialized candidate bytes in off/on/shadow modes. It al
 unsupported-store fallback, candidate mismatch and the input cap. The original M0 stub cases
 remain unchanged; the extra fixture does not claim all source states have been ported.
 
-For the optional native-field fixture, point `AAC_STATUS_MODULE` at the aac-status Node
-module built on Nas1, then run `bun tests/spec/read-route-parity.ts`. This adds an eighth
-case which invokes the real TS native adapters and compares their by-model/group output
-with the service's path dependency. No module is built or installed by the harness.
+*(Historical, retired 2026-11-27 in `b30b40a19`:* the optional native-field parity fixture
+`AAC_STATUS_MODULE=... bun tests/spec/read-route-parity.ts` was deleted with `src/` and
+the `aac-status` Node binding.)*
 
 
 `read-view-parity.ts`, `read-file-parity.ts` and `read-http-parity.ts` add 39 raw
@@ -651,13 +650,11 @@ The M4c reference fixture uses the TypeScript runner for fallback.
   is 960 s (the other verbs keep 600 s). The adapter sizes the request deadline past the job
   timeout plus the install margin.
 
-The checks: `cargo test -p aac-agent signin_session` (parser, state machine, journal), and on
-the build host `bun tests/spec/agent/signin-session.mjs /path/to/aac-agent`: fake-CLI PTY
-scripts per provider (Claude, Codex, Antigravity, Muse) drive the real TS runner and the verb
-on the same fixtures and compare the full job event sequences, plus the cancel-kill verified
-by a second call, the scrub, the killed-agent journal recovery, the settle, the limits and the
-restarted placeholder. Synthetic credentials and temporary roots only; no provider is
-contacted. A supervised live sign-in per provider remains the turn-on gate (decision 7).
+The live Rust check is `cargo test --locked -p aac-agent signin_session` (parser, state
+machine, journal). *(Historical, retired 2026-11-27 in `b30b40a19`:* the TS-vs-agent PTY
+comparison script `bun tests/spec/agent/signin-session.mjs /path/to/aac-agent` was deleted
+with `src/`.)* Synthetic credentials and temporary roots only; no provider is contacted. A
+supervised live sign-in per provider remains the turn-on gate (decision 7).
 
 ## Home, fed (R1)
 
@@ -864,21 +861,12 @@ separate entry points. Rust owners publish through `DashboardAuth::events()`. Th
 point explicitly declines routes outside its ownership. See the producer table
 below for the transitions that publish a hint.
 
-The Windows auth fixture uses separate temporary roots, the real TS auth
-routers, and the TCP binary. Run the following commands with a fixture binary.
-
-```sh
-cargo test --locked -p aac-http --lib
-cargo build --locked -p aac-http
-bun tests/spec/m6-auth-parity.ts /absolute/path/to/aac-http
-```
-
-Set `AAC_M6_OPENSSL` to the fixture's OpenSSL executable to exercise native HTTPS
-and setup audit redaction. `AAC_RUST_PUBLIC_BINARY` opts the same HTTP fixture
-into `tests/spec/run.mjs`. The parity fixture compares statuses and serialized
-body order, plus security, cookie and limiter headers. It normalizes generated
-identifiers, timestamps, cookie material and retry timing. It also checks a
-TS-issued cookie and paired token across handoff and a Rust restart.
+The live Rust library tests still run via `cargo test --locked -p aac-http --lib` (and
+`cargo build --locked -p aac-http`). *(Historical, retired 2026-11-27 in `b30b40a19`:*
+the TS-vs-Rust auth comparison script `bun tests/spec/m6-auth-parity.ts` and its
+`AAC_M6_OPENSSL` hook were deleted with `src/`; it previously compared statuses, body
+order, security/cookie/limiter headers, and TS-issued cookies/tokens across handoff and
+a Rust restart.)*
 
 
 ### Public dashboard event producers
@@ -910,14 +898,13 @@ polling. Analytics and Update all previously relied on polling. Their new
 events carry invalidation or progress only.
 
 ```sh
-bun tests/spec/m6-events-parity.ts /absolute/path/to/aac-http
 bun tests/spec/m6-public-contract.ts /absolute/path/to/aac-http --require-complete
 ```
 
-The event fixture drives the TS adapter over the inherited pipe, a fake Update
-all runner and the real Rust WebSocket. The public contract replay drives all
-M0 route/role rows directly against Rust. Its strict mode fails while any
-handler is unmounted or any reply differs. Set `AAC_M6_REQUIRE_COMPLETE=1`
+*(Historical, retired 2026-11-27 in `b30b40a19`:* `bun tests/spec/m6-events-parity.ts`
+drove the TS adapter over the inherited pipe and was deleted with `src/`.)* The public
+contract replay above drives all M0 route/role rows directly against Rust. Its strict mode
+fails while any handler is unmounted or any reply differs. Set `AAC_M6_REQUIRE_COMPLETE=1`
 with `AAC_RUST_PUBLIC_BINARY` to enable strict mode from `tests/spec/run.mjs`.
 
 ### M6 hub, dashboard assets and CLI
@@ -964,17 +951,38 @@ Antigravity terminal sign-in (`crates/aac-http/src/cli/antigravity.rs`) and remo
 Codex stop/start (`crates/aac-agent/src/codex_update/`) are native in Rust too (the
 earlier separate Node helpers were retired on 2026-11-27 in `b30b40a19`).
 
-Lane H fixture tests use synthetic installers and closed recorders in Rust:
+Lane H fixture tests use synthetic installers and closed recorders in Rust (both
+targets compile only on Unix, `#![cfg(unix)]`):
 `cargo test --locked -p aac-http --test app_updates` exercises the public
-app-updates owner over the L5 transport with a synthetic SSH recorder, and
+app-updates owner over the L5 transport with a synthetic SSH recorder (its
+top-level `fixture_transport_and_service_api` test is ignored outside Linux), and
 `cargo test --locked -p aac-http --test native_public_collection` exercises the
 native public listener's Accounts, Re-check, `/api/app-updates/*` routes and
 `/ws` `app-update-job` progress events with agent transport off.
-Use `bun tests/spec/m6-public-contract.ts <native-cli> --cut-rust-only --require-complete`
-for the release gate (with `--cut` for packaged startup, `--route-group=app-updates`
-for the synthetic app-update lane, or `--composed-golden` for the recorded
-composition overrides). The standalone Rust public mode remains available for auth
-and static fixture tests.
+
+For the M6 contract replay in cut mode, a default `aac-http` build omits the
+`parity-fixtures` Cargo feature and refuses `AAC_RUST_CUT_APP_UPDATES_FIXTURE=1`
+before binding (`crates/aac-http/src/public_auth/mod.rs`). Build the native CLI
+launcher with `parity-fixtures` first:
+
+```sh
+cargo build --locked -p aac-http --bin ai-account-center --features parity-fixtures
+```
+
+Pass the resulting launcher binary (for example,
+`<CARGO_TARGET_DIR>/debug/ai-account-center`) to `tests/spec/m6-public-contract.ts`:
+
+- `bun tests/spec/m6-public-contract.ts <parity-cli> --cut-rust-only --require-complete`
+  runs the full release gate (sets `AAC_RUST_CUT_APP_UPDATES_FIXTURE=1` unless a
+  non-`app-updates` `--route-group=<name>` is selected, so full runs and
+  `--route-group=app-updates` require the `parity-fixtures` build above; add
+  `--composed-golden` for recorded composition overrides).
+- `bun tests/spec/m6-public-contract.ts <parity-cli> --cut` exercises packaged-style
+  startup instead of `--cut-rust-only` (`--cut-rust-only` wins if both flags are
+  passed; full `--cut` runs and `--route-group=app-updates` also set
+  `AAC_RUST_CUT_APP_UPDATES_FIXTURE=1` and need the `parity-fixtures` build).
+- Omitting both cut flags runs the standalone `--public` fixture mode against
+  `aac-http` for auth and static fixture checks (no `parity-fixtures` feature needed).
 
 *History (retired 2026-11-27):* `bun tests/spec/compose-app-update-parity.ts` and
 `tests/spec/capture.ts --composed` (including its `--plain-home` flag for comparing

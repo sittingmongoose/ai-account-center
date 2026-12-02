@@ -83,18 +83,23 @@ range with hashed keys and whole-session totals, and the original CCS anomaly
 rules. The provider filter is validated against the server's provider table;
 errors carry a stable `code`.
 
-Analytics answer caching lives in `crates/aac-http/src/analytics_saved.rs`: up to four
-compressed answers are kept in memory and persisted in the store's `analytics_cache` table
-(`answer/analytics/v1/0..3`, zstd-compressed MessagePack), keyed by query, account inventory
-and disclosure/capture settings, durable store generation, and a 30-second clock bucket.
-Within the 30-second bucket, repeated reads reuse the encoded bytes. When the generation or
-bucket advances within the five-minute stale window, one caller recomposes in the background
-(per-filter singleflight) while other callers receive the previous answer marked `stale: true`
-and `refreshing: true`. An explicit refresh waits for a fresh composition, and changed account
-inventory or capture/visibility settings prevent stale reuse. Every answer carries `asOf`,
-and a selection with no usable saved answer waits for its first composition. (The legacy
-`account-analytics/analytics-views-v1.json` cache file from the retired TypeScript server is
-migrated into the store archive by `crates/aac-http/src/analytics_writers/migration.rs`.)
+Analytics answer caching lives in `crates/aac-http/src/analytics_saved.rs`: answers are
+persisted across four fixed slots in the store's `analytics_cache` table
+(`answer/analytics/v1/0..3`, zstd-compressed MessagePack) and cached in memory with an
+idle trim target of four slots and 8 MiB (`MAX_ENTRIES = 4`, `MAX_BYTES = 8 MiB`; slots
+with active callers or in-flight recomposition are never evicted while held, and byte
+pressure may keep fewer than four). Cache keys combine the query, account inventory and
+disclosure/capture settings, durable store generation, and a 30-second clock bucket.
+A fresh cache hit requires both a matching version fingerprint and an age under 30 seconds
+(`now >= hit.at && now - hit.at < 30_000`), reusing the encoded bytes directly. When the
+version or age advances within the five-minute stale window, one caller recomposes in the
+background (per-filter singleflight) while other callers receive the previous answer marked
+`stale: true` and `refreshing: true`. An explicit refresh waits for a fresh composition,
+and changed account inventory or capture/visibility settings prevent stale reuse. Every
+answer carries `asOf`, and a selection with no usable saved answer waits for its first
+composition. (The legacy `account-analytics/analytics-views-v1.json` cache file from the
+retired TypeScript server is migrated into the store archive by
+`crates/aac-http/src/analytics_writers/migration.rs`.)
 The app frame keeps the last
 answers in the browser too (cleared at sign-out) and draws them at once on the next
 visit under a one-line updating strip ("Updating · data from 2m ago", "Updating · 3 of
@@ -110,10 +115,13 @@ Antigravity, Mistral Vibe), and a route no provider claims is `other`. Every mod
 is published. Ubuntu logs are parsed in bounded worker
 scans with per-file checkpoints (each log is read from where the last pass
 stopped; a truncated, rotated or rewritten log is read again from its start).
-A source whose logs, request and price list are all unchanged since its last
-clean pass reuses its stored scanner checkpoint in the store's `analytics_cache`
-table (which also archives the retired `cache/account-activity-passes-v1/` files)
-without aggregating again. Remote computers contribute
+A source whose raw logs are unchanged since its last clean pass reuses its stored
+scanner checkpoint in the store's `analytics_cache` table (which also archives the
+retired `cache/account-activity-passes-v1/` files) so the scanner avoids rereading
+unchanged raw log records; the writer (`crates/aac-http/src/analytics_writers.rs`,
+`crates/aac-store/src/collect.rs`) still applies the scan reply and rebuilds worker
+cells, session summaries and list-rate pricing from the checkpointed rows
+(`worker_for_report` / `cells_from_rows`). Remote computers contribute
 per-model, per-hour aggregates through the pinned Rust agent's `scan-usage` verb
 over the existing SSH channel, never raw events. Nas1, a second Ubuntu computer,
 is scanned the same way with nothing installed or written there, through its fixed alias.
@@ -164,8 +172,9 @@ The lifecycle routes under
 Cursor, list the 30-day trash and restore from it. They need a signed-in browser
 session (a device token gets `device_scope`), the dashboard origin, JSON and a strict
 body; keys and device codes need a secure transport (HTTPS, a trusted local TLS proxy,
-a loopback tunnel or, when the owner turns it on, the trusted local network
-(`DashboardAccess.secure_transport`, `crates/aac-http/src/public_auth/policy.rs`).
+a loopback tunnel or, when the owner turns it on, the trusted local network;
+`DashboardAccess.secure_transport` in `crates/aac-http/src/public_auth/mod.rs` and
+transport rules in `crates/aac-http/src/public_auth/policy.rs`).
 With dashboard sign-in off (`dashboard_auth: {enabled: false}`), the reads cut over to
 the native owners — Status, the Scoreboard, answers, the store and usage history,
 Accounts, Home, the Settings reads and Analytics — answer any peer that can reach the

@@ -151,11 +151,19 @@ its own sequence space, manifest and projector checkpoints.
   (`<reason>` is `redb_corrupt` for `StorageError::Corrupted` or `redb_unreadable` otherwise, with a
   unique `-<attempt>-<hex>` suffix on same-second collisions so an earlier copy is never overwritten),
   records a `redb_quarantined` finding, and rebuilds `aac.redb` from the logs.
-- **Backup restore:** `restore` / `finish_restore` reserves a private
-  `quarantine/<YYYYMMDDTHHMMSSZ>-pre-restore-<hex>/` folder in the restore intent and moves the
-  previous `log/` directory and `aac.redb` there before promoting the staged backup.
+- **Backup restore:** `restore` writes a restore intent naming the `tmp/restore-*` staging folder
+  and a private `quarantine/<YYYYMMDDTHHMMSSZ>-pre-restore-<hex>/` folder, then runs
+  `finish_restore` (which also resumes an interrupted restore on the next store open).
+  `finish_restore` acts in order: if `staging/log` exists, it moves any existing `log/` directory
+  (including its per-log `manifest.v1.msgpack` files) into `quarantine/<...>/log` and promotes
+  `staging/log` into place; next it moves any existing `aac.redb` (if not already moved) into
+  `quarantine/<...>/aac.redb`, promotes `staging/aac.redb` when the backup includes one, syncs
+  the store directory, removes `staging/`, and deletes the restore intent. Because `log/` is
+  promoted before `aac.redb` is moved, an interruption between those steps can leave the restored
+  `log/` beside the previous `aac.redb` until the next open completes the intent.
 
-No manifest file is written inside `quarantine/`.
+No quarantine-level manifest is written inside `quarantine/` (any `manifest.v1.msgpack` inside a
+pre-restore folder is the moved `log/` directory's own log manifest).
 
 *History (retired 2026-11-07):* earlier pre-release builds also had an event-quarantine path
 (`event_quarantined` and refusal provenance tables) that set aside logged events written by older
