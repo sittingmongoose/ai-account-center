@@ -41,6 +41,8 @@ pub mod read;
 pub mod registry;
 pub mod share;
 mod step3_switch;
+#[allow(missing_docs)]
+pub mod tool_key_file;
 pub mod web_session;
 pub mod zoneinfo;
 

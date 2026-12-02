@@ -77,7 +77,7 @@ fn settings_policy(root: &Path) -> ReadPolicy<'_> {
         .ancestors(Ancestors::NoLinkBelow(root))
 }
 
-fn check_root_and_dir(allowed_root: &Path, profile_dir: &Path) -> Result<bool, Failure> {
+pub(crate) fn check_root_and_dir(allowed_root: &Path, profile_dir: &Path) -> Result<bool, Failure> {
     require_absolute(allowed_root)?;
     require_absolute(profile_dir)?;
     let rel = profile_dir
@@ -123,7 +123,10 @@ fn check_root_and_dir(allowed_root: &Path, profile_dir: &Path) -> Result<bool, F
     Ok(true)
 }
 
-fn read_private_file(allowed_root: &Path, path: &Path) -> Result<Option<Vec<u8>>, Failure> {
+pub(crate) fn read_private_file(
+    allowed_root: &Path,
+    path: &Path,
+) -> Result<Option<Vec<u8>>, Failure> {
     match read::read(path, &settings_policy(allowed_root)) {
         Read::Absent => Ok(None),
         Read::Bytes(bytes, _) if single_link(path) => Ok(Some(bytes)),
@@ -206,7 +209,7 @@ fn lock_profile(ccs_root: &Path, profile_name: &str) -> Result<File, Failure> {
     }
 }
 
-fn write_private_atomic(
+pub(crate) fn write_private_atomic(
     allowed_root: &Path,
     target: &Path,
     bytes: &[u8],
