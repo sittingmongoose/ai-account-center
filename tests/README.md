@@ -22,7 +22,7 @@ TMPDIR=~/aac-tmp bun run test:unit
 TMPDIR=~/aac-tmp bun run test:npm
 ```
 
-[test bucket selection](../scripts/run-test-bucket.js) discovers suites under
+[test bucket selection](../crates/aac-xtask/src/test_run.rs) (`aac-xtask test`) discovers suites under
 `tests/unit`, `tests/integration` and `tests/npm`. The slow bucket includes
 package lifecycle tests, subprocess tests, local-server tests, and suites that
 read built output. `test:all` runs the root buckets; `test:ci` invokes the same

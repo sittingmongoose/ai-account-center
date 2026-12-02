@@ -207,9 +207,9 @@ jobs:
             > fast-bucket.json
 
           if (( elapsed_seconds > FAST_TEST_CEILING_SECONDS )); then
-            echo "::error::test:fast took ${elapsed_seconds}s (ceiling ${FAST_TEST_CEILING_SECONDS}s) - check for undeclared slow tests in scripts/run-test-bucket.js"
+            echo "::error::test:fast took ${elapsed_seconds}s (ceiling ${FAST_TEST_CEILING_SECONDS}s) - check for undeclared slow tests in aac-xtask test (crates/aac-xtask/src/test_run.rs)"
           elif (( elapsed_seconds > FAST_TEST_BUDGET_SECONDS )); then
-            echo "::warning::test:fast took ${elapsed_seconds}s (budget ${FAST_TEST_BUDGET_SECONDS}s) - check for undeclared slow tests in scripts/run-test-bucket.js"
+            echo "::warning::test:fast took ${elapsed_seconds}s (budget ${FAST_TEST_BUDGET_SECONDS}s) - check for undeclared slow tests in aac-xtask test (crates/aac-xtask/src/test_run.rs)"
           fi
 
           if (( test_status != 0 )); then exit "$test_status"; fi

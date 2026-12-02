@@ -15,7 +15,7 @@ bun test ./tests/npm/postinstall.test.js
 ```
 
 The [package script](../../package.json) invokes `bun test tests/npm/`. The
-[slow bucket](../../scripts/run-test-bucket.js) also includes this directory.
+[slow bucket](../../crates/aac-xtask/src/test_run.rs) (`aac-xtask test slow`) also includes this directory.
 Build artifacts must already be available for the full package suite: the CLI
 fixture suite runs the native commands in `dist/native`. `bun run test` builds first,
 then runs the root buckets.

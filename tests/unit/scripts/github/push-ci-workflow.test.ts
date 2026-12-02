@@ -46,7 +46,7 @@ describe('push ci workflow', () => {
     expect(workflow).toContain('test_status=$?');
     expect(workflow).toContain('exit "$test_status"');
     expect(workflow).toContain('::warning::test:fast took ${elapsed_seconds}s');
-    expect(workflow).toContain('scripts/run-test-bucket.js');
+    expect(workflow).toContain('crates/aac-xtask/src/test_run.rs');
     expect(workflow).toContain('run: bun run test:slow');
     // The retained Qwen bridge collector and its fixture are deleted, so no job runs Python.
     expect(workflow).not.toContain('name: Test offline Qwen plan collector');
