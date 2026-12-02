@@ -6,6 +6,9 @@ use aac_status::read_context::Envelope;
 use aac_views::home::build;
 use serde_json::{Value, json};
 
+const FAILED_RESET_AT: &str = "2026-10-01T16:16:00.000Z";
+const FAILED_RESET_MS: i64 = 1_790_871_360_000;
+
 fn case(name: &str) -> Value {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/spec/views/home/cases.json");
@@ -24,6 +27,13 @@ fn case(name: &str) -> Value {
 fn five_cell(edit: impl FnOnce(&mut Vec<Value>), only_failed_five: bool) -> Result<Value, String> {
     let case = case("view-model#10");
     let mut dashboard = case["dashboard"].clone();
+    let mut presentation = case["presentation"].clone();
+    presentation["dates"][FAILED_RESET_MS.to_string()] = json!({
+        "iso": FAILED_RESET_AT,
+        "clock": "12:16 PM",
+        "day": "Oct 1",
+    });
+    presentation["epochs"][FAILED_RESET_AT] = json!(FAILED_RESET_MS);
     let accounts = dashboard["accounts"]
         .as_array_mut()
         .ok_or("dashboard.accounts")?;
@@ -50,7 +60,7 @@ fn five_cell(edit: impl FnOnce(&mut Vec<Value>), only_failed_five: bool) -> Resu
             "profiles": case["profiles"],
             "antigravity": case["antigravity"],
         },
-        "presentation": case["presentation"],
+        "presentation": presentation,
     }))
     .map_err(|error| format!("envelope: {error}"))?;
     let view = serde_json::to_value(build(envelope).map_err(|decline| decline.0)?)
@@ -99,7 +109,7 @@ fn the_only_five_hour_window_keeps_the_column_even_when_it_failed() -> Result<()
 
 #[test]
 fn a_failed_five_hour_window_drops_its_reset_metadata() -> Result<(), String> {
-    assert_unavailable_five_cell(true, Some("2026-10-01T16:16:00Z"))
+    assert_unavailable_five_cell(true, Some(FAILED_RESET_AT))
 }
 
 fn assert_unavailable_five_cell(
