@@ -1267,9 +1267,18 @@ fn claude_read_fallback_allowed(err: &str) -> bool {
     )
 }
 
+fn claude_fallback_identity_refusal(err: &str) -> bool {
+    matches!(
+        err,
+        "stale-inventory" | "identity-changed" | "identity-unconfirmed" | "ambiguous-code-login"
+    )
+}
+
 fn more_specific_claude_error(first: &'static str, next: &'static str) -> &'static str {
-    let is_login_state = |code: &str| matches!(code, "signed-out" | "no-matching-code-login");
-    if is_login_state(first) && !is_login_state(next) {
+    let is_login_state = matches!(first, "signed-out" | "no-matching-code-login");
+    if is_login_state
+        && (claude_read_fallback_allowed(next) || claude_fallback_identity_refusal(next))
+    {
         first
     } else {
         next
@@ -1850,21 +1859,11 @@ pub(crate) fn read(ctx: &SourceContext, db: &Path, account: &str) -> Res<Value> 
                         captured = Some(id);
                     }
                     let err = failure.code;
+                    let reason = last_err.map_or(err, |prev| more_specific_claude_error(prev, err));
                     if !claude_read_fallback_allowed(err) {
-                        // A fallback host refusing identity matching still fails closed, but
-                        // must not replace the primary host's login-required reason.
-                        if fallback
-                            && err == "stale-inventory"
-                            && let Some(prev) = last_err
-                        {
-                            return Err(more_specific_claude_error(prev, err));
-                        }
-                        return Err(err);
+                        return Err(reason);
                     }
-                    last_err = Some(match last_err {
-                        None => err,
-                        Some(prev) => more_specific_claude_error(prev, err),
-                    });
+                    last_err = Some(reason);
                 }
             }
         }
