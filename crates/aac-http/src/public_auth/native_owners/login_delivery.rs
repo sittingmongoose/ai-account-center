@@ -45,6 +45,7 @@ use std::{
 };
 
 mod activity;
+mod tool_use;
 
 pub(crate) use activity::LoginAttention;
 
@@ -218,6 +219,8 @@ pub(super) struct Pin {
     pub(super) seen: Option<credential::ComputerId>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) profiles: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) tools: Option<Vec<tool_use::PinTool>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -253,6 +256,8 @@ pub(super) struct Holder {
     pub(super) expires_at: Option<String>,
     #[serde(default)]
     pub(super) end_seen: bool,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) applied_tools: BTreeMap<String, String>,
 }
 
 impl Registry {
@@ -274,6 +279,7 @@ impl Registry {
                     && credential::valid_host(&p.host)
                     && p.profiles.len() <= 64
                     && p.profiles.iter().all(|name| valid_name(name))
+                    && p.tools.as_deref().is_none_or(tool_use::valid_pin_tools)
             })
             // One computer is pinned to one target: a key or a target never appears twice.
             && doc.computers.iter().enumerate().all(|(i, p)| {
@@ -307,6 +313,7 @@ impl Registry {
                             && h.applied_fingerprints
                                 .iter()
                                 .all(|(k, v)| valid_name(k) && credential::valid_fingerprint(v))
+                            && tool_use::valid_applied_tools(&h.applied_tools)
                     })
             });
         valid.then_some(doc)
@@ -404,6 +411,9 @@ impl Entry {
                 .unwrap_or_default(),
             expires_at: fingerprint.and(end).map(str::to_owned),
             end_seen: fingerprint.is_some(),
+            applied_tools: previous
+                .map(|h| h.applied_tools.clone())
+                .unwrap_or_default(),
         };
         self.holders.retain(|h| h.computer != computer);
         self.holders.push(holder);
@@ -608,6 +618,7 @@ enum Inventory {
         previous: Vec<credential::Summary>,
         unreadable: Vec<String>,
         profiles: Option<Vec<ScannedProfile>>,
+        tools: Option<Vec<tool_use::PinTool>>,
         key: String,
     },
     New(credential::ComputerId),
@@ -645,14 +656,18 @@ async fn inventory(calls: &dyn Calls, registry: &Registry, target: &Target) -> I
             };
             let unreadable = serde_json::from_value::<Vec<String>>(value["unreadable"].clone());
             let profiles = parse_scanned_profiles(value.get("profiles"));
-            match (logins, previous, unreadable, profiles) {
-                (Ok(logins), Ok(previous), Ok(unreadable), Ok(profiles)) => Inventory::Ours {
-                    logins,
-                    previous,
-                    unreadable,
-                    profiles,
-                    key: pin.key.clone(),
-                },
+            let tools = tool_use::parse_tools(value.get("tools"));
+            match (logins, previous, unreadable, profiles, tools) {
+                (Ok(logins), Ok(previous), Ok(unreadable), Ok(profiles), Ok(tools)) => {
+                    Inventory::Ours {
+                        logins,
+                        previous,
+                        unreadable,
+                        profiles,
+                        tools,
+                        key: pin.key.clone(),
+                    }
+                }
                 _ => Inventory::Unreachable,
             }
         }
@@ -835,6 +850,7 @@ async fn probe(
             previous,
             unreadable,
             profiles,
+            tools,
             key,
         } => {
             registry.note(&target.id, None);
@@ -844,6 +860,7 @@ async fn probe(
                 .find(|p| p.computer == target.id)
             {
                 pin.seen = None;
+                pin.tools = tools;
             }
             if let Some(ref list) = profiles {
                 record_computer_profiles(registry, &target.id, list);
@@ -1455,6 +1472,9 @@ pub(super) async fn remove(
                         Held::OtherAccount => "mismatch",
                         Held::Absent => "absent",
                         Held::Has(fp, _) if &fp != expect => "changed",
+                        Held::Has(fp, _) if tool_use::in_use(registry, computer, &entry, &fp) => {
+                            "in-use"
+                        }
                         Held::Has(fp, _) => {
                             let mut args = entry.args();
                             args["expect"] = json!(fp);
@@ -1490,7 +1510,11 @@ pub(super) async fn remove(
             "mismatch" => entry.mark(computer, "other-account"),
             _ => {}
         }
-        results.push(result(computer, state));
+        results.push(if state == "in-use" {
+            tool_use::in_use_result(computer)
+        } else {
+            result(computer, state)
+        });
     }
     let fingerprint = entry.fingerprint.clone().unwrap_or_default();
     let login_id = entry.login_id.clone();
@@ -1529,6 +1553,7 @@ pub(super) async fn check(calls: &dyn Calls, registry: &mut Registry, known: &[T
                     enrolled_at: now.clone(),
                     seen: None,
                     profiles: vec![],
+                    tools: None,
                 });
                 registry
                     .computers
@@ -1538,12 +1563,14 @@ pub(super) async fn check(calls: &dyn Calls, registry: &mut Registry, known: &[T
                     previous,
                     unreadable,
                     profiles,
+                    tools,
                     ..
                 } = inventory(calls, registry, target).await
                 {
                     if let Some(ref list) = profiles {
                         record_computer_profiles(registry, &target.id, list);
                     }
+                    tool_use::record_tools(registry, &target.id, tools);
                     answers.push(CheckAnswer {
                         computer: target.id.clone(),
                         logins,
@@ -1560,6 +1587,7 @@ pub(super) async fn check(calls: &dyn Calls, registry: &mut Registry, known: &[T
                 previous,
                 unreadable,
                 profiles,
+                tools,
                 ..
             } => {
                 if let Some(pin) = registry
@@ -1568,6 +1596,7 @@ pub(super) async fn check(calls: &dyn Calls, registry: &mut Registry, known: &[T
                     .find(|p| p.computer == target.id)
                 {
                     pin.seen = None;
+                    pin.tools = tools;
                 }
                 registry.note(&target.id, None);
                 if let Some(ref list) = profiles {
@@ -1705,6 +1734,7 @@ pub(super) async fn trust(
         enrolled_at: stamp(at)?,
         seen: None,
         profiles: vec![],
+        tools: None,
     });
     registry
         .computers
@@ -2258,6 +2288,7 @@ pub(super) fn view_with_signins(
                             fingerprint: h.fingerprint.clone().unwrap_or_default(),
                             state: e.state(h).into(),
                             profiles,
+                            tools: tool_use::holder_tools(e, h, registry.pin(&h.computer)),
                         }
                     })
                     .collect(),
@@ -2296,6 +2327,7 @@ pub(super) fn view_with_signins(
                         },
                         seen_key: String::new(),
                         profiles,
+                        tools: tool_use::computer_tools(pin),
                     };
                 }
                 DeliveryComputer {
@@ -2310,6 +2342,7 @@ pub(super) fn view_with_signins(
                     host: seen.as_ref().map(|s| s.host.clone()).unwrap_or(pinned),
                     seen_key: seen.map(|s| s.key).unwrap_or_default(),
                     profiles,
+                    tools: tool_use::computer_tools(pin),
                 }
             })
             .collect(),
@@ -2327,6 +2360,7 @@ pub(super) fn view_with_signins(
             },
         ],
         logins,
+        tool_targets: tool_use::tool_targets(),
     }
 }
 
@@ -2647,6 +2681,13 @@ pub(super) async fn handle(native: &NativeOwners, action: Action, request: Reque
                             .await?,
                     ),
                     Action::Remove => Some(remove(&calls, &mut registry, &known, &body).await?),
+                    Action::Apply if body.contains_key("tools") => Some(
+                        tool_use::apply_tools(&calls, &mut registry, &known, &accounts, &body, at)
+                            .await?,
+                    ),
+                    Action::Unapply if body.contains_key("tools") => Some(
+                        tool_use::unapply_tools(&calls, &mut registry, &known, &body, at).await?,
+                    ),
                     Action::Apply => Some(
                         apply_with_accounts(&calls, &mut registry, &known, &accounts, &body, at)
                             .await?,
@@ -2713,6 +2754,7 @@ pub(super) async fn handle(native: &NativeOwners, action: Action, request: Reque
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+    use aac_api::login_delivery::ToolUse;
     use std::{collections::BTreeMap, path::PathBuf};
 
     const TOKEN: &str = "sk-ant-oat01-TESTONLY-delivery-token-00000000000";
@@ -2730,6 +2772,7 @@ mod tests {
         down: Vec<String>,
         strip: Vec<String>,
         calls_log: std::sync::Mutex<Vec<(String, &'static str)>>,
+        no_tools: Vec<String>,
     }
 
     impl Fake {
@@ -2743,6 +2786,7 @@ mod tests {
                 routes: BTreeMap::new(),
                 down: vec![],
                 strip: vec![],
+                no_tools: vec![],
                 calls_log: std::sync::Mutex::new(vec![]),
             }
         }
@@ -2791,6 +2835,11 @@ mod tests {
                             && let Some(map) = value.as_object_mut()
                         {
                             map.remove("computer");
+                        }
+                        if self.no_tools.contains(&target.id)
+                            && let Some(map) = value.as_object_mut()
+                        {
+                            map.remove("tools");
                         }
                         LoginReply::Value(value)
                     }
@@ -4421,6 +4470,7 @@ mod tests {
                 applied_fingerprints: BTreeMap::new(),
                 expires_at: None,
                 end_seen: true,
+                applied_tools: BTreeMap::new(),
             }],
         });
         assert_eq!(
@@ -5452,6 +5502,7 @@ mod tests {
                     applied_fingerprints: BTreeMap::new(),
                     expires_at: None,
                     end_seen: true,
+                    applied_tools: BTreeMap::new(),
                 }],
             });
             fake.take_verbs();
@@ -5519,6 +5570,7 @@ mod tests {
                     applied_fingerprints: BTreeMap::new(),
                     expires_at: None,
                     end_seen: true,
+                    applied_tools: BTreeMap::new(),
                 }],
             });
             save_registry(&store, &stored_reg).unwrap();
@@ -5897,5 +5949,607 @@ mod tests {
             Some(fp(TOKEN).as_str())
         );
         assert!(!holder.applied_fingerprints.contains_key("work"));
+    }
+
+    const VIBE_KEY: &str = "TESTONLYvibedeliverykey000000000";
+    const VIBE_OTHER: &str = "TESTONLYvibedeliverykey111111111";
+
+    fn mistral_rows() -> Vec<DeliveryAccount> {
+        super::accounts(&[json!({
+            "id": "mistral:acct:11111111",
+            "provider": "mistral",
+            "label": "Mistral Vibe"
+        })])
+    }
+
+    fn vibe_env(fake: &Fake, id: &str, content: &[u8]) -> PathBuf {
+        let folder = fake.home(id).join(".vibe");
+        std::fs::create_dir_all(&folder).unwrap();
+        let env = folder.join(".env");
+        write_0600(&env, content);
+        env
+    }
+
+    async fn mistral_delivered(
+        fake: &Fake,
+        reg: &mut Registry,
+        known: &[Target],
+        on: &[&str],
+    ) -> String {
+        let list: Vec<(&str, &str)> = on.iter().map(|c| (*c, "absent")).collect();
+        let req = body(json!({
+            "kind": "api-key",
+            "provider": "mistral",
+            "account": "mistral:acct:11111111",
+            "secret": VIBE_KEY,
+            "expiresOn": null,
+            "targets": targets(&list),
+            "confirm": "deliver"
+        }));
+        let put = parse_put(&req, &mistral_rows(), known).unwrap();
+        let receipt = deliver(fake, reg, known, put, AT).await.unwrap();
+        assert!(receipt.results.iter().all(|r| r.state == "delivered"));
+        receipt.login_id
+    }
+
+    fn tool_body(
+        id: &str,
+        computer: &str,
+        confirm: &str,
+        extra: Option<(&str, Value)>,
+    ) -> Map<String, Value> {
+        let mut value = json!({
+            "loginId": id,
+            "computer": computer,
+            "fingerprint": fp(VIBE_KEY),
+            "tools": ["mistral-vibe"],
+            "confirm": confirm
+        });
+        if let Some((key, item)) = extra {
+            value[key] = item;
+        }
+        body(value)
+    }
+
+    fn holder_tools(reg: &Registry, known: &[Target], computer: &str) -> Vec<ToolUse> {
+        let v = view(reg, known, mistral_rows(), AT);
+        v.logins
+            .iter()
+            .find(|l| l.provider == "mistral")
+            .and_then(|l| l.holders.iter().find(|h| h.computer == computer))
+            .map(|h| h.tools.clone())
+            .unwrap_or_default()
+    }
+
+    fn no_secret(value: impl Serialize) {
+        let text = serde_json::to_string(&value).unwrap();
+        assert!(!text.contains("TESTONLY"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn a_delivered_mistral_key_is_put_into_vibe_and_taken_out_again() {
+        let fake = Fake::new(&["ubuntu", "nas1"]);
+        let known = known();
+        let before = b"# vibe\nVIBE_ACTIVE_MODEL=devstral\n";
+        let env = vibe_env(&fake, "ubuntu", before);
+        let mut reg = enrolled(&fake, &known).await;
+        let id = mistral_delivered(&fake, &mut reg, &known, &["ubuntu", "nas1"]).await;
+        check(&fake, &mut reg, &known, AT).await;
+
+        let v = view(&reg, &known, mistral_rows(), AT);
+        let tools_of = |c: &str| {
+            v.computers
+                .iter()
+                .find(|x| x.id == c)
+                .unwrap()
+                .tools
+                .clone()
+        };
+        assert_eq!(tools_of("ubuntu"), ["mistral-vibe"]);
+        assert!(tools_of("nas1").is_empty());
+        assert_eq!(
+            holder_tools(&reg, &known, "ubuntu"),
+            [ToolUse {
+                tool: "mistral-vibe".into(),
+                label: "Mistral Vibe".into(),
+                state: "not-applied".into(),
+                fingerprint: String::new(),
+            }]
+        );
+        assert!(holder_tools(&reg, &known, "nas1").is_empty());
+
+        let receipt = tool_use::apply_tools(
+            &fake,
+            &mut reg,
+            &known,
+            &mistral_rows(),
+            &tool_body(&id, "ubuntu", "apply", None),
+            AT,
+        )
+        .await
+        .unwrap();
+        assert_eq!(states(&receipt), ["applied"]);
+        assert_eq!(receipt.results[0].computer, "ubuntu:mistral-vibe");
+        no_secret(&receipt);
+        no_secret(&reg);
+        no_secret(view(&reg, &known, mistral_rows(), AT));
+        let written = std::fs::read_to_string(&env).unwrap();
+        assert_eq!(
+            written,
+            format!("# vibe\nVIBE_ACTIVE_MODEL=devstral\nMISTRAL_API_KEY='{VIBE_KEY}'\n")
+        );
+        assert_eq!(holder_tools(&reg, &known, "ubuntu")[0].state, "applied");
+        check(&fake, &mut reg, &known, AT).await;
+        assert_eq!(holder_tools(&reg, &known, "ubuntu")[0].state, "applied");
+        assert_eq!(
+            holder_tools(&reg, &known, "ubuntu")[0].fingerprint,
+            fp(VIBE_KEY)
+        );
+
+        let shown_key = fp(VIBE_KEY);
+        let again = tool_use::apply_tools(
+            &fake,
+            &mut reg,
+            &known,
+            &mistral_rows(),
+            &tool_body(&id, "ubuntu", "apply", None),
+            AT,
+        )
+        .await
+        .unwrap();
+        assert_eq!(states(&again), ["unchanged"]);
+
+        let refused = remove(
+            &fake,
+            &mut reg,
+            &known,
+            &body(json!({"loginId": id, "targets": targets(&[("ubuntu", shown_key.as_str())]), "confirm": "remove"})),
+        )
+        .await
+        .unwrap();
+        assert_eq!(states(&refused), ["in-use"]);
+        assert!(
+            fake.home("ubuntu")
+                .join(format!(".ccs/logins/mistral-{id}.json"))
+                .exists()
+        );
+
+        let taken = tool_use::unapply_tools(
+            &fake,
+            &mut reg,
+            &known,
+            &tool_body(&id, "ubuntu", "unapply", None),
+            AT,
+        )
+        .await
+        .unwrap();
+        assert_eq!(states(&taken), ["unapplied"]);
+        no_secret(&taken);
+        assert_eq!(std::fs::read(&env).unwrap(), before);
+        assert_eq!(holder_tools(&reg, &known, "ubuntu")[0].state, "not-applied");
+
+        let removed = remove(
+            &fake,
+            &mut reg,
+            &known,
+            &body(json!({"loginId": id, "targets": targets(&[("ubuntu", shown_key.as_str())]), "confirm": "remove"})),
+        )
+        .await
+        .unwrap();
+        assert_eq!(states(&removed), ["removed"]);
+    }
+
+    #[tokio::test]
+    async fn another_key_in_vibe_is_replaced_only_when_the_page_names_it_and_comes_back_after() {
+        let fake = Fake::new(&["ubuntu", "nas1"]);
+        let known = known();
+        let before = format!("MISTRAL_API_KEY={VIBE_OTHER}\nKEEP=1\n");
+        let env = vibe_env(&fake, "ubuntu", before.as_bytes());
+        let mut reg = enrolled(&fake, &known).await;
+        let id = mistral_delivered(&fake, &mut reg, &known, &["ubuntu"]).await;
+        check(&fake, &mut reg, &known, AT).await;
+        let shown = &holder_tools(&reg, &known, "ubuntu")[0];
+        assert_eq!(shown.state, "other-key");
+        assert_eq!(shown.fingerprint, fp(VIBE_OTHER));
+
+        let plain = tool_use::apply_tools(
+            &fake,
+            &mut reg,
+            &known,
+            &mistral_rows(),
+            &tool_body(&id, "ubuntu", "apply", None),
+            AT,
+        )
+        .await
+        .unwrap();
+        assert_eq!(states(&plain), ["other-key"]);
+        let wrong = tool_use::apply_tools(
+            &fake,
+            &mut reg,
+            &known,
+            &mistral_rows(),
+            &tool_body(&id, "ubuntu", "apply", Some(("replace", json!(fp(THIRD))))),
+            AT,
+        )
+        .await
+        .unwrap();
+        assert_eq!(states(&wrong), ["other-key"]);
+        assert_eq!(std::fs::read_to_string(&env).unwrap(), before);
+
+        let leftover = tool_use::unapply_tools(
+            &fake,
+            &mut reg,
+            &known,
+            &tool_body(&id, "ubuntu", "unapply", None),
+            AT,
+        )
+        .await
+        .unwrap();
+        assert_eq!(states(&leftover), ["other-key"]);
+        assert_eq!(std::fs::read_to_string(&env).unwrap(), before);
+
+        let replaced = tool_use::apply_tools(
+            &fake,
+            &mut reg,
+            &known,
+            &mistral_rows(),
+            &tool_body(
+                &id,
+                "ubuntu",
+                "apply",
+                Some(("replace", json!(fp(VIBE_OTHER)))),
+            ),
+            AT,
+        )
+        .await
+        .unwrap();
+        assert_eq!(states(&replaced), ["applied"]);
+        assert_eq!(
+            std::fs::read_to_string(&env).unwrap(),
+            format!("MISTRAL_API_KEY='{VIBE_KEY}'\nKEEP=1\n")
+        );
+
+        let back = tool_use::unapply_tools(
+            &fake,
+            &mut reg,
+            &known,
+            &tool_body(&id, "ubuntu", "unapply", None),
+            AT,
+        )
+        .await
+        .unwrap();
+        assert_eq!(states(&back), ["restored"]);
+        assert_eq!(std::fs::read_to_string(&env).unwrap(), before);
+        let after = &holder_tools(&reg, &known, "ubuntu")[0];
+        assert_eq!(after.state, "other-key");
+        assert_eq!(after.fingerprint, fp(VIBE_OTHER));
+        no_secret(&reg);
+    }
+
+    #[tokio::test]
+    async fn the_tool_routes_check_kind_tool_confirmation_and_the_computer() {
+        let mut fake = Fake::new(&["ubuntu", "nas1"]);
+        let known = known();
+        vibe_env(&fake, "ubuntu", b"A=1\n");
+        let mut reg = enrolled(&fake, &known).await;
+        let id = mistral_delivered(&fake, &mut reg, &known, &["ubuntu", "nas1"]).await;
+        first(&fake, &mut reg, &known, &["ubuntu"]).await;
+        let claude = reg
+            .logins
+            .iter()
+            .find(|e| e.kind == Kind::ClaudeToken)
+            .unwrap()
+            .clone();
+
+        let mut claude_body = tool_body(&claude.login_id, "ubuntu", "apply", None);
+        claude_body.insert("fingerprint".into(), json!(fp(TOKEN)));
+        assert_eq!(
+            tool_use::apply_tools(&fake, &mut reg, &known, &mistral_rows(), &claude_body, AT)
+                .await
+                .err(),
+            Some(Refuse::NotStatic)
+        );
+        for bad in [
+            json!(["opencode"]),
+            json!([]),
+            json!(["mistral-vibe", "mistral-vibe"]),
+            json!("mistral-vibe"),
+        ] {
+            assert_eq!(
+                tool_use::apply_tools(
+                    &fake,
+                    &mut reg,
+                    &known,
+                    &mistral_rows(),
+                    &tool_body(&id, "ubuntu", "apply", Some(("tools", bad))),
+                    AT
+                )
+                .await
+                .err(),
+                Some(Refuse::InvalidBody)
+            );
+        }
+        assert_eq!(
+            tool_use::apply_tools(
+                &fake,
+                &mut reg,
+                &known,
+                &mistral_rows(),
+                &tool_body(&id, "ubuntu", "apply", Some(("replace", json!("nope")))),
+                AT
+            )
+            .await
+            .err(),
+            Some(Refuse::InvalidBody)
+        );
+        assert_eq!(
+            tool_use::apply_tools(
+                &fake,
+                &mut reg,
+                &known,
+                &mistral_rows(),
+                &tool_body(&id, "ubuntu", "unapply", None),
+                AT
+            )
+            .await
+            .err(),
+            Some(Refuse::Confirm)
+        );
+        assert_eq!(
+            tool_use::apply_tools(
+                &fake,
+                &mut reg,
+                &known,
+                &mistral_rows(),
+                &tool_body(
+                    &id,
+                    "ubuntu",
+                    "apply",
+                    Some(("fingerprint", json!(fp(OTHER))))
+                ),
+                AT
+            )
+            .await
+            .err(),
+            Some(Refuse::Confirm)
+        );
+        assert_eq!(
+            tool_use::apply_tools(
+                &fake,
+                &mut reg,
+                &known,
+                &mistral_rows(),
+                &tool_body(&id, "ubuntu", "apply", Some(("extra", json!(1)))),
+                AT
+            )
+            .await
+            .err(),
+            Some(Refuse::InvalidBody)
+        );
+        assert_eq!(
+            tool_use::unapply_tools(
+                &fake,
+                &mut reg,
+                &known,
+                &tool_body(
+                    &id,
+                    "ubuntu",
+                    "unapply",
+                    Some(("replace", json!(fp(OTHER))))
+                ),
+                AT
+            )
+            .await
+            .err(),
+            Some(Refuse::InvalidBody)
+        );
+        assert_eq!(
+            tool_use::apply_tools(
+                &fake,
+                &mut reg,
+                &known,
+                &mistral_rows(),
+                &tool_body(&id, "elsewhere", "apply", None),
+                AT
+            )
+            .await
+            .err(),
+            Some(Refuse::UnknownComputer)
+        );
+
+        let missing = tool_use::apply_tools(
+            &fake,
+            &mut reg,
+            &known,
+            &mistral_rows(),
+            &tool_body(&id, "nas1", "apply", None),
+            AT,
+        )
+        .await
+        .unwrap();
+        assert_eq!(states(&missing), ["not-installed"]);
+        assert!(!fake.home("nas1").join(".vibe").exists());
+
+        fake.no_tools.push("ubuntu".into());
+        let old = tool_use::apply_tools(
+            &fake,
+            &mut reg,
+            &known,
+            &mistral_rows(),
+            &tool_body(&id, "ubuntu", "apply", None),
+            AT,
+        )
+        .await
+        .unwrap();
+        assert_eq!(states(&old), ["old-agent"]);
+        assert_eq!(
+            std::fs::read(fake.home("ubuntu").join(".vibe/.env")).unwrap(),
+            b"A=1\n"
+        );
+        fake.no_tools.clear();
+
+        fake.down.push("ubuntu".into());
+        let down = tool_use::apply_tools(
+            &fake,
+            &mut reg,
+            &known,
+            &mistral_rows(),
+            &tool_body(&id, "ubuntu", "apply", None),
+            AT,
+        )
+        .await
+        .unwrap();
+        assert_eq!(states(&down), ["unreachable"]);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_unsafe_vibe_file_is_reported_and_never_written() {
+        use std::os::unix::fs::PermissionsExt;
+        let fake = Fake::new(&["ubuntu", "nas1"]);
+        let known = known();
+        let env = vibe_env(&fake, "ubuntu", b"A=1\n");
+        std::fs::set_permissions(&env, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let mut reg = enrolled(&fake, &known).await;
+        let id = mistral_delivered(&fake, &mut reg, &known, &["ubuntu"]).await;
+        check(&fake, &mut reg, &known, AT).await;
+        assert_eq!(holder_tools(&reg, &known, "ubuntu")[0].state, "unreadable");
+        let receipt = tool_use::apply_tools(
+            &fake,
+            &mut reg,
+            &known,
+            &mistral_rows(),
+            &tool_body(&id, "ubuntu", "apply", None),
+            AT,
+        )
+        .await
+        .unwrap();
+        assert_eq!(states(&receipt), ["unreadable"]);
+        assert_eq!(std::fs::read(&env).unwrap(), b"A=1\n");
+        let mode = std::fs::metadata(&env).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o644);
+    }
+
+    #[test]
+    fn the_tool_targets_name_one_supported_tool_and_say_why_for_the_rest() {
+        let targets = tool_use::tool_targets();
+        let by = |provider: &str| {
+            targets
+                .iter()
+                .filter(|t| t.provider == provider)
+                .collect::<Vec<_>>()
+        };
+        let supported: Vec<_> = targets.iter().filter(|t| t.supported).collect();
+        assert_eq!(supported.len(), 1);
+        assert_eq!(supported[0].provider, "mistral");
+        assert_eq!(supported[0].tool, "mistral-vibe");
+        for (provider, tool) in [
+            ("zai", "zcode"),
+            ("kimi-code", "kimi-code-cli"),
+            ("opencode-go", "opencode"),
+        ] {
+            let rows = by(provider);
+            assert_eq!(rows.len(), 2, "{provider}");
+            assert!(rows.iter().all(|r| !r.supported), "{provider}");
+            assert!(rows.iter().any(|r| r.tool == tool), "{provider}");
+            assert!(rows.iter().any(|r| r.tool == "omp"), "{provider}");
+        }
+        assert_eq!(by("mistral").len(), 2);
+        assert!(targets.iter().all(|t| t.supported || !t.text.is_empty()));
+        assert!(
+            targets
+                .iter()
+                .all(|t| t.provider != "claude" && t.provider != "codex")
+        );
+        let v = view(&registry(), &known(), mistral_rows(), AT);
+        assert_eq!(v.tool_targets, targets);
+    }
+
+    #[test]
+    fn the_registry_refuses_malformed_tool_rows() {
+        let base = json!({
+            "version": 1,
+            "checkedAt": null,
+            "computers": [{
+                "computer": "ubuntu",
+                "key": "0123456789abcdef0123456789abcdef",
+                "host": "ubuntu",
+                "enrolledAt": "2026-12-02T00:00:00Z",
+                "seen": null,
+                "tools": [{"tool": "mistral-vibe", "state": "key", "fingerprint": fp(VIBE_KEY)}]
+            }],
+            "logins": []
+        });
+        assert!(Registry::parse(&serde_json::to_vec(&base).unwrap()).is_some());
+        for bad in [
+            json!([{"tool": "mistral-vibe", "state": "key"}]),
+            json!([{"tool": "opencode", "state": "absent"}]),
+            json!([{"tool": "mistral-vibe", "state": "absent", "fingerprint": fp(VIBE_KEY)}]),
+            json!([{"tool": "mistral-vibe", "state": "used"}]),
+        ] {
+            let mut doc = base.clone();
+            doc["computers"][0]["tools"] = bad;
+            assert!(Registry::parse(&serde_json::to_vec(&doc).unwrap()).is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_never_deliver_account_gets_no_tool_write_and_can_still_be_taken_out() {
+        let fake = Fake::new(&["ubuntu", "nas1"]);
+        let known = known();
+        let env = vibe_env(&fake, "ubuntu", b"KEEP=1\n");
+        let mut reg = enrolled(&fake, &known).await;
+        let id = mistral_delivered(&fake, &mut reg, &known, &["ubuntu"]).await;
+        check(&fake, &mut reg, &known, AT).await;
+        let rows = mistral_rows();
+        let applied = tool_use::apply_tools(
+            &fake,
+            &mut reg,
+            &known,
+            &rows,
+            &tool_body(&id, "ubuntu", "apply", None),
+            AT,
+        )
+        .await
+        .unwrap();
+        assert_eq!(states(&applied), ["applied"]);
+        set_never_deliver(
+            &mut reg,
+            &rows,
+            &body(json!({
+                "account": "mistral:acct:11111111",
+                "neverDeliver": true,
+                "confirm": "never-deliver"
+            })),
+        )
+        .unwrap();
+        let written = std::fs::read(&env).unwrap();
+        fake.take_verbs();
+        assert_eq!(
+            tool_use::apply_tools(
+                &fake,
+                &mut reg,
+                &known,
+                &rows,
+                &tool_body(&id, "ubuntu", "apply", None),
+                AT,
+            )
+            .await
+            .err(),
+            Some(Refuse::NeverDeliver)
+        );
+        assert!(fake.take_verbs().is_empty());
+        assert_eq!(std::fs::read(&env).unwrap(), written);
+        let taken = tool_use::unapply_tools(
+            &fake,
+            &mut reg,
+            &known,
+            &tool_body(&id, "ubuntu", "unapply", None),
+            AT,
+        )
+        .await
+        .unwrap();
+        assert_eq!(states(&taken), ["unapplied"]);
+        assert_eq!(std::fs::read_to_string(&env).unwrap(), "KEEP=1\n");
     }
 }

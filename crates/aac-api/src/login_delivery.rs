@@ -34,6 +34,9 @@ pub struct DeliveryView {
     /// Every delivered static login.
     #[serde(deserialize_with = "nullable")]
     pub logins: Vec<DeliveredLogin>,
+    #[allow(missing_docs)]
+    #[serde(deserialize_with = "nullable")]
+    pub tool_targets: Vec<ToolTarget>,
 }
 
 /// One computer.
@@ -59,6 +62,9 @@ pub struct DeliveryComputer {
     #[allow(missing_docs)]
     #[serde(deserialize_with = "nullable")]
     pub profiles: Vec<String>,
+    #[allow(missing_docs)]
+    #[serde(deserialize_with = "nullable")]
+    pub tools: Vec<String>,
 }
 
 /// One account a static login can belong to.
@@ -151,6 +157,9 @@ pub struct LoginHolder {
     #[allow(missing_docs)]
     #[serde(deserialize_with = "nullable")]
     pub profiles: Vec<ProfileUse>,
+    #[allow(missing_docs)]
+    #[serde(deserialize_with = "nullable")]
+    pub tools: Vec<ToolUse>,
 }
 
 #[allow(missing_docs)]
@@ -161,6 +170,35 @@ pub struct ProfileUse {
     pub name: String,
     #[serde(deserialize_with = "nullable")]
     pub state: String,
+}
+
+#[allow(missing_docs)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ToolUse {
+    #[serde(deserialize_with = "nullable")]
+    pub tool: String,
+    #[serde(deserialize_with = "nullable")]
+    pub label: String,
+    #[serde(deserialize_with = "nullable")]
+    pub state: String,
+    #[serde(deserialize_with = "nullable")]
+    pub fingerprint: String,
+}
+
+#[allow(missing_docs)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ToolTarget {
+    #[serde(deserialize_with = "nullable")]
+    pub provider: String,
+    #[serde(deserialize_with = "nullable")]
+    pub tool: String,
+    #[serde(deserialize_with = "nullable")]
+    pub label: String,
+    pub supported: bool,
+    #[serde(deserialize_with = "nullable")]
+    pub text: String,
 }
 
 /// The answer to one delivery, copy or removal: one result per computer. Never a secret.
@@ -230,6 +268,7 @@ mod tests {
                     state: "not-applied".into(),
                 },
             ],
+            tools: vec![],
         };
         let encoded = serde_json::to_string(&holder).expect("test value");
         let decoded: LoginHolder = serde_json::from_str(&encoded).expect("test value");
@@ -258,5 +297,41 @@ mod tests {
                 state: "applied".into()
             }]
         );
+    }
+
+    #[test]
+    fn tool_use_and_targets_read_null_lists_and_carry_no_secret_field() {
+        let view: DeliveryView = serde_json::from_str(
+            r#"{"version":1,"toolTargets":null,"computers":[{"id":"mac","tools":null}],"logins":[{"holders":[{"computer":"mac","tools":null}]}]}"#,
+        )
+        .expect("test value");
+        assert!(view.tool_targets.is_empty());
+        assert!(view.computers[0].tools.is_empty());
+        assert!(view.logins[0].holders[0].tools.is_empty());
+        let used = ToolUse {
+            tool: "mistral-vibe".into(),
+            label: "Mistral Vibe".into(),
+            state: "applied".into(),
+            fingerprint: "sha256:0123456789abcdef".into(),
+        };
+        let encoded = serde_json::to_value(&used).expect("test value");
+        assert_eq!(
+            encoded,
+            serde_json::json!({"tool":"mistral-vibe","label":"Mistral Vibe","state":"applied","fingerprint":"sha256:0123456789abcdef"})
+        );
+        let target = ToolTarget {
+            provider: "zai".into(),
+            tool: "zcode".into(),
+            label: "ZCode".into(),
+            supported: false,
+            text: "words".into(),
+        };
+        let encoded = serde_json::to_value(&target).expect("test value");
+        let mut keys: Vec<String> = encoded
+            .as_object()
+            .map(|o| o.keys().cloned().collect())
+            .unwrap_or_default();
+        keys.sort();
+        assert_eq!(keys, ["label", "provider", "supported", "text", "tool"]);
     }
 }

@@ -1004,6 +1004,7 @@ mod tests {
             fingerprint: fingerprint.into(),
             state: state.into(),
             profiles: Vec::new(),
+            tools: Vec::new(),
         }
     }
 
@@ -1352,6 +1353,7 @@ mod tests {
             host: host.into(),
             seen_key: String::new(),
             profiles: Vec::new(),
+            tools: Vec::new(),
         }
     }
 

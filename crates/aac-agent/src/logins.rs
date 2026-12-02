@@ -15,6 +15,7 @@ use crate::proof;
 use aac_core::{Cause, Failure};
 use aac_files::claude_profile_settings::{self, Applied, Inspect, Unapplied};
 use aac_files::credential::{self, CredentialFile, Kind, Record, Refusal, Summary, Written};
+use aac_files::tool_key_file::{self, Tool};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -170,6 +171,8 @@ pub(crate) fn run(verb: &str, args: &Value) -> Result<Value, Failure> {
         "login-put" => put(args),
         "login-remove" => remove(args),
         "login-copy" => copy(args),
+        "login-apply" if args.get("tool").is_some() => tool_apply(args),
+        "login-unapply" if args.get("tool").is_some() => tool_unapply(args),
         "login-apply" => apply(args),
         "login-unapply" => unapply(args),
         _ => Err(refused("unsupported agent verb")),
@@ -269,6 +272,10 @@ fn inventory(args: &Value) -> Result<Value, Failure> {
         };
         profiles.push(item);
     }
+    let tools: Vec<Value> = Tool::ALL
+        .into_iter()
+        .map(|tool| tool_row(&home, tool))
+        .collect();
     Ok(json!({
         "os": os(),
         "computer": computer,
@@ -276,6 +283,7 @@ fn inventory(args: &Value) -> Result<Value, Failure> {
         "previous": previous,
         "unreadable": unreadable,
         "profiles": profiles,
+        "tools": tools,
     }))
 }
 
@@ -554,6 +562,127 @@ fn unapply(args: &Value) -> Result<Value, Failure> {
     Ok(json!({
         "ok": true,
         "removed": removed,
+        "os": os(),
+    }))
+}
+
+fn tool_row(home: &Path, tool: Tool) -> Value {
+    match tool_key_file::inspect(home, tool) {
+        tool_key_file::Inspect::NotInstalled => {
+            json!({"tool": tool.word(), "state": "not-installed"})
+        }
+        tool_key_file::Inspect::Absent => json!({"tool": tool.word(), "state": "absent"}),
+        tool_key_file::Inspect::Key(fp) => {
+            json!({"tool": tool.word(), "state": "key", "fingerprint": fp})
+        }
+        tool_key_file::Inspect::Unreadable => json!({"tool": tool.word(), "state": "unreadable"}),
+    }
+}
+
+fn tool_for(args: &Value, provider: &str) -> Result<Tool, Failure> {
+    Tool::admit(text(args, "tool")?)
+        .filter(|tool| tool.provider() == provider)
+        .ok_or_else(|| refused("no such tool for this login"))
+}
+
+fn tool_apply(args: &Value) -> Result<Value, Failure> {
+    keys(
+        args,
+        &[
+            "computer",
+            "loginId",
+            "kind",
+            "provider",
+            "account",
+            "fingerprint",
+            "tool",
+            "expect",
+            "home",
+        ],
+        &[
+            "computer",
+            "loginId",
+            "kind",
+            "provider",
+            "account",
+            "fingerprint",
+            "tool",
+            "expect",
+        ],
+    )?;
+    let wanted = identity(args)?;
+    if wanted.1 != Kind::ApiKey {
+        return Err(refused(REFUSED_KIND));
+    }
+    let tool = tool_for(args, &wanted.2)?;
+    same_computer(args)?;
+    let fingerprint = text(args, "fingerprint")?;
+    let expect = text(args, "expect")?;
+    if !credential::valid_fingerprint(fingerprint)
+        || (expect != "absent" && !credential::valid_fingerprint(expect))
+    {
+        return Err(refused("invalid login request"));
+    }
+    let (home, ccs) = roots(args)?;
+    let file = claim(&ccs, &wanted.2, &wanted.0)?;
+    let record = file
+        .read()?
+        .ok_or_else(|| Failure::new(Cause::ConfirmationInvalid, CHANGED))?;
+    if !same(&record.summary, &wanted) {
+        return Err(Failure::new(Cause::IdentityMismatch, IDENTITY));
+    }
+    if record.summary.fingerprint != fingerprint {
+        return Err(Failure::new(Cause::ConfirmationInvalid, CHANGED));
+    }
+    credential::admit_secret(Kind::ApiKey, record.secret()).map_err(refusal)?;
+    let written = match tool_key_file::apply(&ccs, &home, tool, record.secret(), expect)? {
+        tool_key_file::Applied::Applied => "applied",
+        tool_key_file::Applied::Unchanged => "unchanged",
+    };
+    Ok(json!({
+        "ok": true,
+        "fingerprint": fingerprint,
+        "written": written,
+        "os": os(),
+    }))
+}
+
+fn tool_unapply(args: &Value) -> Result<Value, Failure> {
+    keys(
+        args,
+        &[
+            "computer", "loginId", "kind", "provider", "account", "tool", "expect", "home",
+        ],
+        &[
+            "computer", "loginId", "kind", "provider", "account", "tool", "expect",
+        ],
+    )?;
+    let wanted = identity(args)?;
+    if wanted.1 != Kind::ApiKey {
+        return Err(refused(REFUSED_KIND));
+    }
+    let tool = tool_for(args, &wanted.2)?;
+    same_computer(args)?;
+    let expect = text(args, "expect")?;
+    if !credential::valid_fingerprint(expect) {
+        return Err(refused("invalid login request"));
+    }
+    let (home, ccs) = roots(args)?;
+    let file = claim(&ccs, &wanted.2, &wanted.0)?;
+    if let Some(record) = file.read()? {
+        if !same(&record.summary, &wanted) {
+            return Err(Failure::new(Cause::IdentityMismatch, IDENTITY));
+        }
+        if record.summary.fingerprint != expect {
+            return Err(Failure::new(Cause::ConfirmationInvalid, CHANGED));
+        }
+    }
+    let outcome = tool_key_file::unapply(&ccs, &home, tool, expect)?;
+    Ok(json!({
+        "ok": true,
+        "removed": !matches!(outcome, tool_key_file::Unapplied::Absent),
+        "restored": matches!(outcome, tool_key_file::Unapplied::Restored),
+        "now": tool_row(&home, tool),
         "os": os(),
     }))
 }
@@ -1276,5 +1405,165 @@ mod tests {
             Cause::Refused
         );
         assert!(!missing_default.exists());
+    }
+    const MISTRAL_KEY: &str = "TESTONLYagentmistralkey0000000000";
+    const MISTRAL_OTHER: &str = "TESTONLYagentmistralkey1111111111";
+
+    fn key_put_args(home: &tempfile::TempDir, provider: &str, secret: &str) -> Value {
+        json!({"loginId":"5e6f7a8b","kind":"api-key","provider":provider,
+            "account":format!("{provider}:test"),"secret":secret,"expiresAt":null,
+            "expect":"absent","home":home.path().to_str().unwrap(),"nowMs":1_795_000_000_000i64,
+            "computer":key(home)})
+    }
+
+    fn tool_args(
+        home: &tempfile::TempDir,
+        provider: &str,
+        fp: Option<&str>,
+        expect: &str,
+    ) -> Value {
+        let mut args = json!({"loginId":"5e6f7a8b","kind":"api-key","provider":provider,
+            "account":format!("{provider}:test"),"tool":"mistral-vibe","expect":expect,
+            "home":home.path().to_str().unwrap(),"computer":key(home)});
+        if let Some(fp) = fp {
+            args["fingerprint"] = json!(fp);
+        }
+        args
+    }
+
+    fn vibe_env(home: &tempfile::TempDir) -> std::path::PathBuf {
+        let folder = home.path().join(".vibe");
+        std::fs::create_dir_all(&folder).unwrap();
+        folder.join(".env")
+    }
+
+    fn tools(home: &tempfile::TempDir) -> Value {
+        run(
+            "login-inventory",
+            &json!({"home": home.path().to_str().unwrap()}),
+        )
+        .unwrap()["tools"]
+            .clone()
+    }
+
+    #[test]
+    fn login_tool_apply_writes_the_key_line_and_unapply_puts_back_what_was_there() {
+        let home = home();
+        assert_eq!(
+            tools(&home),
+            json!([{"tool": "mistral-vibe", "state": "not-installed"}])
+        );
+        let env = vibe_env(&home);
+        let before =
+            format!("# mine\nVIBE_ACTIVE_MODEL=devstral\nMISTRAL_API_KEY='{MISTRAL_OTHER}'\n");
+        write_0600(&env, before.as_bytes());
+        run("login-put", &key_put_args(&home, "mistral", MISTRAL_KEY)).unwrap();
+        let fp = credential::fingerprint(MISTRAL_KEY);
+        let other = credential::fingerprint(MISTRAL_OTHER);
+        assert_eq!(
+            tools(&home),
+            json!([{"tool": "mistral-vibe", "state": "key", "fingerprint": other}])
+        );
+
+        let err = run(
+            "login-apply",
+            &tool_args(&home, "mistral", Some(&fp), "absent"),
+        )
+        .unwrap_err();
+        assert_eq!(err.cause, Cause::ConfirmationInvalid);
+        assert_eq!(std::fs::read_to_string(&env).unwrap(), before);
+
+        let applied = run(
+            "login-apply",
+            &tool_args(&home, "mistral", Some(&fp), &other),
+        )
+        .unwrap();
+        assert_eq!(applied["ok"], true);
+        assert_eq!(applied["written"], "applied");
+        assert_eq!(applied["fingerprint"], fp);
+        assert!(!applied.to_string().contains("TESTONLY"));
+        assert_eq!(
+            std::fs::read_to_string(&env).unwrap(),
+            format!("# mine\nVIBE_ACTIVE_MODEL=devstral\nMISTRAL_API_KEY='{MISTRAL_KEY}'\n")
+        );
+        let listed = tools(&home);
+        assert_eq!(
+            listed,
+            json!([{"tool": "mistral-vibe", "state": "key", "fingerprint": fp}])
+        );
+        assert!(!listed.to_string().contains("TESTONLY"));
+
+        let again = run("login-apply", &tool_args(&home, "mistral", Some(&fp), &fp)).unwrap();
+        assert_eq!(again["written"], "unchanged");
+
+        let err = run("login-unapply", &tool_args(&home, "mistral", None, &other)).unwrap_err();
+        assert_eq!(err.cause, Cause::ConfirmationInvalid);
+
+        let removed = run("login-unapply", &tool_args(&home, "mistral", None, &fp)).unwrap();
+        assert_eq!(removed["ok"], true);
+        assert_eq!(removed["removed"], true);
+        assert_eq!(removed["restored"], true);
+        assert_eq!(
+            removed["now"],
+            json!({"tool": "mistral-vibe", "state": "key", "fingerprint": other})
+        );
+        assert!(!removed.to_string().contains("TESTONLY"));
+        assert_eq!(std::fs::read_to_string(&env).unwrap(), before);
+    }
+
+    #[test]
+    fn login_tool_apply_needs_an_api_key_of_the_tool_provider_on_this_computer() {
+        let home = home();
+        let env = vibe_env(&home);
+        write_0600(&env, b"A=1\n");
+        run("login-put", &put_args(&home, TOKEN, "absent")).unwrap();
+        let mut claude = ident(&home);
+        claude["fingerprint"] = json!(credential::fingerprint(TOKEN));
+        claude["tool"] = json!("mistral-vibe");
+        claude["expect"] = json!("absent");
+        let err = run("login-apply", &claude).unwrap_err();
+        assert_eq!(err.cause, Cause::Refused);
+
+        run("login-put", &key_put_args(&home, "zai", MISTRAL_KEY)).unwrap();
+        let fp = credential::fingerprint(MISTRAL_KEY);
+        let err = run("login-apply", &tool_args(&home, "zai", Some(&fp), "absent")).unwrap_err();
+        assert_eq!(err.cause, Cause::Refused);
+
+        run("login-put", &key_put_args(&home, "mistral", MISTRAL_KEY)).unwrap();
+        let mut other_computer = tool_args(&home, "mistral", Some(&fp), "absent");
+        other_computer["computer"] = json!("0".repeat(32));
+        assert!(run("login-apply", &other_computer).is_err());
+
+        let mut unknown = tool_args(&home, "mistral", Some(&fp), "absent");
+        unknown["tool"] = json!("opencode");
+        assert_eq!(
+            run("login-apply", &unknown).unwrap_err().cause,
+            Cause::Refused
+        );
+
+        let stale = credential::fingerprint(MISTRAL_OTHER);
+        let err = run(
+            "login-apply",
+            &tool_args(&home, "mistral", Some(&stale), "absent"),
+        )
+        .unwrap_err();
+        assert_eq!(err.cause, Cause::ConfirmationInvalid);
+        assert_eq!(std::fs::read(&env).unwrap(), b"A=1\n");
+    }
+
+    #[test]
+    fn login_tool_apply_refuses_where_the_tool_is_not_set_up() {
+        let home = home();
+        run("login-put", &key_put_args(&home, "mistral", MISTRAL_KEY)).unwrap();
+        let fp = credential::fingerprint(MISTRAL_KEY);
+        let err = run(
+            "login-apply",
+            &tool_args(&home, "mistral", Some(&fp), "absent"),
+        )
+        .unwrap_err();
+        assert_eq!(err.cause, Cause::NotInstalled);
+        assert!(!home.path().join(".vibe").exists());
+        let gone = run("login-unapply", &tool_args(&home, "mistral", None, &fp)).unwrap();
+        assert_eq!(gone["removed"], false);
     }
 }

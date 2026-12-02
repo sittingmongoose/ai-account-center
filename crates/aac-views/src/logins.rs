@@ -1409,6 +1409,7 @@ mod tests {
                     fingerprint: "sha256:b5d781900a1859d1".into(),
                     state: "ok".into(),
                     profiles: Vec::new(),
+                    tools: Vec::new(),
                 },
                 aac_api::login_delivery::LoginHolder {
                     computer: "nas1".into(),
@@ -1416,6 +1417,7 @@ mod tests {
                     fingerprint: String::new(),
                     state: "unreadable".into(),
                     profiles: Vec::new(),
+                    tools: Vec::new(),
                 },
             ],
         }
