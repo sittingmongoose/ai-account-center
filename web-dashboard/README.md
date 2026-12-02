@@ -90,9 +90,8 @@ offline; unknown `/app/*` paths and assets do not get that fallback.
   token breakdown, cache efficiency, a weekday x hour heatmap, daily cost by
   provider, the compact quota history with focus charts and the upcoming resets
   and expiries, all in local time from the version 3 analytics view model.
-  Per-type costs use the rates mirrored from the Rust rate resolver
-  (`crates/aac-views/src/pricing/`) in `public/model-rates.mjs` and are kept only when they add up to each model's
-  logged estimate; otherwise the split shows token shares and says so. Usage
+  Per-type costs use the Rust rate resolver (`crates/aac-views/src/pricing/`)
+  and are kept only when they add up to each model's logged estimate; otherwise the split shows token shares and says so. Usage
   from OMP, Muse Code and zcode (Ubuntu, Mac, Windows and Nas1) is grouped under the
   dashboard provider that served it, from the route each log records (Qwen,
   Z.ai, Kimi Code, OpenCode Go, Cursor, Muse Code, Antigravity; a route no

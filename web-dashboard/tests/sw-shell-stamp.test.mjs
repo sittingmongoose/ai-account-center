@@ -59,9 +59,9 @@ test('the stamp is taken from the real packaged shell and frame page and is dete
   const a = shellFingerprint(PUBLIC, stagedAppFiles(LEPTOS, WASM_ID));
   const b = shellFingerprint(PUBLIC, stagedAppFiles(LEPTOS, WASM_ID));
   assert.equal(a.sha256, b.sha256);
-  // The floor keeps the whole shell set in view; the controller port left 27 packaged public files
-  // plus the four staged app files (release 58's set was 38).
-  assert.ok(a.files >= 31, `expected the whole shell set, hashed ${a.files} files`);
+  // The floor keeps the whole shell set in view; the remaining packaged public files plus the
+  // four staged app files are 27 after the dead JavaScript data modules were removed.
+  assert.ok(a.files >= 27, `expected the whole shell set, hashed ${a.files} files`);
   assert.notEqual(a.sha256.slice(0, 12), WASM_ID);
   // the staged page starts that build's runtime and its stylesheet by content
   const page = stagedAppFiles(LEPTOS, WASM_ID).get('app/index.html').toString('utf8');

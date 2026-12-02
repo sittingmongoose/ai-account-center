@@ -375,7 +375,7 @@ fn pinned_lock_accepts_current_versions() {
     }
 }
 #[test]
-fn dashboard_aliases_and_package_metadata_match_node() {
+fn dashboard_aliases_and_package_metadata_are_staged() {
     let fixture = tempfile::tempdir().expect("fixture");
     let artifacts = fixture.path().join("artifacts");
     let package = fixture.path().join("package");
@@ -386,13 +386,6 @@ fn dashboard_aliases_and_package_metadata_match_node() {
     }
     let rust = package.join("dist/native");
     build::stage_dashboard(&rust, &artifacts).expect("stage");
-    let expected = node(
-        "const b=require('./scripts/build-dashboard-native'),fs=require('fs'),p=require('path');b.stageDashboard(process.argv[1],process.argv[2]);console.log(JSON.stringify(fs.readdirSync(process.argv[1]).sort().map(n=>[n,fs.readFileSync(p.join(process.argv[1],n),'utf8')])))",
-        &[
-            fixture.path().join("oracle").to_str().expect("oracle"),
-            artifacts.to_str().expect("path"),
-        ],
-    );
     let mut files = fs::read_dir(&rust)
         .expect("files")
         .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
@@ -402,7 +395,29 @@ fn dashboard_aliases_and_package_metadata_match_node() {
         .iter()
         .map(|n| json!([n, fs::read_to_string(rust.join(n)).expect("bytes")]))
         .collect::<Vec<_>>();
-    assert_eq!(json!(rows), expected);
+    let expected_files = [
+        "aac-http",
+        "ai-account-center",
+        "ccs",
+        "ccs-codex",
+        "ccs-droid",
+        "ccsd",
+        "ccsx",
+        "ccsxp",
+    ]
+    .into_iter()
+    .map(|name| {
+        json!([
+            format!("{name}{ext}"),
+            if name == "aac-http" {
+                "aac-http"
+            } else {
+                "ccs"
+            },
+        ])
+    })
+    .collect::<Vec<_>>();
+    assert_eq!(json!(rows), json!(expected_files));
     build::write_json(
         &package.join("package.json"),
         &json!({"name":"fixture","bin":{}}),
@@ -410,11 +425,19 @@ fn dashboard_aliases_and_package_metadata_match_node() {
     .expect("package");
     build::stage_manifest(&package).expect("metadata");
     let actual = build::read_json(&package.join("package.json")).expect("read");
-    let expected = node(
-        "const b=require('./scripts/build-dashboard-native'),fs=require('fs'),p=require('path');b.stageManifest(process.argv[1]);console.log(fs.readFileSync(p.join(process.argv[1],'package.json'),'utf8'))",
-        &[package.to_str().expect("package")],
-    );
-    assert_eq!(actual, expected);
+    let bins = [
+        "ai-account-center",
+        "ccs",
+        "ccs-droid",
+        "ccsd",
+        "ccs-codex",
+        "ccsx",
+        "ccsxp",
+    ]
+    .into_iter()
+    .map(|name| (name.to_string(), json!(format!("dist/native/{name}{ext}"))))
+    .collect::<serde_json::Map<_, _>>();
+    assert_eq!(actual, json!({"name":"fixture","bin":bins}));
     fs::create_dir(package.join(".git")).expect("git");
     assert!(build::stage_manifest(&package).is_err());
 }

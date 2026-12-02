@@ -3157,13 +3157,6 @@
       "behaviourTest": "uncovered"
     },
     {
-      "file": "tests/unit/scripts/build-dashboard-native.test.ts",
-      "kind": "helper",
-      "evidence": [
-        "helper"
-      ]
-    },
-    {
       "file": "tests/unit/scripts/build-ui.test.ts",
       "kind": "helper",
       "evidence": [
@@ -4154,12 +4147,6 @@
     },
     {
       "file": "web-dashboard/tests/typing-busy.test.mjs",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
-    },
-    {
-      "file": "web-dashboard/tests/visible-usage.test.mjs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"

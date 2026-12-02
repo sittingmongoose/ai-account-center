@@ -28,7 +28,6 @@ public/frame-analytics.mjs  Analytics' controller: its reads, poll cadence and p
 leptos/src/page_actions.rs  the action kinds a page may run
 public/time-format.mjs      the display zone and the browser's own Intl facts: the served views' format probe and
                             zone offsets (the proof the server builds Home and Analytics with)
-public/analytics-*.mjs, model-rates.mjs   the Analytics page's numbers and chart geometry (pure, tested)
 leptos/src/accounts/view/   DTO -> Accounts & Settings view model v4, and the action words, in Rust (wave 3)
 leptos/src/accounts/controller/  the Accounts & Settings state machine, in Rust: the frame runs its effects
                             (requests, toasts, redraws, timers) and hands the answers back (wave 3)
@@ -100,7 +99,7 @@ Home filters by dashboard visibility. Accounts & Settings and Details retain acc
   registry order; up to three meters (a window with no reading is an unavailable meter), everything else as
   `AmountView`s (packs, balances, credits, spend). The plan drops the provider's own name ("High Usage"); the
   footer is `flag` ("Stale" after 30 minutes, or a status word like "Sign-in needed"), `sampled` and
-  `platform`; `planNote` is the Qwen "Plan subscription ends ..." line (visible-usage.mjs marks the window with
+  `platform`; `planNote` is the Qwen "Plan subscription ends ..." line (the window marked with
   `planExpiry`) and `packsNote` says "All 3 packs expire ..." once instead of on every pack.
 - `registry`: the provider registry derived client-side (`PROVIDER_REGISTRY`) with counts and `visible`.
   Providers listed in `data.settings.hiddenProviders` (when the backend sends it) are left out of sections and
@@ -121,11 +120,10 @@ The Analytics page (W3) is built like the concept's `app-analytics.js`. Four pur
   daily, Month and custom by span), validates and de-duplicates rows, and splits each provider's logged cost
   by type at its models' blended rates so the parts add up to the logged total (exact for the whole window).
   A missing cost estimate makes every cost unavailable; unavailable activity makes every block unavailable.
-- `public/model-rates.mjs`: the rate table, aliases and fallback mirrored from `crates/aac-views/src/pricing/`
-  (read only; the drift test that compared them, `tests/model-rates.test.mjs`, went with `src/` on 2026-11-27,
-  so they are kept in step by hand), the models.dev rates CCS resolved for the
-  logged Codex models, and `reconcile(row)`: a model's split is kept only when its four parts add up to its
-  logged `estimatedCostUsd`, otherwise it shows token shares and the card footnote says so.
+- `crates/aac-views/src/pricing/`: the rate table, aliases and fallback, the models.dev rates CCS
+  resolved for the logged Codex models, and `reconcile(row)`: a model's split is kept only when its
+  four parts add up to its logged `estimatedCostUsd`, otherwise it shows token shares and the card
+  footnote says so.
 - `public/analytics-quota.mjs`: `quotaView()` (one row per account by identity, the main window never Fable,
   step sparklines coloured by each run's value in a 600 x 24 viewbox, gaps and resets never bridged),
   `focusChart()` (shapes, dots, placed labels and hover stops in pixels; a label takes the first free spot or

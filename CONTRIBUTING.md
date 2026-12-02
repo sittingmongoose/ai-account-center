@@ -99,16 +99,15 @@ native binaries into `dist/native/` and records the build lineage; it does
 not refresh dashboard assets.
 
 The shipped native binaries build with thin LTO and 16 codegen units, applied
-as `CARGO_PROFILE_RELEASE_*` overrides that each native build script sets
-(`build-dashboard-native.js` and `aac-xtask build` in
-`crates/aac-xtask/src/build.rs`, which `build:server`
+as `CARGO_PROFILE_RELEASE_*` overrides that `aac-xtask build` sets in
+`crates/aac-xtask/src/build.rs` (which `build:server`
 now runs). The root `Cargo.toml` keeps its pinned profile:
 `scripts/build-agent.js` and `crates/aac-xtask/src/build.rs` hash that file
 into the agent source fingerprint with identical inputs, so a profile edit
-there breaks the approved agent pins. `aac-xtask build dashboard` (like
-`build-dashboard-native.js`) builds the `aac-http` service and one `ccs` CLI
-binary; every compatibility name (`ai-account-center`, the retired bins) is
-staged from `ccs`, whose `cli::run` dispatches on `argv[0]`.
+there breaks the approved agent pins. `aac-xtask build dashboard` builds the
+`aac-http` service and one `ccs` CLI binary; every compatibility name
+(`ai-account-center`, the retired bins) is staged from `ccs`, whose `cli::run`
+dispatches on `argv[0]`.
 
 For documentation:
 
