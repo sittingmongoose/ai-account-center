@@ -49,6 +49,8 @@ elif mode == "lost-ack":
     )
     remote.wait()
     time.sleep(5)
+elif mode == "execute":
+    os.execv("/bin/sh", ["/bin/sh", "-c", argv[-1]])
 elif mode == "shipping":
     if tool == "scp":
         if scenario.get("uploadFailure"):

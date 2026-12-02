@@ -752,6 +752,12 @@ struct Shared {
     shipping: tokio::sync::Mutex<()>,
 }
 
+struct PreparedCommand {
+    command: Command,
+    invocation: Option<Invocation>,
+    remote_command: Option<String>,
+}
+
 /// A computer handle whose clones share four channels, a circuit breaker and an SSH master.
 /// Construct one handle per configured computer and clone it; independently constructed handles
 /// deliberately do not share process-global state.
@@ -824,9 +830,8 @@ impl Computer {
         stdin: Stdin,
         options: &CallOptions,
     ) -> Result<ProcessOutput, Failure> {
-        let (command, launch) = self.command(argv, options).await?;
-        self.run_command(command, launch, stdin, options, None)
-            .await
+        let command = self.command(argv, options).await?;
+        self.run_command(command, stdin, options, None).await
     }
 
     /// Execute with bounded later stdin frames and a bounded stdout chunk stream. The caller
@@ -839,15 +844,9 @@ impl Computer {
         controls: mpsc::Receiver<Vec<u8>>,
         output: mpsc::Sender<Vec<u8>>,
     ) -> Result<ProcessOutput, Failure> {
-        let (command, launch) = self.command(argv, options).await?;
-        self.run_command(
-            command,
-            launch,
-            stdin,
-            options,
-            Some(Pipes { controls, output }),
-        )
-        .await
+        let command = self.command(argv, options).await?;
+        self.run_command(command, stdin, options, Some(Pipes { controls, output }))
+            .await
     }
 
     /// Prepare the same verified command for a local interactive agent to run.
@@ -865,9 +864,16 @@ impl Computer {
         }
         let mut options = CallOptions::new(Duration::ZERO, 4096);
         options.deadline = deadline;
-        let (command, invocation) = self.command(argv, &options).await?;
+        let PreparedCommand {
+            mut command,
+            invocation,
+            remote_command,
+        } = self.command(argv, &options).await?;
         if let Some(invocation) = invocation {
             self.policy.verify(&invocation).await?;
+        }
+        if let Some(remote_command) = remote_command {
+            command.arg(remote_command);
         }
         let command = command.as_std();
         Ok(InteractiveCommand {
@@ -884,11 +890,11 @@ impl Computer {
         &self,
         argv: &[OsString],
         options: &CallOptions,
-    ) -> Result<(Command, Option<Invocation>), Failure> {
+    ) -> Result<PreparedCommand, Failure> {
         if argv.is_empty() {
             return Err(Failure::new(Cause::Refused, "empty command"));
         }
-        let (mut command, launch) = match &self.config.transport {
+        let (mut command, invocation, remote_command) = match &self.config.transport {
             TransportConfig::Local => {
                 let mut cmd = Command::new(&argv[0]);
                 cmd.args(&argv[1..]);
@@ -909,7 +915,7 @@ impl Computer {
                         if enabled { "1" } else { "0" },
                     );
                 }
-                (cmd, None)
+                (cmd, None, None)
             }
             TransportConfig::Ssh {
                 host,
@@ -930,12 +936,16 @@ impl Computer {
                 }
                 let ssh_host = endpoint_host(host)?;
                 set_literal_hostname(&mut cmd, &ssh_host);
-                cmd.arg("--").arg(ssh_host).arg(self.remote_command(argv)?);
-                (cmd, Some(invocation))
+                cmd.arg("--").arg(ssh_host);
+                (cmd, Some(invocation), Some(self.remote_command(argv)?))
             }
         };
         self.set_path(&mut command);
-        Ok((command, launch))
+        Ok(PreparedCommand {
+            command,
+            invocation,
+            remote_command,
+        })
     }
 
     pub(crate) async fn scp(
@@ -975,8 +985,17 @@ impl Computer {
         );
         command.arg("--").arg(local).arg(destination);
         self.set_path(&mut command);
-        self.run_command(command, Some(invocation), Stdin::default(), options, None)
-            .await
+        self.run_command(
+            PreparedCommand {
+                command,
+                invocation: Some(invocation),
+                remote_command: None,
+            },
+            Stdin::default(),
+            options,
+            None,
+        )
+        .await
     }
 
     fn set_path(&self, command: &mut Command) {
@@ -1015,7 +1034,7 @@ impl Computer {
                 .map(|s| {
                     s.to_str()
                         .ok_or_else(|| Failure::new(Cause::Refused, "non-UTF8 remote argv"))
-                        .map(|s| format!("'{}'", s.replace('\'', "'\\''")))
+                        .map(quote_remote_unix)
                 })
                 .collect::<Result<Vec<_>, _>>()
                 .map(|v| v.join(" "))
@@ -1024,8 +1043,7 @@ impl Computer {
 
     async fn run_command(
         &self,
-        command: Command,
-        launch: Option<Invocation>,
+        command: PreparedCommand,
         stdin: Stdin,
         options: &CallOptions,
         pipes: Option<Pipes>,
@@ -1036,7 +1054,7 @@ impl Computer {
         let mut completion = CancelOnDrop(Some(options.cancel.clone()));
         let result = tokio::spawn(async move {
             computer
-                .run_command_owned(command, launch, stdin, &options, pipes)
+                .run_command_owned(command, stdin, &options, pipes)
                 .await
         })
         .await
@@ -1047,12 +1065,16 @@ impl Computer {
 
     async fn run_command_owned(
         &self,
-        mut command: Command,
-        launch: Option<Invocation>,
+        prepared: PreparedCommand,
         stdin: Stdin,
         options: &CallOptions,
         pipes: Option<Pipes>,
     ) -> Result<ProcessOutput, Failure> {
+        let PreparedCommand {
+            mut command,
+            invocation: launch,
+            remote_command,
+        } = prepared;
         let _permit = tokio::select! {
             biased;
             _ = options.cancel.cancelled() => return Err(Failure::new(Cause::Cancelled, "request cancelled")),
@@ -1064,6 +1086,23 @@ impl Computer {
         // someone who can already replace the user's ssh, is not detected.
         if let Some(invocation) = &launch {
             self.policy.verify(invocation).await?;
+        }
+        if options.cancel.is_cancelled() {
+            return Err(Failure::new(Cause::Cancelled, "request cancelled"));
+        }
+        let remaining = options.deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(Failure::new(
+                Cause::Timeout,
+                "deadline expired before launch",
+            ));
+        }
+        if let Some(remote_command) = remote_command {
+            if self.config.os == aac_config::OperatingSystem::Windows {
+                command.arg(remote_command);
+            } else {
+                command.arg(supervise_remote_unix(&remote_command, remaining));
+            }
         }
         let probing = self.before_call()?;
         let _probe = ProbeLease {
@@ -1310,6 +1349,52 @@ async fn capture_bytes(
                 .map_err(|_| Failure::new(Cause::Cancelled, "agent receiver closed"))?;
         }
     }
+}
+
+const REMOTE_UNIX_WATCHDOG: &str = r#"
+exec 3<&0 4>&1
+status=$(
+    set -m || exit 125
+    (
+        set +m
+        budget=$1
+        shift
+        (
+            trap 'kill "$!" 2>/dev/null; wait "$!"; exit 0' TERM
+            /bin/sleep "$budget" &
+            timer_status=124
+            wait "$!" || timer_status=125
+            trap '' PIPE
+            printf '%s\n' "$timer_status" 2>/dev/null
+            kill -KILL 0
+        ) </dev/null &
+        watchdog=$!
+        ("$@") <&3 >&4 3<&- 4>&-
+        command_status=$?
+        kill -TERM "$watchdog" 2>/dev/null
+        wait "$watchdog" 2>/dev/null
+        trap '' PIPE
+        printf '%s\n' "$command_status" 2>/dev/null
+        kill -KILL 0
+    ) <&3 &
+    wait "$!" 2>/dev/null
+)
+status=${status%%$'\n'*}
+exit "${status:-125}"
+"#;
+
+fn quote_remote_unix(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+fn supervise_remote_unix(command: &str, remaining: Duration) -> String {
+    let milliseconds = remaining.as_nanos().div_ceil(1_000_000);
+    format!(
+        "exec /bin/bash -p -c {} aac-deadline {}.{:03} {command}",
+        quote_remote_unix(REMOTE_UNIX_WATCHDOG),
+        milliseconds / 1000,
+        milliseconds % 1000,
+    )
 }
 
 struct Pipes {

@@ -150,6 +150,10 @@ if command.startswith("powershell.exe"):
     command = base64.b64decode(re.search(r"'-EncodedCommand' '([A-Za-z0-9+/=]+)'", outer)[1]).decode("utf-16-le")
     if "$encoded = [Console]::In.ReadToEnd()" in command:
         command = base64.b64decode(sys.stdin.buffer.read(), validate=True).decode("utf-16-le")
+if host == mac:
+    argv = shlex.split(command)
+    if argv[:4] == ['exec', '/bin/bash', '-p', '-c'] and argv[5:6] == ['aac-deadline']:
+        command = shlex.join(argv[7:])
 agent_program = shlex.split(command)[-1] if host == mac else ""
 if "case 'probe'" in agent_program:
     assert host == mac

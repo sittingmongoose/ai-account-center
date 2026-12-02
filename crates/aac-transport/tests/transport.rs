@@ -304,7 +304,13 @@ async fn fake_path_records_argv_and_preserves_input_bytes() {
     assert!(args.iter().any(|v| v == "ControlMaster=auto"));
     assert!(args.iter().any(|v| v == "2222"));
     assert_eq!(args[args.len() - 2], "fixture.invalid");
-    assert!(args.last().unwrap().as_str().unwrap().contains("'\\''"));
+    assert!(
+        args.last()
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .ends_with("'quote '\\'' ; $(data)'")
+    );
 }
 
 #[tokio::test]
@@ -397,10 +403,75 @@ time.sleep(3)
     tokio::time::sleep(Duration::from_secs(3)).await;
     for name in ["child", "grandchild"] {
         assert!(
-            !fixture.root.path().join(format!("{name}-survived")).exists(),
+            !fixture
+                .root
+                .path()
+                .join(format!("{name}-survived"))
+                .exists(),
             "remote {name} survived the deadline"
         );
     }
+}
+
+#[tokio::test]
+async fn remote_watchdog_preserves_control_bytes_and_cleans_up_after_an_early_exit() {
+    let fixture = Fixture::for_os(OperatingSystem::Mac);
+    fixture.scenario(json!({"mode": "execute"}));
+    let program = r#"
+from pathlib import Path
+import signal, subprocess, sys, time
+
+root = Path(sys.argv[1])
+if len(sys.argv) == 2:
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    (root / 'started').touch()
+    time.sleep(1)
+    (root / 'survived').touch()
+    sys.exit(0)
+subprocess.Popen([sys.executable, '-c', sys.argv[3], str(root)])
+until = time.monotonic() + 3
+while not (root / 'started').exists():
+    assert time.monotonic() < until
+    time.sleep(.01)
+sys.stderr.write(sys.argv[2])
+sys.stdout.buffer.write(sys.stdin.buffer.read())
+sys.exit(87)
+"#;
+    let arg = "quote ' ; $(data)";
+    let argv = [
+        "python3".into(),
+        "-c".into(),
+        program.into(),
+        fixture.root.path().as_os_str().into(),
+        arg.into(),
+        program.into(),
+    ];
+    let (control, controls) = tokio::sync::mpsc::channel(2);
+    let (output, mut captured) = tokio::sync::mpsc::channel(4);
+    control.send(b"later\0bytes\n".to_vec()).await.unwrap();
+    drop(control);
+    let options = fixture.options();
+    let result = fixture
+        .computer
+        .execute_controlled(
+            &argv,
+            b"initial\n".to_vec().into(),
+            &options,
+            controls,
+            output,
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.code, Some(87));
+    assert_eq!(result.stderr, arg.as_bytes());
+    assert_eq!(result.stdout, b"initial\nlater\0bytes\n");
+    let mut streamed = Vec::new();
+    while let Some(chunk) = captured.recv().await {
+        streamed.extend(chunk);
+    }
+    assert_eq!(streamed, result.stdout);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(!fixture.root.path().join("survived").exists());
 }
 
 #[tokio::test]
@@ -994,24 +1065,27 @@ async fn l5_existing_only_never_prepares_uploads_or_changes_remote_cache() {
     for wrong in [false, true] {
         let fixture = Fixture::new();
         let (artifact, mut scenario) = fixture.artifact();
+        let installed = fixture.root.path().join("installed");
         if wrong {
-            std::fs::write(
-                fixture.root.path().join("installed"),
-                b"fixture binary bytes",
-            )
-            .unwrap();
+            std::fs::write(&installed, b"fixture binary bytes").unwrap();
             scenario["wrongHandshake"] = json!("version");
         }
-        fixture.scenario(scenario);
-        assert!(
-            AgentClient::existing(fixture.computer.clone(), artifact)
-                .ensure(&fixture.options())
-                .await
-                .is_err()
-        );
+        fixture.scenario(scenario.clone());
+        let client = AgentClient::existing(fixture.computer.clone(), artifact);
+        assert!(client.ensure(&fixture.options()).await.is_err());
         let traces = fixture.traces();
         assert_eq!(traces.len(), 1);
         assert_eq!(traces[0]["tool"], "ssh");
+        assert!(!fixture.root.path().join("upload.part").exists());
+
+        std::fs::write(installed, b"fixture binary bytes").unwrap();
+        scenario["wrongHandshake"] = Value::Null;
+        fixture.scenario(scenario);
+        client.ensure(&fixture.options()).await.unwrap();
+        client.ensure(&fixture.options()).await.unwrap();
+        let traces = fixture.traces();
+        assert_eq!(traces.len(), 2);
+        assert!(traces.iter().all(|trace| trace["tool"] == "ssh"));
         assert!(!fixture.root.path().join("upload.part").exists());
     }
 }

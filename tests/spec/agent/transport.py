@@ -263,6 +263,8 @@ def record(root, agent, harness_env=None):
         sys.exit(0)  # No-connect capability probes are not agent launcher calls.
     root = Path(root)
     argv = shlex.split(sys.argv[-1])
+    if argv[:4] == ['exec', '/bin/bash', '-p', '-c'] and argv[5:6] == ['aac-deadline']:
+        argv = argv[7:]
     if len(argv) == 6 and argv[:2] == ['/bin/sh', '-c'] and argv[3] == 'aac-failover':
         with (root / 'trace.jsonl').open('a') as f:
             f.write(json.dumps({'stage': 'helper', 'pid': os.getpid()}) + '\n')
