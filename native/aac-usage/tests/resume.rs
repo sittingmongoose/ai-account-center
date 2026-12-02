@@ -650,11 +650,7 @@ fn persistent_step(
 }
 
 fn saved_through(prints: &Map<String, Value>) -> u64 {
-    prints
-        .values()
-        .next()
-        .and_then(|print| print["readThrough"].as_u64())
-        .unwrap_or_else(|| panic!("checkpoint in {prints:?}"))
+    prints.values().next().unwrap()["readThrough"].as_u64().expect("checkpoint")
 }
 
 fn persistent_env(home: &Path, ccs: &Path) -> Env {

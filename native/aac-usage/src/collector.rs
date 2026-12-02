@@ -343,9 +343,8 @@ impl Collector {
         path: &Path,
         key: &str,
     ) -> Option<crate::read::decoded::Copy> {
-        // Cache work is capped inside this deadline and charged to it: the scan always
-        // stops at its requested deadline, so `spent` is never added back here.
-        let (copy, _spent) = self.decoded.as_mut()?.open(source, path, key, self.deadline);
+        let (copy, spent) = self.decoded.as_mut()?.open(source, path, key);
+        self.deadline += spent;
         copy
     }
 

@@ -37,30 +37,20 @@ impl Cache {
         }
     }
 
-    /// Cache work is bounded by both clocks: validating a saved copy and preparing a new
-    /// one both hash compressed bytes, so each pass stops at the earlier of the per-scan
-    /// allowance and half the scan time left before `scan_deadline`, and its elapsed time
-    /// is charged to the allowance (never added back to the scan deadline). Past that
-    /// cap the caller streams with the rest of its budget. The returned reader is
-    /// positioned at the first decoded byte, past the cache header.
-    pub(crate) fn open(
-        &mut self,
-        source: &mut File,
-        path: &Path,
-        key: &str,
-        scan_deadline: Instant,
-    ) -> (Option<Copy>, Duration) {
+    /// The time spent on a copy belongs to a separate per-scan allowance: validating a
+    /// saved copy and preparing a new one both hash compressed bytes, so every pass stops
+    /// at the allowance deadline and the elapsed time is charged to it. Past the deadline
+    /// (or with the allowance already spent) the caller falls back to streaming. The
+    /// returned reader is positioned at the first decoded byte, past the cache header.
+    pub(crate) fn open(&mut self, source: &mut File, path: &Path, key: &str) -> (Option<Copy>, Duration) {
         if !valid_key(key) || decoded_files::directory(&self.root).is_err() {
             return (None, Duration::ZERO);
         }
-        let start = Instant::now();
-        let budget = self
-            .remaining
-            .min(scan_deadline.saturating_duration_since(start) / 2);
-        if budget.is_zero() {
+        if self.remaining.is_zero() {
             return (None, Duration::ZERO);
         }
-        let deadline = start + budget;
+        let start = Instant::now();
+        let deadline = start + self.remaining;
         let saved = self.root.join(format!("{key}.bin"));
         let copy = (|| {
             // A saved copy can only be judged against a fresh whole-archive fingerprint.
@@ -353,14 +343,9 @@ mod tests {
     use super::*;
     const KEY: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 
-    /// A scan deadline far enough out that only the allowance binds.
-    fn far() -> Instant {
-        Instant::now() + Duration::from_secs(60)
-    }
-
     fn open_first(cache: &mut Cache, path: &Path) -> (u8, Duration) {
         let mut source = fsx::open_regular(path).unwrap();
-        let (copy, spent) = cache.open(&mut source, path, KEY, far());
+        let (copy, spent) = cache.open(&mut source, path, KEY);
         let Copy { mut file, len } = copy.expect("whole decoded copy");
         assert_eq!(len, 8192);
         let mut first = [0];
@@ -479,7 +464,7 @@ mod tests {
         fs::write(&path, &compressed[..compressed.len() - 1]).unwrap();
         let mut cache = Cache::beside(&dir.path().join("scan"));
         let mut source = fsx::open_regular(&path).unwrap();
-        assert!(cache.open(&mut source, &path, KEY, far()).0.is_none());
+        assert!(cache.open(&mut source, &path, KEY).0.is_none());
         assert_eq!(fs::read_dir(&cache.root).unwrap().count(), 0);
     }
 
@@ -490,7 +475,7 @@ mod tests {
         fs::write(&path, b"not a zstd archive at all, just damaged bytes").unwrap();
         let mut cache = Cache::beside(&dir.path().join("scan"));
         let mut source = fsx::open_regular(&path).unwrap();
-        assert!(cache.open(&mut source, &path, KEY, far()).0.is_none());
+        assert!(cache.open(&mut source, &path, KEY).0.is_none());
         assert_eq!(fs::read_dir(&cache.root).unwrap().count(), 0);
     }
 
@@ -504,7 +489,7 @@ mod tests {
         let mut cache = Cache::beside(&dir.path().join("scan"));
         let mut source = fsx::open_regular(&path).unwrap();
         assert!(
-            cache.open(&mut source, &path, KEY, far()).0.is_none(),
+            cache.open(&mut source, &path, KEY).0.is_none(),
             "a copy decoded from half an archive must never be served as complete"
         );
         assert_eq!(fs::read_dir(&cache.root).unwrap().count(), 0);
@@ -550,7 +535,7 @@ mod tests {
         let mut cache = Cache::beside(&dir.path().join("scan"));
         let mut source = fsx::open_regular(&path).unwrap();
         let start = Instant::now();
-        let (copy, spent) = cache.open(&mut source, &path, KEY, far());
+        let (copy, spent) = cache.open(&mut source, &path, KEY);
         let elapsed = start.elapsed();
         assert!(
             elapsed < Duration::from_secs(5),
@@ -568,23 +553,6 @@ mod tests {
         }
     }
 
-    /// REVIEW-aac-codex-decoded Finding 2: with no scan time left the cache is skipped
-    /// outright, even with a valid saved copy and a full allowance.
-    #[test]
-    fn no_scan_time_left_serves_no_saved_copy() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("rollout.jsonl.zst");
-        fs::write(&path, zstd::bulk::compress(&[b'a'; 8192], 1).unwrap()).unwrap();
-        let mut cache = Cache::beside(&dir.path().join("scan"));
-        assert_eq!(open_first(&mut cache, &path).0, b'a', "copy prepared");
-
-        let mut fresh = Cache::beside(&dir.path().join("scan"));
-        let mut source = fsx::open_regular(&path).unwrap();
-        let (copy, spent) = fresh.open(&mut source, &path, KEY, Instant::now());
-        assert!(copy.is_none(), "no scan time left: stream instead");
-        assert_eq!(spent, Duration::ZERO);
-    }
-
     /// REVIEW-aac-agent16 Medium 2: validating a saved copy hashes every compressed byte,
     /// so with the per-scan allowance spent the cache must not even hash — the caller
     /// streams instead. (Today the initial hash runs before the allowance starts.)
@@ -599,7 +567,7 @@ mod tests {
         let mut spent_cache = Cache::beside(&dir.path().join("scan"));
         spent_cache.remaining = Duration::ZERO;
         let mut source = fsx::open_regular(&path).unwrap();
-        let (copy, spent) = spent_cache.open(&mut source, &path, KEY, far());
+        let (copy, spent) = spent_cache.open(&mut source, &path, KEY);
         assert!(copy.is_none(), "past the allowance the caller falls back to streaming");
         assert_eq!(spent, Duration::ZERO);
     }
@@ -612,7 +580,7 @@ mod tests {
         let mut cache = Cache::beside(&dir.path().join("scan"));
         cache.remaining = Duration::ZERO;
         let mut source = fsx::open_regular(&path).unwrap();
-        let (copy, spent) = cache.open(&mut source, &path, KEY, far());
+        let (copy, spent) = cache.open(&mut source, &path, KEY);
         assert!(copy.is_none(), "the per-scan allowance is spent");
         assert_eq!(spent, Duration::ZERO);
         assert_eq!(fs::read_dir(&cache.root).unwrap().count(), 0);
@@ -632,7 +600,7 @@ mod tests {
                 std::thread::spawn(move || {
                     let mut cache = Cache::beside(&index);
                     let mut source = fsx::open_regular(&path).unwrap();
-                    cache.open(&mut source, &path, KEY, far()).0.map(|Copy { mut file, len }| {
+                    cache.open(&mut source, &path, KEY).0.map(|Copy { mut file, len }| {
                         let mut all = Vec::new();
                         file.read_to_end(&mut all).unwrap();
                         (len, all)
@@ -674,7 +642,7 @@ mod tests {
         let mut cache = Cache::beside(&dir.path().join("scan"));
         cache.max_decoded = 4096;
         let mut source = fsx::open_regular(&path).unwrap();
-        assert!(cache.open(&mut source, &path, KEY, far()).0.is_none());
+        assert!(cache.open(&mut source, &path, KEY).0.is_none());
         assert_eq!(fs::read_dir(&cache.root).unwrap().count(), 0);
     }
 }
