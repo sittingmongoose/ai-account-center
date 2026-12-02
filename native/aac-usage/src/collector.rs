@@ -68,6 +68,8 @@ pub struct Message {
     pub provider: Option<String>,
     pub tokens: Tokens,
     pub cost: f64,
+    /// The reader's inclusive resume position. Kept off the wire.
+    pub offset: Option<u64>,
 }
 
 pub struct Collector {
@@ -703,6 +705,11 @@ impl Collector {
         let resume = if same && resumable(kind) {
             prior.and_then(|prior| {
                 let through = prior.read_through()?;
+                // A reply page can end before the aggregate read stopped. Re-read the rows
+                // from the start so the unsent messages are visited too.
+                if self.messages_wanted && prior.msg_through().unwrap_or(0) < through {
+                    return None;
+                }
                 let state = prior.read_state_json();
                 Some((through, state))
             })
@@ -765,6 +772,18 @@ impl Collector {
         let Some(mut print) = self.pending.get(kind).and_then(|m| m.get(key)).cloned() else {
             return;
         };
+        if self.messages_wanted {
+            if self.messages_cut {
+                if let Some(last) = self.msg_cursor.remove(&(kind.to_owned(), key.to_owned())) {
+                    print.msg_through = Some(last.saturating_add(1));
+                    print.msg_head = None;
+                }
+            } else {
+                self.msg_cursor.remove(&(kind.to_owned(), key.to_owned()));
+                print.msg_through = Some(through);
+                print.msg_head = None;
+            }
+        }
         print.progress = Some(ReadProgress {
             through: Some(through),
             from: (from > 0).then_some(from),
@@ -1340,6 +1359,7 @@ impl Collector {
             provider: provider.map(str::to_string),
             tokens,
             cost,
+            offset,
         });
         // Only a message that was really sent moves the cursor: a message the cap dropped is
         // read again next scan (Astra/Sol L1).

@@ -278,7 +278,10 @@ pub async fn run(
                     drop(frame);
                     Err(failure)
                 }
-                Ok(()) => run_scan_request(deadline_ms, frame, &mut reader).await,
+                Ok(()) => {
+                    let body_cap = cap - raw_result_head(&id)?.len() - 2;
+                    run_scan_request(deadline_ms, frame, body_cap, &mut reader).await
+                }
             };
             match outcome {
                 Ok(raw_value) => {
@@ -376,6 +379,7 @@ fn validate_scan_envelope(
 async fn run_scan_request(
     deadline_ms: u64,
     frame: Vec<u8>,
+    body_cap: usize,
     reader: &mut (impl AsyncBufRead + Unpin),
 ) -> Result<Box<RawValue>, Failure> {
     use std::time::Duration;
@@ -400,7 +404,7 @@ async fn run_scan_request(
     };
     let work = async {
         tokio::task::yield_now().await;
-        scan::run_frame(frame).await
+        scan::run_frame(frame, body_cap).await
     };
     tokio::select! {
         biased;
@@ -419,10 +423,7 @@ async fn write_raw_result(
     // The result event `{"type":"result","protocol":1,"id":..,"value":..}` is written in three
     // parts around the answer's own text, so a scan answer is never copied into a second
     // buffer (R4). The bytes are exactly those of the serialized event.
-    let id =
-        serde_json::to_string(id).map_err(|_| Failure::new(Cause::Bug, "event encoding failed"))?;
-    let head =
-        format!("{{\"type\":\"result\",\"protocol\":{PROTOCOL_VERSION},\"id\":{id},\"value\":");
+    let head = raw_result_head(id)?;
     if head.len() + value.get().len() + 1 >= cap {
         return Err(Failure::new(Cause::OutputTooLarge, "event cap exceeded"));
     }
@@ -432,6 +433,14 @@ async fn write_raw_result(
     writer.write_all(b"}\n").await?;
     writer.flush().await?;
     Ok(())
+}
+
+fn raw_result_head(id: &str) -> Result<String, Failure> {
+    let id =
+        serde_json::to_string(id).map_err(|_| Failure::new(Cause::Bug, "event encoding failed"))?;
+    Ok(format!(
+        "{{\"type\":\"result\",\"protocol\":{PROTOCOL_VERSION},\"id\":{id},\"value\":"
+    ))
 }
 
 async fn run_request(

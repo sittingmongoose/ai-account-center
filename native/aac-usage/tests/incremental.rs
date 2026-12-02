@@ -57,6 +57,70 @@ fn fixture(home: &Path) -> std::path::PathBuf {
 }
 
 #[test]
+fn an_oversized_message_reply_keeps_its_hours_and_pages_the_remaining_messages() {
+    let home = tempfile::tempdir().unwrap();
+    fs::write(fixture(home.path()), rollout(300, 100)).unwrap();
+    let env = Env::from([
+        (
+            "CCS_HOME".into(),
+            home.path().join("ccs").to_string_lossy().into_owned(),
+        ),
+        ("HOME".into(), home.path().to_string_lossy().into_owned()),
+        ("PATH".into(), String::new()),
+    ]);
+    let request = |messages: bool, previous: Option<&Value>| {
+        let mut fingerprints = json!({});
+        if let Some(previous) = previous {
+            fingerprints["codex"] = previous["kinds"]["codex"]["fingerprints"].clone();
+        }
+        protocol::parse_request(
+            json!({"kinds":["codex"], "minDateMs":0, "messages":messages, "fingerprints":fingerprints})
+                .to_string()
+                .as_bytes(),
+        )
+        .unwrap()
+    };
+    let uncapped = protocol::scan_owned_bytes(request(true, None), home.path(), &env);
+    let whole: Value = serde_json::from_slice(&uncapped).unwrap();
+    let hours = protocol::scan_owned_bytes(request(false, None), home.path(), &env);
+    let cap = hours.len() + (uncapped.len() - hours.len()) / 3;
+    let hours: Value = serde_json::from_slice(&hours).unwrap();
+    assert_eq!(whole["messages"].as_array().unwrap().len(), 300);
+    assert!(uncapped.len() > cap);
+
+    let mut seen = std::collections::HashSet::new();
+    let mut previous = None;
+    for _ in 0..8 {
+        let bytes = protocol::scan_persistent_bounded_bytes(request(true, previous.as_ref()), home.path(), &env, cap);
+        assert!(bytes.len() <= cap, "the hours already fit in the frame");
+        let page: Value = serde_json::from_slice(&bytes).unwrap();
+        if previous.is_none() {
+            assert_eq!(page["rows"], hours["rows"]);
+            assert_eq!(page["srows"], hours["srows"]);
+            assert_eq!(page["messagesCut"], true);
+        }
+        seen.extend(
+            page["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|m| m["key"].as_str().unwrap().to_owned()),
+        );
+        if page["messagesCut"] != true {
+            break;
+        }
+        previous = Some(page);
+    }
+    let expected = whole["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["key"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(seen, expected);
+}
+
+#[test]
 fn grown_log_reads_only_the_suffix_and_replacements_read_from_zero() {
     let home = tempfile::tempdir().unwrap();
     let path = fixture(home.path());

@@ -7,7 +7,10 @@ use serde_json::value::RawValue;
 /// without allocating a second `Box<RawValue>` copy or expanding a `serde_json::Value` tree),
 /// release the stdin buffer immediately, then execute the scan and return pre-serialized JSON
 /// response bytes (R4).
-pub(crate) async fn run_frame(frame_bytes: Vec<u8>) -> Result<Box<RawValue>, Failure> {
+pub(crate) async fn run_frame(
+    frame_bytes: Vec<u8>,
+    body_cap: usize,
+) -> Result<Box<RawValue>, Failure> {
     #[derive(serde::Deserialize)]
     struct BorrowedArgs<'a> {
         #[serde(borrow)]
@@ -68,7 +71,13 @@ pub(crate) async fn run_frame(frame_bytes: Vec<u8>) -> Result<Box<RawValue>, Fai
         let home = home
             .filter(|home| home.is_dir())
             .ok_or_else(|| Failure::new(Cause::NotInstalled, "scan home is unavailable"))?;
-        let mut bytes = protocol::scan_persistent_owned_bytes(request, &home, &env);
+        let mut bytes = protocol::scan_persistent_bounded_bytes(request, &home, &env, body_cap);
+        if bytes.len() > body_cap {
+            return Err(Failure::new(
+                Cause::OutputTooLarge,
+                "scan hours exceed event cap",
+            ));
+        }
         // `RawValue::from_string` copies a text whose capacity exceeds its length; shrinking
         // first keeps the answer in one buffer (R4).
         bytes.shrink_to_fit();

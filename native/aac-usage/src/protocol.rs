@@ -698,6 +698,76 @@ impl Serialize for ScanAnswer {
     }
 }
 
+impl ScanAnswer {
+    /// Give hours and fingerprints first claim on the frame. Choose how many complete message
+    /// records fit, then rewind the fingerprint of each file with an omitted message so the
+    /// next scan visits it. This does not require a second walk of the logs.
+    fn bounded_bytes(mut self, cap: usize) -> Vec<u8> {
+        let encode = |answer: &Self| serde_json::to_vec(answer).unwrap_or_else(|_| b"{}".to_vec());
+        let full = encode(&self);
+        if !self.messages_wanted || full.len() <= cap {
+            return full;
+        }
+        drop(full);
+        self.messages_wanted = false;
+        self.messages_cut = true;
+        let base = encode(&self);
+        let reserve = b",\"messages\":[],\"messagesCut\":true".len();
+        let mut left = cap.saturating_sub(base.len() + reserve);
+        drop(base);
+        // Some readers order their aggregate rows by time. A transport page must keep each
+        // file's records in resume order, so a page boundary cannot jump an earlier offset.
+        self.messages
+            .sort_by(|a, b| (&a.kind, &a.filekey, a.offset).cmp(&(&b.kind, &b.filekey, b.offset)));
+        let mut scratch = Vec::new();
+        let mut keep = 0;
+        for message in &self.messages {
+            scratch.clear();
+            if serde_json::to_writer(&mut scratch, &MessageWire(message)).is_err() {
+                break;
+            }
+            let bytes = scratch.len() + usize::from(keep > 0);
+            if bytes > left {
+                break;
+            }
+            left -= bytes;
+            keep += 1;
+        }
+        let mut omitted = BTreeMap::new();
+        for message in &self.messages[keep..] {
+            omitted
+                .entry((&message.kind, &message.filekey))
+                .or_insert(message.offset);
+        }
+        for (kind, data) in &mut self.kinds {
+            for (file, print) in &mut data.fingerprints.fresh {
+                if let Some(offset) = omitted.get(&(&*kind, &*file)) {
+                    // Offset-based readers resume inclusively. A headless cursor also tells
+                    // the scanner to revisit this file when its bytes have not changed.
+                    print.msg_through = *offset;
+                    print.msg_head = None;
+                }
+            }
+        }
+        self.messages.truncate(keep);
+        self.messages_wanted = true;
+        let bounded = encode(&self);
+        if bounded.len() <= cap {
+            return bounded;
+        }
+        // The hour-only body can be right at the limit. If it has no room for even the cut
+        // marker, publish the hours alone and let the next pass re-read the messages.
+        self.messages_wanted = false;
+        for (_, data) in &mut self.kinds {
+            for print in data.fingerprints.fresh.values_mut() {
+                print.msg_through = None;
+                print.msg_head = None;
+            }
+        }
+        encode(&self)
+    }
+}
+
 struct OrderedKindsWireRef<'a>(&'a [(String, KindAnswer)]);
 
 impl Serialize for OrderedKindsWireRef<'_> {
@@ -1276,6 +1346,12 @@ pub fn scan_persistent_owned_bytes(request: Request, home: &Path, env: &Env) -> 
     let index = persistent_index(home, env);
     let answer = scan_inner(request, home, env, Some(&index));
     serde_json::to_vec(&answer).unwrap_or_else(|_| b"{}".to_vec())
+}
+
+/// Agent scan bounded by the available bytes inside its result frame.
+pub fn scan_persistent_bounded_bytes(request: Request, home: &Path, env: &Env, cap: usize) -> Vec<u8> {
+    let index = persistent_index(home, env);
+    scan_inner(request, home, env, Some(&index)).bounded_bytes(cap)
 }
 
 /// The logs of a resumable kind not read to their end, named so the page can say which (DESIGN
