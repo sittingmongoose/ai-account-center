@@ -12,7 +12,7 @@ use std::sync::{
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
-use tokio::sync::{Semaphore, mpsc};
+use tokio::sync::{Semaphore, mpsc, oneshot};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
@@ -1097,12 +1097,14 @@ impl Computer {
                 "deadline expired before launch",
             ));
         }
+        let supervised =
+            remote_command.is_some() && self.config.os == aac_config::OperatingSystem::Linux;
         if let Some(remote_command) = remote_command {
-            if self.config.os == aac_config::OperatingSystem::Windows {
-                command.arg(remote_command);
+            command.arg(if supervised {
+                supervise_remote_linux(&remote_command, remaining)
             } else {
-                command.arg(supervise_remote_unix(&remote_command, remaining));
-            }
+                remote_command
+            });
         }
         let probing = self.before_call()?;
         let _probe = ProbeLease {
@@ -1116,7 +1118,9 @@ impl Computer {
             .kill_on_drop(true);
         #[cfg(unix)]
         command.process_group(0);
-        let result = self.capture(&mut command, stdin, options, pipes).await;
+        let result = self
+            .capture(&mut command, stdin, options, pipes, supervised)
+            .await;
         self.after_call(&result, probing)?;
         result
     }
@@ -1181,6 +1185,7 @@ impl Computer {
         stdin: Stdin,
         options: &CallOptions,
         pipes: Option<Pipes>,
+        supervised: bool,
     ) -> Result<ProcessOutput, Failure> {
         let mut child = command.spawn().map_err(|_| {
             Failure::new(Cause::SshUnreachable, "transport process could not start")
@@ -1191,7 +1196,7 @@ impl Computer {
             .stdin
             .take()
             .ok_or_else(|| Failure::new(Cause::Bug, "missing child stdin"))?;
-        let output = child
+        let mut output = child
             .stdout
             .take()
             .ok_or_else(|| Failure::new(Cause::Bug, "missing child stdout"))?;
@@ -1202,11 +1207,12 @@ impl Computer {
         let used = Arc::new(AtomicUsize::new(0));
         let result = {
             let work = async {
+                let (confirm_start, await_start) = supervised.then(oneshot::channel).unzip();
                 let (mut controls, output_stream) = match pipes {
                     Some(pipes) => (Some(pipes.controls), Some(pipes.output)),
                     None => (None, None),
                 };
-                let send = async {
+                let send_payload = |mut input: tokio::process::ChildStdin| async move {
                     // Each part is let go once written.
                     for part in stdin.0 {
                         input.write_all((*part).as_ref()).await?;
@@ -1224,6 +1230,18 @@ impl Computer {
                     drop(input);
                     Ok::<_, std::io::Error>(())
                 };
+                let send = async {
+                    if let Some(await_start) = await_start {
+                        if await_start.await.is_err() {
+                            return Ok(());
+                        }
+                        let budget = budget_millis(
+                            options.deadline.saturating_duration_since(Instant::now()),
+                        );
+                        input.write_all(&budget.to_le_bytes()).await?;
+                    }
+                    send_payload(input).await
+                };
                 tokio::pin!(send);
                 // Exit takes priority over EPIPE. A controlled writer lives until exit and must
                 // not keep a completed child alive waiting for another control.
@@ -1239,9 +1257,34 @@ impl Computer {
                         }
                     }
                 };
-                let (stdout, stderr, status) = tokio::try_join!(
-                    capture_bytes(output, options.output_cap, used.clone(), output_stream),
-                    capture_bytes(error, options.output_cap, used, None),
+                let stdout_used = used.clone();
+                let read_stdout = async {
+                    let failure_tag = match confirm_start {
+                        Some(confirm_start) => {
+                            let tag = read_remote_start(&mut output).await?;
+                            if tag.is_some() {
+                                let _ = confirm_start.send(());
+                            }
+                            tag
+                        }
+                        None => None,
+                    };
+                    let stream = if !supervised || failure_tag.is_some() {
+                        output_stream
+                    } else {
+                        None
+                    };
+                    let bytes =
+                        capture_bytes(output, options.output_cap, stdout_used, stream).await?;
+                    Ok((failure_tag, bytes))
+                };
+                let stderr_cap =
+                    options
+                        .output_cap
+                        .saturating_add(if supervised { REMOTE_TAG_LEN } else { 0 });
+                let ((failure_tag, stdout), stderr, status) = tokio::try_join!(
+                    read_stdout,
+                    capture_bytes(error, stderr_cap, used, None),
                     wait
                 )?;
                 if status.code() == Some(255)
@@ -1259,6 +1302,35 @@ impl Computer {
                         Cause::SshUnreachable
                     };
                     return Err(Failure::new(cause, "SSH transport failed"));
+                }
+                if supervised && failure_tag.is_none() {
+                    return Err(Failure::new(
+                        Cause::SshUnreachable,
+                        "remote deadline supervisor did not start",
+                    ));
+                }
+                if failure_tag.is_some_and(|tag| stderr.ends_with(&tag)) {
+                    match status.code() {
+                        Some(124) => {
+                            return Err(Failure::new(
+                                Cause::Timeout,
+                                "remote transport deadline exceeded",
+                            ));
+                        }
+                        Some(125) => {
+                            return Err(Failure::new(
+                                Cause::SshUnreachable,
+                                "remote deadline supervisor failed",
+                            ));
+                        }
+                        _ => {}
+                    }
+                }
+                if stdout.len().saturating_add(stderr.len()) > options.output_cap {
+                    return Err(Failure::new(
+                        Cause::OutputTooLarge,
+                        "transport output cap exceeded",
+                    ));
                 }
                 Ok(ProcessOutput {
                     code: status.code(),
@@ -1351,49 +1423,35 @@ async fn capture_bytes(
     }
 }
 
-const REMOTE_UNIX_WATCHDOG: &str = r#"
-exec 3<&0 4>&1
-status=$(
-    set -m || exit 125
-    (
-        set +m
-        budget=$1
-        shift
-        (
-            trap 'kill "$!" 2>/dev/null; wait "$!"; exit 0' TERM
-            /bin/sleep "$budget" &
-            timer_status=124
-            wait "$!" || timer_status=125
-            trap '' PIPE
-            printf '%s\n' "$timer_status" 2>/dev/null
-            kill -KILL 0
-        ) </dev/null &
-        watchdog=$!
-        ("$@") <&3 >&4 3<&- 4>&-
-        command_status=$?
-        kill -TERM "$watchdog" 2>/dev/null
-        wait "$watchdog" 2>/dev/null
-        trap '' PIPE
-        printf '%s\n' "$command_status" 2>/dev/null
-        kill -KILL 0
-    ) <&3 &
-    wait "$!" 2>/dev/null
-)
-status=${status%%$'\n'*}
-exit "${status:-125}"
-"#;
+const REMOTE_READY: &[u8; 13] = b"AAC-REMOTE/1\n";
+const REMOTE_TAG_LEN: usize = 16;
+
+async fn read_remote_start(
+    input: &mut (impl AsyncRead + Unpin),
+) -> Result<Option<[u8; REMOTE_TAG_LEN]>, Failure> {
+    let mut frame = [0; REMOTE_READY.len() + REMOTE_TAG_LEN];
+    match input.read_exact(&mut frame).await {
+        Ok(_) => Ok(frame
+            .strip_prefix(REMOTE_READY)
+            .and_then(|tag| tag.try_into().ok())),
+        Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => Ok(None),
+        Err(error) => Err(Failure::from(error)),
+    }
+}
 
 fn quote_remote_unix(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
-fn supervise_remote_unix(command: &str, remaining: Duration) -> String {
-    let milliseconds = remaining.as_nanos().div_ceil(1_000_000);
+fn budget_millis(remaining: Duration) -> u64 {
+    u64::try_from(remaining.as_millis()).unwrap_or(u64::MAX)
+}
+
+fn supervise_remote_linux(command: &str, remaining: Duration) -> String {
     format!(
-        "exec /bin/bash -p -c {} aac-deadline {}.{:03} {command}",
-        quote_remote_unix(REMOTE_UNIX_WATCHDOG),
-        milliseconds / 1000,
-        milliseconds % 1000,
+        "exec /usr/bin/python3 -I -c {} aac-deadline {} {command}",
+        quote_remote_unix(include_str!("remote_deadline.py")),
+        budget_millis(remaining).max(1),
     )
 }
 

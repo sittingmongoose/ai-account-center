@@ -473,7 +473,7 @@ sys.exit(87)
         streamed.extend(chunk);
     }
     assert_eq!(streamed, result.stdout);
-    tokio::time::timeout(Duration::from_secs(2), async {
+    tokio::time::timeout(Duration::from_secs(3), async {
         while !fixture.root.path().join("survived").exists() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -547,24 +547,48 @@ seccomp.seccomp_rule_add.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_
 seccomp.seccomp_load.argtypes = [ctypes.c_void_p]
 seccomp.seccomp_release.argtypes = [ctypes.c_void_p]
 
-def deny_setpgid():
+def deny_group_setup():
     policy = seccomp.seccomp_init(0x7fff0000)
-    syscall_name = seccomp.seccomp_syscall_resolve_name(b'setpgid')
+    syscall_name = seccomp.seccomp_syscall_resolve_name(sys.argv[3].encode('ascii'))
     if not policy or syscall_name < 0 or seccomp.seccomp_rule_add(policy, 0x00050000 | errno.EPERM, syscall_name, 0) or seccomp.seccomp_load(policy):
         os._exit(126)
     seccomp.seccomp_release(policy)
     (root / 'group-filter-installed').touch()
 
-subprocess.run(['/bin/sh', '-c', sys.argv[1]], preexec_fn=deny_setpgid, check=False)
+result = subprocess.run(['/bin/sh', '-c', sys.argv[1]], preexec_fn=deny_group_setup, check=False)
 sibling.wait()
+sys.exit(result.returncode)
 "#;
     fixture.scenario(json!({"mode": "group-denied", "relay": relay}));
     let argv = ["/bin/sleep".into(), "3".into()];
     let options = CallOptions::new(Duration::from_secs(1), 1024);
     let _ = fixture.computer.execute(&argv, &[], &options).await;
     assert!(fixture.root.path().join("group-filter-installed").exists());
-    tokio::time::sleep(Duration::from_secs(1)).await;
-    assert!(fixture.root.path().join("sibling-finished").exists());
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !fixture.root.path().join("sibling-finished").exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the unrelated sibling must finish when setpgid is denied");
+
+    for denied in ["setsid", "prctl"] {
+        let fixture = Fixture::new();
+        fixture.scenario(json!({"mode": "group-denied", "relay": relay, "denied": denied}));
+        let marker = fixture.root.path().join("unsupervised-command");
+        let result = fixture
+            .computer
+            .execute(
+                &["/usr/bin/touch".into(), marker.as_os_str().into()],
+                &[],
+                &fixture.options(),
+            )
+            .await;
+        assert!(matches!(result, Err(error) if error.cause == Cause::SshUnreachable));
+        assert!(fixture.root.path().join("group-filter-installed").exists());
+        assert!(fixture.root.path().join("sibling-finished").exists());
+        assert!(!marker.exists());
+    }
 }
 
 #[tokio::test]
@@ -1096,17 +1120,12 @@ async fn l5_openssh_option_paths_with_spaces_are_one_literal_path() {
 #[tokio::test]
 async fn l5_early_exit_keeps_87_instead_of_epipe_and_does_not_open_breaker() {
     let fixture = Fixture::new();
-    let ssh = fixture.root.path().join("ssh");
-    std::fs::write(
-        &ssh,
-        "#!/bin/sh\nif [ \"$1\" = \"-G\" ]; then exit 0; fi\nexit 87\n",
-    )
-    .unwrap();
+    fixture.scenario(json!({"mode": "execute"}));
     for _ in 0..4 {
         let output = fixture
             .computer
             .execute(
-                &["fixed-launcher".into()],
+                &["/bin/sh".into(), "-c".into(), "exit 87".into()],
                 &vec![b'x'; 1024 * 1024],
                 &fixture.options(),
             )
@@ -1114,6 +1133,39 @@ async fn l5_early_exit_keeps_87_instead_of_epipe_and_does_not_open_breaker() {
             .unwrap();
         assert_eq!(output.code, Some(87));
     }
+}
+
+#[tokio::test]
+async fn remote_child_exit_codes_are_distinct_from_supervisor_failures() {
+    let fixture = Fixture::new();
+    fixture.scenario(json!({"mode": "execute"}));
+    for code in [124, 125] {
+        let output = fixture
+            .computer
+            .execute(
+                &[
+                    "/bin/sh".into(),
+                    "-c".into(),
+                    format!("printf result >&2; exit {code}").into(),
+                ],
+                &[],
+                &fixture.options(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(output.code, Some(code));
+        assert_eq!(output.stderr, b"result");
+    }
+    let missing = fixture
+        .computer
+        .execute(
+            &[fixture.root.path().join("missing-binary").into_os_string()],
+            &[],
+            &fixture.options(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(missing.code, Some(127));
 }
 
 #[tokio::test]

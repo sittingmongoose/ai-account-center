@@ -22,11 +22,22 @@ argv = sys.argv[1:]
 with (root / "trace.jsonl").open("a") as log:
     log.write(json.dumps({"tool": tool, "argv": argv, "at": time.monotonic(), "pid": os.getpid(), "event": "start"}) + "\n")
 mode = scenario.get("mode", "ok")
+ready = b"AAC-REMOTE/1\n"
+failure_tag = bytes(16)
+supervised = tool == "ssh" and argv[-1].startswith("exec /usr/bin/python3 -I -c ")
 if mode == "unreachable":
     sys.exit(255)
 if mode == "host-key":
     sys.stderr.write("Host key verification failed")
     sys.exit(255)
+if supervised and mode not in ("execute", "lost-ack", "group-denied"):
+    os.write(1, ready + failure_tag)
+    budget = bytearray()
+    while len(budget) < 8:
+        part = os.read(0, 8 - len(budget))
+        if not part:
+            sys.exit(124)
+        budget.extend(part)
 if mode == "sleep":
     time.sleep(scenario.get("seconds", 5))
 elif mode == "gate":
@@ -44,15 +55,17 @@ elif mode == "lost-ack":
     time.sleep(scenario.get("launchDelay", 0))
     remote = subprocess.Popen(
         ["/bin/sh", "-c", argv[-1]],
-        stdout=subprocess.DEVNULL,
+        stdout=subprocess.PIPE if supervised else subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         start_new_session=True,
     )
+    if supervised:
+        os.write(1, remote.stdout.read(len(ready) + len(failure_tag)))
     remote.wait()
     time.sleep(5)
 elif mode == "group-denied":
     remote = subprocess.Popen(
-        [sys.executable, "-c", scenario["relay"], argv[-1], str(root)],
+        [sys.executable, "-c", scenario["relay"], argv[-1], str(root), scenario.get("denied", "setpgid")],
         start_new_session=True,
     )
     sys.exit(remote.wait())

@@ -147,7 +147,13 @@ def main():
             command = base64.b64decode(wrapped[1]).decode("utf-16-le")
             stage = re.search(r"\$mode='(probe|run)'", command)
         else:
-            stage = re.search(r"case '(probe|run)'", shlex.split(command)[-1])
+            argv = shlex.split(command)
+            if argv[:4] == ['exec', '/usr/bin/python3', '-I', '-c'] and argv[5:6] == ['aac-deadline']:
+                os.write(1, b'AAC-REMOTE/1\n' + bytes(16))
+                if len(sys.stdin.buffer.read(8)) != 8:
+                    sys.exit(124)
+                argv = argv[7:]
+            stage = re.search(r"case '(probe|run)'", argv[-1])
         assert stage, command
         stage = stage.group(1)
         trace(host, stage, warm)
