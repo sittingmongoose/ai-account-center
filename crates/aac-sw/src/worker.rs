@@ -580,8 +580,6 @@ impl Worker {
         let _ = event.respond_with(&answer);
     }
 
-    /// Ask for one address of the new copy. Revalidate the HTTP cache for most assets. Reload scripts so a
-    /// repaired MIME header is read from a fresh 200 instead of reusing the previous header after a 304.
     async fn precache_one(self: &Shared, cache: Cache, address: String) -> JsResult<JsValue> {
         let init = RequestInit::new();
         let cache_mode = if policy::is_script_address(&address) {

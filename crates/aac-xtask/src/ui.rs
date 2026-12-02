@@ -102,7 +102,6 @@ pub fn fingerprint_inputs(root: &Path, inputs: &[String]) -> Result<Value> {
     }
     Ok(hash_rows(rows))
 }
-/// Paths hashed by the Leptos source stamp and watched by the pre-commit hook.
 fn leptos_inputs() -> Vec<String> {
     include_str!("ui-inputs.txt")
         .lines()
@@ -112,8 +111,6 @@ fn leptos_inputs() -> Vec<String> {
 }
 /// Source stamp includes shared view and number types and the embedded page tables.
 pub fn leptos_fingerprint(root: &Path) -> Result<Value> {
-    // The workspace fingerprint permits missing individual inputs, but the Leptos root itself
-    // must exist. The workspace pass checks the parents of every file for symlinks.
     fingerprint_inputs(&root.join("web-dashboard/leptos"), &[])?;
     fingerprint_inputs(root, &leptos_inputs())
 }
@@ -1125,7 +1122,6 @@ mod tests {
         }
     }
 
-    // Independently pin the tables and words compiled into the runtime.
     const EMBEDDED_TABLES: &[&str] = &[
         "config/tables/antigravity-columns.json",
         "config/tables/cursor-plans.json",

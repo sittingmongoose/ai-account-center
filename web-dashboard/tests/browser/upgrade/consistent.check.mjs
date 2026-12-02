@@ -1,6 +1,5 @@
 // Real, different packaged builds served through native Rust StaticUi (aac-http).
 // Opt in with --set previousUi=<c281 UI> --set fix1Ui=<5c206f UI>.
-// The proxy can interrupt a replacement asset or remove its Content-Type while preserving the bytes.
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
@@ -255,7 +254,6 @@ tests['a replacement script missing its MIME leaves Home usable after repair and
     repaired.status === 200 && /^(?:text|application)\/javascript(?:;|$)/i.test(repaired.headers.get('content-type') ?? '') &&
     faultyBytes.equals(repairedBytes), script, { hard: true });
 
-  // Exercise the activation message if the browser wrongly let the faulty worker wait.
   const wronglyWaiting = await activateWaiting(t.page);
   if (wronglyWaiting) {
     await t.page.waitForFunction(async (name) => !(await caches.keys()).includes(name), retained, { timeout: 15000 });
@@ -275,8 +273,6 @@ tests['a replacement script missing its MIME leaves Home usable after repair and
   await t.page.goto(origin + home, { waitUntil: 'commit' });
   await frame(t.page, 5000).catch(() => {});
   await t.page.reload({ waitUntil: 'commit' });
-  // The account-view fixture has its own coverage. Here the signed-in frame must start and leave
-  // the boot splash after the worker's handover.
   const signedIn = await t.page.waitForFunction(() => window.__aacFrame === true &&
     !!document.querySelector('.shell') && !document.querySelector('#aac-boot,.boot-splash'),
   null, { timeout: 10000 }).then(() => true, () => false);

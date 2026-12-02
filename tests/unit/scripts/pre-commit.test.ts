@@ -19,7 +19,6 @@ for (const staged of ['config/tables/providers.json', 'crates/aac-views/src/home
         fs.writeFileSync(file, contents, { mode });
       };
       write(hook, fs.readFileSync(path.join(repo, hook), 'utf8'));
-      // The release 67 hook can run the same fixture without a shared input list.
       if (fs.existsSync(path.join(repo, inputs))) write(inputs, fs.readFileSync(path.join(repo, inputs), 'utf8'));
       write('bin/hostname', '#!/bin/sh\nprintf "%s\\n" build-fixture\n', 0o755);
       write('bin/bun', '#!/bin/sh\nprintf "validator called with %s\\n" "$*"\nexit 73\n', 0o755);

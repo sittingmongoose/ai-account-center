@@ -1,7 +1,5 @@
-//! Pre-commit hook control-flow tests with a disposable Git index.
-//! Stub the validator so a failed phase proves control flow without a product build.
-
 #![cfg(unix)]
+#![allow(missing_docs)]
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;

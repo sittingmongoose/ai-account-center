@@ -292,13 +292,11 @@ pub fn is_page_address(address: &str) -> bool {
             .is_some_and(|tab| !tab.is_empty() && tab.bytes().all(|b| b.is_ascii_lowercase()))
 }
 
-/// Match the browser's JavaScript MIME essences.
+#[cfg(any(test, target_arch = "wasm32"))]
 fn is_javascript(content_type: Option<&str>) -> bool {
     let Some(content_type) = content_type else {
         return false;
     };
-    // Content-Type is a single media type. Headers.get() can join multiple values with
-    // commas, so reject a list rather than accepting a JavaScript type before a wrong one.
     let mut quoted = false;
     let mut chars = content_type.chars();
     while let Some(ch) = chars.next() {
@@ -319,7 +317,6 @@ fn is_javascript(content_type: Option<&str>) -> bool {
         .next()
         .unwrap_or_default()
         .trim_matches([' ', '\t', '\r', '\n']);
-    // https://mimesniff.spec.whatwg.org/#javascript-mime-type
     [
         "application/ecmascript",
         "application/javascript",
@@ -342,17 +339,16 @@ fn is_javascript(content_type: Option<&str>) -> bool {
     .any(|mime| essence.eq_ignore_ascii_case(mime))
 }
 
-/// Whether a precache address names a JavaScript asset, regardless of its query string.
-pub fn is_script_address(address: &str) -> bool {
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) fn is_script_address(address: &str) -> bool {
     let path = address.split('?').next().unwrap_or_default();
     path.rsplit_once('.').is_some_and(|(_, extension)| {
         extension.eq_ignore_ascii_case("js") || extension.eq_ignore_ascii_case("mjs")
     })
 }
 
-/// Whether an install-time download may stand in the new copy. Pages require HTML, scripts
-/// require a readable JavaScript MIME type, and all other assets must not be HTML.
-pub fn precacheable(
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) fn precacheable(
     address: &str,
     cacheable: bool,
     redirected: bool,
