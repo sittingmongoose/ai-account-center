@@ -44,9 +44,9 @@ The full contributor sequence is defined by
 [the CI-parity gate](../scripts/ci-parity-gate.sh) and invoked with
 `bun run validate:ci-parity`. Use the smallest relevant suite first.
 
-On a host with `AAC_NO_LOCAL_RUST_BUILD=1`, set `AAC_XTASK_BINARY` to a
-compatible `aac-xtask` binary from a build host to run `bun run test:fast`
-without Cargo. The pre-push gate runs the source guards and runs the fast
+On the VM or a host with `AAC_NO_LOCAL_RUST_BUILD=1`, set `AAC_XTASK_BINARY`
+to a compatible `aac-xtask` binary from a build host to run a bucket without
+Cargo. Copy a built `dist/` from a build host before running the slow bucket. The pre-push gate runs the source guards and runs the fast
 bucket if that binary is provided. The full gate runs the build and slow
 bucket on a build host.
 

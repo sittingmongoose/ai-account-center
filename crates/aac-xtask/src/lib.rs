@@ -18,6 +18,7 @@ pub mod wire_words;
 mod dev;
 
 use std::error::Error;
+use std::ffi::OsString;
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -33,6 +34,18 @@ impl fmt::Display for SilentExit {
 }
 
 impl Error for SilentExit {}
+
+/// Use the kernel hostname on Unix, where shell variables are often absent.
+pub(crate) fn system_hostname() -> OsString {
+    #[cfg(unix)]
+    {
+        nix::unistd::gethostname().unwrap_or_default()
+    }
+    #[cfg(not(unix))]
+    {
+        std::env::var_os("COMPUTERNAME").unwrap_or_default()
+    }
+}
 
 /// Locate the repository workspace root from the current directory or `CARGO_MANIFEST_DIR`.
 pub fn find_repo_root() -> Result<PathBuf, Box<dyn Error>> {

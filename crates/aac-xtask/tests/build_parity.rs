@@ -304,7 +304,9 @@ fn ui_fingerprint_rejects_parent_symlink() {
     fs::create_dir(dir.path().join("real")).expect("real");
     fs::write(dir.path().join("real/config.toml"), b"config").expect("file");
     symlink("real", dir.path().join(".cargo")).expect("link");
-    assert!(ui::fingerprint_inputs(dir.path(), &[".cargo/config.toml".into()]).is_err());
+    for input in [".cargo/config.toml", r".cargo\config.toml"] {
+        assert!(ui::fingerprint_inputs(dir.path(), &[input.into()]).is_err());
+    }
 }
 #[test]
 fn owner_lock_reclaims_stale_and_preserves_live_owner() {
@@ -315,10 +317,59 @@ fn owner_lock_reclaims_stale_and_preserves_live_owner() {
         .expect("owner")
         .expect("acquired");
     assert!(ui::try_owner_file(&file, 2).expect("check").is_none());
+    #[cfg(unix)]
+    assert_eq!(
+        build::read_json(&file).expect("owner record")["host"],
+        nix::unistd::gethostname()
+            .expect("kernel hostname")
+            .to_string_lossy()
+            .as_ref()
+    );
     drop(owner);
     assert!(!file.exists());
     assert!(ui::owner_is_stale(br#"{"pid":1,"acquiredAt":0}"#, 10800001));
 }
+#[cfg(unix)]
+#[test]
+fn owner_file_is_preserved_during_contention_and_reclaimed_after_process_death() {
+    use std::{
+        io::{BufRead, BufReader},
+        process::Stdio,
+    };
+    let dir = tempfile::tempdir().expect("fixture");
+    let file = dir.path().join("owner");
+    let mut child = Command::new("sh")
+        .args([
+            "-c",
+            r#"printf '{"pid":%s,"acquiredAt":0}' "$$" > owner
+printf 'ready\n'
+read -r line"#,
+        ])
+        .current_dir(dir.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("foreign owner");
+    let mut ready = String::new();
+    BufReader::new(child.stdout.take().expect("child stdout"))
+        .read_line(&mut ready)
+        .expect("owner notification");
+    assert_eq!(ready, "ready\n");
+    let record = fs::read(&file).expect("foreign record");
+    let contended = ui::try_owner_file(&file, 1).expect("check lock");
+    let held = fs::read(&file).expect("held record");
+    child.kill().expect("stop foreign owner");
+    child.wait().expect("reap foreign owner");
+    assert!(contended.is_none());
+    assert_eq!(held, record);
+    let owner = ui::try_owner_file(&file, 2)
+        .expect("reclaim")
+        .expect("new owner");
+    assert_eq!(fs::read_dir(dir.path()).expect("lock directory").count(), 1);
+    drop(owner);
+    assert!(ui::owner_is_stale(br#"{"pid":0,"acquiredAt":0}"#, 2));
+}
+
 #[test]
 fn pinned_lock_accepts_current_versions() {
     ui::assert_pins(&root().join("web-dashboard/leptos")).expect("current pins");

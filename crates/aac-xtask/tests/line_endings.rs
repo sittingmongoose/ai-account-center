@@ -2,7 +2,7 @@
 //! its Node duplicate (scripts/check-line-endings.js) was removed.
 use std::{fs, path::Path};
 
-fn write(root: &Path, relative: &str, text: &str) {
+fn write(root: &Path, relative: &str, text: impl AsRef<[u8]>) {
     let file = root.join(relative);
     fs::create_dir_all(file.parent().expect("fixture parent")).expect("fixture directory");
     fs::write(file, text).expect("fixture file");
@@ -33,6 +33,11 @@ fn finds_packaged_crlf_bridges_and_leaves_lf_files_and_dependencies_alone() {
         "export {};\r\n",
     );
     write(root, "scripts/account-usage/plan_usage.py", "value = 1\n");
+    write(
+        root,
+        "native/aac-usage/aac-usage-scan",
+        b"\x7fELF\x02\x01\x01\0arbitrary bytes\r\n",
+    );
     assert_eq!(
         aac_xtask::guards::crlf(root).expect("scan"),
         vec![

@@ -12,6 +12,5 @@ test('the spec inventory, shared tables, file policy and number vectors agree', 
   runCaptured('node', ['tests/spec/run.mjs'], {
     cwd: fileURLToPath(new URL('../../..', import.meta.url)),
     timeout: 120_000,
-    env: { ...process.env, AAC_NO_LOCAL_RUST_BUILD: '1' },
   });
 }, 125_000);

@@ -19,6 +19,8 @@ AAC_RUST_PUBLIC_BINARY=/path/to/aac-http node tests/spec/run.mjs   # adds the na
   the Antigravity column copies and the native bars).
 - `cargo run -p aac-xtask -- check one-file-policy`: no raw file mechanics outside `aac-files`
   (the retained Node oracle is `crates/aac-xtask/tests/oracles/one-file-policy.mjs`).
+  On the VM or with `AAC_NO_LOCAL_RUST_BUILD=1`, this step uses `AAC_XTASK_BINARY` and reports
+  a skip if that binary is unavailable. The bucket runner supplies its own path.
 - `read-number-vectors.mjs`: the shared number formatting vectors.
 - With `AAC_RUST_PUBLIC_BINARY`: `m6-tray-parity.ts` and `m6-public-contract.ts`, which replay the
   recorded route contracts (`routes.json`, `contract/`) for every caller role against the binary

@@ -113,14 +113,14 @@ pub fn fingerprint_inputs(root: &Path, inputs: &[String]) -> Result<Value> {
     }
     Ok(hash_rows(rows))
 }
-/// The tables `web-dashboard/leptos/src/page_tables.rs` compiles into the runtime, and the transport words
-/// `web-dashboard/leptos/src/transport.rs` compiles in, each one an input of the build: a table-only or
-/// words-only edit must roll the source stamp, or a stale bundle validates.
+/// The tables and words compiled into the runtime. Editing any of these inputs must roll the
+/// source stamp so a stale bundle cannot validate.
 pub const EMBEDDED_TABLES: &[&str] = &[
     "config/tables/antigravity-columns.json",
     "config/tables/cursor-plans.json",
     "crates/aac-views/src/pricing/data.json",
     "config/words/transport.json",
+    "config/words/claude-open.json",
 ];
 /// Every path the page's source stamp hashes, relative to the checkout: the crate's own inputs,
 /// the shared view and number types it compiles against, the provider tables, and the tables the
@@ -135,8 +135,9 @@ fn leptos_inputs() -> Vec<String> {
         [
             "web-dashboard/public/computers.json",
             "Cargo.toml",
-            // The service worker resolves dependencies against the workspace lockfile.
+            // The service worker uses the workspace lockfile and toolchain.
             "Cargo.lock",
+            "rust-toolchain.toml",
             "crates/aac-api/Cargo.toml",
             "crates/aac-api/src",
             "crates/aac-num/Cargo.toml",
@@ -440,7 +441,7 @@ pub fn owner_is_stale(text: &[u8], now: u64) -> bool {
 pub fn try_owner_file(file: &Path, now: u64) -> Result<Option<OwnerLock>> {
     fs::create_dir_all(file.parent().ok_or("Missing lock parent")?)?;
     let record = serde_json::to_vec(
-        &json!({"pid":std::process::id(),"startTicks":start_ticks(std::process::id()),"acquiredAt":now,"host":std::env::var("HOSTNAME").or_else(|_|std::env::var("COMPUTERNAME")).unwrap_or_default()}),
+        &json!({"pid":std::process::id(),"startTicks":start_ticks(std::process::id()),"acquiredAt":now,"host":crate::system_hostname().to_string_lossy()}),
     )?;
     for _ in 0..2 {
         match fs::OpenOptions::new()
@@ -483,30 +484,48 @@ pub fn try_owner_file(file: &Path, now: u64) -> Result<Option<OwnerLock>> {
 }
 fn wait_for_build_lock<T>(
     wait: std::time::Duration,
-    mut try_acquire: impl FnMut() -> Result<Option<T>>,
+    try_acquire: impl FnMut() -> Result<Option<T>>,
 ) -> Result<T> {
-    use std::time::{Duration, Instant};
-    let start = Instant::now();
+    let start = std::time::Instant::now();
+    wait_for_build_lock_with(
+        wait,
+        try_acquire,
+        || start.elapsed(),
+        std::thread::sleep,
+        |elapsed| {
+            println!(
+                "[i] Waiting for the UI build lane: another release wasm build is running ({:.0}s of {:.0}s).",
+                elapsed.as_secs_f64(),
+                wait.as_secs_f64()
+            );
+        },
+    )
+}
+
+fn wait_for_build_lock_with<T>(
+    wait: std::time::Duration,
+    mut try_acquire: impl FnMut() -> Result<Option<T>>,
+    elapsed: impl Fn() -> std::time::Duration,
+    mut sleep: impl FnMut(std::time::Duration),
+    mut notice: impl FnMut(std::time::Duration),
+) -> Result<T> {
+    use std::time::Duration;
     let mut next_notice = Duration::from_secs(60);
     loop {
         if let Some(guard) = try_acquire()? {
             return Ok(guard);
         }
-        let elapsed = start.elapsed();
+        let elapsed = elapsed();
         if elapsed >= wait {
             return Err(
                 "UI build lane busy (another release wasm build is running); retry later".into(),
             );
         }
         if elapsed >= next_notice {
-            println!(
-                "[i] Waiting for the UI build lane: another release wasm build is running ({:.0}s of {:.0}s).",
-                elapsed.as_secs_f64(),
-                wait.as_secs_f64()
-            );
+            notice(elapsed);
             next_notice += Duration::from_secs(60);
         }
-        std::thread::sleep(Duration::from_secs(3).min(wait.saturating_sub(elapsed)));
+        sleep(Duration::from_secs(3).min(wait.saturating_sub(elapsed)));
     }
 }
 
@@ -1040,6 +1059,48 @@ mod tests {
     }
 
     #[test]
+    fn build_lock_retries_and_notices_once_per_minute() {
+        use std::{cell::Cell, time::Duration};
+        let elapsed = Cell::new(Duration::ZERO);
+        let mut attempts = 0;
+        let mut notices = Vec::new();
+        let acquired = wait_for_build_lock_with(
+            Duration::from_secs(126),
+            || {
+                attempts += 1;
+                Ok((elapsed.get().as_secs() == 123).then_some("owner"))
+            },
+            || elapsed.get(),
+            |delay| elapsed.set(elapsed.get() + delay),
+            |time| notices.push(time.as_secs()),
+        )
+        .expect("lock became available");
+        assert_eq!(acquired, "owner");
+        assert_eq!(attempts, 42);
+        assert_eq!(notices, [60, 120]);
+    }
+
+    #[test]
+    fn lock_timeout_preserves_the_live_owner_record() {
+        use std::{cell::Cell, time::Duration};
+        let fixture = tempfile::tempdir().expect("lock directory");
+        let path = fixture.path().join("owner");
+        let _owner = try_owner_file(&path, 0).expect("lock").expect("new owner");
+        let record = fs::read(&path).expect("owner record");
+        let elapsed = Cell::new(Duration::ZERO);
+        let result = wait_for_build_lock_with(
+            Duration::from_secs(5),
+            || try_owner_file(&path, elapsed.get().as_millis() as u64),
+            || elapsed.get(),
+            |delay| elapsed.set(elapsed.get() + delay),
+            |_| panic!("no notice is due"),
+        );
+        assert!(matches!(result, Err(error) if error.to_string().contains("lane busy")));
+        assert_eq!(elapsed.get(), Duration::from_secs(5));
+        assert_eq!(fs::read(&path).expect("unchanged owner record"), record);
+    }
+
+    #[test]
     fn ui_build_requires_the_pinned_rust_patch() {
         for version in ["rustc 1.98.9", "rustc 1.99.0"] {
             assert!(
@@ -1172,6 +1233,34 @@ mod tests {
             );
         }
         fs::remove_dir_all(&root).expect("fixture");
+    }
+
+    #[test]
+    fn the_workspace_toolchain_and_claude_open_words_each_roll_the_source_stamp() {
+        let fixture = tempfile::tempdir().expect("fixture");
+        let root = fixture.path();
+        fs::create_dir_all(root.join("web-dashboard/leptos")).expect("Leptos input root");
+        for (relative, original, changed) in [
+            (
+                "rust-toolchain.toml",
+                "[toolchain]\nchannel = '1.99.1'",
+                "[toolchain]\nchannel = '1.99.2'",
+            ),
+            (
+                "config/words/claude-open.json",
+                "{\"label\":\"Open\"}",
+                "{\"label\":\"Continue\"}",
+            ),
+        ] {
+            let file = root.join(relative);
+            fs::create_dir_all(file.parent().expect("parent")).expect("fixture directory");
+            fs::write(&file, original).expect("original input");
+            let baseline = leptos_fingerprint(root).expect("baseline");
+            fs::write(&file, changed).expect("changed input");
+            let updated = leptos_fingerprint(root).expect("updated fingerprint");
+            assert_ne!(baseline["sha256"], updated["sha256"], "{relative}");
+            assert_eq!(baseline["files"], updated["files"], "{relative}");
+        }
     }
 
     /// `web-dashboard/leptos/src/transport.rs` compiles `config/words/transport.json` into the runtime (the sign-in

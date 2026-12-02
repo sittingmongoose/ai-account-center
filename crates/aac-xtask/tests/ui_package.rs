@@ -85,6 +85,130 @@ fn is_worker(path: &Value) -> bool {
     )
 }
 
+#[cfg(unix)]
+#[test]
+fn ui_build_uses_the_expected_wasm_pack_arguments_and_cache_paths() {
+    use std::{os::unix::fs::PermissionsExt, process::Command};
+
+    let fixture = fixture();
+    let root = fixture.path();
+    write(root, "Cargo.toml", "[workspace]\n");
+    write(root, "config/tables/providers.json", "{}");
+    let home = root.join("home");
+    let xdg = root.join("xdg-cache");
+    let explicit = root.join("explicit wasm target");
+    let log = root.join("wasm-pack-log");
+
+    for (tool, script) in [
+        ("rustc", "echo 'rustc 1.99.1 (fixture)'"),
+        ("rustup", "echo 'wasm32-unknown-unknown'"),
+        (
+            "wasm-pack",
+            r#"
+if [ "$1" = '--version' ]; then
+    echo 'wasm-pack 0.15.1'
+else
+    printf '%s\n' "$CARGO_TARGET_DIR" "$@" >> "$WASM_PACK_LOG"
+fi"#,
+        ),
+    ] {
+        let relative = format!("bin/{tool}");
+        write(root, &relative, format!("#!/bin/sh\nset -eu\n{script}\n"));
+        fs::set_permissions(root.join(relative), fs::Permissions::from_mode(0o700))
+            .expect("tool mode");
+    }
+
+    for (cache, target, expected_base) in [
+        (None, None, home.join(".cache")),
+        (Some(&xdg), None, xdg.clone()),
+        (Some(&xdg), Some(&explicit), xdg.clone()),
+    ] {
+        let mut build = Command::new(env!("CARGO_BIN_EXE_aac-xtask"));
+        build
+            .args(["build", "ui"])
+            .current_dir(root)
+            .env_clear()
+            .env("HOME", &home)
+            .env("PATH", root.join("bin"))
+            .env("WASM_PACK_LOG", &log);
+        if let Some(cache) = cache {
+            build.env("XDG_CACHE_HOME", cache);
+        }
+        if let Some(target) = target {
+            build.env("CARGO_TARGET_DIR", target);
+        }
+        let result = build.output().expect("fixture build");
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let calls = fs::read_to_string(&log).expect("wasm-pack calls");
+        let default = expected_base.join("ai-account-center/cargo-target-wasm");
+        let expected = target.unwrap_or(&default).to_string_lossy();
+        let leptos = root.join("web-dashboard/leptos");
+        let worker = root.join(ui::SW_CRATE);
+        let leptos = leptos.to_string_lossy();
+        let worker = worker.to_string_lossy();
+        assert_eq!(
+            calls.lines().collect::<Vec<_>>(),
+            [
+                expected.as_ref(),
+                "build",
+                leptos.as_ref(),
+                "--release",
+                "--target",
+                "web",
+                "--out-dir",
+                "pkg",
+                "--out-name",
+                "aac_web",
+                "--",
+                "--locked",
+                expected.as_ref(),
+                "build",
+                worker.as_ref(),
+                "--release",
+                "--target",
+                "no-modules",
+                "--out-dir",
+                "pkg",
+                "--out-name",
+                "aac_sw",
+                "--no-typescript",
+                "--",
+                "--locked",
+            ]
+        );
+        fs::remove_file(&log).expect("clear calls");
+    }
+}
+
+#[test]
+fn precompression_skips_incompressible_wasm_and_png() {
+    let fixture = tempfile::tempdir().expect("assets");
+    let root = fixture.path();
+    let mut seed = 123_456_789u32;
+    let random: Vec<_> = (0..4096)
+        .map(|_| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            (seed >> 24) as u8
+        })
+        .collect();
+    write(root, "incompressible.wasm", random);
+    write(root, "image.png", [0; 4096]);
+    write(root, "compressible.wasm", [0; 4096]);
+    let variants = ui::precompress_ui(root).expect("precompress");
+    assert_eq!(variants.len(), 2);
+    assert!(
+        variants
+            .iter()
+            .all(|entry| entry["path"] == "compressible.wasm")
+    );
+}
+
 #[test]
 fn precache_matches_the_legacy_pages_and_versioned_public_assets() {
     let files = [

@@ -60,6 +60,7 @@ pub fn read_source(root: &Path) -> Option<Value> {
             "lib",
             "config",
             "crates",
+            "native",
             "Cargo.toml",
             "Cargo.lock",
             "rust-toolchain.toml",

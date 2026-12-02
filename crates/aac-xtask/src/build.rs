@@ -821,8 +821,8 @@ fn build_native(root: &Path, kind: Kind) -> Result<()> {
     };
     let target = local_target()?;
     let output = target_dir(&cwd);
-    let nas = std::env::var("HOSTNAME").unwrap_or_default() == "ubuntu-agent-nas1";
-    if nas && kind == Kind::Agent {
+    let nas_agent = kind == Kind::Agent && crate::system_hostname() == "ubuntu-agent-nas1";
+    if nas_agent {
         loop {
             let text = fs::read_to_string("/proc/meminfo")?;
             let kb = text
@@ -840,12 +840,8 @@ fn build_native(root: &Path, kind: Kind) -> Result<()> {
             std::thread::sleep(std::time::Duration::from_secs(30));
         }
     }
-    let mut command = Command::new(if nas && kind == Kind::Agent {
-        "nice"
-    } else {
-        "cargo"
-    });
-    if nas && kind == Kind::Agent {
+    let mut command = Command::new(if nas_agent { "nice" } else { "cargo" });
+    if nas_agent {
         command.args(["-n", "19", "cargo"]);
     }
     command.args(["build", "--release", "--locked"]);
@@ -1032,6 +1028,19 @@ mod tests {
         )
         .expect("fixture");
         (dir.join("manifest.json"), file)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_local_scanner_without_its_manifest_cannot_run() {
+        let fixture = tempfile::tempdir().expect("source root");
+        let root = fixture.path();
+        let dir = root.join("dist/native/aac-usage");
+        let target = local_target().expect("target");
+        fs::create_dir_all(dir.join(target)).expect("scanner directory");
+        let executed = runnable_scanner(&dir.join(target).join(Kind::Usage.binary(target)));
+        assert!(verify_local_dist(root, &dir).is_err());
+        assert!(!executed.exists());
     }
 
     /// Sol review, Medium 3: the version probe runs the scanner, so the manifest entry, containment

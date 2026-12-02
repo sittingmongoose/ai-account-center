@@ -1,12 +1,13 @@
 // Select the Rust runner for Bun's cross-platform package scripts.
 import { spawnSync } from 'node:child_process';
+import { hostname } from 'node:os';
 import { resolve } from 'node:path';
 
 const prebuilt = process.env.AAC_XTASK_BINARY;
 const args = process.argv.slice(2);
 
-if (!prebuilt && process.env.AAC_NO_LOCAL_RUST_BUILD === '1') {
-  console.log(`[!] Skipping test:${args[0]}: AAC_NO_LOCAL_RUST_BUILD=1 and no AAC_XTASK_BINARY was provided.`);
+if (!prebuilt && (hostname() === 'ubuntuserver' || process.env.AAC_NO_LOCAL_RUST_BUILD === '1')) {
+  console.log(`[!] Skipping test:${args[0]}: local Rust builds are disabled and no AAC_XTASK_BINARY was provided.`);
 } else {
   const [command, ...commandArgs] = prebuilt
     ? [resolve(prebuilt), 'test', ...args]

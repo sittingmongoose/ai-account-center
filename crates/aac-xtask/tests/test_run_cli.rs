@@ -215,34 +215,36 @@ exit 1
 }
 
 #[test]
-fn missing_dist_uses_the_server_build_when_local_rust_builds_are_disabled() {
+fn a_no_build_host_requires_existing_dist_and_passes_the_prebuilt_runner_to_bun() {
     let workspace = Workspace::new();
     workspace.write("tests/npm/suite.test.ts", BUN_SUITE);
     workspace.fake_bun(
         r#"
 printf '%s\n' "$*" >> calls
-case "$*" in
-  'run build:server')
-    mkdir dist
-    printf '{}\n' > dist/build-info.json
-    ;;
-  'test --max-concurrency=1 ./tests/npm/suite.test.ts')
-    test -f dist/build-info.json
-    echo "Ran 1 test across 1 file"
-    ;;
-  *) exit 42 ;;
-esac
+test "$AAC_XTASK_BINARY" = "$EXPECTED_XTASK"
+test "$*" = 'test --max-concurrency=1 ./tests/npm/suite.test.ts'
+test -f dist/build-info.json
+echo "Ran 1 test across 1 file"
 "#,
     );
-    let result = workspace
-        .command("slow")
-        .env("AAC_NO_LOCAL_RUST_BUILD", "1")
-        .output()
-        .expect("run slow bucket");
+    let run = || {
+        workspace
+            .command("slow")
+            .env("AAC_NO_LOCAL_RUST_BUILD", "1")
+            .env("EXPECTED_XTASK", env!("CARGO_BIN_EXE_aac-xtask"))
+            .output()
+            .expect("run slow bucket")
+    };
 
+    let missing = run();
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(!workspace.root().join("calls").exists(), "Bun was started");
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("needs dist/build-info.json"));
+
+    workspace.write("dist/build-info.json", "{}");
+    assert_success(&run());
     assert_eq!(
         workspace.calls(),
-        "run build:server\ntest --max-concurrency=1 ./tests/npm/suite.test.ts\n"
+        "test --max-concurrency=1 ./tests/npm/suite.test.ts\n"
     );
-    assert_success(&result);
 }

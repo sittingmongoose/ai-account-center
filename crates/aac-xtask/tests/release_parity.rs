@@ -666,42 +666,30 @@ fn bundle_complete_fixture_oracle() {
     );
     fs::write(dir.join("app/app.css"), b"body{}").expect("fixture");
     fs::write(dir.join("sw.js"), original_sw.clone()).expect("fixture");
-    // The shell file the frame head links keeps its own gzipped cap (32 KiB).
-    {
-        let (file, bytes) = ("status-bar.css", 40 * 1024usize);
-        fs::write(dir.join("status-bar.css"), b"body{}").expect("fixture");
+    // The app entry and the stylesheet the frame links keep their own gzipped caps.
+    for (file, max) in [("app/index.html", 64 * 1024), ("status-bar.css", 32 * 1024)] {
+        let path = dir.join(file);
+        let original = fs::read(&path).expect("fixture");
         let mut seed = 987_654_321u32;
-        let big = (0..bytes)
-            .map(|_| {
-                seed ^= seed << 13;
-                seed ^= seed >> 17;
-                seed ^= seed << 5;
-                (seed >> 24) as u8
-            })
-            .collect::<Vec<_>>();
-        fs::write(dir.join(file), &big).expect("fixture");
-        let list = aac_xtask::ui::precache_list(
-            &aac_xtask::ui::list_files(&dir).expect("fixture"),
-            b"body{}",
-        );
-        fs::write(
-            dir.join("sw.js"),
-            format!(
-                "var BUILD_ID = '{shell}';\nvar PRECACHE = {};",
-                serde_json::to_string(&list).expect("fixture")
-            ),
-        )
-        .expect("fixture");
-        modes(&dir);
+        let mut big = original.clone();
+        big.extend((0..max * 2).map(|_| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            32 + (seed % 95) as u8
+        }));
+        fs::write(&path, &big).expect("fixture");
         let message = format!("Bundle entry too large: {file}");
+        let budget = format!("(max: {max} bytes).");
+        let error = bundle::verify(&dir)
+            .expect_err("an oversized shell file must be rejected")
+            .to_string();
         assert!(
-            bundle::verify(&dir)
-                .expect_err("an oversized shell file must be rejected")
-                .to_string()
-                .starts_with(&message)
+            error.starts_with(&message) && error.ends_with(&budget),
+            "{error}"
         );
+        fs::write(path, original).expect("restore");
     }
-    fs::write(dir.join("status-bar.css"), b"body{}").expect("fixture");
     fs::write(dir.join("sw.js"), original_sw).expect("fixture");
     let variants = aac_xtask::ui::precompress_ui(&dir).expect("fixture");
     assert!(!variants.is_empty());
@@ -1270,6 +1258,9 @@ fn source_dirty_follows_only_package_inputs() {
     ]);
     fs::create_dir_all(dir.join("scripts")).expect("fixture");
     fs::write(dir.join("scripts/a.js"), "x").expect("fixture");
+    fs::create_dir_all(dir.join("native/aac-usage/src")).expect("fixture");
+    let scanner = dir.join("native/aac-usage/src/main.rs");
+    fs::write(&scanner, "fn main() {}\n").expect("fixture");
     git(&["add", "."]);
     git(&[
         "-c",
@@ -1287,6 +1278,14 @@ fn source_dirty_follows_only_package_inputs() {
     fs::create_dir_all(dir.join("src")).expect("fixture");
     fs::write(dir.join("src/server.ts"), "x").expect("fixture");
     fs::write(dir.join("tsconfig.json"), "{}").expect("fixture");
+    assert_eq!(dirty(), json!(false));
+    fs::write(&scanner, "fn main() { /* modified */ }\n").expect("fixture");
+    assert_eq!(dirty(), json!(true));
+    assert_eq!(
+        lineage::record(&dir, &dir.join("dist")).expect("record")["dirty"],
+        true
+    );
+    git(&["restore", "--", "native"]);
     assert_eq!(dirty(), json!(false));
     fs::write(dir.join("scripts/b.js"), "x").expect("fixture");
     assert_eq!(dirty(), json!(true));

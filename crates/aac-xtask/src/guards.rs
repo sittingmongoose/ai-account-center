@@ -198,10 +198,16 @@ pub fn crlf(root: &Path) -> Result<Vec<String>> {
         rx(r"\.(py|js|cjs|mjs|ts|rs|json|md|sh|ps1|cs|txt|toml|yaml|yml|html|css|svg)$|^[^.]+$");
     let mut found = Vec::new();
     for p in files {
-        if text.is_match(&p.file_name().unwrap_or_default().to_string_lossy())
-            && fs::metadata(&p)?.len() <= 16 * 1024 * 1024
-            && fs::read(&p)?.windows(2).any(|b| b == b"\r\n")
-        {
+        let name = p.file_name().unwrap_or_default().to_string_lossy();
+        if !text.is_match(&name) || fs::metadata(&p)?.len() > 16 * 1024 * 1024 {
+            continue;
+        }
+        let bytes = fs::read(&p)?;
+        // Extensionless scripts are shipped, but native scanner binaries can also land here.
+        if !name.contains('.') && bytes.contains(&0) {
+            continue;
+        }
+        if bytes.windows(2).any(|b| b == b"\r\n") {
             found.push(p.strip_prefix(root)?.to_string_lossy().replace('\\', "/"));
         }
     }

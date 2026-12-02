@@ -237,6 +237,39 @@ mod tests {
     }
 
     #[test]
+    fn editing_the_computer_registry_makes_an_existing_pin_stale() {
+        let root = fixture_root();
+        let path = root.path();
+        let target = "x86_64-unknown-linux-gnu";
+        let registry = path.join("web-dashboard/public/computers.json");
+        fs::create_dir_all(registry.parent().expect("registry folder")).expect("fixture");
+        write_json(&registry, &json!({"computers":[]})).expect("registry");
+        write_json(
+            &path.join("config/agent-artifacts.json"),
+            &json!({"artifacts":[{"target":target,"file":"dist/agent/x86_64-unknown-linux-gnu/aac-agent","sha256":"pinnedsha","version":"1"}]}),
+        )
+        .expect("catalog");
+        let source = check(path, path).expect("current source").source_sha256;
+        write_json(
+            &path
+                .join("crates/aac-agent/prebuilt")
+                .join(target)
+                .join("aac-agent.json"),
+            &json!({"sourceSha256":source,"sha256":"pinnedsha"}),
+        )
+        .expect("note");
+        assert_eq!(
+            check(path, path).expect("check").rows[0].state,
+            PinState::Pinned
+        );
+        write_json(&registry, &json!({"computers":[{"id":"fixture"}]})).expect("new registry");
+        assert_eq!(
+            check(path, path).expect("check").rows[0].state,
+            PinState::Stale
+        );
+    }
+
+    #[test]
     fn a_catalog_with_no_agent_cannot_pass() {
         let root = fixture_root();
         write_json(

@@ -194,6 +194,24 @@ fn refuses_a_linked_crate_or_a_dangling_link_among_the_inputs() {
     assert_refused(&root, "symlinks");
 }
 
+#[cfg(unix)]
+#[test]
+fn refuses_linked_public_inputs() {
+    use std::os::unix::fs::symlink;
+    let (_tmp, root) = fixture();
+    package(&root);
+    let public = root.join("web-dashboard/public");
+    let computers = public.join("computers.json");
+    symlink(public.join("sw.js"), &computers).expect("linked computer registry");
+    assert_refused(&root, "symlinks");
+    fs::remove_file(computers).expect("unlink registry");
+
+    let real = root.join("web-dashboard/moved-public");
+    fs::rename(&public, &real).expect("move public inputs");
+    symlink(&real, &public).expect("linked public directory");
+    assert_refused(&root, "symlinks");
+}
+
 #[test]
 fn validates_current_inputs_without_rewriting_the_package() {
     let (_tmp, root) = fixture();

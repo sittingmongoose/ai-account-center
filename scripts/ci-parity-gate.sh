@@ -94,7 +94,10 @@ if [[ "$(hostname)" == "ubuntuserver" || "${AAC_NO_LOCAL_RUST_BUILD:-}" == "1" ]
     if git show-ref --verify --quiet "refs/remotes/origin/$BASE_BRANCH"; then
       if [[ -z "$(git diff --name-only "origin/$BASE_BRANCH...HEAD" -- crates/ Cargo.toml Cargo.lock 2>/dev/null || true)" ]]; then
         echo "[i] No Rust change on this branch and installed natives exist ($M0_BIN); running M0 against them..."
-        AAC_RUST_PUBLIC_BINARY="$M0_BIN" bun test tests/integration/web-server/m0-spec.test.ts
+        AAC_NO_LOCAL_RUST_BUILD=1 AAC_RUST_PUBLIC_BINARY="$M0_BIN" bun test tests/integration/web-server/m0-spec.test.ts
+        if [[ -z "${AAC_XTASK_BINARY:-}" ]]; then
+          echo "    One-file policy NOT CHECKED: no AAC_XTASK_BINARY was provided."
+        fi
         echo "[OK] M0 passed against the installed natives; $M0_STEPS were checked here."
       else
         echo "[!] No local Rust builds on this machine ($(hostname)): $M0_STEPS and the build, cargo and test steps are NOT CHECKED here."

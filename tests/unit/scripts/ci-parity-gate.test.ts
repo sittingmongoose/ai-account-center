@@ -37,6 +37,11 @@ function withFixture(
     for (const script of ['ci-parity-gate.sh', 'test-bucket.mjs']) {
       write(`scripts/${script}`, fs.readFileSync(path.join(root, 'scripts', script), 'utf8'));
     }
+    write('tests/spec/run.mjs', fs.readFileSync(path.join(root, 'tests/spec/run.mjs'), 'utf8'));
+    for (const script of ['inventory.mjs', 'read-number-vectors.mjs']) {
+      write(`tests/spec/${script}`, `import { appendFileSync } from 'node:fs'; appendFileSync('calls', '${script}\\n');`);
+    }
+    write('tests/spec/tables.test.ts', "import { test } from 'bun:test'; test('placeholder', () => {});");
     write('scripts/personal-detail-guard.js', "require('node:fs').appendFileSync('calls', 'personal guard\\n');");
     write('bin/git', '#!/bin/sh\n[ "$1" = rev-parse ] && printf "fixture\\n"\nexit 0\n', 0o700);
     write('bin/hostname', '#!/bin/sh\nprintf "fixture-host\\n"\n', 0o700);
@@ -86,7 +91,7 @@ fi
     };
     check({
       run: (entry, extra = {}) =>
-        spawnSync(process.execPath, ['run', entry], {
+        spawnSync(process.execPath, entry === 'spec' ? ['tests/spec/run.mjs'] : ['run', entry], {
           cwd: dir,
           env: { ...env, ...extra },
           encoding: 'utf8',
@@ -148,5 +153,23 @@ posixTest('the build host resolves the runner before clearing the fixture enviro
       'xtask test slow',
     ]);
     expect(result.status).toBe(0);
+  });
+});
+
+posixTest('the spec runner avoids Cargo on a no-build host and uses the supplied binary when present', () => {
+  withFixture(({ run, calls }) => {
+    const result = run('spec');
+    expect(result.status).toBe(0);
+    expect(result.stderr).toContain('One-file policy NOT CHECKED');
+    expect(calls()).toEqual(['inventory.mjs', 'read-number-vectors.mjs']);
+
+    const prebuilt = run('spec', { AAC_XTASK_BINARY: 'bin/prebuilt xtask' });
+    expect(prebuilt.status).toBe(0);
+    expect(prebuilt.stderr).not.toContain('One-file policy NOT CHECKED');
+    expect(calls().slice(2)).toEqual([
+      'inventory.mjs',
+      'xtask check one-file-policy',
+      'read-number-vectors.mjs',
+    ]);
   });
 });

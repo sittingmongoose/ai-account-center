@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const PHASES: [&str; 1] = ["ui:validate"];
+const UI_PATH: &str = "web-dashboard/leptos/src/lib.rs";
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -31,6 +32,7 @@ fn run_hook(
     extra_env: &[(&str, &str)],
     built_ui: bool,
     host: &str,
+    staged_path: &str,
 ) -> HookResult {
     let dir = tempfile::tempdir().expect("fixture home");
     let scratch = dir.path();
@@ -45,7 +47,7 @@ fn run_hook(
     );
     write_tool(
         "git",
-        "#!/bin/sh\nprintf \"%s\\n\" \"web-dashboard/leptos/src/lib.rs\"\n",
+        &format!("#!/bin/sh\nprintf \"%s\\n\" \"{staged_path}\"\n"),
     );
     write_tool(
         "hostname",
@@ -91,14 +93,14 @@ fn run_hook(
 
 #[test]
 fn pre_commit_stops_after_ui_validate_fails() {
-    let result = run_hook("ui:validate", &[], true, "build-host");
+    let result = run_hook("ui:validate", &[], true, "build-host", UI_PATH);
     assert_eq!(result.status, Some(17));
     assert_eq!(result.phases, PHASES);
 }
 
 #[test]
 fn pre_commit_accepts_successful_source_and_ui_checks() {
-    let result = run_hook("", &[], true, "build-host");
+    let result = run_hook("", &[], true, "build-host", UI_PATH);
     assert_eq!(result.status, Some(0), "{}", result.output);
     assert_eq!(result.phases, PHASES);
 }
@@ -107,7 +109,13 @@ fn pre_commit_accepts_successful_source_and_ui_checks() {
 // husky-hook-vm: three lanes had a plain git commit start a cargo build on the VM).
 #[test]
 fn pre_commit_never_builds_on_a_machine_that_opts_out_of_local_rust() {
-    let result = run_hook("", &[("AAC_NO_LOCAL_RUST_BUILD", "1")], true, "build-host");
+    let result = run_hook(
+        "",
+        &[("AAC_NO_LOCAL_RUST_BUILD", "1")],
+        true,
+        "build-host",
+        UI_PATH,
+    );
     assert_eq!(result.status, Some(0), "{}", result.output);
     assert!(result.phases.is_empty());
     assert!(result.output.contains("NOT CHECKED"), "{}", result.output);
@@ -120,7 +128,7 @@ fn pre_commit_never_builds_on_a_machine_that_opts_out_of_local_rust() {
 
 #[test]
 fn pre_commit_never_builds_on_the_landing_vm() {
-    let result = run_hook("", &[], true, "ubuntuserver");
+    let result = run_hook("", &[], true, "ubuntuserver", UI_PATH);
     assert_eq!(result.status, Some(0), "{}", result.output);
     assert!(result.phases.is_empty());
     assert!(result.output.contains("ubuntuserver"), "{}", result.output);
@@ -128,8 +136,15 @@ fn pre_commit_never_builds_on_the_landing_vm() {
 
 #[test]
 fn pre_commit_warns_instead_of_building_without_dist_ui() {
-    let result = run_hook("", &[], false, "build-host");
+    let result = run_hook("", &[], false, "build-host", UI_PATH);
     assert_eq!(result.status, Some(0), "{}", result.output);
     assert!(result.phases.is_empty());
     assert!(result.output.contains("dist/ui"), "{}", result.output);
+}
+
+#[test]
+fn a_worker_only_commit_runs_ui_validation() {
+    let result = run_hook("", &[], true, "build-host", "crates/aac-sw/src/lib.rs");
+    assert_eq!(result.status, Some(0), "{}", result.output);
+    assert_eq!(result.phases, PHASES);
 }

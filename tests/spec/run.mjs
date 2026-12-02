@@ -1,4 +1,6 @@
 import { execFileSync } from 'node:child_process';
+import { hostname } from 'node:os';
+import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 const cwd = fileURLToPath(new URL('../..', import.meta.url));
 const legacyResetGroup = process.argv.includes('--group=reset-claims');
@@ -22,13 +24,21 @@ if (routeGroup || recording || process.argv.includes('--cut-rust-only') || legac
   );
   process.exit(0);
 }
+const prebuilt = process.env.AAC_XTASK_BINARY;
+const noLocalRust = hostname() === 'ubuntuserver' || process.env.AAC_NO_LOCAL_RUST_BUILD === '1';
+const policyCheck = prebuilt
+  ? [resolve(prebuilt), ['check', 'one-file-policy']]
+  : noLocalRust
+    ? null
+    : ['cargo', ['run', '--locked', '--quiet', '-p', 'aac-xtask', '--', 'check', 'one-file-policy']];
+
 // The TypeScript server (src/) and its parity harnesses were retired; what remains checks the
 // shared tables, the vectors and the native binary.
-for (const [program, args] of [
+for (const step of [
   ['node', ['tests/spec/inventory.mjs']],
   ['bun', ['test', 'tests/spec/tables.test.ts']],
   // L2: one file policy (no raw file mechanics outside aac-files).
-  ['cargo', ['run', '--locked', '--quiet', '-p', 'aac-xtask', '--', 'check', 'one-file-policy']],
+  policyCheck,
   ['node', ['tests/spec/read-number-vectors.mjs']],
   ...(process.env.AAC_RUST_PUBLIC_BINARY
     ? [
@@ -43,9 +53,15 @@ for (const [program, args] of [
         ],
       ]
     : []),
-])
+]) {
+  if (!step) {
+    console.warn('[!] One-file policy NOT CHECKED: local Rust builds are disabled and no AAC_XTASK_BINARY was provided.');
+    continue;
+  }
+  const [program, args] = step;
   execFileSync(program, args, {
     cwd,
     stdio: 'inherit',
     env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1', AAC_NO_LOCAL_RUST_BUILD: '1' },
   });
+}

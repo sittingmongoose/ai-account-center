@@ -308,16 +308,6 @@ fn should_verify_run_file_count(root: &Path, run: &BunRun) -> Result<bool> {
     Ok(true)
 }
 
-// A machine that opts out of local Rust/WebAssembly builds (AAC_NO_LOCAL_RUST_BUILD=1)
-// gets only the server build, so a missing dist/ never starts a UI compile.
-fn slow_bucket_build_script() -> &'static str {
-    if std::env::var("AAC_NO_LOCAL_RUST_BUILD").as_deref() == Ok("1") {
-        "build:server"
-    } else {
-        "build"
-    }
-}
-
 // dist/build-info.json is the last step of every build (deploy-lineage record-build, the
 // tail of build:server) and ships in the CI dist artifact, so its presence means dist/
 // is built. (dist/ccs.js was the pre-TS1 marker; the src-free build never produces it,
@@ -344,8 +334,16 @@ fn ensure_build_for_slow_bucket(root: &Path) -> Result<i32> {
     if !needs_slow_bucket_build(&root.join("dist")) {
         return Ok(0);
     }
+    if crate::system_hostname() == "ubuntuserver"
+        || std::env::var("AAC_NO_LOCAL_RUST_BUILD").as_deref() == Ok("1")
+    {
+        eprintln!(
+            "[X] The slow bucket needs dist/build-info.json. Build dist on a Rust build host and copy it here."
+        );
+        return Ok(1);
+    }
     let status = bun_command()
-        .args(["run", slow_bucket_build_script()])
+        .args(["run", "build"])
         .current_dir(root)
         .stdin(Stdio::inherit())
         .stdout(Stdio::inherit())
@@ -495,7 +493,10 @@ fn run_bun_test(
         ));
     }
     let started = Instant::now();
-    let output = command.args(&args).output();
+    let output = command
+        .args(&args)
+        .env("AAC_XTASK_BINARY", std::env::current_exe()?)
+        .output();
     let mut timing_failure: Option<String> = None;
     if let Ok(out) = &output
         && out.status.success()
