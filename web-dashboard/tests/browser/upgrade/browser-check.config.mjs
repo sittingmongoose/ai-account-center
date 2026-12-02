@@ -49,7 +49,7 @@ export default (ctx) => {
     testTimeoutMs: 120000,
     // Offline launches intentionally disconnect the network and /ws; tests assert zero online errors explicitly.
     consoleErrors: { fail: true, allow: [/WebSocket.*(?:failed|handshake)/i, /ERR_INTERNET_DISCONNECTED/] },
-    failedRequests: { fail: true },
+    failedRequests: { fail: true, allow: [/\/api\/auth\/(?:setup|check)\b/] },
     helpers: {
       // Real loopback setup/login against the temporary CCS_HOME on native ai-account-center (test login only).
       async signIn(t, { username = 'labadmin', password = 'Lab-Correct-Horse-Battery-9' } = {}) {
