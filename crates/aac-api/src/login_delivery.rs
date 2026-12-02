@@ -74,6 +74,8 @@ pub struct DeliveryAccount {
     /// The account as the Accounts page shows it.
     #[serde(deserialize_with = "nullable")]
     pub label: String,
+    #[allow(missing_docs)]
+    pub never_deliver: bool,
 }
 
 /// A static kind.
@@ -215,6 +217,11 @@ mod tests {
         assert!(view.computers[0].profiles.is_empty());
         assert_eq!(view.computers[1].profiles, vec!["default".to_owned()]);
         assert!(view.logins[0].holders[0].profiles.is_empty());
+        let marked: DeliveryView = serde_json::from_str(
+            r#"{"accounts":[{"id":"claude:a","neverDeliver":true},{"id":"claude:b"}]}"#,
+        )
+        .expect("test value");
+        assert!(marked.accounts[0].never_deliver && !marked.accounts[1].never_deliver);
         assert_eq!(
             view.logins[0].holders[1].profiles,
             vec![ProfileUse {

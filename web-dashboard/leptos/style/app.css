@@ -971,6 +971,9 @@ textarea.note::placeholder { color: var(--ink-4); }
 .ld-use { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
 .ld-use.good { color: var(--good-text); }
 .ld-use.warn { color: var(--warn-text); }
+.ld-never { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
+.ld-never-acct, .ld-never-mark { display: inline-flex; align-items: center; gap: 4px; }
+.ld-never-mark .field-input { width: auto; max-width: 16rem; }
 @container logins (max-width: 719px) {
   .ld-form { grid-template-columns: minmax(0, 1fr); }
   .ld-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; gap: 1px 8px; font-size: var(--fs-tiny); line-height: 1.3;

@@ -378,6 +378,24 @@ pub(crate) fn use_body(
     })
 }
 
+pub(crate) fn never_offered(accounts: &[aac_api::login_delivery::DeliveryAccount]) -> bool {
+    accounts.iter().any(|a| a.never_deliver)
+}
+
+pub(crate) fn never_body(account: &str, never: bool) -> String {
+    json!({"account": account, "neverDeliver": never, "confirm": "never-deliver"}).to_string()
+}
+
+pub(crate) fn never_text(label: &str, never: bool) -> String {
+    if never {
+        format!(
+            "Never deliver logins for {label}. Delivering, replacing and copying are then refused for it. Copies already delivered stay until you remove them."
+        )
+    } else {
+        format!("Allow delivery for {label} again. Nothing is written until you deliver a login.")
+    }
+}
+
 pub(crate) fn use_text(confirm: &str, fp: &str, profile: &str, computer: &str) -> String {
     if confirm == "apply" {
         format!(
@@ -546,7 +564,7 @@ async fn fetch() -> Result<DeliveryView, FetchError> {
 async fn post(action: &str, body: String) -> Result<Option<DeliveryReceipt>, String> {
     let url = format!("{PATH}/{action}");
     match send("POST", &url, Some(body)).await {
-        Ok((200, text)) if matches!(action, "check" | "trust") => {
+        Ok((200, text)) if matches!(action, "check" | "trust" | "never-deliver") => {
             parse_view(&text).map(|_| None).map_err(|e| e.sentence())
         }
         Ok((200, text)) => serde_json::from_str::<DeliveryReceipt>(&text)
@@ -567,6 +585,7 @@ enum Pending {
     Trust(String, String),
     Apply(String, String),
     Unapply(String, String),
+    Never(String, String),
 }
 
 /// The static-logins section inside the Logins plate.
@@ -737,7 +756,9 @@ pub(crate) fn DeliveryPanel(ctx: crate::frame::FrameCtx) -> impl IntoView {
                                         accounts.iter().filter(|a| allowed.contains(&a.provider)).map(|a| {
                                             let id = a.id.clone();
                                             let selected = form.with_untracked(|f| f.account == id);
-                                            view! { <option value=id selected=selected>{format!("{} · {}", a.label, a.provider)}</option> }
+                                            let never = a.never_deliver;
+                                            let label = if never { format!("{} · {} · never delivered", a.label, a.provider) } else { format!("{} · {}", a.label, a.provider) };
+                                            view! { <option value=id selected=selected disabled=never>{label}</option> }
                                         }).collect_view()
                                     }}
                                 </select>
@@ -803,6 +824,7 @@ pub(crate) fn DeliveryPanel(ctx: crate::frame::FrameCtx) -> impl IntoView {
                     Pending::Trust(_, text) => (text.clone(), "Trust it", "trust"),
                     Pending::Apply(_, text) => (text.clone(), "Use it", "apply"),
                     Pending::Unapply(_, text) => (text.clone(), "Stop using it", "unapply"),
+                    Pending::Never(_, text) => (text.clone(), "Save", "never-deliver"),
                 };
                 let p2 = p.clone();
                 view! {
@@ -826,6 +848,7 @@ pub(crate) fn DeliveryPanel(ctx: crate::frame::FrameCtx) -> impl IntoView {
                                         Pending::Trust(body, _) => run("trust", body.clone()),
                                         Pending::Apply(body, _) => run("apply", body.clone()),
                                         Pending::Unapply(body, _) => run("unapply", body.clone()),
+                                        Pending::Never(body, _) => run("never-deliver", body.clone()),
                                     }
                                 }>{label}</button>
                         </div>
@@ -840,10 +863,49 @@ pub(crate) fn DeliveryPanel(ctx: crate::frame::FrameCtx) -> impl IntoView {
                     let all: Vec<String> = writable(&v.computers);
                     let labels_now = labels.get_untracked();
                     let computers_now = v.computers.clone();
+                    let never_ids: Vec<String> = v.accounts.iter().filter(|a| a.never_deliver).map(|a| a.id.clone()).collect();
+                    let never_list: Vec<(String, String)> = v.accounts.iter().filter(|a| a.never_deliver).map(|a| (a.id.clone(), a.label.clone())).collect();
+                    let open_list: Vec<(String, String)> = v.accounts.iter().filter(|a| !a.never_deliver).map(|a| (a.id.clone(), a.label.clone())).collect();
+                    let offered = never_offered(&v.accounts);
+                    let never_line = offered.then(|| {
+                        let pick = RwSignal::new(String::new());
+                        let open_names = open_list.clone();
+                        view! {
+                            <p class="ac-note ld-never" data-probe="ld-never">
+                                <span>"Never delivered:"</span>
+                                {never_list.into_iter().map(|(id, label)| {
+                                    let body = never_body(&id, false);
+                                    let text = never_text(&label, false);
+                                    view! {
+                                        <span class="ld-never-acct" data-probe=format!("ld-never:{id}")>
+                                            {label.clone()}
+                                            <button type="button" class="btn sm" data-probe=format!("ld-never-allow:{id}") on:click=move |_| pending.set(Some(Pending::Never(body.clone(), text.clone())))>"Allow"</button>
+                                        </span>
+                                    }
+                                }).collect_view()}
+                                <span class="ld-never-mark">
+                                    <select class="field-input" data-probe="ld-never-pick" on:change=move |e| pick.set(event_target_value(&e))>
+                                        <option value="">"Add an account"</option>
+                                        {open_list.into_iter().map(|(id, label)| view! { <option value=id>{label}</option> }).collect_view()}
+                                    </select>
+                                    <button type="button" class="btn sm" data-probe="ld-never-mark"
+                                        aria-disabled=move || if pick.get().is_empty() { "true" } else { "false" }
+                                        on:click=move |_| {
+                                            let id = pick.get_untracked();
+                                            if let Some((_, label)) = open_names.iter().find(|(a, _)| a == &id) {
+                                                pending.set(Some(Pending::Never(never_body(&id, true), never_text(label, true))));
+                                            }
+                                        }>"Never deliver"</button>
+                                </span>
+                            </p>
+                        }
+                    });
                     view! {
+                        {never_line}
                         <div class="ld-rows" role="table" aria-label="Static logins">
                             {v.logins.clone().into_iter().map(|login| {
-                                let copy = copy_body(&login, &all);
+                                let fenced = never_ids.contains(&login.account);
+                                let copy = if fenced { None } else { copy_body(&login, &all) };
                                 let missing_n = missing(&login, &all).len();
                                 let holders = holders_line(&login, &labels_now);
                                 let remove = remove_body(&login, &all);
@@ -873,7 +935,7 @@ pub(crate) fn DeliveryPanel(ctx: crate::frame::FrameCtx) -> impl IntoView {
                                                 let text = format!("Copy the value {fp_short} to {missing_n} more computer{}. A computer holding another value gets this one in its place; anything not shown here is left alone.", if missing_n == 1 { "" } else { "s" });
                                                 view! { <button type="button" class="btn sm" data-probe="ld-copy" on:click=move |_| pending.set(Some(Pending::Copy(body.clone(), text.clone())))>"Copy to the rest"</button> }
                                             })}
-                                            <button type="button" class="btn sm" data-probe="ld-replace" on:click=move |_| start(Some(replace_login.clone()))>"Replace"</button>
+                                            {(!fenced).then(|| view! { <button type="button" class="btn sm" data-probe="ld-replace" on:click=move |_| start(Some(replace_login.clone()))>"Replace"</button> })}
                                             {remove.map(|remove| {
                                                 let text = REMOVE_CONFIRM.to_owned();
                                                 view! { <button type="button" class="btn sm danger-text" data-probe="ld-remove" on:click=move |_| pending.set(Some(Pending::Remove(remove.clone(), text.clone())))>"Remove"</button> }
@@ -1226,6 +1288,31 @@ mod tests {
             receipt_lines(&receipt, &[("ubuntu".to_owned(), "Ubuntu".to_owned())]),
             vec!["Ubuntu · party: Applied".to_owned()]
         );
+    }
+
+    #[test]
+    fn piece8c_the_never_deliver_mark_is_offered_only_when_the_server_sends_one() {
+        let mut a = aac_api::login_delivery::DeliveryAccount {
+            id: "claude:a".into(),
+            provider: "claude".into(),
+            label: "a@example.com".into(),
+            ..Default::default()
+        };
+        assert!(!never_offered(std::slice::from_ref(&a)));
+        a.never_deliver = true;
+        assert!(never_offered(&[a]));
+        let body: serde_json::Value =
+            serde_json::from_str(&never_body("claude:b", true)).expect("test value");
+        assert_eq!(
+            body,
+            serde_json::json!({"account": "claude:b", "neverDeliver": true, "confirm": "never-deliver"})
+        );
+        assert!(never_body("claude:b", false).contains(r#""neverDeliver":false"#));
+        assert!(
+            never_text("b@example.com", true)
+                .contains("Copies already delivered stay until you remove them")
+        );
+        assert!(never_text("b@example.com", false).starts_with("Allow delivery for b@example.com"));
     }
 
     #[test]

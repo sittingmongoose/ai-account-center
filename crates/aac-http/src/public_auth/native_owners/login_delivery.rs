@@ -1330,6 +1330,7 @@ pub(super) fn accounts(rows: &[Value]) -> Vec<DeliveryAccount> {
                 id: id.to_owned(),
                 provider: provider.to_owned(),
                 label: label.to_owned(),
+                never_deliver: false,
             })
         })
         .collect();

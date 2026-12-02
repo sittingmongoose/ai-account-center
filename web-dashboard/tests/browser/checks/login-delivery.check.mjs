@@ -249,6 +249,7 @@ export const tests = {
 			await route.fulfill({ json: { loginId: '0a1b2c3d', fingerprint: 'sha256:0011223344556677', results: [{ computer: 'ubuntu:party', state: 'applied', text: 'Applied' }] } });
 		});
 		const uses = t.page.locator('[data-probe="ld-uses:0a1b2c3d"]');
+		await t.check('with no account marked never deliver, no never-deliver control is shown', await t.page.locator('[data-probe="ld-never"]').count() === 0);
 		await t.check('only the Claude token with profiles lists them', await t.page.locator('[data-probe^="ld-uses:"]').count() === 1 && await uses.count() === 1);
 		const line = await uses.innerText();
 		await t.check('each profile reads in words', /Mac/.test(line) && /default uses it/.test(line) && /work uses another token/.test(line) && /Ubuntu/.test(line) && /party not using it/.test(line), line);
@@ -274,5 +275,39 @@ export const tests = {
 		await noSideways(t, 'no sideways scroll at 390 with profiles listed');
 		const cut = await t.page.locator('[data-probe^="ld-use:"]').evaluateAll((els) => els.filter((e) => e.getBoundingClientRect().right > innerWidth + 1).map((e) => e.textContent));
 		await t.check('no profile runs past the screen at 390', cut.length === 0, cut);
+	},
+
+	async 'login delivery: a never-deliver account is fenced on the page'(t) {
+		const MARKED = { ...FIXTURE, accounts: FIXTURE.accounts.map((a) => (a.id === 'claude:ops' ? { ...a, neverDeliver: true } : a)) };
+		await signedInTransport(t, true);
+		await t.app.stub('/api/accounts/logins/delivery', { ...MARKED, generatedAt: new Date().toISOString() });
+		await t.app.stub('/api/accounts/registry', { providers: [], accounts: [], jobs: [], trash: [] });
+		await t.app.noResets();
+		const sent = [];
+		await t.page.route((u) => new URL(u).pathname === '/api/accounts/logins/delivery/never-deliver', async (route) => {
+			sent.push(route.request().postData() || '');
+			await route.fulfill({ json: { ...MARKED, generatedAt: new Date().toISOString() } });
+		});
+		await t.app.open({ page: 'accounts' });
+		await t.until('the static logins are drawn', (n) => document.querySelectorAll(n).length > 0, ROWS, { timeout: 30000, hard: true });
+		await t.until('the never-deliver line is drawn', () => !!document.querySelector('[data-probe="ld-never"]'), null, { timeout: 10000, hard: true });
+		await t.check('the marked account is listed with Allow', await t.page.locator('[data-probe="ld-never-allow:claude:ops"]').count() === 1);
+		const fenced = t.page.locator('[data-probe="ld-row:1b2c3d4e"]');
+		await t.check('its login offers no Replace or Copy, only Remove', await fenced.locator('[data-probe="ld-replace"]').count() === 0 && await fenced.locator('[data-probe="ld-copy"]').count() === 0 && await fenced.locator('[data-probe="ld-remove"]').count() === 1);
+		await t.check('another account still offers Replace', await t.page.locator('[data-probe="ld-row:0a1b2c3d"] [data-probe="ld-replace"]').count() === 1);
+		await t.page.locator('[data-probe="ld-new"]').click();
+		await t.check('the marked account cannot be picked for a new login', await t.page.locator('[data-probe="ld-account"] option[value="claude:ops"]').isDisabled());
+		await t.page.locator('[data-probe="ld-never-pick"]').selectOption('claude:sam');
+		await t.page.locator('[data-probe="ld-never-mark"]').click();
+		await t.until('the never-deliver confirmation is shown', () => !!document.querySelector('[data-probe="ld-confirm"]'), null, { hard: true });
+		const text = await t.page.locator('[data-probe="ld-confirm"]').innerText();
+		await t.check('the confirmation names the account and what stays', text.includes('Never deliver logins for sam@alpha.example') && text.includes('Copies already delivered stay'), text);
+		await t.check('nothing was sent before confirming', sent.length === 0);
+		await t.page.locator('[data-probe="ld-confirm-go"]').click();
+		await t.page.waitForTimeout(800);
+		const body = JSON.parse(sent[0] || '{}');
+		await t.check('one request marks exactly that account', sent.length === 1 && body.account === 'claude:sam' && body.neverDeliver === true && body.confirm === 'never-deliver' && Object.keys(body).length === 3, sent[0] || 'none');
+		await t.page.locator('.ld').scrollIntoViewIfNeeded();
+		await t.crop('delivery-never-deliver', '.ld', 'Never deliver at 1360: the line "Never delivered: ops... Allow" with Add an account and Never deliver; the ops login row offers only Remove');
 	},
 };
