@@ -322,3 +322,328 @@ fn collector_drop_kind_releases_finished_kind_and_settled_packed_append_resumes(
         Some(body.len() as u64)
     );
 }
+
+fn cursor_db(home: &Path, project: &str, agent: &str, runs: usize) {
+    let db = home
+        .join(".cursor/projects")
+        .join(project)
+        .join("sdk-agent-store")
+        .join(agent)
+        .join("index.db");
+    fs::create_dir_all(db.parent().expect("cursor db parent")).expect("cursor dirs");
+    let conn = rusqlite::Connection::open(&db).expect("open cursor db");
+    conn.execute_batch(
+        "CREATE TABLE agents (agent_id TEXT PRIMARY KEY, workspace_ref TEXT);
+         CREATE TABLE runs (run_id TEXT PRIMARY KEY, agent_id TEXT, model TEXT,
+           usage_json TEXT, started_at TEXT, finished_at TEXT);",
+    )
+    .expect("cursor schema");
+    conn.execute(
+        "INSERT INTO agents VALUES (?1, '/home/u/proj')",
+        rusqlite::params![agent],
+    )
+    .expect("insert cursor agent");
+    for i in 1..=runs {
+        let usage = json!({
+            "inputTokens": 100 + i,
+            "outputTokens": 20,
+            "cacheReadTokens": 0,
+            "cacheWriteTokens": 0,
+            "totalTokens": 120 + i,
+        })
+        .to_string();
+        conn.execute(
+            "INSERT INTO runs VALUES (?1, ?2, 'grok-4.7', ?3, '2026-11-03T03:38:31Z', '2026-11-03T03:38:32Z')",
+            rusqlite::params![format!("{agent}-run-{i}"), agent, usage],
+        )
+        .expect("insert cursor run");
+    }
+}
+
+fn devin_db(home: &Path, replies: usize) {
+    let db = home.join(".local/share/devin/cli/sessions.db");
+    fs::create_dir_all(db.parent().expect("devin db parent")).expect("devin dirs");
+    let conn = rusqlite::Connection::open(&db).expect("open devin db");
+    conn.execute_batch(
+        "CREATE TABLE sessions (id TEXT PRIMARY KEY, working_directory TEXT, model TEXT);
+         CREATE TABLE message_nodes (row_id INTEGER PRIMARY KEY, session_id TEXT,
+           chat_message TEXT, created_at INTEGER);
+         INSERT INTO sessions VALUES ('devin-sess-1', '/home/u/proj', 'swe-2-max');",
+    )
+    .expect("devin schema");
+    for i in 1..=replies {
+        let msg = json!({
+            "message_id": format!("devin-msg-{i}"),
+            "role": "assistant",
+            "metadata": {
+                "created_at": "2026-11-03T03:38:31Z",
+                "generation_model": "swe-2-max",
+                "request_id": format!("req-{i}"),
+                "metrics": {
+                    "input_tokens": 100 + i,
+                    "output_tokens": 25,
+                    "cache_read_tokens": 0,
+                    "cache_creation_tokens": 0
+                }
+            }
+        })
+        .to_string();
+        conn.execute(
+            "INSERT INTO message_nodes VALUES (?1, 'devin-sess-1', ?2, 1793677111)",
+            rusqlite::params![i as i64, msg],
+        )
+        .expect("insert devin node");
+    }
+}
+
+#[test]
+fn multi_kind_message_paging_keeps_cursor_and_devin_messages_across_pages() {
+    let home = tempfile::tempdir().expect("temp home");
+    fs::write(fixture(home.path()), rollout(300, 100)).expect("write codex rollout");
+    cursor_db(home.path(), "proj-a", "agent-a", 5);
+    devin_db(home.path(), 3);
+    let env = Env::from([
+        (
+            "CCS_HOME".into(),
+            home.path().join("ccs").to_string_lossy().into_owned(),
+        ),
+        ("HOME".into(), home.path().to_string_lossy().into_owned()),
+        ("PATH".into(), String::new()),
+    ]);
+    let kinds = ["codex", "cursor", "devin"];
+    let build_request = |messages: bool, previous: Option<&Value>| {
+        let mut fingerprints = json!({});
+        if let Some(previous) = previous {
+            for kind in kinds {
+                fingerprints[kind] = previous["kinds"][kind]["fingerprints"].clone();
+            }
+        }
+        protocol::parse_request(
+            json!({"kinds": kinds, "minDateMs": 0, "messages": messages, "fingerprints": fingerprints})
+                .to_string()
+                .as_bytes(),
+        )
+        .expect("parse multi-kind request")
+    };
+    let uncapped = protocol::scan_owned_bytes(build_request(true, None), home.path(), &env);
+    let whole: Value = serde_json::from_slice(&uncapped).expect("parse uncapped");
+    let hours = protocol::scan_owned_bytes(build_request(false, None), home.path(), &env);
+    // Cap sized so page 1 and page 2 fill with codex and omit cursor and devin entirely.
+    let cap = hours.len() + (uncapped.len() - hours.len()) / 3;
+    assert!(uncapped.len() > cap);
+
+    let mut seen: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> =
+        std::collections::BTreeMap::new();
+    let mut previous = None;
+    let mut pages = 0usize;
+    for _ in 0..10 {
+        pages += 1;
+        let bytes =
+            protocol::scan_persistent_bounded_bytes(build_request(true, previous.as_ref()), home.path(), &env, cap);
+        assert!(bytes.len() <= cap, "reply must respect byte cap");
+        let page: Value = serde_json::from_slice(&bytes).expect("parse page");
+        for m in page["messages"].as_array().expect("page messages") {
+            seen.entry(m["k"].as_str().expect("kind").to_owned())
+                .or_default()
+                .insert(m["key"].as_str().expect("key").to_owned());
+        }
+        let cut = page["messagesCut"] == true;
+        previous = Some(page);
+        if !cut {
+            break;
+        }
+    }
+    assert!(pages >= 3, "expected at least 3 pages, got {pages}");
+    let mut expected: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> =
+        std::collections::BTreeMap::new();
+    for m in whole["messages"].as_array().expect("whole messages") {
+        expected
+            .entry(m["k"].as_str().expect("kind").to_owned())
+            .or_default()
+            .insert(m["key"].as_str().expect("key").to_owned());
+    }
+    assert_eq!(seen.get("codex"), expected.get("codex"));
+    assert_eq!(
+        seen.get("cursor").map(std::collections::BTreeSet::len),
+        Some(5),
+        "all 5 Cursor messages must arrive across multi-kind pages"
+    );
+    assert_eq!(seen.get("cursor"), expected.get("cursor"));
+    assert_eq!(
+        seen.get("devin").map(std::collections::BTreeSet::len),
+        Some(3),
+        "all 3 Devin messages must arrive across multi-kind pages"
+    );
+    assert_eq!(seen.get("devin"), expected.get("devin"));
+
+    // Steady state after paging completes: zero re-emitted messages and Cursor stays "same".
+    let steady_bytes =
+        protocol::scan_persistent_bounded_bytes(build_request(true, previous.as_ref()), home.path(), &env, cap);
+    let steady: Value = serde_json::from_slice(&steady_bytes).expect("parse steady page");
+    assert_eq!(steady["kinds"]["cursor"]["cursorSnapshot"], "same");
+    assert!(
+        steady["messages"].as_array().expect("steady messages").is_empty(),
+        "steady state should emit 0 messages, got: {}",
+        steady["messages"]
+    );
+}
+
+#[test]
+fn multi_store_cursor_message_paging_delivers_every_store_and_converges() {
+    let home = tempfile::tempdir().expect("temp home");
+    cursor_db(home.path(), "proj-a", "agent-a", 15);
+    cursor_db(home.path(), "proj-b", "agent-b", 15);
+    let env = Env::from([
+        (
+            "CCS_HOME".into(),
+            home.path().join("ccs").to_string_lossy().into_owned(),
+        ),
+        ("HOME".into(), home.path().to_string_lossy().into_owned()),
+        ("PATH".into(), String::new()),
+    ]);
+    let build_request = |messages: bool, previous: Option<&Value>| {
+        let mut fingerprints = json!({});
+        if let Some(previous) = previous {
+            fingerprints["cursor"] = previous["kinds"]["cursor"]["fingerprints"].clone();
+        }
+        protocol::parse_request(
+            json!({"kinds": ["cursor"], "minDateMs": 0, "messages": messages, "fingerprints": fingerprints})
+                .to_string()
+                .as_bytes(),
+        )
+        .expect("parse cursor request")
+    };
+    let uncapped = protocol::scan_owned_bytes(build_request(true, None), home.path(), &env);
+    let whole: Value = serde_json::from_slice(&uncapped).expect("parse whole");
+    let hours = protocol::scan_owned_bytes(build_request(false, None), home.path(), &env);
+    let cap = hours.len() + (uncapped.len() - hours.len()) / 3;
+    assert!(uncapped.len() > cap);
+
+    let mut seen = std::collections::BTreeSet::new();
+    let mut previous = None;
+    let mut finished = false;
+    for _ in 0..10 {
+        let bytes =
+            protocol::scan_persistent_bounded_bytes(build_request(true, previous.as_ref()), home.path(), &env, cap);
+        assert!(bytes.len() <= cap);
+        let page: Value = serde_json::from_slice(&bytes).expect("parse cursor page");
+        for m in page["messages"].as_array().expect("page messages") {
+            seen.insert(m["key"].as_str().expect("key").to_owned());
+        }
+        let cut = page["messagesCut"] == true;
+        previous = Some(page);
+        if !cut {
+            finished = true;
+            break;
+        }
+    }
+    assert!(finished, "multi-store Cursor paging must terminate");
+    let expected: std::collections::BTreeSet<String> = whole["messages"]
+        .as_array()
+        .expect("whole messages")
+        .iter()
+        .map(|m| m["key"].as_str().expect("key").to_owned())
+        .collect();
+    assert_eq!(seen.len(), 30);
+    assert_eq!(seen, expected);
+
+    let steady_bytes =
+        protocol::scan_persistent_bounded_bytes(build_request(true, previous.as_ref()), home.path(), &env, cap);
+    let steady: Value = serde_json::from_slice(&steady_bytes).expect("parse steady");
+    assert_eq!(steady["kinds"]["cursor"]["cursorSnapshot"], "same");
+    assert!(steady["messages"].as_array().expect("steady messages").is_empty());
+}
+
+#[test]
+fn compressed_codex_rollout_retains_message_cursor_across_scans() {
+    let home = tempfile::tempdir().expect("temp home");
+    // Large compressed file (raw_len >> compressed_len >= 256) and tiny compressed file (compressed_len < 256 < raw_len).
+    let big_raw = rollout(50, 100);
+    let big_zst = zstd::bulk::compress(big_raw.as_bytes(), 3).expect("compress big rollout");
+    assert!(
+        big_raw.len() > big_zst.len() && big_zst.len() >= 256,
+        "raw={} zst={}",
+        big_raw.len(),
+        big_zst.len()
+    );
+    let big_path = home
+        .path()
+        .join(".codex/sessions/2026/11/03/rollout-2026-11-03T03-38-31-11111111-1111-1111-1111-111111111111.jsonl.zst");
+    fs::create_dir_all(big_path.parent().expect("big parent")).expect("create codex dir");
+    fs::write(&big_path, &big_zst).expect("write big zst");
+
+    let tiny_raw = format!(
+        "{}\n{MODEL}\n{}\n",
+        r#"{"type":"session_meta","payload":{"id":"tiny-zst-fixture","model_provider":"openai"}}"#,
+        json!({"timestamp":"2026-11-03T03:38:31Z","type":"event_msg","payload":{
+            "type":"token_count","info":{"total_token_usage":{"input_tokens":42,"output_tokens":7}}
+        }})
+    );
+    let tiny_zst = zstd::bulk::compress(tiny_raw.as_bytes(), 3).expect("compress tiny rollout");
+    assert!(
+        tiny_zst.len() < 256 && tiny_raw.len() > tiny_zst.len(),
+        "tiny raw={} zst={}",
+        tiny_raw.len(),
+        tiny_zst.len()
+    );
+    let tiny_path = home
+        .path()
+        .join(".codex/sessions/2026/11/03/rollout-2026-11-03T03-38-31-22222222-2222-2222-2222-222222222222.jsonl.zst");
+    fs::write(&tiny_path, &tiny_zst).expect("write tiny zst");
+
+    let env = Env::from([
+        (
+            "CCS_HOME".into(),
+            home.path().join("ccs").to_string_lossy().into_owned(),
+        ),
+        ("HOME".into(), home.path().to_string_lossy().into_owned()),
+        ("PATH".into(), String::new()),
+    ]);
+    let req1 = protocol::parse_request(
+        json!({"kinds": ["codex"], "minDateMs": 0, "messages": true, "fingerprints": {}})
+            .to_string()
+            .as_bytes(),
+    )
+    .expect("parse req1");
+    let pass1 = protocol::scan_persistent(&req1, home.path(), &env);
+    assert_eq!(pass1["messages"].as_array().expect("pass1 msgs").len(), 51);
+    let prints1 = pass1["kinds"]["codex"]["fingerprints"]
+        .as_object()
+        .expect("pass1 prints");
+    assert_eq!(prints1.len(), 2);
+    for (file, print) in prints1 {
+        assert!(
+            print["msgThrough"].as_u64().is_some(),
+            "missing msgThrough on {file}: {print}"
+        );
+        assert!(
+            print["msgHead"].as_str().is_some(),
+            "missing msgHead on {file}: {print}"
+        );
+    }
+
+    let req2 = protocol::parse_request(
+        json!({
+            "kinds": ["codex"],
+            "minDateMs": 0,
+            "messages": true,
+            "fingerprints": {"codex": pass1["kinds"]["codex"]["fingerprints"]}
+        })
+        .to_string()
+        .as_bytes(),
+    )
+    .expect("parse req2");
+    let pass2 = protocol::scan_persistent(&req2, home.path(), &env);
+    assert!(
+        pass2["messages"].as_array().expect("pass2 msgs").is_empty(),
+        "pass2 must not re-emit .jsonl.zst messages, got {}",
+        pass2["messages"].as_array().expect("pass2 msgs").len()
+    );
+    let prints2 = pass2["kinds"]["codex"]["fingerprints"]
+        .as_object()
+        .expect("pass2 prints");
+    for (file, print) in prints2 {
+        assert_eq!(print["msgThrough"], prints1[file]["msgThrough"]);
+        assert_eq!(print["msgHead"], prints1[file]["msgHead"]);
+    }
+}

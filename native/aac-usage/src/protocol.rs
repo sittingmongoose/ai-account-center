@@ -736,12 +736,12 @@ impl ScanAnswer {
         let mut omitted = BTreeMap::new();
         for message in &self.messages[keep..] {
             omitted
-                .entry((&message.kind, &message.filekey))
+                .entry((message.kind.as_str(), message.filekey.as_str()))
                 .or_insert(message.offset);
         }
         for (kind, data) in &mut self.kinds {
             for (file, print) in &mut data.fingerprints.fresh {
-                if let Some(offset) = omitted.get(&(&*kind, &*file)) {
+                if let Some(offset) = omitted.get(&(kind.as_str(), file.as_str())) {
                     // Offset-based readers resume inclusively. A headless cursor also tells
                     // the scanner to revisit this file when its bytes have not changed.
                     print.msg_through = *offset;

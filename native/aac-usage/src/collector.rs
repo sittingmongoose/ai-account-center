@@ -721,13 +721,20 @@ impl Collector {
         if let Some(point) = resume {
             self.resume.insert((kind.to_string(), key.clone()), point);
         }
+        let compressed = util::path_text(path).ends_with(".zst");
         // Messages already sent stay sent while the file only grew: its first sent bytes unchanged.
+        // A compressed log's `msgThrough` is a decoded offset, so its head digest covers the
+        // compressed file prefix and stands only while the compressed file itself is unchanged.
         if let Some(prior) = self.prior_print(kind, &key)
             && let Some(through) = prior.msg_through()
         {
             if let Some(head) = prior.msg_head()
-                && through <= current.size
-                && util::head_digest(path, through).is_some_and(|digest| head.eq_str(&digest))
+                && if compressed {
+                    same && head.eq_str(&current.head)
+                } else {
+                    through <= current.size
+                        && util::head_digest(path, through).is_some_and(|digest| head.eq_str(&digest))
+                }
             {
                 current.msg_through = Some(through);
                 current.msg_head = Some(head.to_hex_string());
@@ -839,7 +846,12 @@ impl Collector {
         }
         self.msg_cursor.remove(&(kind.to_string(), key.to_string()));
         let end = through.unwrap_or(size);
-        let head = util::head_digest(path, end);
+        let head_len = if util::path_text(path).ends_with(".zst") {
+            size
+        } else {
+            end
+        };
+        let head = util::head_digest(path, head_len);
         self.set_pending(kind, key, |print| {
             print.msg_through = Some(end);
             print.msg_head = head;

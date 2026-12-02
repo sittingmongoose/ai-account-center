@@ -116,6 +116,7 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
     }
     let tables = sqlite::tables(&connection).unwrap_or_default();
     if !tables.iter().any(|t| t == "message_nodes") || !tables.iter().any(|t| t == "sessions") {
+        collector.note_store_message_mark("devin", &filekey, 0, true);
         collector.confirm_file("devin", &filekey);
         return "ok";
     }
@@ -230,7 +231,7 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
                 None,
                 tokens,
                 0.0,
-                None,
+                node.and_then(|value| u64::try_from(value).ok()),
             );
             if collector.messages.len() > before {
                 if let Some(value) = node {
