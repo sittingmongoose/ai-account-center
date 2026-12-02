@@ -1306,6 +1306,80 @@ mod tests {
     }
 
     #[test]
+    fn a_meter_that_becomes_pending_within_one_generation_reads_live() {
+        // R25 L1: the no-value source line is memoized for the held generation, but whether
+        // the meter is pending depends on now. This window's reported percent is outside the
+        // served reading domain, so it has no value before its reset (Unavailable, memoized);
+        // once the reset passes inside the same generation it is pending and must read Live,
+        // not the memo's earlier word.
+        let dashboard = serde_json::json!({
+            "accounts": [{
+                "id": "claude:pending",
+                "provider": "claude",
+                "status": "ok",
+                "source": "Native quota",
+                "platform": "mac",
+                "sampledAt": "2026-10-01T14:31:00.000Z",
+                "windows": [{
+                    "key": "five_hour",
+                    "kind": "rate_limit",
+                    "label": "Five-hour usage",
+                    "usedPercent": 1e16,
+                    "resetAt": "2026-10-01T14:46:00.000Z",
+                }],
+            }],
+        });
+        let zone = Zone::proven(0, aac_num::ecma::MAX_TIME, &[[0, 0]])
+            .expect("a UTC zone over the whole time domain");
+        let memo = crate::home::memo::Memos::default().get(&dashboard, &zone, STYLES[0]);
+        let ranks = std::sync::Arc::new(Ranks::new());
+        let at = |now: i64| Ctx {
+            fmt: Fmt::fed(ranks.clone(), STYLES[0], zone.clone(), now),
+            computers: vec![],
+            updated_at: None,
+            memo: Some(memo.clone()),
+            partial_quota_numbers: true,
+        };
+        let account = dashboard["accounts"][0]
+            .as_object()
+            .expect("account object");
+        let window = account["windows"][0].as_object().expect("window object");
+
+        let before = meter_view(
+            &at(1_790_865_600_000), // 2026-10-01T14:40:00Z, the reset still ahead
+            account,
+            Some(&meter_win(window)),
+            MeterOpts::default(),
+        )
+        .expect("rejected meter builds");
+        assert!(!before.has_value);
+        assert_eq!(before.na_sub, "");
+        assert!(
+            before.source.ends_with("· Unavailable"),
+            "before the reset: {}",
+            before.source
+        );
+
+        let after = meter_view(
+            &at(1_790_867_760_000), // 2026-10-01T15:16:00Z, the reset passed, same generation
+            account,
+            Some(&meter_win(window)),
+            MeterOpts::default(),
+        )
+        .expect("pending meter builds");
+        assert!(!after.has_value);
+        assert_eq!(
+            after.na_sub, "New reading pending",
+            "the meter is pending now"
+        );
+        assert!(
+            after.source.ends_with("· Live"),
+            "pending within one generation reads Live, not the memoized word: {}",
+            after.source
+        );
+    }
+
+    #[test]
     fn subscription_words_match_the_regex() {
         let w = |label: &str| {
             let m = serde_json::json!({ "key": "x", "label": label });
