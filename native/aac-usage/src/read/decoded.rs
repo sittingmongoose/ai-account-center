@@ -15,8 +15,38 @@ pub(super) const HEADER: u64 = 8 + 64 + 8;
 const MAX_DECODED: u64 = 256 * 1024 * 1024;
 const MAX_ENTRIES: usize = 8;
 const ALLOWANCE: Duration = Duration::from_secs(1);
+const SKIP_TTL: Duration = Duration::from_secs(600);
 const IO_BUF_BYTES: usize = 256 * 1024;
 static TEMP_ID: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SkipReason {
+    TimedOut(u64),
+    OverCap,
+}
+
+impl SkipReason {
+    fn suppresses(self, budget_ms: u64) -> bool {
+        match self {
+            Self::TimedOut(failed) => {
+                let ceiling = failed.saturating_add(failed / 5).max(failed.saturating_add(25));
+                budget_ms <= ceiling
+            }
+            Self::OverCap => true,
+        }
+    }
+}
+
+enum PrepareError {
+    Io(io::Error),
+    OverCap,
+}
+
+impl From<io::Error> for PrepareError {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
+    }
+}
 
 pub(crate) struct Cache {
     root: PathBuf,
@@ -47,11 +77,9 @@ impl Cache {
     /// one both hash compressed bytes, so each pass stops at the earlier of the per-scan
     /// allowance and half the scan time left before `scan_deadline`, and its elapsed time
     /// is charged to the allowance (never added back to the scan deadline). Past that
-    /// cap the caller streams with the rest of its budget. When a pass times out, a small
-    /// private negative-cache marker suppresses repeating the doomed pass at the same or
-    /// smaller budget for the same archive identity until the archive changes or a scan
-    /// offers a larger budget. The returned reader is positioned at the first decoded byte,
-    /// past the cache header.
+    /// cap the caller streams with the rest of its budget. A private marker skips repeated
+    /// attempts for the same archive identity until it expires. A larger budget can retry a
+    /// timeout sooner. The returned reader is positioned at the first decoded byte.
     pub(crate) fn open(
         &mut self,
         source: &mut File,
@@ -74,15 +102,8 @@ impl Cache {
         let skip_marker = self.root.join(format!("{key}.skip"));
         let copy = (|| {
             let parts = source_parts(source).ok()?;
-            if let Some(failed_budget_ms) = read_negative_cache(&skip_marker, &parts) {
-                let ceiling = failed_budget_ms
-                    .saturating_add(failed_budget_ms / 5)
-                    .max(failed_budget_ms.saturating_add(25));
-                if budget_ms <= ceiling {
-                    return None;
-                }
-            } else if fs::symlink_metadata(&skip_marker).is_ok() {
-                let _ = decoded_files::remove(&skip_marker);
+            if read_negative_cache(&skip_marker, &parts).is_some_and(|reason| reason.suppresses(budget_ms)) {
+                return None;
             }
 
             // A saved copy can only be judged against a fresh whole-archive fingerprint.
@@ -92,13 +113,14 @@ impl Cache {
                 match fingerprint(source, path, deadline) {
                     Ok(fingerprint) => {
                         if let Ok(copy) = open_copy(&saved, &fingerprint, self.max_decoded) {
+                            let _ = decoded_files::remove(&skip_marker);
                             return Some(copy);
                         }
                         let _ = decoded_files::remove(&saved);
                         known = Some(fingerprint);
                     }
                     Err(error) if error.kind() == io::ErrorKind::TimedOut => {
-                        write_negative_cache(&skip_marker, &parts, budget_ms);
+                        write_negative_cache(&skip_marker, &parts, SkipReason::TimedOut(budget_ms));
                         return None;
                     }
                     Err(_) => {
@@ -108,7 +130,7 @@ impl Cache {
                 }
             }
             if Instant::now() >= deadline {
-                write_negative_cache(&skip_marker, &parts, budget_ms);
+                write_negative_cache(&skip_marker, &parts, SkipReason::TimedOut(budget_ms));
                 return None;
             }
             self.make_room().ok()?;
@@ -117,11 +139,15 @@ impl Cache {
                     let _ = decoded_files::remove(&skip_marker);
                     Some(copy)
                 }
-                Err(error) if error.kind() == io::ErrorKind::TimedOut => {
-                    write_negative_cache(&skip_marker, &parts, budget_ms);
+                Err(PrepareError::Io(error)) if error.kind() == io::ErrorKind::TimedOut => {
+                    write_negative_cache(&skip_marker, &parts, SkipReason::TimedOut(budget_ms));
                     None
                 }
-                Err(_) => None,
+                Err(PrepareError::OverCap) => {
+                    write_negative_cache(&skip_marker, &parts, SkipReason::OverCap);
+                    None
+                }
+                Err(PrepareError::Io(_)) => None,
             }
         })();
         let spent = start.elapsed();
@@ -149,11 +175,7 @@ impl Cache {
             } else if path.extension().is_some_and(|ext| ext == "skip")
                 && path.file_stem().and_then(|stem| stem.to_str()).is_some_and(valid_key)
             {
-                if meta
-                    .modified()?
-                    .elapsed()
-                    .is_ok_and(|age| age > Duration::from_secs(600))
-                {
+                if meta.modified()?.elapsed().is_ok_and(|age| age >= SKIP_TTL) {
                     let _ = decoded_files::remove(path);
                 } else {
                     skips.push((meta.modified()?, path));
@@ -191,7 +213,7 @@ impl Cache {
         signature: Option<&str>,
         deadline: Instant,
         capture_prefix_at: Option<u64>,
-    ) -> io::Result<Copy> {
+    ) -> Result<Copy, PrepareError> {
         let parts = source_parts(source)?;
         source.seek(SeekFrom::Start(0))?;
         let mut header = [0; 18];
@@ -201,10 +223,7 @@ impl Cache {
             .flatten()
             .is_some_and(|len| len > self.max_decoded)
         {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "archive exceeds cache bound",
-            ));
+            return Err(PrepareError::OverCap);
         }
         source.seek(SeekFrom::Start(0))?;
         let temp = saved.with_extension(format!(
@@ -238,7 +257,7 @@ impl Cache {
                 let mut buffer = vec![0; IO_BUF_BYTES];
                 loop {
                     if Instant::now() >= deadline {
-                        return Err(io::Error::new(io::ErrorKind::TimedOut, "archive preparation deadline"));
+                        return Err(io::Error::new(io::ErrorKind::TimedOut, "archive preparation deadline").into());
                     }
                     let read = decoder.read(&mut buffer)?;
                     if read == 0 {
@@ -247,10 +266,7 @@ impl Cache {
                     let before = decoded;
                     decoded += read as u64;
                     if decoded > self.max_decoded {
-                        return Err(io::Error::new(
-                            io::ErrorKind::InvalidData,
-                            "archive exceeds cache bound",
-                        ));
+                        return Err(PrepareError::OverCap);
                     }
                     if let Some((target, hasher)) = prefix.as_mut()
                         && before < *target
@@ -265,20 +281,16 @@ impl Cache {
                 }
                 drop(decoder);
                 if hashing.bytes != parts.len {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "archive changed during preparation",
-                    ));
+                    return Err(
+                        io::Error::new(io::ErrorKind::InvalidData, "archive changed during preparation").into(),
+                    );
                 }
                 hashing.digest.finish_hex()
             };
             check_source_parts(source, path, &parts)?;
             let fingerprint = fingerprint_parts(&parts, &content);
             if signature.is_some_and(|known| known != fingerprint) {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "archive changed during preparation",
-                ));
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "archive changed during preparation").into());
             }
             output.seek(SeekFrom::Start(8))?;
             output.write_all(fingerprint.as_bytes())?;
@@ -309,8 +321,11 @@ fn valid_key(key: &str) -> bool {
     key.len() == 64 && key.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
-fn read_negative_cache(path: &Path, parts: &SourceParts) -> Option<u64> {
+fn read_negative_cache(path: &Path, parts: &SourceParts) -> Option<SkipReason> {
     let file = decoded_files::open(path).ok()?;
+    if file.metadata().ok()?.modified().ok()?.elapsed().ok()? >= SKIP_TTL {
+        return None;
+    }
     let mut bytes = Vec::new();
     file.take(128).read_to_end(&mut bytes).ok()?;
     let text = std::str::from_utf8(&bytes).ok()?.trim();
@@ -322,14 +337,17 @@ fn read_negative_cache(path: &Path, parts: &SourceParts) -> Option<u64> {
     let ino: u64 = fields.next()?.parse().ok()?;
     let len: u64 = fields.next()?.parse().ok()?;
     let mtime_ns: i128 = fields.next()?.parse().ok()?;
-    let failed_budget_ms: u64 = fields.next()?.parse().ok()?;
+    let reason = match fields.next()? {
+        "over-cap" => SkipReason::OverCap,
+        budget => SkipReason::TimedOut(budget.parse().ok()?),
+    };
     if fields.next().is_some() {
         return None;
     }
-    (dev == parts.dev && ino == parts.ino && len == parts.len && mtime_ns == parts.mtime_ns).then_some(failed_budget_ms)
+    (dev == parts.dev && ino == parts.ino && len == parts.len && mtime_ns == parts.mtime_ns).then_some(reason)
 }
 
-fn write_negative_cache(path: &Path, parts: &SourceParts, failed_budget_ms: u64) {
+fn write_negative_cache(path: &Path, parts: &SourceParts, reason: SkipReason) {
     let temp = path.with_extension(format!(
         "{}.{}.new",
         std::process::id(),
@@ -338,9 +356,13 @@ fn write_negative_cache(path: &Path, parts: &SourceParts, failed_budget_ms: u64)
     let Ok(mut file) = decoded_files::create(&temp) else {
         return;
     };
+    let reason = match reason {
+        SkipReason::TimedOut(budget) => budget.to_string(),
+        SkipReason::OverCap => "over-cap".into(),
+    };
     let line = format!(
         "v1:{}:{}:{}:{}:{}\n",
-        parts.dev, parts.ino, parts.len, parts.mtime_ns, failed_budget_ms
+        parts.dev, parts.ino, parts.len, parts.mtime_ns, reason
     );
     let wrote = file.write_all(line.as_bytes()).and_then(|()| file.flush());
     drop(file);
@@ -773,6 +795,47 @@ mod tests {
     }
 
     #[test]
+    fn a_full_budget_timeout_expires_without_another_archive() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rollout.jsonl.zst");
+        let payload = b"a complete archived reading";
+        fs::write(&path, zstd::bulk::compress(payload, 1).unwrap()).unwrap();
+        let index = dir.path().join("scan");
+        let mut cache = Cache::beside(&index);
+        decoded_files::directory(&cache.root).unwrap();
+        let mut source = fsx::open_regular(&path).unwrap();
+        let marker = cache.root.join(format!("{KEY}.skip"));
+        let parts = source_parts(&mut source).unwrap();
+        writeln!(
+            decoded_files::create(&marker).unwrap(),
+            "v1:{}:{}:{}:{}:{}",
+            parts.dev,
+            parts.ino,
+            parts.len,
+            parts.mtime_ns,
+            ALLOWANCE.as_millis()
+        )
+        .unwrap();
+        assert!(cache.open(&mut source, &path, KEY, far(), None).0.is_none());
+        File::options()
+            .write(true)
+            .open(&marker)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - Duration::from_secs(601))
+            .unwrap();
+
+        let mut cache = Cache::beside(&index);
+        let mut copy = cache
+            .open(&mut source, &path, KEY, far(), None)
+            .0
+            .expect("the same log retries once its marker expires");
+        let mut read = Vec::new();
+        copy.file.read_to_end(&mut read).unwrap();
+        assert_eq!(&read, payload);
+        assert!(!marker.exists());
+    }
+
+    #[test]
     fn concurrent_preparations_never_serve_a_torn_copy() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("rollout.jsonl.zst");
@@ -823,15 +886,33 @@ mod tests {
     }
 
     #[test]
-    fn an_archive_over_the_decoded_cap_leaves_no_seekable_copy() {
+    fn archives_over_the_decoded_cap_skip_preparation_until_the_archive_changes() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("rollout.jsonl.zst");
-        let compressed = zstd::bulk::compress(&[b'a'; 8192], 1).unwrap();
-        fs::write(&path, compressed).unwrap();
-        let mut cache = Cache::beside(&dir.path().join("scan"));
-        cache.max_decoded = 4096;
+        let index = dir.path().join("scan");
+        let mut cache = Cache::beside(&index);
+        let single = zstd::bulk::compress(&[b'a'; 8192], 1).unwrap();
+        let frame = zstd::bulk::compress(&[b'b'; 4096], 1).unwrap();
+        // Exercise both the advertised size and the decoded count across multiple frames.
+        for (compressed, byte) in [(single, b'a'), ([&frame[..], &frame[..]].concat(), b'b')] {
+            fs::write(&path, compressed).unwrap();
+            let mut source = fsx::open_regular(&path).unwrap();
+            cache.max_decoded = 4096;
+            assert!(cache.open(&mut source, &path, KEY, far(), None).0.is_none());
+            assert_eq!(fs::read_dir(&cache.root).unwrap().count(), 1);
+            let marker = cache.root.join(format!("{KEY}.skip"));
+            assert!(marker.is_file(), "oversized archives leave a skip marker");
+            // Give the retry a fresh budget and room. The file position witnesses that the
+            // cache leaves the source alone, while the normal stream can decode both frames.
+            cache = Cache::beside(&index);
+            source.rewind().unwrap();
+            assert!(cache.open(&mut source, &path, KEY, far(), None).0.is_none());
+            assert_eq!(source.stream_position().unwrap(), 0);
+            assert_eq!(zstd::stream::decode_all(source).unwrap(), vec![byte; 8192]);
+        }
+        fs::write(&path, frame).unwrap();
         let mut source = fsx::open_regular(&path).unwrap();
-        assert!(cache.open(&mut source, &path, KEY, far(), None).0.is_none());
-        assert_eq!(fs::read_dir(&cache.root).unwrap().count(), 0);
+        assert!(cache.open(&mut source, &path, KEY, far(), None).0.is_some());
+        assert!(!cache.root.join(format!("{KEY}.skip")).exists());
     }
 }
