@@ -51,11 +51,15 @@ try {
 }
 const rows = [];
 for (const file of [...new Set(tracked)].sort()) {
-  if (file.startsWith('node_modules') || !fs.statSync(path.join(root, file)).isFile()) continue;
+  if (
+    file.startsWith('node_modules') ||
+    !fs.statSync(path.join(root, file), { throwIfNoEntry: false })?.isFile()
+  )
+    continue;
   const isTest =
     /(?:\.(?:test|spec)\.[cm]?[jt]s|(?:_test|test_)\w*\.py|Tests?\.swift|Tests?\.cs)$/.test(file) ||
     (/\.rs$/.test(file) &&
-      /#\[(?:tokio::)?test\]/.test(fs.readFileSync(path.join(root, file), 'utf8'))) ||
+      /#\[\s*(?:tokio::test(?:\s*\([^)]*\))?|test)\s*\]/.test(fs.readFileSync(path.join(root, file), 'utf8'))) ||
     (file.startsWith('web-dashboard/tests/browser/') && file.endsWith('.check.mjs'));
   if (!isTest) continue;
   const source = fs.readFileSync(path.join(root, file), 'utf8');

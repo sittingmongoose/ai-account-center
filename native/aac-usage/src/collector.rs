@@ -106,6 +106,7 @@ pub struct Collector {
     pub capture_cwd: bool,
     /// Per-message records, when the request asked for them.
     pub messages_wanted: bool,
+    pub(crate) messages_before_ms: Option<i64>,
     pub messages: Vec<Message>,
     pub messages_cut: bool,
     /// Per (kind, filekey), the line offset of the last message actually emitted this scan. A
@@ -295,6 +296,7 @@ impl Collector {
             sessions: BTreeMap::new(),
             capture_cwd: true,
             messages_wanted: false,
+            messages_before_ms: None,
             messages: Vec::new(),
             messages_cut: false,
             msg_cursor: HashMap::new(),
@@ -1397,7 +1399,12 @@ impl Collector {
         cost: f64,
         offset: Option<u64>,
     ) -> bool {
-        if !self.messages_wanted || self.capture.is_some() {
+        if !self.messages_wanted
+            || self.capture.is_some()
+            || self
+                .messages_before_ms
+                .is_some_and(|end| at < self.min_date_ms || at >= end)
+        {
             return false;
         }
         if self.messages.len() >= MAX_MESSAGES {

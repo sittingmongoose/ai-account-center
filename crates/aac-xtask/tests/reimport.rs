@@ -114,6 +114,7 @@ fn run_cli(cli_args: &[String]) -> std::process::Output {
     std::process::Command::new(env!("CARGO_BIN_EXE_aac-xtask"))
         .arg("reimport-hours")
         .args(cli_args)
+        .env_remove("CODEX_HOME")
         .output()
         .expect("run aac-xtask reimport-hours")
 }
@@ -510,6 +511,7 @@ fn run_real_scanner(home: &Path, request: &serde_json::Value) -> serde_json::Val
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .env("CCS_HOME", cache.path())
+        .env_remove("CODEX_HOME")
         .env(if cfg!(windows) { "USERPROFILE" } else { "HOME" }, home);
     let mut child = cmd.spawn().expect("spawn aac-usage-scan");
     child
@@ -1159,4 +1161,73 @@ fn reimport_hours_reports_all_four_hour_diff_kinds_without_changing_cells() {
     );
     assert_eq!(totals(&store, h_higher), (1, 150, 1));
     assert_eq!(totals(&store, h_missing_store), (0, 0, 0));
+}
+
+#[test]
+fn reimport_dry_run_recovers_one_older_hour_when_newer_messages_exceed_the_cap() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let ccs = tmp.path().join("ccs");
+    let store = ccs.join("store");
+    let home = tmp.path().join("home");
+    let sessions = home.join(".codex/sessions");
+    std::fs::create_dir_all(&sessions).expect("Codex sessions");
+    let older = "2026-12-01T08:00:00.000Z";
+    let hour = aac_store::contract::parse_iso(older).expect("older hour");
+    let newer = aac_store::contract::parse_iso("2026-12-02T08:00:00.000Z").expect("newer hour");
+    seed_cells_only(&store, newer + H, &[hour]);
+
+    let at_end = iso(hour + H);
+    let newer_times: Vec<_> = (0..20_001).map(|offset| iso(newer + offset)).collect();
+    let mut turns = vec![(older, 100, 10, 100, 10), (&at_end, 101, 11, 1, 1)];
+    turns.extend(
+        newer_times
+            .iter()
+            .zip(1..)
+            .map(|(at, index)| (at.as_str(), 101 + index, 11 + index, 1, 1)),
+    );
+    std::fs::write(
+        sessions.join("rollout-2026-12-01T08-00-00-older-hour.jsonl"),
+        codex_rollout_lines(SESSION_A, &turns),
+    )
+    .expect("write rollout");
+
+    let unbounded = run_real_scanner(
+        &home,
+        &json!({"kinds": ["codex"], "minDateMs": hour, "messages": true, "deadlineMs": 120_000}),
+    );
+    assert_eq!(unbounded["messagesCut"], true);
+    assert_eq!(
+        unbounded["messages"].as_array().expect("messages").len(),
+        20_000
+    );
+
+    let out = run_cli(&scan_args("codex", &ccs, &store, &home, hour, true));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("messages 0 -> 1 (added 1, unchanged 0, conflicts 0)"),
+        "{stdout}"
+    );
+    assert_eq!(totals(&store, hour), (1, 150, 0));
+
+    let bounded = run_real_scanner(
+        &home,
+        &json!({"kinds": ["codex"], "minDateMs": hour, "messagesBeforeMs": hour + H, "messages": true, "deadlineMs": 120_000}),
+    );
+    assert_ne!(bounded["messagesCut"], true);
+    let messages = bounded["messages"].as_array().expect("bounded messages");
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0]["at"], hour);
+
+    let crowded = run_cli(&scan_args("codex", &ccs, &store, &home, newer, true));
+    assert!(!crowded.status.success());
+    let stderr = String::from_utf8_lossy(&crowded.stderr);
+    assert!(
+        stderr.contains("cannot verify coverage of the requested hour"),
+        "{stderr}"
+    );
 }

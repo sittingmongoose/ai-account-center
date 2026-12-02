@@ -84,3 +84,60 @@ fn js_and_rust_personal_guards_agree() {
         "JS guard must refuse the unallowlisted detail:\n{js_text}"
     );
 }
+
+fn inventory_refuses_deleted_parameterized_test(command: impl Fn(&Path) -> Command) {
+    let tmp = tempfile::tempdir().expect("inventory fixture");
+    let fixture = tmp.path();
+    let repo = repo_root();
+    let test = "crates/aac-http/tests/dashboard_log.rs";
+    for file in ["tests/spec/inventory.mjs", test] {
+        let target = fixture.join(file);
+        fs::create_dir_all(target.parent().expect("fixture folder")).expect("create folder");
+        fs::copy(repo.join(file), target).expect("copy fixture");
+    }
+    git(fixture, &["init", "-q"]);
+    git(fixture, &["add", test]);
+    let generated = command(fixture)
+        .arg("--regenerate")
+        .output()
+        .expect("generate inventory");
+    assert!(generated.status.success(), "{generated:?}");
+    let intact = command(fixture).output().expect("check intact inventory");
+    assert!(intact.status.success(), "{intact:?}");
+
+    fs::remove_file(fixture.join(test)).expect("delete test fixture");
+    for staged in [false, true] {
+        if staged {
+            git(fixture, &["add", "--update", test]);
+        }
+        let deleted = command(fixture)
+            .output()
+            .expect("check inventory after deletion");
+        let stderr = String::from_utf8_lossy(&deleted.stderr);
+        assert!(
+            !deleted.status.success() && stderr.contains("Test inventory drift"),
+            "{deleted:?}"
+        );
+    }
+}
+
+#[test]
+fn js_inventory_refuses_deleted_parameterized_test() {
+    inventory_refuses_deleted_parameterized_test(|fixture| {
+        let mut cmd = Command::new("node");
+        cmd.arg(fixture.join("tests/spec/inventory.mjs"))
+            .current_dir(fixture);
+        cmd
+    });
+}
+
+#[test]
+fn rust_inventory_refuses_deleted_parameterized_test() {
+    inventory_refuses_deleted_parameterized_test(|fixture| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_aac-xtask"));
+        cmd.args(["check", "inventory", "--root"])
+            .arg(fixture)
+            .current_dir(fixture);
+        cmd
+    });
+}

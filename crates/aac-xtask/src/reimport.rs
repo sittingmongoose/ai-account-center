@@ -44,6 +44,12 @@ struct Options {
     home: Option<PathBuf>,
 }
 
+impl Options {
+    fn to_end_ms(&self) -> u64 {
+        self.to_ms.saturating_add(contract::HOUR_MS)
+    }
+}
+
 fn parse(args: &[String]) -> Result<Options> {
     let mut o = Options {
         computer: String::new(),
@@ -151,31 +157,44 @@ fn scan_answer(o: &Options) -> Result<Vec<u8>> {
         .clone()
         .or_else(|| std::env::var_os("AAC_USAGE_SCAN").map(PathBuf::from))
         .unwrap_or_else(|| PathBuf::from("aac-usage-scan"));
-    let request = json!({
+    let mut request = json!({
         "kinds": [&o.tool],
         "minDateMs": o.from_ms,
+        "messagesBeforeMs": o.to_end_ms(),
         "messages": true,
         "cwd": true,
         "deadlineMs": 120_000,
         "presence": true,
     });
-    let mut cmd = std::process::Command::new(&bin);
-    cmd.stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped());
-    // Scanner discovery may update an index under CCS_HOME. Keep this fresh re-read
-    // independent of the dashboard's discovery cache, including for a dry run.
     let cache = tempfile::tempdir()?;
-    cmd.env("CCS_HOME", cache.path());
-    if let Some(home) = &o.home {
-        cmd.env(if cfg!(windows) { "USERPROFILE" } else { "HOME" }, home);
+    let run_scan = |request: &Value| -> Result<std::process::Output> {
+        let mut cmd = std::process::Command::new(&bin);
+        cmd.stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .env("CCS_HOME", cache.path());
+        if let Some(home) = &o.home {
+            cmd.env(if cfg!(windows) { "USERPROFILE" } else { "HOME" }, home);
+        }
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("cannot run the usage scanner {}: {e}", bin.display()))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin.write_all(request.to_string().as_bytes())?;
+        }
+        Ok(child.wait_with_output()?)
+    };
+    let mut output = run_scan(&request)?;
+    if output.status.code() == Some(1)
+        && output.stderr.trim_ascii() == b"aac-usage-scan: request has unknown fields"
+    {
+        request
+            .as_object_mut()
+            .expect("scanner request object")
+            .shift_remove("messagesBeforeMs");
+        output = run_scan(&request)?;
     }
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("cannot run the usage scanner {}: {e}", bin.display()))?;
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin.write_all(request.to_string().as_bytes())?;
-    }
-    let output = child.wait_with_output()?;
+    std::io::stderr().write_all(&output.stderr)?;
     if !output.status.success() {
         return Err(format!("the usage scanner exited with {}", output.status).into());
     }
@@ -201,10 +220,12 @@ pub fn run(args: &[String]) -> Result<()> {
         return Err("the scan answer is not an aac-usage-scan v2 answer".into());
     }
     if answer["truncated"] == true || answer["messagesCut"] == true {
-        return Err(
-            "the scan was cut short (truncated or messagesCut): narrow the range and run again"
-                .into(),
-        );
+        let detail = if o.from_ms == o.to_ms {
+            "cannot verify coverage of the requested hour"
+        } else {
+            "narrow the range and run again"
+        };
+        return Err(format!("the scan was cut short (truncated or messagesCut): {detail}").into());
     }
     if answer["kinds"][&o.tool]["state"]
         .as_str()
@@ -238,7 +259,7 @@ pub fn run(args: &[String]) -> Result<()> {
                 .collect()
         })
         .unwrap_or_default();
-    let to_end_ms = o.to_ms.saturating_add(contract::HOUR_MS);
+    let to_end_ms = o.to_end_ms();
     let rows: Vec<_> = rows_all
         .iter()
         .filter(|row| &*row.kind == o.tool.as_str() && !row.file.is_empty())

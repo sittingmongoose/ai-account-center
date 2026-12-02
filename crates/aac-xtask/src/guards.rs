@@ -221,7 +221,7 @@ pub fn inventory(root: &Path) -> Result<(String, usize)> {
     let test = rx(
         r"(?:\.(?:test|spec)\.[cm]?[jt]s|(?:_test|test_)[A-Za-z0-9_]*\.py|Tests?\.swift|Tests?\.cs)$",
     );
-    let rust = rx(r"#\[(?:tokio::)?test\]");
+    let rust = rx(r"#\[\s*(?:tokio::test(?:\s*\([^)]*\))?|test)\s*\]");
     for f in files {
         if f.starts_with("node_modules") || !root.join(&f).is_file() {
             continue;

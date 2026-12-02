@@ -787,6 +787,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "crates/aac-http/src/account_usage/sampler.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "crates/aac-http/src/account_usage/sources.rs",
       "kind": "internal",
       "evidence": [],
@@ -1145,6 +1151,12 @@
     },
     {
       "file": "crates/aac-http/src/key_lifecycle.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "crates/aac-http/src/lifecycle_maintenance.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
@@ -1634,6 +1646,12 @@
     },
     {
       "file": "crates/aac-http/tests/contract_edge_and_hub.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "crates/aac-http/tests/dashboard_log.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"

@@ -41,6 +41,7 @@ const EXPERIMENT_ROOTS_MAX: usize = 256;
 pub struct Request {
     pub kinds: Vec<String>,
     pub min_date_ms: i64,
+    pub messages_before_ms: Option<i64>,
     pub immutable: bool,
     /// Legacy/test override map; `parse_request` leaves this empty and stores parsed fingerprints
     /// directly in `prior` as compact typed `PriorPrint` structs (R4).
@@ -113,6 +114,7 @@ fn valid_extra_root(value: &Value) -> bool {
 struct RawRequestFields<'de> {
     kinds: Option<Value>,
     min_date_ms: Option<Value>,
+    messages_before_ms: Option<Value>,
     immutable_sqlite: Option<Value>,
     zcode_records: Option<Value>,
     presence: Option<Value>,
@@ -155,6 +157,7 @@ impl<'de> de::DeserializeSeed<'de> for RawRequestSeed {
                     match key.as_ref() {
                         "kinds" => fields.kinds = Some(map.next_value()?),
                         "minDateMs" => fields.min_date_ms = Some(map.next_value()?),
+                        "messagesBeforeMs" => fields.messages_before_ms = Some(map.next_value()?),
                         "immutableSqlite" => fields.immutable_sqlite = Some(map.next_value()?),
                         "zcodeRecords" => fields.zcode_records = Some(map.next_value()?),
                         "presence" => fields.presence = Some(map.next_value()?),
@@ -292,6 +295,16 @@ fn parse_request_inner(raw: &[u8], allow_fixture: bool) -> Result<(Request, Opti
         Some(Value::Number(n)) if n.as_f64().is_some_and(|v| v >= 0.0) => n.as_f64().unwrap_or(0.0) as i64,
         _ => return Err("request.minDateMs must be a non-negative number".into()),
     };
+    let messages_before_ms = fields
+        .messages_before_ms
+        .as_ref()
+        .map(|value| {
+            value
+                .as_i64()
+                .filter(|&end| end > min_date)
+                .ok_or("request.messagesBeforeMs must be an integer after minDateMs")
+        })
+        .transpose()?;
     let flag = |val: Option<&Value>, name: &str, default: bool| -> Result<bool, String> {
         match val {
             None => Ok(default),
@@ -366,6 +379,7 @@ fn parse_request_inner(raw: &[u8], allow_fixture: bool) -> Result<(Request, Opti
     let request = Request {
         kinds: ordered,
         min_date_ms: min_date,
+        messages_before_ms,
         immutable,
         fingerprints: Map::new(),
         prior,
@@ -380,7 +394,6 @@ fn parse_request_inner(raw: &[u8], allow_fixture: bool) -> Result<(Request, Opti
     Ok((request, fields.fixture))
 }
 
-/// The request, validated exactly as the Python helper validates it (unknown fields refused).
 /// Parses `fingerprints` and `settledPacked` directly into compact typed [`PriorPrint`] structs.
 pub fn parse_request(raw: &[u8]) -> Result<Request, String> {
     parse_request_inner(raw, false).map(|(request, _)| request)
@@ -1098,6 +1111,7 @@ fn scan_inner(mut request: Request, home: &Path, env: &Env, index: Option<&Path>
     let mut collector = Collector::with_prior(request.min_date_ms, request.budget, prior);
     collector.capture_cwd = request.cwd;
     collector.messages_wanted = request.messages;
+    collector.messages_before_ms = request.messages_before_ms;
     collector.lines_left = request.line_budget;
     // Sealed folders of the durable index beside it: an old folder whose logs are settled is stat'ed
     // once, not listed again (seal.rs).
