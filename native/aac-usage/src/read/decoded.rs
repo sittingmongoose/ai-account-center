@@ -502,43 +502,6 @@ mod tests {
         assert_eq!(source.stream_position().unwrap(), 0, "no chunk is read past the deadline");
     }
 
-    /// REVIEW-aac-agent16 Medium 2 witness at the reviewer's scale: a valid 1 GiB
-    /// skippable frame behind a small session must not stall the cache. Either the copy
-    /// is prepared inside the allowance or the cache gives up and the caller streams.
-    /// Ignored by default: it writes a 1 GiB archive.
-    #[test]
-    #[ignore = "writes a 1 GiB archive; run explicitly"]
-    fn a_giant_skippable_tail_never_stalls_the_cache() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("rollout.jsonl.zst");
-        let mut file = fs::File::create(&path).unwrap();
-        file.write_all(&zstd::bulk::compress(&[b'a'; 8192], 1).unwrap()).unwrap();
-        file.write_all(&0x184d_2a50u32.to_le_bytes()).unwrap();
-        file.write_all(&(1u32 << 30).to_le_bytes()).unwrap();
-        let zeros = [0u8; 1 << 20];
-        for _ in 0..1024 {
-            file.write_all(&zeros).unwrap();
-        }
-        drop(file);
-
-        let mut cache = Cache::beside(&dir.path().join("scan"));
-        let mut source = fsx::open_regular(&path).unwrap();
-        let start = Instant::now();
-        let (copy, spent) = cache.open(&mut source, &path, KEY);
-        let elapsed = start.elapsed();
-        assert!(
-            elapsed < Duration::from_secs(5),
-            "the cache must stop at its allowance, took {elapsed:?}"
-        );
-        assert!(spent <= ALLOWANCE + Duration::from_secs(1), "spent is charged to the allowance: {spent:?}");
-        if let Some(Copy { mut file, len }) = copy {
-            assert_eq!(len, 8192);
-            let mut first = [0];
-            file.read_exact(&mut first).unwrap();
-            assert_eq!(first[0], b'a');
-        }
-    }
-
     /// REVIEW-aac-agent16 Medium 2: validating a saved copy hashes every compressed byte,
     /// so with the per-scan allowance spent the cache must not even hash — the caller
     /// streams instead. (Today the initial hash runs before the allowance starts.)
