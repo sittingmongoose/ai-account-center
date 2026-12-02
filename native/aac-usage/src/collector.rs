@@ -1350,11 +1350,8 @@ impl Collector {
     /// starts past it; a cap-cut send may have stopped mid-way through the rows at the mark,
     /// so the next send includes them again (deduped by key). None before the first send.
     pub fn store_message_mark(&self, kind: &str, key: &str) -> Option<(u64, bool)> {
-        self.prior_print(kind, key).and_then(|prior| {
-            prior
-                .msg_through()
-                .map(|through| (through, prior.msg_head().is_some()))
-        })
+        self.prior_print(kind, key)
+            .and_then(|prior| prior.msg_through().map(|through| (through, prior.msg_head().is_some())))
     }
 
     /// Whether a whole-store reader's messages still owe a send: messages are asked for, an

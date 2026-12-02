@@ -1138,11 +1138,7 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
         .store_message_mark("antigravity", &storekey)
         .map(|(mark, complete)| (mark as i64, complete))
         .unwrap_or((i64::MIN, false));
-    let floor = if complete_before {
-        sent.saturating_add(1)
-    } else {
-        sent
-    };
+    let floor = if complete_before { sent.saturating_add(1) } else { sent };
     let mut mark = sent;
     let mut complete = true;
     if collector.messages_wanted && collector.capture.is_none() {

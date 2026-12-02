@@ -238,11 +238,7 @@ fn scan_db(collector: &mut Collector, db: &Path, immutable: bool) -> &'static st
             .store_message_mark("zcode", &filekey)
             .map(|(mark, complete)| (mark as i64, complete))
             .unwrap_or((i64::MIN, false));
-        let resume = if complete_before {
-            sent.saturating_add(1)
-        } else {
-            sent
-        };
+        let resume = if complete_before { sent.saturating_add(1) } else { sent };
         let bound = resume.max(window);
         let mut mark = bound;
         // Streamed like Devin's replies: an ungrouped history is never held whole.

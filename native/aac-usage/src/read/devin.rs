@@ -145,11 +145,7 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
         .store_message_mark("devin", &filekey)
         .map(|(mark, complete)| (mark as i64, complete))
         .unwrap_or((i64::MIN, false));
-    let floor = if complete_before {
-        sent.saturating_add(1)
-    } else {
-        sent
-    };
+    let floor = if complete_before { sent.saturating_add(1) } else { sent };
     let mut mark = sent;
     let mut cut = false;
     for reply in replies {
