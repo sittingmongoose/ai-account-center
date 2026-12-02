@@ -251,7 +251,11 @@ fn a_corrupted_archive_invents_no_usage_and_reports_partial() {
     add(&mut totals, &third);
     assert_eq!(totals, Totals::default(), "no usage invented: {third}");
     assert_eq!(third["kinds"]["codex"]["partial"], true, "{third}");
-    assert_eq!(fs::read_dir(&cache).unwrap().count(), 0, "the stale copy is dropped");
+    let left: Vec<_> = fs::read_dir(&cache)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(left.len(), 0, "the stale copy is dropped, left: {left:?}");
 }
 
 #[test]
