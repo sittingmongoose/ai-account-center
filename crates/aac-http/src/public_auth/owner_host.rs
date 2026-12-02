@@ -802,7 +802,7 @@ impl OwnerHost {
             config["renewal"] = json!({"codexHome": home.join(".codex"), "homeDir": home});
         }
         let boot = crate::unix::Boot::from_json(config.to_string().as_bytes())
-            .map_err(|_| Error::other("could not parse the private dashboard boot settings"))?;
+            .map_err(|error| Error::new(ErrorKind::InvalidData, error))?;
         let socket = boot.socket_path.clone();
         let ccs = boot.ccs_dir.clone();
         let uid = std::fs::metadata(&ccs)
@@ -814,11 +814,12 @@ impl OwnerHost {
             .parent()
             .ok_or_else(|| Error::other("the private dashboard socket has no parent directory"))?;
         // Prepare this boot's socket directory exactly once, with exclusive leaf creation.
-        if !prepare_run_dir(&ccs, &socket) {
-            return Err(Error::other(
-                "could not prepare the private dashboard socket directories",
-            ));
-        }
+        prepare_run_dir(&ccs, &socket).map_err(|error| {
+            Error::new(
+                error.kind(),
+                format!("could not prepare the private dashboard socket directories: {error}"),
+            )
+        })?;
         let descriptor = match aac_files::OwnedStore::claim_dashboard_service(&ccs) {
             Ok(descriptor) => descriptor,
             Err(error) => {
@@ -952,17 +953,17 @@ fn socket_layout(
 /// Check every directory controlled by the service and create its boot leaf exclusively.
 #[cfg(unix)]
 #[allow(unsafe_code)]
-fn prepare_run_dir(ccs: &Path, socket: &Path) -> bool {
+fn prepare_run_dir(ccs: &Path, socket: &Path) -> std::io::Result<()> {
+    use std::io::{Error, ErrorKind};
     use std::os::unix::fs::DirBuilderExt;
-    // SAFETY: geteuid has no preconditions and touches no memory.
     let euid = unsafe { libc::geteuid() };
     let run = ccs.join("run");
-    let Some(leaf) = socket.parent() else {
-        return false;
-    };
-    let Some(parent) = leaf.parent() else {
-        return false;
-    };
+    let leaf = socket
+        .parent()
+        .ok_or_else(|| Error::new(ErrorKind::InvalidInput, "socket path has no boot directory"))?;
+    let parent = leaf
+        .parent()
+        .ok_or_else(|| Error::new(ErrorKind::InvalidInput, "boot directory has no parent"))?;
     let mut folders = vec![run.as_path()];
     if parent != run {
         if parent
@@ -975,14 +976,32 @@ fn prepare_run_dir(ccs: &Path, socket: &Path) -> bool {
         folders.push(parent);
     }
     for folder in folders {
-        let created = std::fs::DirBuilder::new().mode(0o700).create(folder);
-        if created.is_err_and(|error| error.kind() != std::io::ErrorKind::AlreadyExists)
-            || !std::fs::symlink_metadata(folder).is_ok_and(|meta| owned_0700(&meta, euid))
-        {
-            return false;
+        match std::fs::DirBuilder::new().mode(0o700).create(folder) {
+            Ok(()) => {}
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+        let meta = std::fs::symlink_metadata(folder)?;
+        if meta.file_type().is_symlink() {
+            return Err(Error::new(
+                ErrorKind::PermissionDenied,
+                "private socket directories cannot be symlinks",
+            ));
+        }
+        if !meta.is_dir() {
+            return Err(Error::new(
+                ErrorKind::NotADirectory,
+                "a private socket directory path is not a directory",
+            ));
+        }
+        if !owned_0700(&meta, euid) {
+            return Err(Error::new(
+                ErrorKind::PermissionDenied,
+                "private socket directories must be owned by this user with mode 0700",
+            ));
         }
     }
-    std::fs::DirBuilder::new().mode(0o700).create(leaf).is_ok()
+    std::fs::DirBuilder::new().mode(0o700).create(leaf)
 }
 
 /// A directory this user owns at exactly `0700`. Other modes are refused, never changed.
@@ -1220,7 +1239,7 @@ mod tests {
             .join("run")
             .join(format!("aac-http-{}", "c".repeat(24)))
             .join("http.sock");
-        assert!(prepare_run_dir(&ccs, &socket));
+        prepare_run_dir(&ccs, &socket).unwrap();
         let run = std::fs::symlink_metadata(ccs.join("run")).unwrap();
         let leaf = std::fs::symlink_metadata(socket.parent().unwrap()).unwrap();
         for meta in [&run, &leaf] {
@@ -1229,9 +1248,9 @@ mod tests {
             // SAFETY: geteuid has no preconditions.
             assert_eq!(meta.uid(), unsafe { libc::geteuid() });
         }
-        assert!(
-            !prepare_run_dir(&ccs, &socket),
-            "an existing leaf is refused"
+        assert_eq!(
+            prepare_run_dir(&ccs, &socket).unwrap_err().kind(),
+            std::io::ErrorKind::AlreadyExists
         );
     }
 
@@ -1251,7 +1270,10 @@ mod tests {
             .join("run")
             .join(format!("aac-http-{}", "c".repeat(24)))
             .join("http.sock");
-        assert!(!prepare_run_dir(&ccs, &socket));
+        assert_eq!(
+            prepare_run_dir(&ccs, &socket).unwrap_err().kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
         let meta = std::fs::symlink_metadata(&target).unwrap();
         assert_eq!(meta.permissions().mode() & 0o777, 0o755);
         assert_eq!(std::fs::read_dir(&target).unwrap().count(), 0);
@@ -1274,7 +1296,10 @@ mod tests {
             .join("run")
             .join(format!("aac-http-{}", "c".repeat(24)))
             .join("http.sock");
-        assert!(!prepare_run_dir(&ccs, &socket));
+        assert_eq!(
+            prepare_run_dir(&ccs, &socket).unwrap_err().kind(),
+            std::io::ErrorKind::NotADirectory
+        );
         assert_eq!(std::fs::read(ccs.join("run")).unwrap(), b"not a folder");
     }
 
@@ -1291,7 +1316,10 @@ mod tests {
             .join("run")
             .join(format!("aac-http-{}", "c".repeat(24)))
             .join("http.sock");
-        assert!(!prepare_run_dir(&ccs, &socket));
+        assert_eq!(
+            prepare_run_dir(&ccs, &socket).unwrap_err().kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
         let meta = std::fs::symlink_metadata(ccs.join("run")).unwrap();
         assert_eq!(meta.permissions().mode() & 0o777, 0o755);
         assert!(!socket.parent().unwrap().exists());
@@ -1340,10 +1368,9 @@ mod tests {
                 )),
             )
             .await;
-        assert_eq!(
-            result.unwrap_err().to_string(),
-            "could not prepare the private dashboard socket directories"
-        );
+        let error = result.unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+        assert!(error.to_string().contains("symlink"), "{error}");
         let meta = std::fs::symlink_metadata(&target).unwrap();
         assert_eq!(meta.permissions().mode() & 0o777, 0o755);
         assert_eq!(std::fs::read_dir(&target).unwrap().count(), 0);
