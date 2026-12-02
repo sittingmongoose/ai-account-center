@@ -354,11 +354,7 @@ fn an_interior_rewrite_resumes_from_current_bytes_not_the_saved_copy() {
     let archive_b = sandwiched_log(&decoded_b);
     assert_eq!(archive_a.len(), archive_b.len());
     assert_eq!(&archive_a[..256], &archive_b[..256], "same print head");
-    assert_eq!(
-        &archive_a[archive_a.len() - 256..],
-        &archive_b[archive_b.len() - 256..],
-        "same print tail"
-    );
+    assert_eq!(&archive_a[archive_a.len() - 256..], &archive_b[archive_b.len() - 256..], "same print tail");
 
     let path = home.path().join(".codex/sessions/2026/11/03").join(NAME);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -366,7 +362,7 @@ fn an_interior_rewrite_resumes_from_current_bytes_not_the_saved_copy() {
 
     let mut prints: Map<String, Value> = Map::new();
     let mut totals = Totals::default();
-    let step = |prints: &mut Map<String, Value>, totals: &mut Totals| -> bool {
+    let mut step = |prints: &mut Map<String, Value>, totals: &mut Totals| -> bool {
         let mut ask = request();
         ask.fingerprints = json!({ "codex": prints.clone() }).as_object().unwrap().clone();
         ask.line_budget = Some(25);

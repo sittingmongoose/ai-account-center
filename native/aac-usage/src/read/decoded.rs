@@ -437,14 +437,7 @@ mod tests {
         assert!(served >= 1, "at least one scan prepares a copy");
         let copies = fs::read_dir(index.with_file_name("analytics-scan-index-v1-decoded"))
             .unwrap()
-            .filter(|entry| {
-                entry
-                    .as_ref()
-                    .unwrap()
-                    .path()
-                    .extension()
-                    .is_some_and(|ext| ext == "bin")
-            })
+            .filter(|entry| entry.as_ref().unwrap().path().extension().is_some_and(|ext| ext == "bin"))
             .count();
         assert_eq!(copies, 1, "one saved copy for the one archive key");
     }
