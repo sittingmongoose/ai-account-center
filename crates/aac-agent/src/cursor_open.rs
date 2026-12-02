@@ -1,5 +1,7 @@
 use aac_core::{Cause, Failure};
-use serde_json::{Value, json};
+#[cfg(any(target_os = "macos", test))]
+use serde_json::json;
+use serde_json::Value;
 
 pub(crate) async fn run(args: &Value) -> Result<Value, Failure> {
     if args.as_object().is_none_or(|object| !object.is_empty()) {
