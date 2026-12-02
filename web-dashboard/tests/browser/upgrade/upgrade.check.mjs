@@ -4,11 +4,18 @@
 // The previous release is real (fixtures/previous); the app is this build served by Rust StaticUi.
 import fs from 'node:fs';
 import path from 'node:path';
-import { createRequire } from 'node:module';
 
-const require = createRequire(import.meta.url);
-const repo = new URL('../../../../', import.meta.url);
-const { stampedPrecache } = require(new URL('scripts/ui-precache.js', repo).pathname);
+/** The precache list `aac-xtask build ui` stamped into a built sw.js (`var PRECACHE = [...]`), or null. */
+function stampedPrecache(swSource) {
+  const match = /var PRECACHE = (\[[^\]]*\]);/.exec(swSource);
+  if (!match) return null;
+  try {
+    const list = JSON.parse(match[1]);
+    return Array.isArray(list) && list.every((entry) => typeof entry === 'string') ? list : null;
+  } catch {
+    return null;
+  }
+}
 const CLASSIC = fs.readFileSync(new URL('./fixtures/previous/classic-index.html', import.meta.url), 'utf8');
 const OLD_CACHE = 'aac-shell-f52e1a7c6000';
 /** Longer than the old worker's 3 s navigation timeout and than the checks below wait: only a cached page can win. */

@@ -1,7 +1,7 @@
 // A new build's service worker replaces the installed app only with a whole one (review M1, Sol): it downloads every
 // address of its precache list while installing, fails the install if any part fails, and drops the older build's
-// cache at activation only once its own copy is complete. The real sw.js and the built worker (crates/aac-sw) run against fake
-// fetch/caches (the browser kit blocks service workers); the stamp is build-ui.js's own.
+// cache at activation only once its own copy is complete. The real sw.js and the built worker (crates/aac-sw) run
+// against fake fetch/caches (the browser kit blocks service workers); the stamp is aac-xtask's (build ui).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
