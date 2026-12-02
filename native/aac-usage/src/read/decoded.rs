@@ -54,7 +54,9 @@ impl Cache {
             return (None, Duration::ZERO);
         }
         let start = Instant::now();
-        let budget = self.remaining.min(scan_deadline.saturating_duration_since(start) / 2);
+        let budget = self
+            .remaining
+            .min(scan_deadline.saturating_duration_since(start) / 2);
         if budget.is_zero() {
             return (None, Duration::ZERO);
         }
@@ -630,14 +632,11 @@ mod tests {
                 std::thread::spawn(move || {
                     let mut cache = Cache::beside(&index);
                     let mut source = fsx::open_regular(&path).unwrap();
-                    cache
-                        .open(&mut source, &path, KEY, far())
-                        .0
-                        .map(|Copy { mut file, len }| {
-                            let mut all = Vec::new();
-                            file.read_to_end(&mut all).unwrap();
-                            (len, all)
-                        })
+                    cache.open(&mut source, &path, KEY, far()).0.map(|Copy { mut file, len }| {
+                        let mut all = Vec::new();
+                        file.read_to_end(&mut all).unwrap();
+                        (len, all)
+                    })
                 })
             })
             .collect();
