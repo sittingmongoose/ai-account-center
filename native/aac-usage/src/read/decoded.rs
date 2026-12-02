@@ -373,6 +373,22 @@ mod tests {
     }
 
     #[test]
+    fn a_half_truncated_archive_leaves_no_seekable_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rollout.jsonl.zst");
+        let payload: Vec<u8> = (0..65_536u32).map(|i| (i.wrapping_mul(31) % 251) as u8).collect();
+        let compressed = zstd::bulk::compress(&payload, 1).unwrap();
+        fs::write(&path, &compressed[..compressed.len() / 2]).unwrap();
+        let mut cache = Cache::beside(&dir.path().join("scan"));
+        let mut source = fsx::open_regular(&path).unwrap();
+        assert!(
+            cache.open(&mut source, &path, KEY).0.is_none(),
+            "a copy decoded from half an archive must never be served as complete"
+        );
+        assert_eq!(fs::read_dir(&cache.root).unwrap().count(), 0);
+    }
+
+    #[test]
     fn an_archive_over_the_decoded_cap_leaves_no_seekable_copy() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("rollout.jsonl.zst");
