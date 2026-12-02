@@ -121,22 +121,27 @@ pub(crate) fn login_binding(account: &Value, cache: &Value) -> String {
 }
 
 /// `read_json`: one object of at most 1 MiB (UTF-8, optional BOM). Missing is unavailable.
-pub(crate) fn read_json(path: &Path) -> Result<Map<String, Value>, Unavailable> {
+fn read_capped(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
     use std::io::Read;
-    let file = std::fs::File::open(path).map_err(|_| Unavailable::new("unavailable"))?;
+    let file = std::fs::File::open(path)?;
     let mut bytes = vec![];
-    file.take(MAX_BYTES as u64 + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|_| Unavailable::new("unavailable"))?;
-    if bytes.len() > MAX_BYTES {
-        return Err(Unavailable::new("unavailable"));
-    }
-    let text = std::str::from_utf8(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes))
-        .map_err(|_| Unavailable::new("unavailable"))?;
+    file.take(MAX_BYTES as u64 + 1).read_to_end(&mut bytes)?;
+    Ok((bytes.len() <= MAX_BYTES).then_some(bytes))
+}
+fn parse_json_object(bytes: &[u8]) -> Option<Map<String, Value>> {
+    let text = std::str::from_utf8(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes)).ok()?;
     match serde_json::from_str::<Value>(text) {
-        Ok(Value::Object(o)) => Ok(o),
-        _ => Err(Unavailable::new("unavailable")),
+        Ok(Value::Object(o)) => Some(o),
+        _ => None,
     }
+}
+pub(crate) fn read_json(path: &Path) -> Result<Map<String, Value>, Unavailable> {
+    read_capped(path)
+        .ok()
+        .flatten()
+        .as_deref()
+        .and_then(parse_json_object)
+        .ok_or(Unavailable::new("unavailable"))
 }
 fn decode_base64(v: Option<&Value>) -> Result<Vec<u8>, Unavailable> {
     use base64::Engine;
@@ -562,10 +567,8 @@ fn code_login_oauth_with(
     if !regular_file(&credentials) {
         return Ok(None);
     }
-    // A malformed, oversized or unreadable saved file is no Code login, not an
-    // unavailable host: a reset can still claim through the Desktop profile. Only the
-    // Keychain branch above reports unavailable.
-    let Ok(saved) = read_json(&credentials) else {
+    let bytes = read_capped(&credentials).map_err(|_| Unavailable::new("unavailable"))?;
+    let Some(saved) = bytes.as_deref().and_then(parse_json_object) else {
         return Ok(None);
     };
     Ok(saved.get("claudeAiOauth").cloned())
