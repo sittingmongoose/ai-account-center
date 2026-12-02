@@ -691,12 +691,12 @@ fn a_giant_archive_resume_stops_inside_a_one_second_deadline() {
     let before = saved_through(&prints);
     let counted = totals.sessions[4];
 
-    let (done, elapsed) = persistent_step(home.path(), &env, &mut prints, &mut totals, 1_000, None);
+    let (_, elapsed) = persistent_step(home.path(), &env, &mut prints, &mut totals, 1_000, None);
     assert!(
         elapsed <= Duration::from_millis(1_250),
         "a 1000 ms scan must stop at its deadline, took {elapsed:?}"
     );
-    assert!(done || saved_through(&prints) > before, "the resumed scan made progress");
+    assert!(saved_through(&prints) > before, "the resumed scan made progress");
     assert!(totals.sessions[4] > counted, "new turns were counted: {totals:?}");
 }
 
@@ -763,12 +763,12 @@ fn a_big_single_frame_resume_stops_inside_a_two_second_deadline() {
     let before = saved_through(&prints);
     let counted = totals.sessions[4];
 
-    let (done, elapsed) = persistent_step(home.path(), &env, &mut prints, &mut totals, 2_000, None);
+    let (_, elapsed) = persistent_step(home.path(), &env, &mut prints, &mut totals, 2_000, None);
     assert!(
         elapsed <= Duration::from_millis(2_250),
         "a 2000 ms scan must stop at its deadline, took {elapsed:?}"
     );
-    assert!(done || saved_through(&prints) > before, "the resumed scan made progress");
+    assert!(saved_through(&prints) > before, "the resumed scan made progress");
     assert!(totals.sessions[4] > counted, "new turns were counted: {totals:?}");
 }
 
