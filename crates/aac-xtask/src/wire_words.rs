@@ -236,15 +236,18 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
         .collect::<Vec<_>>();
     rows.sort_by(|a, b| collate(&a.word, &b.word));
 
-    // Only live sources are fingerprinted; retired ones have no file left to drift.
-    let paths = rows
+    // The summary counts every provenance source across all rows, exactly as the retired
+    // JavaScript command did (`450 wire words from 191 sources`).
+    let sources = rows
         .iter()
         .flat_map(|row| row.sources.iter().map(|s| source_path(s)))
-        .filter(|path| root.join(path).exists())
         .collect::<BTreeSet<_>>();
+    // Only live sources are fingerprinted; retired ones have no file left to drift.
     let mut fingerprints = BTreeMap::new();
-    for path in &paths {
-        fingerprints.insert((*path).to_owned(), sha(&fs::read(root.join(path))?));
+    for path in &sources {
+        if root.join(path).exists() {
+            fingerprints.insert((*path).to_owned(), sha(&fs::read(root.join(path))?));
+        }
     }
 
     let output = format!("{}\n", serde_json::to_string_pretty(&rows)?);
@@ -260,7 +263,7 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
         fs::write(root.join(WORDS), output)?;
         fs::write(root.join(HASHES), fingerprint_output)?;
     }
-    println!("{} wire words from {} sources", rows.len(), paths.len());
+    println!("{} wire words from {} sources", rows.len(), sources.len());
     Ok(())
 }
 
