@@ -84,18 +84,12 @@ fn lock(id: u64, scroll: bool) {
             ),
         };
         // Fixed body also prevents iOS rubber-band/background scrolling. Preserve the page at its current offset.
-        // The body's overflow is visible while locked: with the root's overflow hidden, the stylesheet's body
-        // overflow-x (hidden) no longer goes to the viewport and would clip at the body's own box. WebKit clips fixed
-        // descendants (the rail, the scrim and the sheet) to a fixed ancestor's overflow box, and the locked body's
-        // box ends at the page's end, which iOS can scroll above the screen's bottom: on the Duo open landscape that
-        // left an 82 pt band of bare page over the sheet and the rail (DEVICE-PROD M5). The root's overflow and the
-        // fixed body already stop the page scrolling.
         for (p, v) in [
             ("position", "fixed".into()),
             ("top", format!("{}px", -y)),
             ("left", format!("{}px", -x)),
             ("width", "100%".into()),
-            ("overflow", "visible".into()),
+            ("overflow", "hidden".into()),
         ] {
             let _ = style.set_property(p, &v);
         }

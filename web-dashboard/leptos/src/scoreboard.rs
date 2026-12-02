@@ -1062,61 +1062,20 @@ fn pick_card(pick: Pick) -> impl IntoView {
 
 /// A verdict cell's note: each piece stays whole, breaks fall only between them.
 fn sub_chunks(sub: &[String]) -> impl IntoView + use<> {
-    let parts = sub_parts(sub);
-    let last = parts.len().saturating_sub(1);
+    let last = sub.len().saturating_sub(1);
+    let parts: Vec<(String, bool)> = sub
+        .iter()
+        .enumerate()
+        .map(|(i, s)| (s.clone(), i < last))
+        .collect();
     parts
         .into_iter()
-        .enumerate()
-        .map(|(i, (text, more))| {
+        .map(|(text, more)| {
             view! {
-                <span class="nw">{text}{more.then_some(" ·")}</span>{(i < last).then_some(" ")}
+                <span class="nw">{text}{more.then_some(" ·")}</span>{more.then_some(" ")}
             }
         })
         .collect_view()
-}
-
-/// A verdict note's unbreakable parts: each server part, split after its commas ("passed review 6 of 6," and "5 on
-/// the first try"), so a narrow table column breaks a long part between its clauses, never inside "6 of 6"
-/// (DEVICE-PROD M4). `true` marks the last clause of a part that another part follows (it takes the " ·").
-pub(crate) fn sub_parts(sub: &[String]) -> Vec<(String, bool)> {
-    let last = sub.len().saturating_sub(1);
-    let mut out = Vec::new();
-    for (i, part) in sub.iter().enumerate() {
-        let clauses: Vec<&str> = part.split_inclusive(", ").collect();
-        let n = clauses.len();
-        for (j, clause) in clauses.into_iter().enumerate() {
-            let text = if j + 1 < n { clause.trim_end() } else { clause };
-            out.push((text.to_string(), j + 1 == n && i < last));
-        }
-    }
-    out
-}
-
-/// The column each list card takes when the list lies two across: "1" or "2", restarting under every family and
-/// model line, and again where a model's efforts end and a single-row model begins, so cards of one model pair only
-/// with each other. Heading lines take no column (they span the row).
-pub(crate) fn list_columns(lines: &[Line]) -> Vec<Option<&'static str>> {
-    let mut next = 0usize;
-    let mut last_sub = false;
-    lines
-        .iter()
-        .map(|line| match line {
-            Line::Family { .. } | Line::Model { .. } => {
-                next = 0;
-                last_sub = false;
-                None
-            }
-            Line::Row { sub, .. } => {
-                if last_sub && !*sub {
-                    next = 0;
-                }
-                last_sub = *sub;
-                let col = if next.is_multiple_of(2) { "1" } else { "2" };
-                next += 1;
-                Some(col)
-            }
-        })
-        .collect()
 }
 
 /// A row's name: "Opus 5.5 · xhigh", or only the effort under its model's own line, with the
@@ -1316,10 +1275,10 @@ fn ModelsSections(
         .iter()
         .map(|line| match line {
             Line::Family { label, short, runs, .. } => view! {
-                <tr class="sb-fam"><td colspan=cols><span class="sb-fam-in">
+                <tr class="sb-fam"><td colspan=cols>
                     <span class="lbl-long">{label.clone()}</span><span class="lbl-short">{short.clone()}</span>
                     <span class="fam-n">{runs_count(*runs)}</span>
-                </span></td></tr>
+                </td></tr>
             }
             .into_any(),
             Line::Model { label, first, .. } => {
@@ -1371,13 +1330,9 @@ fn ModelsSections(
             }
         })
         .collect_view();
-    // Two cards across (the Duo open upright, an iPhone on its side): the family and model lines span the row and
-    // each card names the column it takes, so a model's heading always sits above its own efforts (DEVICE-PROD M3).
-    let list_cols = list_columns(&lines);
     let list_rows = lines
         .iter()
-        .zip(list_cols)
-        .map(|(line, col)| match line {
+        .map(|line| match line {
             Line::Family { label, short, runs, .. } => view! {
                 <div class="sbm-fam"><span class="lbl-long">{label.clone()}</span><span class="lbl-short">{short.clone()}</span><span class="fam-n">{count(*runs)}</span></div>
             }
@@ -1435,7 +1390,7 @@ fn ModelsSections(
                 .collect::<Vec<_>>()
                 .join(" · ");
                 view! {
-                    <button class="sbm" data-source-state=row_state data-col=col class:sub=*sub class:sel={let k = m.key.clone(); move || selected_key.get().as_ref() == Some(&k)} on:click=move |_| { on_row.run(open.key.clone()); on_sheet.run(open.clone()); }>
+                    <button class="sbm" data-source-state=row_state class:sub=*sub class:sel={let k = m.key.clone(); move || selected_key.get().as_ref() == Some(&k)} on:click=move |_| { on_row.run(open.key.clone()); on_sheet.run(open.clone()); }>
                         <div class="sbm-head">{row_name_with_tag(&m, *sub, false, heading_tag)}<span class="sbm-n">{stats}</span><Icon name="chev-right" class="chev"/></div>
                         {matches!(sort.get(), SortKey::Cost).then(|| arr::cost_text(k.as_ref())).flatten().map(|text| view! { <div class="cost-basis">{text}</div> })}
                         <div class="sbm-jobs">{job_rows}</div>
@@ -1469,7 +1424,7 @@ fn ModelsSections(
                 <p class="sb-empty">"No model matches these filters. "<button class="link" on:click=move |_| on_clear.run(())>"Clear filters"</button></p>
             })}
             <div class="sb-matrix" class:hidden=empty>
-                <table style=format!("--sb-jobs:{}", jobs.len())>
+                <table>
                     <thead>
                         <tr>
                             <th><span class="cap">"Model · effort"</span></th>
@@ -1963,73 +1918,6 @@ fn SourcesList(board: Board, open: RwSignal<bool>) -> impl IntoView {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn verdict_notes_break_between_clauses() {
-        let parts = sub_parts(&[
-            "7 runs".into(),
-            "passed review 6 of 6, 5 on the first try".into(),
-        ]);
-        assert_eq!(
-            parts,
-            [
-                ("7 runs".to_string(), true),
-                ("passed review 6 of 6,".to_string(), false),
-                ("5 on the first try".to_string(), false)
-            ]
-        );
-        assert_eq!(
-            sub_parts(&["2 runs".into(), "needs 5".into()]),
-            [("2 runs".to_string(), true), ("needs 5".to_string(), false)]
-        );
-        assert!(sub_parts(&[]).is_empty());
-    }
-
-    #[test]
-    fn two_across_cards_pair_only_under_their_own_heading() {
-        let fam = || Line::Family {
-            id: "a".into(),
-            label: "Anthropic · Claude".into(),
-            short: "Claude".into(),
-            runs: 9,
-        };
-        let model = || Line::Model {
-            model: "opus".into(),
-            label: "Opus 5.5".into(),
-            first: 0,
-        };
-        let row = |sub| Line::Row { index: 0, sub };
-        // Family, a model with three efforts, then two single-row models: the single rows start a fresh pair.
-        let lines = [
-            fam(),
-            model(),
-            row(true),
-            row(true),
-            row(true),
-            row(false),
-            row(false),
-            row(false),
-        ];
-        assert_eq!(
-            list_columns(&lines),
-            [
-                None,
-                None,
-                Some("1"),
-                Some("2"),
-                Some("1"),
-                Some("1"),
-                Some("2"),
-                Some("1")
-            ]
-        );
-        // A second model line restarts the pair even after an odd count.
-        let lines = [model(), row(true), model(), row(true), row(true)];
-        assert_eq!(
-            list_columns(&lines),
-            [None, Some("1"), None, Some("1"), Some("2")]
-        );
-    }
 
     fn run(id: &str, model: &str, runtime: Option<&str>, effort: Option<&str>) -> RunSummary {
         RunSummary {
