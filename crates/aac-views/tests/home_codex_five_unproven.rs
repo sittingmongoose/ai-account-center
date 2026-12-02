@@ -89,20 +89,28 @@ fn an_absent_five_hour_window_is_an_empty_cell() -> Result<(), String> {
 
 #[test]
 fn a_five_hour_window_without_a_percentage_keeps_an_unavailable_meter() -> Result<(), String> {
-    assert_unavailable_five_cell(false)
+    assert_unavailable_five_cell(false, None)
 }
 
 #[test]
 fn the_only_five_hour_window_keeps_the_column_even_when_it_failed() -> Result<(), String> {
-    assert_unavailable_five_cell(true)
+    assert_unavailable_five_cell(true, None)
 }
 
-fn assert_unavailable_five_cell(only_failed_five: bool) -> Result<(), String> {
+#[test]
+fn a_failed_five_hour_window_drops_its_reset_metadata() -> Result<(), String> {
+    assert_unavailable_five_cell(true, Some("2026-10-01T16:16:00Z"))
+}
+
+fn assert_unavailable_five_cell(
+    only_failed_five: bool,
+    reset_at: Option<&str>,
+) -> Result<(), String> {
     let cell = five_cell(
         |windows| {
             windows.push(json!({
                 "key": "five_hour", "label": "5h", "kind": "rate_limit", "usedPercent": null,
-                "remainingPercent": null, "resetAt": null, "windowMinutes": 300, "used": null,
+                "remainingPercent": null, "resetAt": reset_at, "windowMinutes": 300, "used": null,
                 "limit": null, "unit": null, "status": "error",
             }));
         },
@@ -116,6 +124,7 @@ fn assert_unavailable_five_cell(only_failed_five: bool) -> Result<(), String> {
     assert_eq!(cell["naText"], "Unavailable", "{cell}");
     assert!(cell["value"].is_null(), "no value, never a zero: {cell}");
     assert_eq!(cell["reset"], "", "no reset time: {cell}");
-    assert_eq!(cell["resetExact"], "", "no reset time: {cell}");
+    assert_eq!(cell["resetExact"], "", "no tooltip reset time: {cell}");
+    assert_eq!(cell["resetSoon"], false, "no reset urgency: {cell}");
     Ok(())
 }

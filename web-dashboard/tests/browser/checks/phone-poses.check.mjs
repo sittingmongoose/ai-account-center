@@ -434,6 +434,71 @@ export const tests = {
 		await t.check('the compact cells contain their text', [...layout.headers, ...layout.rows.flat()].every(cell => !cell.clipped), facts);
 	},
 
+	async 'phone poses: Home review failed Codex tooltip shows no reset'(t) {
+		const p = POSE.iphonePortrait;
+		await poseContext(t, p);
+		const dashboard = homeAccounts();
+		const codex = dashboard.accounts.filter(account => account.provider === 'codex');
+		const failed = codex[0];
+		const five = failed.windows.find(window => window.key === 'five_hour');
+		for (const account of codex) account.windows = account.windows.filter(window => window.key !== 'five_hour');
+		failed.status = 'error';
+		failed.windows.unshift({ ...five, status: 'error', usedPercent: null, remainingPercent: null });
+		await t.app.stub('/api/accounts/dashboard', dashboard);
+		await t.app.stub('/api/claude/desktop-profiles', homeProfiles());
+		await t.app.open({ page: 'home', query: `safe=${p.safe}` });
+		const section = t.page.locator('.hsec[data-sec="codex"]');
+		const meter = section.locator('.hrow[data-row="codex:primary"] .hcell').first().locator('.um');
+		await t.text('.hsec[data-sec="codex"] .hcol:nth-child(2)', /5-hour/i);
+		await t.equal('the keyed meter says Unavailable', (await meter.innerText()).trim(), 'Unavailable');
+		await meter.tap();
+		const tip = meter.locator('.um-card');
+		await tip.waitFor({ state: 'visible' });
+		const reset = await tip.locator('dt').filter({ hasText: /^Reset$/ }).locator('xpath=following-sibling::dd[1]').innerText();
+		await t.equal('the failed meter tooltip says No reset reported', reset.trim(), 'No reset reported');
+	},
+
+	async 'phone poses: Home review folded Duo keeps meter words together'(t) {
+		for (const w of [400, 384]) {
+			const p = { ...POSE.duoFoldedSafari, w };
+			await t.step(`folded Duo at ${w} px`, async () => {
+				await poseContext(t, p);
+				const dashboard = homeAccounts();
+				dashboard.accounts[0].windows[0].resetAt = null;
+				await t.app.stub('/api/accounts/dashboard', dashboard);
+				await t.app.stub('/api/claude/desktop-profiles', homeProfiles());
+				await t.app.open({ page: 'home', query: `safe=${p.safe}` });
+				const section = t.page.locator('.hsec[data-sec="claude"]');
+				await section.waitFor({ state: 'visible' });
+				const copy = await section.locator('.um-na, .um-sub > span:first-child').evaluateAll(labels => labels.map(label => {
+					const walker = document.createTreeWalker(label, NodeFilter.SHOW_TEXT);
+					const lines = new Map();
+					for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+						for (const word of node.textContent.matchAll(/\S+/g)) {
+							const range = document.createRange();
+							range.setStart(node, word.index);
+							range.setEnd(node, word.index + word[0].length);
+							const rect = range.getClientRects()[0];
+							if (!rect) continue;
+							const y = Math.round(rect.top);
+							lines.set(y, [...(lines.get(y) || []), word[0]]);
+						}
+					}
+					return [...lines.entries()].sort(([a], [b]) => a - b).map(([, words]) => words);
+				}).filter(lines => lines.length > 0));
+				const orphans = copy.filter(lines => lines.length > 1 && lines.at(-1).length === 1);
+				await t.check('the final line has no isolated word or duration unit', copy.length >= 8 && orphans.length === 0, JSON.stringify(orphans));
+				const max = section.locator('.hrow[data-row="claude:max-c"]');
+				const fable = max.locator('.hcell').last().locator('.um');
+				await fable.tap();
+				await t.check('the tooltip keeps the full missing-reading wording', (await fable.locator('.um-card').innerText()).includes('Not reported yet'));
+				const weekly = max.locator('.hcell').nth(1).locator('.um');
+				await weekly.tap();
+				await t.check('the tooltip keeps the full reset wording', /resets in \d+d \d+h/.test(await weekly.locator('.um-card').innerText()));
+			});
+		}
+	},
+
 	async 'phone poses: Duo landscape keeps Status spend columns reachable'(t) {
 		const p = POSE.duoOpenLandscape;
 		for (const wide of [false, true]) {
