@@ -33,11 +33,21 @@ impl Fixture {
     }
     fn for_endpoint(os: OperatingSystem, host: &str) -> Self {
         let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("fake_ssh.src");
+        std::fs::write(&source, include_str!("fake_ssh.py")).unwrap();
         for tool in ["ssh", "scp"] {
             let path = root.path().join(tool);
-            std::fs::write(&path, include_str!("fake_ssh.py")).unwrap();
+            assert!(
+                Command::new("cp")
+                    .arg(&source)
+                    .arg(&path)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
         }
+        let _ = std::fs::remove_file(&source);
         std::fs::write(root.path().join("scenario.json"), "{\"mode\":\"ok\"}").unwrap();
         let config = ComputerConfig {
             id: ComputerId::new("fixture").unwrap(),
@@ -485,19 +495,24 @@ sys.exit(87)
 #[tokio::test]
 async fn remote_startup_delay_does_not_extend_the_caller_deadline() {
     let fixture = Fixture::new();
-    fixture.scenario(json!({"mode": "lost-ack", "launchDelay": 0.8}));
+    fixture
+        .computer
+        .execute(&["warmup".into()], &[], &fixture.options())
+        .await
+        .unwrap();
+    fixture.scenario(json!({"mode": "lost-ack", "launchDelay": 1.0}));
     let marker = fixture.root.path().join("write");
     let argv = [
         "python3".into(),
         "-c".into(),
-        "from pathlib import Path; import sys, time; p = Path(sys.argv[1]); p.with_suffix('.started').touch(); time.sleep(1.5); p.touch()".into(),
+        "from pathlib import Path; import sys, time; p = Path(sys.argv[1]); p.with_suffix('.started').touch(); time.sleep(1.4); p.touch()".into(),
         marker.as_os_str().into(),
     ];
     let options = CallOptions::new(Duration::from_secs(2), 1024);
     let result = fixture.computer.execute(&argv, &[], &options).await;
     assert!(matches!(result, Err(error) if error.cause == Cause::Timeout));
     assert!(marker.with_extension("started").exists());
-    tokio::time::sleep(Duration::from_secs(1)).await;
+    tokio::time::sleep(Duration::from_millis(1200)).await;
     assert!(
         !marker.exists(),
         "remote command wrote after the caller deadline"
@@ -559,6 +574,11 @@ result = subprocess.run(['/bin/sh', '-c', sys.argv[1]], preexec_fn=deny_group_se
 sibling.wait()
 sys.exit(result.returncode)
 "#;
+    fixture
+        .computer
+        .execute(&["warmup".into()], &[], &fixture.options())
+        .await
+        .unwrap();
     fixture.scenario(json!({"mode": "group-denied", "relay": relay}));
     let argv = ["/bin/sleep".into(), "3".into()];
     let options = CallOptions::new(Duration::from_secs(1), 1024);

@@ -171,9 +171,12 @@ def run_remote(tag, max_budget_ms, argv):
 
     ready_at = time.monotonic_ns()
     write_all(1, READY + tag)
-    budget = read_budget(ready_at + max_budget_ms * 1000000)
+    max_end = ready_at + max_budget_ms * 1000000
+    budget = read_budget(max_end)
+    if stopping and time.monotonic_ns() < max_end:
+        return SUPERVISOR_FAILED
     end = ready_at + min(budget, max_budget_ms) * 1000000
-    if stopping or time.monotonic_ns() >= end:
+    if time.monotonic_ns() >= end:
         return DEADLINE_EXCEEDED
 
     blocking = {fd: os.get_blocking(fd) for fd in (1, 2)}
@@ -190,15 +193,50 @@ def run_remote(tag, max_budget_ms, argv):
     finally:
         for fd, was_blocking in blocking.items():
             os.set_blocking(fd, was_blocking)
-    return DEADLINE_EXCEEDED if kill_descendants() else SUPERVISOR_FAILED
+    interrupted = stopping and time.monotonic_ns() < end
+    reaped = kill_descendants()
+    if interrupted or not reaped:
+        return SUPERVISOR_FAILED
+    return DEADLINE_EXCEEDED
 
 
 def report_failure(tag, code):
+    was_blocking = None
     try:
+        was_blocking = os.get_blocking(2)
         os.set_blocking(2, False)
-        os.write(2, tag)
+        view = memoryview(tag)
+        poll = select.poll()
+        poll.register(2, select.POLLOUT)
+        flush_by = time.monotonic_ns() + 1000000000
+        while view:
+            remaining_ms = (flush_by - time.monotonic_ns() + 999999) // 1000000
+            if remaining_ms <= 0:
+                break
+            events = poll.poll(min(10, remaining_ms))
+            if not events:
+                continue
+            _, mask = events[0]
+            if mask & (select.POLLERR | select.POLLHUP | select.POLLNVAL):
+                break
+            if not (mask & select.POLLOUT):
+                continue
+            try:
+                written = os.write(2, view)
+            except BlockingIOError:
+                time.sleep(.001)
+                continue
+            if written <= 0:
+                break
+            view = view[written:]
     except OSError:
         pass
+    finally:
+        if was_blocking is not None:
+            try:
+                os.set_blocking(2, was_blocking)
+            except OSError:
+                pass
     sys.exit(code)
 
 
