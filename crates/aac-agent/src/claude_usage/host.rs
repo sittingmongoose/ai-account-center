@@ -568,14 +568,25 @@ pub(crate) async fn reset_host(request: &Value) -> Value {
 fn ambiguous() -> Value {
     json!({"unavailable":true,"outcome":"ambiguous"})
 }
+/// The GUI-session bridge was needed (this session cannot see the login Keychain) but
+/// could not run at all — no GUI session, or the bridge failed before its child started.
+/// Nothing was dispatched, so the honest answer is plain unavailable (a claim settles
+/// `not-sent` in `reset_host`); once a claim child may have started it stays ambiguous.
+/// Credentials are never read directly in a session that needed the bridge, and never
+/// through another account.
+fn bridge_unavailable(started: bool) -> Value {
+    if started {
+        ambiguous()
+    } else {
+        json!({"unavailable":true})
+    }
+}
 async fn run(request: &Value, started: &mut bool) -> Value {
     if super::keychain_bridge::needed() {
         if let Some(bridged) = super::keychain_bridge::run(request, started) {
             return bridged;
         }
-        if *started {
-            return ambiguous();
-        }
+        return bridge_unavailable(*started);
     }
     match host(request, started).await {
         Ok(v) => v,
@@ -804,6 +815,18 @@ async fn host(request: &Value, started: &mut bool) -> Result<Value, Unavailable>
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+
+    #[test]
+    fn bridge_unavailable_before_any_start_is_honest_unavailable() {
+        // No GUI session / bridge never started: plain unavailable, no outcome word, and
+        // (through reset_host) a claim settles not-sent — never a direct credential read.
+        assert_eq!(bridge_unavailable(false), json!({"unavailable":true}));
+        // A claim child may have started: stays ambiguous, never upgraded to a no-send.
+        assert_eq!(
+            bridge_unavailable(true),
+            json!({"unavailable":true,"outcome":"ambiguous"})
+        );
+    }
 
     #[test]
     fn claim_user_agent_names_the_newest_installed_cli_above_the_floor() {
