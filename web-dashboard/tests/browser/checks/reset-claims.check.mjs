@@ -60,7 +60,7 @@ const inventory = (spent = false, pending = null) => ({
 });
 
 /** The reset routes, answered in the page. `claim` picks the claim's answer; every request is recorded. */
-function resetServer({ claim = 'claimed', emptyWeekly = false, confirmMs = 120_000, two = false, checkGate = null, zaiLocal = false, largeCodex = false } = {}) {
+function resetServer({ claim = 'claimed', emptyWeekly = false, confirmMs = 120_000, two = false, checkGate = null, zaiLocal = false, largeCodex = false, readRefusal = null } = {}) {
 	const server = fakeServer();
 	const r = { spent: false, pending: null, claim };
 	const accounts = [...DASHBOARD.accounts];
@@ -119,6 +119,7 @@ function resetServer({ claim = 'claimed', emptyWeekly = false, confirmMs = 120_0
 			],
 		} : { status: 'unavailable', reason: 'provider-read-only', grants: [] })],
 		['GET', /^\/api\/accounts\/claude%3Aone\/reset-claims$/, () => {
+			if (readRefusal) return json(200, { status: 'unavailable', reason: readRefusal, grants: [] });
 			// The server prunes expired tokens during a read and advances the revision; mirror that so
 			// a reopen read after the token's expiry sees a newer, token-free snapshot it can admit.
 			if (expiresAtMs && expiresAtMs <= Date.now()) { expiresAtMs = null; revision++; }
@@ -213,6 +214,25 @@ const tableRows = (t) => t.page.evaluate(() => [...document.querySelectorAll('.d
 const PARTIAL = 'Reset confirmed from the limits AAC could check. No comparable reading for Fable included usage.';
 
 export const tests = {
+	async 'resets: stale Claude inventory labels the cached grants as last reported'(t) {
+		const { server } = resetServer({ readRefusal: 'stale-inventory' });
+		await open(t, server);
+		await openDetails(t, 'claude:one');
+		const section = '.details [data-probe="resets"]';
+		await t.until('stale inventory refusal is shown',
+			(sel) => document.querySelector(sel)?.innerText.includes('Resets can\'t be used from here.'),
+			section, { timeout: 10000 });
+		await t.text(`${section} .fg-sum b`, 'Last reported: 2 rate-limit resets ready.');
+		await t.text(`${section} .fg-cap .end`, 'Last reported: 2 ready, 1 used');
+		const rows = await tableRows(t);
+		await t.check('the two available grants and the used grant are all last reported and list-only',
+			rows.length === 3 && rows.every((row) => row.text.startsWith('Last reported: ') && !row.button),
+			JSON.stringify(rows));
+		const requests = resetRequests(server);
+		await t.check('the refusal led to an inventory read only',
+			requests.length > 0 && requests.every((request) => request.method === 'GET'), JSON.stringify(requests));
+	},
+
 	async 'resets: Pro full and Fable resets are offered without a Fable reading'(t) {
 		const { server } = resetServer();
 		await open(t, server);
