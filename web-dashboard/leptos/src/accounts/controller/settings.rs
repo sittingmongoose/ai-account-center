@@ -827,7 +827,7 @@ impl Controller {
     }
 }
 
-/// `auth-view.mjs` `strength(password)` plus the confirm's match: the hint under the field.
+/// `session/words.rs` `strength(password)` plus the confirm's match: the hint under the field.
 pub fn strength_view(password: &str, matches: bool) -> Value {
     let mut view = checks::strength(password);
     view["matches"] = Value::Bool(matches);

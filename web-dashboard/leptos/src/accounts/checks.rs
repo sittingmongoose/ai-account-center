@@ -328,7 +328,7 @@ fn cookie_named(value: &str, names: &[&str]) -> bool {
     false
 }
 
-/// `auth-view.mjs` `strength`: the change-password strength hint, one keystroke's worth.
+/// `session/words.rs` `strength`: the change-password strength hint, one keystroke's worth.
 pub fn strength(password: &str) -> serde_json::Value {
     use serde_json::json;
     let pw = password;

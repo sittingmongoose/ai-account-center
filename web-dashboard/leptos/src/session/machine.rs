@@ -848,6 +848,139 @@ mod tests {
         assert!(view.message_sub.as_deref().unwrap_or("").contains('3'));
     }
 
+    /// auth-view.test.mjs "the sign-in page reads tries and the pause from the answer, falling back to the limiter
+    /// headers" (`triesFrom`, `retryFrom`).
+    #[test]
+    fn tries_and_the_pause_come_from_the_answer_then_the_limiter_headers() {
+        let h = Harness::new();
+        let wrong = refusal(
+            401,
+            json!({"code": "invalid_credentials", "triesLeft": 3}),
+            &[("RateLimit-Remaining", "4")],
+        );
+        assert_eq!(wrong.tries_left(), Some(3));
+        let bare = refusal(401, json!({}), &[("RateLimit-Remaining", "2")]);
+        assert_eq!(bare.tries_left(), Some(2));
+        let nothing = Refused {
+            status: Some(401),
+            ..Default::default()
+        };
+        assert_eq!(nothing.tries_left(), None);
+        let paused = refusal(
+            429,
+            json!({"code": "rate_limited", "retryAfterSeconds": 812.4}),
+            &[("Retry-After", "900")],
+        );
+        assert_eq!(h.core.retry_from(&paused), Some(813));
+        let header_only = refusal(429, json!({}), &[("Retry-After", "900")]);
+        assert_eq!(h.core.retry_from(&header_only), Some(900));
+        assert_eq!(h.core.retry_from(&nothing), None);
+    }
+
+    /// auth-view.test.mjs "a session that ended is told apart from one that ran out" (`rememberSignIn`,
+    /// `rememberSeen`, `lastSeenAt`, `forgetSignIn`): the session is measured from its last use, and signing out takes
+    /// the session's marks and the Analytics answers it kept out of this browser.
+    #[test]
+    fn a_session_is_measured_from_its_last_use_and_sign_out_forgets_its_marks() {
+        const H: f64 = 3_600_000.0;
+        let mut h = Harness::new();
+        assert_eq!(h.core.last_seen(), None);
+        h.core.remember_sign_in();
+        assert_eq!(h.core.last_seen(), Some(NOW));
+        // Signed in eight days ago and used an hour ago: it ended early, it did not run out.
+        let signed_in = ((NOW - 8.0 * 24.0 * H) as i64).to_string();
+        let seen = ((NOW - H) as i64).to_string();
+        h.store
+            .borrow_mut()
+            .insert(words::SESSION_KEY.into(), signed_in.clone());
+        h.store.borrow_mut().insert(words::SEEN_KEY.into(), seen);
+        assert_eq!(h.core.last_seen(), Some(NOW - H));
+        assert_eq!(
+            words::ended_reason(h.core.last_seen(), 168, NOW),
+            Some("ended")
+        );
+        // Without a use on record the sign-in time stands in for it.
+        h.store.borrow_mut().remove(words::SEEN_KEY);
+        assert_eq!(h.core.last_seen(), Some(NOW - 8.0 * 24.0 * H));
+        assert_eq!(
+            words::ended_reason(h.core.last_seen(), 168, NOW),
+            Some("expired")
+        );
+        // A mark that is not a time is no session.
+        h.store
+            .borrow_mut()
+            .insert(words::SESSION_KEY.into(), "soon".into());
+        assert_eq!(h.core.last_seen(), None);
+        h.store
+            .borrow_mut()
+            .insert(words::SESSION_KEY.into(), signed_in);
+        h.store
+            .borrow_mut()
+            .insert(words::ANALYTICS_SAVED_KEY.into(), "{}".into());
+        h.store
+            .borrow_mut()
+            .insert(words::LIFETIME_KEY.into(), "720".into());
+        h.core.forget_sign_in();
+        assert_eq!(h.core.last_seen(), None);
+        let kept = h.store.borrow();
+        assert!(kept.get(words::SESSION_KEY).is_none());
+        assert!(kept.get(words::SEEN_KEY).is_none());
+        assert!(kept.get(words::ANALYTICS_SAVED_KEY).is_none());
+        // Signing out keeps the lifetime: the next sign-in page still knows how long a session lasts.
+        assert_eq!(
+            kept.get(words::LIFETIME_KEY).map(String::as_str),
+            Some("720")
+        );
+    }
+
+    /// auth-view.test.mjs "the sign-in page keeps the session lifetime learned while signed in, and never guesses one"
+    /// (`rememberSessionHours`, `rememberedSessionHours`).
+    #[test]
+    fn the_lifetime_learned_while_signed_in_is_kept_and_never_guessed() {
+        let with = |stored: Option<&str>| {
+            let (store, data) = Store::memory();
+            if let Some(stored) = stored {
+                data.borrow_mut()
+                    .insert(words::LIFETIME_KEY.into(), stored.into());
+            }
+            let env = Env {
+                now: Rc::new(|| NOW),
+                clock: Rc::new(|_| "3:05 PM".into()),
+                store,
+                publish: Rc::new(|_| {}),
+            };
+            (Core::new(env, "aac.lan:3000".into(), Transport::Http), data)
+        };
+        // Never learned means unknown, not 7 days; nonsense on record is unknown too.
+        for stored in [None, Some("0"), Some("-5"), Some("1.5"), Some("week")] {
+            assert_eq!(with(stored).0.session_hours, 0, "{stored:?}");
+        }
+        assert_eq!(with(Some("720")).0.session_hours, 720);
+        // A Settings change while signed in replaces it; nonsense is ignored.
+        let (mut core, data) = with(Some("720"));
+        core.learn_session_hours(2160);
+        core.learn_session_hours(0);
+        core.learn_session_hours(-5);
+        assert_eq!(core.session_hours, 2160);
+        assert_eq!(
+            data.borrow().get(words::LIFETIME_KEY).map(String::as_str),
+            Some("2160")
+        );
+        // Storage that refuses everything (a private window) is not an error: the lifetime is unknown.
+        let env = Env {
+            now: Rc::new(|| NOW),
+            clock: Rc::new(|_| "3:05 PM".into()),
+            store: Store::none(),
+            publish: Rc::new(|_| {}),
+        };
+        let mut core = Core::new(env, "aac.lan:3000".into(), Transport::Http);
+        core.remember_sign_in();
+        core.learn_session_hours(720);
+        assert_eq!(core.last_seen(), None);
+        core.forget_sign_in();
+        assert_eq!(core.last_seen(), None);
+    }
+
     #[test]
     fn too_many_tries_pauses_sign_in_with_a_countdown_and_it_reopens_when_it_ends() {
         let mut h = Harness::new();

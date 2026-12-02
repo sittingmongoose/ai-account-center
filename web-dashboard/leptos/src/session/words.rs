@@ -716,6 +716,10 @@ mod tests {
         );
         assert_eq!(expired_banner("ended", 24).title, "Your session ended");
         // with the lifetime unknown, an ended session is never called expired after a made-up length
+        assert_eq!(
+            ended_reason(Some(now - 30.0 * 24.0 * 3_600_000.0), 0, now),
+            Some("ended")
+        );
         assert_eq!(expired_banner("expired", 0).title, "Your session ended");
         assert_eq!(
             expired_banner("revoked", 168).title,
@@ -919,6 +923,36 @@ mod tests {
                 .1
                 .contains("could not be created on the dashboard")
         );
+    }
+
+    /// auth-view.test.mjs "the sign-in screen states the remembered lifetime and words an unknown one without a
+    /// number": the wiring between the sign-in page, its machine and the dashboard controller, read from their sources
+    /// (this file is none of them, so a needle below cannot match itself).
+    #[test]
+    fn the_sign_in_screen_states_the_remembered_lifetime_and_words_an_unknown_one_without_a_number()
+    {
+        let page = include_str!("mod.rs");
+        let machine = include_str!("machine.rs");
+        let dashboard = include_str!("../dash/controller/accounts.rs");
+        // The frame's sign-in page (mod.rs session_line, unit-tested there) words an unknown lifetime without a number.
+        assert!(
+            page.contains(r#"0 => "Session length is set in the dashboard's Settings".into()"#)
+        );
+        assert!(page.contains("session_line(view.with(|v| v.session_hours))"));
+        assert!(!page.contains(r#""7 days""#));
+        // The sign-in session starts from the remembered lifetime and learns it from setup; the dashboard controller
+        // learns it from Settings' session read, so the next sign-in page states it.
+        assert!(machine.contains("(env.store.get)(words::LIFETIME_KEY)"));
+        assert!(machine.contains("fn learn_session_hours"));
+        assert!(
+            dashboard.contains(r#"state.accounts.state.signin["session"]["sessionTimeoutHours"]"#)
+        );
+        // Nothing of the sign-in is JavaScript any more: the state machine and its words live here.
+        let public = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../public");
+        assert!(public.is_dir(), "{public:?} is the public dir");
+        for retired in ["frame-session.mjs", "auth-view.mjs", "transport.mjs"] {
+            assert!(!public.join(retired).exists(), "{retired} is retired");
+        }
     }
 
     #[test]

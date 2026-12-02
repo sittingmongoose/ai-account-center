@@ -32,7 +32,6 @@ leptos/src/accounts/view/   DTO -> Accounts & Settings view model v4, and the ac
 leptos/src/accounts/controller/  the Accounts & Settings state machine, in Rust: the frame runs its effects
                             (requests, toasts, redraws, timers) and hands the answers back (wave 3)
 leptos/src/transport.rs     the address labels and network notes, from config/words/transport.json
-public/auth-view.mjs        the session marks the Analytics controller keeps (the words and rules are session/words.rs)
 public/sw.js, sw-route.js   the service worker (offline copy) and its pure routing rules
 public/bridge.js            the classic page's upgrade module: forgets aac-frame=classic, opens /app/<tab>#fragment
 ```
@@ -267,7 +266,7 @@ colA, colB, refresh, update, signin, connection, about }`; the page (`leptos/src
 The frame's sign-in is a real HTML form (`<form method="post" action="/api/auth/login">`, `autocomplete` names on
 every field), so password managers fill and save it. The session is Rust (`session/mod.rs` makes the calls,
 `session/machine.rs` decides every state and `session/words.rs` every word, ported from `public/frame-session.mjs` and
-`auth-view.mjs`; both test on the host, with no browser). It makes the same calls as the classic page did
+the retired `auth-view.mjs`; both test on the host, with no browser). It makes the same calls as the classic page did
 (`GET /api/auth/check` and `/api/auth/setup`, `POST /api/auth/login`, `/api/auth/setup` and `/api/auth/logout`):
 - default, connecting, wrong (under the password, "N tries left before sign-in pauses for 15 minutes" from the
   answer's `triesLeft`, else `RateLimit-Remaining`), limited (from a 429: the time sign-in opens again and a mm:ss
@@ -283,8 +282,8 @@ every field), so password managers fill and save it. The session is Rust (`sessi
 - A sign-in through the form on Home opens the tab this device showed last (`aac-last-page`, DESIGN-MOBILE.md 4.5.4).
 - `window.aacFrameSession` is installed from Rust with the calls the dashboard controller and the browser kit make
   (`authCheck`, `view`, `recheck`, `signOut`, `ended`, `signedOutElsewhere`, `limitOver`); no sign-in JavaScript is
-  loaded. `auth-view.mjs` remains for the dashboard controller, which still words its own session lines and learns the
-  lifetime from Settings.
+  loaded. The dashboard controller (dash/controller.rs) keeps the session marks and learns the lifetime from Settings
+  with the same keys (`session/words.rs`).
 
 ### Addresses
 

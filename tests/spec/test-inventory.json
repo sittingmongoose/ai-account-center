@@ -3745,13 +3745,6 @@
       "behaviourTest": "uncovered"
     },
     {
-      "file": "web-dashboard/tests/auth-view.test.mjs",
-      "kind": "safety",
-      "evidence": [
-        "safety"
-      ]
-    },
-    {
       "file": "web-dashboard/tests/boot-order.test.mjs",
       "kind": "internal",
       "evidence": [],

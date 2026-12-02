@@ -378,7 +378,7 @@ pub struct Lifetime {
     pub tip: String,
 }
 
-/// The password strength (auth-view.mjs `strength`, plus `matches`).
+/// The password strength (`session/words.rs` `strength`, plus `matches`).
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Strength {

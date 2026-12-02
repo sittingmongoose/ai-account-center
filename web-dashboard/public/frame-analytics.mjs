@@ -17,8 +17,12 @@
 // from 2 min ago"), while the read for current numbers runs. With nothing kept, nothing is sent until the first
 // answer but `analytics-loading`: the page shows its loading state, never zeros.
 import { displayZoneName, getDisplayTimeZone, setDisplayTimeZone, zonedAddDays, zonedDayStart, zonedMonthStart, zonedParts, homeFormatProbe, analyticsZoneFacts } from './time-format.mjs';
-import { rememberSeen, ANALYTICS_SAVED_KEY } from './auth-view.mjs';
 import computers from './computers.json' with { type: 'json' };
+
+/** The Analytics answers this browser keeps (session/words.rs ANALYTICS_SAVED_KEY; the frame forgets them at sign-out). */
+const ANALYTICS_SAVED_KEY = 'aac.analytics.saved.v1';
+/** The last time the server accepted this session (session/words.rs SEEN_KEY): a session ends after its lifetime without use. */
+const rememberSeen = (storage, at) => { try { storage?.setItem('aac-session-seen-at', String(at)); } catch {} };
 
 /** The header and the chrome line are worded again this often while the page is shown (bridge.js does the same). */
 export const HEAD_EVERY_MS = 15_000;
@@ -391,7 +395,7 @@ export function createFrameAnalytics({
       throw Object.assign(new Error(body?.error || `Request failed (${response.status}).`), { status: response.status, payload: body, retryAfter });
     }
     // the server accepted the session just now (bridge.js does the same): a later sign-out within its lifetime ended
-    // early, and the frame's sign-in words it so (auth-view.mjs endedReason)
+    // early, and the frame's sign-in words it so (session/words.rs ended_reason)
     rememberSeen(storage, now());
     return body;
   }
