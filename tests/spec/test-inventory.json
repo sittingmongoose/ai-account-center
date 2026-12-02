@@ -1342,6 +1342,13 @@
       ]
     },
     {
+      "file": "crates/aac-http/src/public_auth/native_owners/login_delivery/activity.rs",
+      "kind": "safety",
+      "evidence": [
+        "safety"
+      ]
+    },
+    {
       "file": "crates/aac-http/src/public_auth/native_owners/logins.rs",
       "kind": "safety",
       "evidence": [
@@ -2417,6 +2424,12 @@
     },
     {
       "file": "crates/aac-store/src/frame.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "crates/aac-store/src/logins.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
