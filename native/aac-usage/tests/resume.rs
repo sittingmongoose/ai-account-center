@@ -167,56 +167,6 @@ fn read_in_calls(home: &Path, line_budget: Option<u64>, budget: f64, mut prints:
 }
 
 #[test]
-fn a_resumed_archive_prepares_one_private_seekable_copy() {
-    let home = tempfile::tempdir().unwrap();
-    let ccs = home.path().join("test-ccs");
-    fs::create_dir(&ccs).unwrap();
-    let env = Env::from([
-        ("HOME".to_string(), home.path().to_string_lossy().into_owned()),
-        ("PATH".to_string(), String::new()),
-        ("CCS_HOME".to_string(), ccs.to_string_lossy().into_owned()),
-    ]);
-    let (_, decoded) = write_log(home.path(), 120, 16_000, "gpt-6.1-sol", true);
-    let mut ask = request();
-    ask.line_budget = Some(25);
-    let first = protocol::scan_persistent(&ask, home.path(), &env);
-    let first_prints = &first["kinds"]["codex"]["fingerprints"];
-    ask.fingerprints = json!({"codex":first_prints}).as_object().unwrap().clone();
-    let second = protocol::scan_persistent(&ask, home.path(), &env);
-    let prints = second["kinds"]["codex"]["fingerprints"].as_object().unwrap();
-    let print = prints.values().next().unwrap();
-    let from = print["readFrom"].as_u64().expect("resume");
-    let through = print["readThrough"].as_u64().expect("still partial");
-    assert!(through > from && through < decoded);
-    let cache = ccs.join("analytics-scan-index-v1-decoded");
-    let copies: Vec<_> = fs::read_dir(cache)
-        .expect("decoded archive")
-        .map(|entry| entry.unwrap().path())
-        .collect();
-    assert_eq!(copies.len(), 1);
-    let saved = fs::metadata(&copies[0]).unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        assert_eq!(saved.permissions().mode() & 0o777, 0o600);
-    }
-    let identity = aac_usage::fsx::identity(&copies[0]).expect("cache file identity");
-    assert!(saved.len() >= decoded);
-
-    ask.fingerprints = json!({"codex":prints}).as_object().unwrap().clone();
-    let third = protocol::scan_persistent(&ask, home.path(), &env);
-    let prints = third["kinds"]["codex"]["fingerprints"].as_object().unwrap();
-    let print = prints.values().next().unwrap();
-    assert_eq!(print["readFrom"], through);
-    assert!(print["readThrough"].as_u64().unwrap() > through);
-    assert_eq!(
-        aac_usage::fsx::identity(&copies[0]),
-        Some(identity),
-        "the archive was decoded again"
-    );
-}
-
-#[test]
 fn a_single_frame_log_is_read_across_calls_without_counting_twice() {
     let home = tempfile::tempdir().unwrap();
     let (_, decoded) = write_log(home.path(), 600, 2_000, "gpt-6.1-sol", true);

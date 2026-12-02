@@ -4,7 +4,6 @@ pub mod antigravity;
 pub mod claude;
 pub mod codex;
 pub mod cursor;
-pub(crate) mod decoded;
 pub mod devin;
 pub mod kimi;
 pub mod muse;
@@ -468,7 +467,7 @@ pub fn read_into(
         .and_then(|p| p.msg_through)
         .unwrap_or(0);
     line_box.message_from = message_from;
-    let Ok(mut file) = fsx::open_regular(path) else {
+    let Ok(file) = fsx::open_regular(path) else {
         return Outcome::Unreadable;
     };
     let compressed = kind == "codex" && path_text(path).ends_with(".jsonl.zst");
@@ -514,24 +513,6 @@ pub fn read_into(
         };
         read_into(collector, kind, path, filekey, parse, flush, line_box)
     };
-    if compressed {
-        if let Some(copy) = collector.decoded_archive(&mut file, path, filekey) {
-            let mut reader = BufReader::with_capacity(1 << 16, copy.file);
-            let head = head_line(collector, kind, filekey, &mut reader, line_box, skip);
-            if skip > copy.len
-                || head.is_none()
-                || expected.as_deref() != line_box.session.as_deref().map(session_digest).as_deref()
-                || reader.seek(SeekFrom::Start(decoded::HEADER + skip)).is_err()
-            {
-                return restart(collector, line_box);
-            }
-            return read_lines(collector, kind, reader, filekey, parse, flush, line_box);
-        }
-        // Looking up or preparing a copy sampled the same opened archive.
-        if file.seek(SeekFrom::Start(0)).is_err() {
-            return Outcome::Unreadable;
-        }
-    }
     if compressed {
         let Ok(decoder) = zstd::stream::read::Decoder::new(file) else {
             note_unreadable_log(collector, path);
