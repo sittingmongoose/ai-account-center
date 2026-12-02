@@ -1204,12 +1204,7 @@ pub(super) async fn remove(
 /// the computers disagree on its value no generation is chosen for it.
 pub(super) async fn check(calls: &dyn Calls, registry: &mut Registry, known: &[Target], at: i64) {
     let now = stamp(at).unwrap_or_default();
-    let mut answers: Vec<(
-        String,
-        Vec<credential::Summary>,
-        Vec<credential::Summary>,
-        Vec<String>,
-    )> = Vec::new();
+    let mut answers = Vec::new();
     for target in known {
         match inventory(calls, registry, target).await {
             Inventory::New(id) => {

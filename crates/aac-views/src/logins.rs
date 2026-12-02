@@ -281,6 +281,8 @@ fn renewal_row(
             health: "needs_you".into(),
             health_text: "Settings file not private".into(),
             last_renewal: last.map(|(_, at)| ago(at, now)).unwrap_or_default(),
+            read_at: None,
+            last_changed_at: None,
         });
     }
     // Central Logins step 3: this profile runs on a delivered static token, so its retired sign-in
@@ -1428,7 +1430,7 @@ mod tests {
             "fixCommand": "",
             "error": "settings file is not private"
         })];
-        let view = compose(&[], None, &sign_in, &[], NOW);
+        let view = compose(&[], None, &sign_in, &[], &empty_inventory(), NOW);
         assert_eq!(view.rows.len(), 1);
         assert_eq!(view.rows[0].health, "needs_you");
         assert_eq!(view.rows[0].health_text, "Settings file not private");
@@ -1449,7 +1451,7 @@ mod tests {
                 "autoRenew": true
             }]
         });
-        let with_report = compose(&[], Some(&report), &sign_in, &[], NOW);
+        let with_report = compose(&[], Some(&report), &sign_in, &[], &empty_inventory(), NOW);
         assert_eq!(with_report.rows.len(), 1);
         assert_eq!(with_report.rows[0].health, "needs_you");
         assert_eq!(with_report.rows[0].health_text, "Settings file not private");
