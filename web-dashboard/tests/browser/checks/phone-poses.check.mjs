@@ -377,6 +377,19 @@ export const tests = {
 				const failed = cells.filter((c) => c.row === 'claude:max-e');
 				await t.check(`${p.name}: the failed-refresh Claude row's missing Weekly cell says Unavailable`, failed.some((c) => /Weekly\s*Unavailable$/.test(c.text)), JSON.stringify(failed));
 				await t.check(`${p.name}: no cell of the failed-refresh row says Not reported`, failed.every((c) => !/Not reported/.test(c.text)), JSON.stringify(failed));
+				// Every cell of the failed row, keyed meters included (fix round 2: the Max row's keyed Fable meter said
+				// "Not reported yet"): the kept 5-hour reading shows its number, and each window without one says Unavailable.
+				const all = await t.page.evaluate(() => [...document.querySelectorAll('.route:not([hidden]) .hrow[data-row="claude:max-e"] .hcell')].map((c) => ({
+					cap: c.querySelector('.hcell-cap')?.textContent.trim() || '', empty: c.classList.contains('empty'),
+					num: c.querySelector('.um-num')?.textContent.trim() || '', na: (c.querySelector('.um-na, .hcell-nr')?.textContent || '').trim(),
+					text: c.textContent.replace(/\s+/g, ' ').trim(),
+				})));
+				const by = (cap) => all.find((c) => c.cap === cap);
+				await t.check(`${p.name}: the failed row has its 5-hour, Weekly and Fable cells`, all.length === 3 && ['5-hour', 'Weekly', 'Fable'].every((cap) => by(cap)), JSON.stringify(all));
+				await t.check(`${p.name}: the failed row's kept 5-hour reading shows its number`, by('5-hour')?.num === '62%' && !by('5-hour')?.na, JSON.stringify(by('5-hour')));
+				await t.check(`${p.name}: the failed row's missing Weekly says Unavailable`, by('Weekly')?.empty === true && by('Weekly')?.na === 'Unavailable', JSON.stringify(by('Weekly')));
+				await t.check(`${p.name}: the failed Max row's keyed Fable meter says Unavailable`, by('Fable')?.empty === false && by('Fable')?.na === 'Unavailable' && !by('Fable')?.num, JSON.stringify(by('Fable')));
+				await t.check(`${p.name}: no cell of the failed-refresh row, keyed or empty, says Not reported`, all.length > 0 && all.every((c) => !/Not reported/.test(c.text)), JSON.stringify(all));
 				const healthy = cells.filter((c) => c.row !== 'claude:max-e');
 				await t.check(`${p.name}: every other empty cell (all on good reads) says Not reported`, healthy.length > 0 && healthy.every((c) => /Not reported$/.test(c.text)), JSON.stringify(healthy));
 				await t.check(`${p.name}: no empty cell draws a track`, cells.every((c) => !c.track), JSON.stringify(cells));
