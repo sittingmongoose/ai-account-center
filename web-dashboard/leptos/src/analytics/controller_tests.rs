@@ -1014,3 +1014,52 @@ fn a_same_id_sign_out_recomposes_on_return_without_the_old_quota() {
     assert!(!drawn.contains("30%"), "the old quota is gone: {drawn}");
     c.stop();
 }
+
+fn zai(plan: &str, used: f64) -> Value {
+    json!({
+        "schemaVersion": 1,
+        "accounts": [{"id": "zai:one", "provider": "zai", "status": "ok", "plan": plan,
+            "windows": [{"key": "tokens-5h", "usedPercent": used}, {"key": "mcp-month", "usedPercent": 1}]}],
+        "settings": {"refreshIntervalSeconds": 60},
+    })
+}
+
+fn return_after(w: &World, c: &Analytics, next: Value) -> usize {
+    c.hide();
+    w.route("/api/accounts/dashboard", ok(next));
+    let mut last = None;
+    crate::analytics::feed::follow_dashboard(
+        &mut last,
+        r#"{"sections":[{"id":"zai","cards":[{"id":"zai:one"}]}]}"#,
+        Some(c),
+    );
+    w.run(1_000.0);
+    let views = w.count("/api/views/analytics");
+    c.show();
+    w.settle();
+    w.count("/api/views/analytics") - views
+}
+
+#[test]
+fn a_same_id_plan_change_with_the_same_windows_recomposes_on_return() {
+    let (w, c) = make();
+    w.route("/api/accounts/dashboard", ok(zai("pro", 30.0)));
+    c.show();
+    w.settle();
+    assert_eq!(return_after(&w, &c, zai("max", 30.0)), 1);
+    assert_eq!(
+        last_view_context(&w)["dashboard"]["accounts"][0]["plan"],
+        "max"
+    );
+    c.stop();
+}
+
+#[test]
+fn a_reading_change_alone_redraws_the_held_answer_on_return() {
+    let (w, c) = make();
+    w.route("/api/accounts/dashboard", ok(zai("pro", 30.0)));
+    c.show();
+    w.settle();
+    assert_eq!(return_after(&w, &c, zai("pro", 45.0)), 0);
+    c.stop();
+}

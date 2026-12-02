@@ -219,3 +219,70 @@ fn the_account_rows_are_the_scripts_own() {
         assert_eq!(ours, expected, "{}: the account rows", case["name"]);
     }
 }
+
+fn renewal_case(name: &str) -> (i64, Value) {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../aac-http/tests/fixtures/codex-renewal-rows.json");
+    let record: Value = serde_json::from_str(
+        &std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display())),
+    )
+    .expect("the renewal fixture parses");
+    let row = record["cases"]
+        .as_array()
+        .expect("cases")
+        .iter()
+        .find(|c| c["name"] == name)
+        .unwrap_or_else(|| panic!("{name}: no such renewal case"))["row"]
+        .clone();
+    (record["now"].as_i64().expect("now"), row)
+}
+
+fn quota_row_for(row: &Value, now: i64) -> Value {
+    let record: Value = serde_json::from_str(&read("cases.json")).expect("cases.json parses");
+    let facts = facts(&record);
+    let case = &record["cases"][0];
+    let dashboard = serde_json::json!({
+        "schemaVersion": 1,
+        "accounts": [row],
+        "settings": {},
+    });
+    let empty = HashSet::new();
+    let ctx = Ctx {
+        now,
+        dashboard: Some(&dashboard),
+        hidden: None,
+        open: &empty,
+        collapsed: &empty,
+        focus_width: None,
+        focus_height: None,
+        compare: &empty,
+    };
+    let view = analytics_quota_view::quota_view(&case["payload"], &ctx, &facts.zone, facts.style)
+        .unwrap_or_else(|e| panic!("quota declined ({e:?})"));
+    view["groups"]
+        .as_array()
+        .expect("groups")
+        .iter()
+        .flat_map(|g| g["rows"].as_array().cloned().unwrap_or_default())
+        .find(|r| r["id"] == row["id"])
+        .expect("the account's quota row")
+}
+
+#[test]
+fn a_rejected_login_that_keeps_its_last_windows_shows_no_current_quota_or_reset() {
+    let (now, rejected) = renewal_case("note-failed-dead");
+    assert_eq!(rejected["status"], "needs_sign_in");
+    assert_eq!(rejected["windows"][0]["usedPercent"], 30);
+    let mut signed_in = rejected.clone();
+    signed_in["status"] = Value::from("ok");
+    let live = quota_row_for(&signed_in, now);
+    assert_eq!(live["hasValue"], true);
+    assert_eq!(live["valueText"], "30");
+    assert_ne!(live["next"], "");
+    let row = quota_row_for(&rejected, now);
+    assert_eq!(row["hasValue"], false, "{row}");
+    assert_eq!(row["valueText"], "", "{row}");
+    assert_eq!(row["next"], "", "{row}");
+    assert_eq!(row["nextTip"], "", "{row}");
+    assert_eq!(row["plan"], live["plan"]);
+}
