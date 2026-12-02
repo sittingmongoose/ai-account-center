@@ -493,6 +493,7 @@ fn delivered_row(
         },
         "differs" if login.fingerprint.is_empty() => ("needs_you", "Computers disagree"),
         "differs" => ("needs_you", "Different copy here"),
+        "other-end" => ("needs_you", "Other end date here"),
         "unreadable" => ("unknown", "Not readable"),
         "other-account" => ("needs_you", "Another login under this id"),
         "wrong-computer" => ("needs_you", "Another computer answered"),
@@ -1454,6 +1455,28 @@ mod tests {
             .find(|r| r.id == "static:0a1b2c3d:mac")
             .expect("test value");
         assert_eq!(mac.health_text, "Computers disagree");
+    }
+
+    #[test]
+    fn holder_end_a_copy_with_another_end_date_shows_no_date() {
+        let mut token = delivered(
+            "claude-token",
+            "claude",
+            Some(iso(NOW + 700 * DAY_MS)),
+            "ok",
+        );
+        token.holders[1].state = "other-end".into();
+        token.holders[1].fingerprint = token.fingerprint.clone();
+        let view = compose(&[], None, &[], &[token], NOW);
+        let nas1 = view
+            .rows
+            .iter()
+            .find(|r| r.id == "static:0a1b2c3d:nas1")
+            .expect("test value");
+        assert_eq!(nas1.health_text, "Other end date here");
+        assert_eq!(nas1.ends_at, None);
+        assert_eq!(nas1.ends_text, "Not known");
+        assert_eq!(nas1.last_renewal, "");
     }
 
     #[test]

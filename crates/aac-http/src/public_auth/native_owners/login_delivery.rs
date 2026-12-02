@@ -238,6 +238,10 @@ pub(super) struct Holder {
     pub(super) profiles: Option<Vec<ProfileUse>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(super) applied_fingerprints: BTreeMap<String, String>,
+    #[serde(default)]
+    pub(super) expires_at: Option<String>,
+    #[serde(default)]
+    pub(super) end_seen: bool,
 }
 
 impl Registry {
@@ -271,7 +275,10 @@ impl Registry {
                     && credential::valid_account(&e.account)
                     && fp(&e.fingerprint)
                     && e.expires_at.as_deref().is_none_or(credential::valid_stamp)
-                    && e.holders.iter().all(|h| fp(&h.fingerprint))
+                    && e.holders.iter().all(|h| {
+                        fp(&h.fingerprint)
+                            && h.expires_at.as_deref().is_none_or(credential::valid_stamp)
+                    })
             });
         valid.then_some(doc)
     }
@@ -344,7 +351,14 @@ impl Entry {
     }
 
     /// Record what a computer holds now (a delivery, or a check that read it).
-    fn hold(&mut self, computer: &str, fingerprint: Option<&str>, at: &str, seen: &str) {
+    fn hold(
+        &mut self,
+        computer: &str,
+        fingerprint: Option<&str>,
+        end: Option<&str>,
+        at: &str,
+        seen: &str,
+    ) {
         let previous = self.holder(computer);
         let same_generation =
             previous.filter(|h| h.fingerprint.as_deref() == fingerprint && fingerprint.is_some());
@@ -359,6 +373,8 @@ impl Entry {
             applied_fingerprints: previous
                 .map(|h| h.applied_fingerprints.clone())
                 .unwrap_or_default(),
+            expires_at: fingerprint.and(end).map(str::to_owned),
+            end_seen: fingerprint.is_some(),
         };
         self.holders.retain(|h| h.computer != computer);
         self.holders.push(holder);
@@ -385,7 +401,11 @@ impl Entry {
     fn state(&self, holder: &Holder) -> &'static str {
         match holder.seen.as_str() {
             "seen" if holder.fingerprint.is_some() && holder.fingerprint == self.fingerprint => {
-                "ok"
+                match (holder.end_seen, holder.expires_at == self.expires_at) {
+                    (false, _) => "unchecked",
+                    (true, true) => "ok",
+                    (true, false) => "other-end",
+                }
             }
             "seen" => "differs",
             "unreadable" => "unreadable",
@@ -910,10 +930,10 @@ async fn write_targets(
         match state {
             "delivered" | "unchanged" => {
                 landed = true;
-                entry.hold(id, Some(&fingerprint), now, "seen");
+                entry.hold(id, Some(&fingerprint), expires_at.as_deref(), now, "seen");
             }
             "wrong-computer" => entry.mark(id, "wrong-computer"),
-            "unreadable" => entry.hold(id, None, now, "unreadable"),
+            "unreadable" => entry.hold(id, None, None, now, "unreadable"),
             "mismatch" if entry.holder(id).is_some() => entry.mark(id, "other-account"),
             // `changed`, `unreachable`, `refused`, `unenrolled`: the holder keeps what it last read.
             _ => {}
@@ -1070,7 +1090,7 @@ pub(super) async fn copy_with_accounts(
             ..
         } => {
             let mut seen = entry.clone();
-            seen.hold(source_id, None, &stamp(at)?, "unreadable");
+            seen.hold(source_id, None, None, &stamp(at)?, "unreadable");
             registry.put_entry(seen);
             return Ok(one("unreadable"));
         }
@@ -1079,7 +1099,7 @@ pub(super) async fn copy_with_accounts(
             ..
         } => {
             let mut seen = entry.clone();
-            seen.hold(source_id, None, &stamp(at)?, "other-account");
+            seen.hold(source_id, None, None, &stamp(at)?, "other-account");
             registry.put_entry(seen);
             return Ok(one("mismatch"));
         }
@@ -1276,8 +1296,8 @@ pub(super) async fn check(calls: &dyn Calls, registry: &mut Registry, known: &[T
         for (computer, logins, previous, unreadable) in &answers {
             match held(entry, logins, previous, unreadable) {
                 Held::Absent => entry.drop_holder(computer),
-                Held::Unreadable => entry.hold(computer, None, &now, "unreadable"),
-                Held::OtherAccount => entry.hold(computer, None, &now, "other-account"),
+                Held::Unreadable => entry.hold(computer, None, None, &now, "unreadable"),
+                Held::OtherAccount => entry.hold(computer, None, None, &now, "other-account"),
                 Held::Has(fp, _) => {
                     let written = logins
                         .iter()
@@ -1285,7 +1305,13 @@ pub(super) async fn check(calls: &dyn Calls, registry: &mut Registry, known: &[T
                         .or_else(|| previous.iter().find(|s| s.login_id == entry.login_id))
                         .map(|s| (s.written_at.clone(), s.expires_at.clone()));
                     let (written_at, expires_at) = written.unwrap_or_default();
-                    entry.hold(computer, Some(&fp), &written_at, "seen");
+                    entry.hold(
+                        computer,
+                        Some(&fp),
+                        expires_at.as_deref(),
+                        &written_at,
+                        "seen",
+                    );
                     ends.push((fp, expires_at));
                 }
             }
@@ -1603,9 +1629,14 @@ pub(super) fn static_logins(
         .flat_map(|entry| {
             entry.holders.iter().filter_map(|holder| {
                 let fingerprint = holder.fingerprint.clone()?;
+                let end = if holder.end_seen {
+                    holder.expires_at.as_deref()
+                } else {
+                    entry.expires_at.as_deref()
+                };
                 Some((
                     (holder.computer.clone(), fingerprint),
-                    crate::signins::static_token(&entry.account, entry.expires_at.as_deref()),
+                    crate::signins::static_token(&entry.account, end),
                 ))
             })
         })
@@ -3196,7 +3227,39 @@ mod tests {
             states(&deliver(&fake, &mut reg, &known, put, AT).await.unwrap()),
             ["delivered"]
         );
+        let holder_state = |reg: &Registry, computer: &str| {
+            view(reg, &known, accounts(), AT).logins[0]
+                .holders
+                .iter()
+                .find(|h| h.computer == computer)
+                .map(|h| h.state.clone())
+                .unwrap()
+        };
+        let nas1_row = |reg: &Registry| {
+            let logins = view(reg, &known, accounts(), AT).logins;
+            aac_views::logins::compose(&[], None, &[], &logins, AT)
+                .rows
+                .into_iter()
+                .find(|r| r.id.ends_with(":nas1"))
+                .unwrap()
+        };
+        assert_eq!(holder_state(&reg, "ubuntu"), "ok");
+        assert_eq!(holder_state(&reg, "nas1"), "other-end");
+        let row = nas1_row(&reg);
+        assert_eq!(row.ends_at, None);
+        assert_eq!(row.ends_text, "Not known");
+        assert_eq!(row.health_text, "Other end date here");
         fake.down.clear();
+        check(&fake, &mut reg, &known, AT).await;
+        assert_eq!(
+            reg.logins[0].expires_at.as_deref(),
+            Some("2028-11-19T00:00:00Z")
+        );
+        assert_eq!(holder_state(&reg, "ubuntu"), "ok");
+        assert_eq!(holder_state(&reg, "nas1"), "other-end");
+        let row = nas1_row(&reg);
+        assert_eq!(row.ends_at, None);
+        assert_eq!(row.ends_text, "Not known");
         remove(
             &fake,
             &mut reg,
@@ -3341,7 +3404,8 @@ mod tests {
                  "expiresAt": "2027-11-29T00:00:00Z", "createdAt": "2026-11-27T18:00:00Z",
                  "holders": [
                     {"computer": "mac", "fingerprint": mac, "deliveredAt": "2026-11-27T18:00:00Z", "seen": "seen"},
-                    {"computer": "nas1", "fingerprint": nas1, "deliveredAt": "2026-11-27T18:00:00Z", "seen": "seen"}
+                    {"computer": "nas1", "fingerprint": nas1, "deliveredAt": "2026-11-27T18:00:00Z", "seen": "seen",
+                     "expiresAt": "2026-11-19T00:00:00Z", "endSeen": true}
                  ]},
                 {"loginId": "be024b4f", "kind": "api-key", "provider": "zai", "account": "key-1",
                  "fingerprint": key, "expiresAt": null, "createdAt": "2026-11-27T18:00:00Z",
@@ -3362,6 +3426,8 @@ mod tests {
         let mac_token = tokens.get(&("mac".to_owned(), mac.clone())).unwrap();
         assert_eq!(mac_token.account, "claude:jmtashjian");
         assert_eq!(mac_token.ends_at.as_deref(), Some("2027-11-29T00:00:00Z"));
+        let nas1_token = tokens.get(&("nas1".to_owned(), nas1.clone())).unwrap();
+        assert_eq!(nas1_token.ends_at.as_deref(), Some("2026-11-19T00:00:00Z"));
         assert!(
             !tokens.contains_key(&("mac".to_owned(), key)),
             "an API key is no Claude token"
@@ -3574,6 +3640,8 @@ mod tests {
                 seen: "seen".into(),
                 profiles: None,
                 applied_fingerprints: BTreeMap::new(),
+                expires_at: None,
+                end_seen: true,
             }],
         });
         assert_eq!(
@@ -3879,5 +3947,36 @@ mod tests {
         assert!(String::from_utf8_lossy(&bytes).contains("secure_transport_required"));
 
         jobs.stop().await;
+    }
+
+    #[test]
+    fn holder_end_ok_needs_the_end_the_holder_was_seen_with() {
+        let doc = |holder: Value| {
+            serde_json::to_vec(
+                &json!({"version": 1, "checkedAt": null, "computers": [], "notes": [],
+                "logins": [{"loginId": "a1fec61c", "kind": "claude-token", "provider": "claude",
+                    "account": "claude:me", "fingerprint": fp(TOKEN),
+                    "expiresAt": "2027-11-29T00:00:00Z", "createdAt": "2026-11-27T18:00:00Z",
+                    "holders": [holder]}]}),
+            )
+            .unwrap()
+        };
+        let state = |holder: Value| {
+            let reg = Registry::parse(&doc(holder)).unwrap();
+            reg.logins[0].state(&reg.logins[0].holders[0])
+        };
+        let base = json!({"computer": "mac", "fingerprint": fp(TOKEN),
+            "deliveredAt": "2026-11-27T18:00:00Z", "seen": "seen"});
+        assert_eq!(state(base.clone()), "unchecked");
+        let mut seen = base;
+        seen["endSeen"] = json!(true);
+        seen["expiresAt"] = json!("2027-11-29T00:00:00Z");
+        assert_eq!(state(seen.clone()), "ok");
+        seen["expiresAt"] = json!("2026-11-19T00:00:00Z");
+        assert_eq!(state(seen.clone()), "other-end");
+        seen["expiresAt"] = Value::Null;
+        assert_eq!(state(seen.clone()), "other-end");
+        seen["expiresAt"] = json!("not a date");
+        assert!(Registry::parse(&doc(seen)).is_none());
     }
 }

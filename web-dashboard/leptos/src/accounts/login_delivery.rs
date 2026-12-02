@@ -73,7 +73,7 @@ pub(crate) fn computer_blocked(c: &aac_api::login_delivery::DeliveryComputer) ->
 /// Why a holder of the login being replaced cannot be confirmed, if so: only a value the last check read there can.
 fn holder_blocked(state: &str) -> Option<&'static str> {
     match state {
-        "ok" | "differs" => None,
+        "ok" | "differs" | "other-end" => None,
         "unreadable" => Some("its file cannot be read: fix it, then check computers"),
         "other-account" => Some("another account is there"),
         "wrong-computer" => Some("another computer answered"),
@@ -221,7 +221,7 @@ pub(crate) fn remove_body(login: &DeliveredLogin, computers: &[String]) -> Optio
         .holders
         .iter()
         .filter(|h| {
-            matches!(h.state.as_str(), "ok" | "differs")
+            matches!(h.state.as_str(), "ok" | "differs" | "other-end")
                 && !h.fingerprint.is_empty()
                 && computers.contains(&h.computer)
         })
@@ -240,7 +240,10 @@ pub(crate) fn missing(login: &DeliveredLogin, computers: &[String]) -> Vec<(Stri
         .iter()
         .filter_map(|c| match login.holders.iter().find(|h| &h.computer == c) {
             None => Some((c.clone(), "absent".to_owned())),
-            Some(h) if h.state == "differs" && !h.fingerprint.is_empty() => {
+            Some(h)
+                if matches!(h.state.as_str(), "differs" | "other-end")
+                    && !h.fingerprint.is_empty() =>
+            {
                 Some((c.clone(), h.fingerprint.clone()))
             }
             Some(_) => None,
@@ -271,6 +274,7 @@ pub(crate) fn holders_line(login: &DeliveredLogin, labels: &[(String, String)]) 
             let state = match h.state.as_str() {
                 "ok" => "ok".to_owned(),
                 "differs" => format!("other value {}", short(&h.fingerprint)),
+                "other-end" => "same value, other end date".into(),
                 "unchecked" => "not checked".into(),
                 "unreadable" => "unreadable file".into(),
                 "other-account" => "another account".into(),
@@ -1313,6 +1317,19 @@ mod tests {
                 .contains("Copies already delivered stay until you remove them")
         );
         assert!(never_text("b@example.com", false).starts_with("Allow delivery for b@example.com"));
+    }
+
+    #[test]
+    fn holder_end_a_copy_with_another_end_date_is_named_and_offered_the_current_one() {
+        let mut l = login();
+        l.holders[1] = holder("mac", A, "other-end");
+        let labels = vec![("mac".to_owned(), "Mac".to_owned())];
+        assert!(holders_line(&l, &labels).contains("Mac same value, other end date"));
+        let all = vec!["ubuntu".to_owned(), "mac".to_owned()];
+        assert_eq!(missing(&l, &all), vec![("mac".to_owned(), A.to_owned())]);
+        assert!(copy_body(&l, &all).is_some_and(|b| b.contains(r#""computer":"mac""#)));
+        assert!(remove_body(&l, &all).is_some_and(|b| b.contains(r#""computer":"mac""#)));
+        assert_eq!(holder_blocked("other-end"), None);
     }
 
     #[test]
