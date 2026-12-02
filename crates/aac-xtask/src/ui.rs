@@ -106,12 +106,14 @@ pub fn fingerprint_inputs(root: &Path, inputs: &[String]) -> Result<Value> {
     }
     Ok(hash_rows(rows))
 }
-/// The tables `web-dashboard/leptos/src/page_tables.rs` compiles into the runtime, each one an input
-/// of the build: a table-only edit must roll the source stamp, or a stale bundle validates.
+/// The tables `web-dashboard/leptos/src/page_tables.rs` compiles into the runtime, and the transport words
+/// `web-dashboard/leptos/src/transport.rs` compiles in, each one an input of the build: a table-only or
+/// words-only edit must roll the source stamp, or a stale bundle validates.
 pub const EMBEDDED_TABLES: &[&str] = &[
     "config/tables/antigravity-columns.json",
     "config/tables/cursor-plans.json",
     "crates/aac-views/src/pricing/data.json",
+    "config/words/transport.json",
 ];
 /// Every path the page's source stamp hashes, relative to the checkout: the crate's own inputs,
 /// the shared view and number types it compiles against, the provider tables, and the tables the
@@ -873,7 +875,7 @@ pub fn validate_with(root: &Path, verify_bundle: impl FnOnce(&Path) -> Result<()
 mod tests {
     use super::*;
 
-    /// A scratch checkout holding the three tables the runtime embeds, and nothing else.
+    /// A scratch checkout holding the tables and words the runtime embeds, and nothing else.
     fn tables_checkout() -> PathBuf {
         let root = tempfile::Builder::new()
             .prefix("aac-ui-tables-")
@@ -890,7 +892,7 @@ mod tests {
         root
     }
 
-    /// B5: `web-dashboard/leptos/src/page_tables.rs` compiles these three files into the runtime, so
+    /// B5: `page_tables.rs` and `transport.rs` compile these files into the runtime, so
     /// each one alone must roll the source stamp a release staging check compares.
     #[test]
     fn every_embedded_table_alone_rolls_the_source_stamp() {
@@ -930,5 +932,92 @@ mod tests {
             );
         }
         fs::remove_dir_all(&root).expect("fixture");
+    }
+
+    /// `web-dashboard/leptos/src/transport.rs` compiles `config/words/transport.json` into the runtime (the sign-in
+    /// network notes and the Settings connection labels), so an edit to those words alone must roll the source
+    /// stamp: otherwise ui:validate certifies a package that still shows the old wording.
+    #[test]
+    fn the_transport_words_alone_roll_the_source_stamp() {
+        let root = tables_checkout();
+        let words = root.join("config/words/transport.json");
+        fs::create_dir_all(words.parent().expect("fixture")).expect("fixture");
+        fs::write(&words, br#"{"labels":{"https":"HTTPS to {host}"}}"#).expect("fixture");
+        let base = leptos_fingerprint(&root).expect("fingerprint");
+        fs::write(
+            &words,
+            br#"{"labels":{"https":"HTTPS connection to {host}"}}"#,
+        )
+        .expect("fixture");
+        let changed = leptos_fingerprint(&root).expect("fingerprint");
+        assert_ne!(
+            changed["sha256"], base["sha256"],
+            "config/words/transport.json must roll the source stamp"
+        );
+        fs::remove_dir_all(&root).expect("fixture");
+    }
+
+    /// Every file the runtime compiles in from outside its own crate (`include_str!` / `include_bytes!` in
+    /// `web-dashboard/leptos/src`) is a build input, so no embedded file can change without rolling the stamp.
+    /// Files inside the crate (its sources and fixtures) are the crate's own inputs, and test code (a `*tests.rs`
+    /// file, or anything after a file's first `#[cfg(test)]`) never reaches the package.
+    #[test]
+    fn every_file_the_runtime_compiles_in_is_a_build_input() {
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .canonicalize()
+            .expect("checkout");
+        let krate = repo.join("web-dashboard/leptos");
+        let inputs = leptos_inputs();
+        let mut outside = Vec::new();
+        for rel in list_files(&krate.join("src")).expect("sources") {
+            if !rel.ends_with(".rs") {
+                continue;
+            }
+            if rel.ends_with("tests.rs") {
+                continue;
+            }
+            let file = krate.join("src").join(&rel);
+            let text = fs::read_to_string(&file).expect("source");
+            let text = &text[..text.find("#[cfg(test)]").unwrap_or(text.len())];
+            for macro_name in ["include_str!(", "include_bytes!("] {
+                for (at, _) in text.match_indices(macro_name) {
+                    let rest = text[at + macro_name.len()..].trim_start();
+                    let Some(rest) = rest.strip_prefix('"') else {
+                        continue;
+                    };
+                    let Some(end) = rest.find('"') else { continue };
+                    let target = file
+                        .parent()
+                        .expect("source dir")
+                        .join(&rest[..end])
+                        .canonicalize()
+                        .unwrap_or_else(|e| panic!("{rel} embeds {}: {e}", &rest[..end]));
+                    if target.starts_with(&krate) {
+                        continue;
+                    }
+                    let relative = target
+                        .strip_prefix(&repo)
+                        .expect("inside the checkout")
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    outside.push((rel.clone(), relative));
+                }
+            }
+        }
+        assert!(
+            outside
+                .iter()
+                .any(|(_, path)| path == "web-dashboard/public/computers.json"),
+            "the scan sees the runtime's embedded files: {outside:?}"
+        );
+        for (source, path) in outside {
+            assert!(
+                inputs
+                    .iter()
+                    .any(|input| path == *input || path.starts_with(&format!("{input}/"))),
+                "{source} compiles in {path}, which is not a build input"
+            );
+        }
     }
 }

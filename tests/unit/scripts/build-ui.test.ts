@@ -296,7 +296,7 @@ describe('the Leptos dashboard build', () => {
   });
 
   it('rolls the source stamp for each table the runtime embeds', () => {
-    // page_tables.rs compiles these three files into the WebAssembly, so a table-only edit must roll
+    // page_tables.rs and transport.rs compile these files into the WebAssembly, so a table-only edit must roll
     // the build's source stamp instead of leaving a current-looking stale payload (B5).
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ccs-leptos-tables-'));
     roots.push(root);
@@ -319,6 +319,21 @@ describe('the Leptos dashboard build', () => {
       fs.writeFileSync(file, original);
       expect(leptosFingerprint(crate)).toEqual(base);
     }
+  });
+
+  it('rolls the source stamp for the transport words the runtime embeds', () => {
+    // web-dashboard/leptos/src/transport.rs compiles config/words/transport.json into the WebAssembly (the sign-in
+    // network notes and the Settings connection labels): an edit to those words alone must roll the source stamp.
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ccs-leptos-words-'));
+    roots.push(root);
+    const crate = path.join(root, 'web-dashboard', 'leptos');
+    fs.mkdirSync(crate, { recursive: true });
+    const words = path.join(root, 'config', 'words', 'transport.json');
+    fs.mkdirSync(path.dirname(words), { recursive: true });
+    fs.writeFileSync(words, '{"labels":{"https":"HTTPS to {host}"}}');
+    const base = leptosFingerprint(crate);
+    fs.writeFileSync(words, '{"labels":{"https":"HTTPS connection to {host}"}}');
+    expect(leptosFingerprint(crate).sha256).not.toBe(base.sha256);
   });
 
   it('refuses a missing or dangling crate instead of building nothing', () => {

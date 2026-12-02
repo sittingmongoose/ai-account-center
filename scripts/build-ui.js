@@ -53,13 +53,15 @@ const PRECOMPRESS_MIN_BYTES = 1024;
 /** A variant is kept only when it is smaller than this share of the original. */
 const PRECOMPRESS_MAX_RATIO = 0.9;
 /**
- * The tables `web-dashboard/leptos/src/page_tables.rs` compiles into the runtime, relative to the repository. Each
- * one is a build input, so a table-only edit rolls the source stamp instead of leaving a current-looking stale build.
+ * The tables `web-dashboard/leptos/src/page_tables.rs` compiles into the runtime, and the transport words
+ * `web-dashboard/leptos/src/transport.rs` compiles in, relative to the repository. Each one is a build input, so a
+ * table-only or words-only edit rolls the source stamp instead of leaving a current-looking stale build.
  */
 const EMBEDDED_TABLES = [
   'config/tables/antigravity-columns.json',
   'config/tables/cursor-plans.json',
   'crates/aac-views/src/pricing/data.json',
+  'config/words/transport.json',
 ];
 /** The Leptos crate's build inputs, relative to the crate. */
 const LEPTOS_INPUTS = [
@@ -220,7 +222,7 @@ function fingerprintInputs(root, inputs, label, relativePath = path) {
 
 /**
  * Fingerprint the Leptos app, its shared computer registry (public/computers.json), the tables the runtime embeds
- * (EMBEDDED_TABLES, compiled in by web-dashboard/leptos/src/page_tables.rs) and the view types it shares with the
+ * (EMBEDDED_TABLES, compiled in by web-dashboard/leptos/src/page_tables.rs and transport.rs) and the view types it shares with the
  * Rust server (crates/aac-api, the number layer it writes numbers with, crates/aac-num, and the workspace manifest
  * they inherit from, D7 and L3).
  */
