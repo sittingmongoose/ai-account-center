@@ -245,6 +245,7 @@ pub fn tick(
 ) -> Report {
     let scans = scan_all(cfg, st, deps);
     let now = (deps.now)();
+    clear_stale_renewal_warnings(cfg, st, deps, &scans, now);
     let renewed_here = renewal_set(cfg, &scans);
     // Later readings of earlier renewals.
     for (_, scan) in &scans {
@@ -394,6 +395,58 @@ pub fn tick(
     report
 }
 
+/// A hand sign-in can make an account healthy again without the robot renewing anything, so
+/// the warning an earlier failing run left would otherwise stay until the next due renewal
+/// weeks later. When every known profile of the account was read this run and read ok with
+/// its end outside the renewal window, that warning is stale.
+fn clear_stale_renewal_warnings(
+    cfg: &Config,
+    st: &mut State,
+    deps: &Deps,
+    scans: &[(Host, Scan)],
+    now: i64,
+) {
+    let within = Config::ms(cfg.renew_within_hours);
+    let mut read: std::collections::BTreeMap<String, Vec<&Reading>> =
+        std::collections::BTreeMap::new();
+    for (_, scan) in scans {
+        for r in &scan.readings {
+            if let Some(email) = &r.email {
+                read.entry(email.clone()).or_default().push(r);
+            }
+        }
+    }
+    let mut clear = vec![];
+    for (email, acc) in &st.accounts {
+        if acc.needs.as_deref() != Some("renewal_failing") {
+            continue;
+        }
+        let Some(readings) = read.get(email) else {
+            continue;
+        };
+        let seen: std::collections::HashSet<String> = readings.iter().map(|r| r.key()).collect();
+        let known: Vec<&str> = st
+            .profiles
+            .iter()
+            .filter(|(_, p)| p.email.as_deref() == Some(email.as_str()))
+            .map(|(key, _)| key.as_str())
+            .collect();
+        let every_read = !known.is_empty() && known.iter().all(|key| seen.contains(*key));
+        let healthy = readings
+            .iter()
+            .all(|r| r.state == SignIn::Ok && r.ends_at.is_some_and(|end| end - now >= within));
+        if every_read && healthy {
+            clear.push(email.clone());
+        }
+    }
+    for email in clear {
+        st.clear_need(&email);
+        deps.say(&format!(
+            "{email}: every sign-in reads healthy again; the renewal warning is cleared"
+        ));
+    }
+}
+
 /// What to do by hand when a sign-in keeps failing: sign in on the browser computer's own
 /// Chrome profile for this account. The renewal's command-line binary is not installed on a
 /// served install (only the dashboard is), so its name is never the hand path.
@@ -513,6 +566,20 @@ pub fn keep_sessions(
             let acc = st.accounts.entry(email.clone()).or_default();
             acc.session_ends_at = end;
             acc.session_checked_at = Some(now);
+        }
+        // A hand sign-in shows up here first: a session ending in the future means the
+        // profile is signed in again, so the browser warning an earlier failed mail
+        // sign-in left is stale.
+        let stale = {
+            let acc = st.accounts.entry(email.clone()).or_default();
+            acc.needs.as_deref() == Some("browser_signin_failed")
+                && acc.session_ends_at.is_some_and(|end| end > now)
+        };
+        if stale {
+            st.clear_need(&email);
+            deps.say(&format!(
+                "{email}: its Chrome profile reads signed in again; the browser sign-in warning is cleared"
+            ));
         }
     }
 }
