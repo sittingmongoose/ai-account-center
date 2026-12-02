@@ -442,7 +442,7 @@ fn serves_reads_and_the_analytics_head_only_view() {
         "POST",
         path,
         "content-type: application/json\r\n",
-        "{\"page\":{\"range\":\"7d\"}}",
+        r#"{"probe":[],"zone":{"from":0,"to":1,"offsets":[]},"page":{"range":"7d"}}"#,
     );
     assert_eq!(post.status, 200);
     assert_eq!(post.json()["view"], full["view"]);
@@ -457,6 +457,35 @@ fn serves_reads_and_the_analytics_head_only_view() {
     assert_eq!(head["head"], full["view"]["usage"]["head"]);
     assert!(head.get("view").is_none());
     assert_eq!(head["facts"]["activity"]["status"], "ok");
+}
+
+#[test]
+fn analytics_post_rejects_invalid_context_shapes() {
+    let server = Server::start(None);
+    let path = "/api/views/analytics";
+    let headers = "content-type: application/json; charset=utf-8\r\n";
+    for body in [
+        r#"{"probe":[],"zone":[0,1,[]],"page":{"range":"7d"}}"#,
+        r#"{"probe":[],"zone":{"from":0,"to":1,"offsets":[]},"page":{"range":"7d"},"dashboard":[]}"#,
+        r#"{"probe":[],"zone":{"from":0,"to":1,"offsets":[]},"page":{"range":"7d"},"dashboard":{"accounts":{}}}"#,
+        r#"{"page":{"range":"7d"}}"#,
+        "{",
+    ] {
+        let reply = server.request("POST", path, headers, body);
+        assert_eq!(reply.status, 400, "{body}");
+        assert_eq!(reply.json()["code"], "analytics_context_invalid");
+    }
+    for dashboard in ["null", r#"{"accounts":[]}"#] {
+        let body = format!(
+            r#"{{"probe":[],"zone":{{"from":0,"to":1,"offsets":[]}},"page":{{"range":"7d"}},"dashboard":{dashboard}}}"#
+        );
+        let reply = server.request("POST", path, headers, &body);
+        assert_eq!(reply.status, 200, "{body}");
+        assert!(reply.json()["view"].is_object());
+    }
+    let reply = server.request("POST", path, "", "{}");
+    assert_eq!(reply.status, 415);
+    assert_eq!(reply.json()["code"], "analytics_context_content_type");
 }
 
 #[test]

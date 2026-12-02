@@ -126,12 +126,34 @@ async fn serve_request(State(fixtures): State<Arc<Fixtures>>, request: Request) 
         }
         (&Method::GET, "/api/views/analytics") => fixtures.analytics_view(request.headers(), now),
         (&Method::POST, "/api/views/analytics") => {
-            // The dev view is a recorded fixture, so it does not use the browser's context.
-            if to_bytes(request.into_body(), 4 * 1024 * 1024)
-                .await
-                .is_err()
-            {
+            let is_json = request
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.split(';').next())
+                .is_some_and(|media| media.trim().eq_ignore_ascii_case("application/json"));
+            if !is_json {
+                return json_response(
+                    StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                    json!({
+                        "error": "Send the Analytics view context as JSON.",
+                        "code": "analytics_context_content_type",
+                    }),
+                );
+            }
+            let Ok(bytes) = to_bytes(request.into_body(), 4 * 1024 * 1024).await else {
                 return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+            };
+            if !serde_json::from_slice::<Value>(&bytes)
+                .is_ok_and(analytics_context_has_object_shape)
+            {
+                return json_response(
+                    StatusCode::BAD_REQUEST,
+                    json!({
+                        "error": "The page context is not the shape this view needs.",
+                        "code": "analytics_context_invalid",
+                    }),
+                );
             }
             fixtures.analytics_view(&HeaderMap::new(), now)
         }
@@ -251,6 +273,16 @@ impl Fixtures {
             json!({"view": view, "head": head, "facts": facts})
         })
     }
+}
+
+fn analytics_context_has_object_shape(context: Value) -> bool {
+    context["zone"].is_object()
+        && context
+            .get("dashboard")
+            .filter(|dashboard| !dashboard.is_null())
+            .is_none_or(|dashboard| {
+                dashboard.is_object() && dashboard.get("accounts").is_none_or(Value::is_array)
+            })
 }
 
 fn dashboard_read(path: &str, now: DateTime<Utc>) -> Option<Response> {
