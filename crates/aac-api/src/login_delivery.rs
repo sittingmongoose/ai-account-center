@@ -205,6 +205,35 @@ mod tests {
                 .expect("test value");
         assert!(view.computers.is_empty());
         assert!(view.logins[0].holders.is_empty());
+        let with_profiles: DeliveryView = serde_json::from_str(
+            r#"{"version":1,"computers":[{"id":"mac","profiles":null}],"logins":[{"holders":[{"computer":"mac","profiles":null}]}]}"#,
+        )
+        .expect("test value");
+        assert!(with_profiles.computers[0].profiles.is_empty());
+        assert!(with_profiles.logins[0].holders[0].profiles.is_empty());
+    }
+
+    #[test]
+    fn profile_use_round_trips_without_secret_fields() {
+        let holder = LoginHolder {
+            computer: "mac".into(),
+            delivered_at: "2026-12-02T20:00:00Z".into(),
+            fingerprint: "sha256:0123456789abcdef".into(),
+            state: "ok".into(),
+            profiles: vec![
+                ProfileUse {
+                    name: "default".into(),
+                    state: "applied".into(),
+                },
+                ProfileUse {
+                    name: "work".into(),
+                    state: "not-applied".into(),
+                },
+            ],
+        };
+        let encoded = serde_json::to_string(&holder).expect("test value");
+        let decoded: LoginHolder = serde_json::from_str(&encoded).expect("test value");
+        assert_eq!(decoded, holder);
     }
 
     #[test]

@@ -433,7 +433,13 @@ async fn loaded<T>(
 pub(crate) fn internal_only(verb: &str) -> bool {
     matches!(
         verb,
-        "claude-host" | "login-inventory" | "login-put" | "login-remove" | "login-copy"
+        "claude-host"
+            | "login-inventory"
+            | "login-put"
+            | "login-remove"
+            | "login-copy"
+            | "login-apply"
+            | "login-unapply"
     )
 }
 
@@ -495,6 +501,8 @@ impl Call {
                 "login-put",
                 "login-remove",
                 "login-copy",
+                "login-apply",
+                "login-unapply",
             ]
             .contains(&verb)
             && self.deadline_ms != 0
@@ -914,6 +922,8 @@ impl Agents {
                                 | "login-put"
                                 | "login-remove"
                                 | "login-copy"
+                                | "login-apply"
+                                | "login-unapply"
                                 | "muse-login-identity"
                                 | "signin-session"
                                 | "claude-host"

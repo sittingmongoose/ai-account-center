@@ -35,9 +35,14 @@ use aac_api::login_delivery::{
 };
 use aac_core::Cause;
 use aac_files::credential::{self, Kind, Refusal};
+use aac_files::login_rollback::valid_name;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use std::{collections::BTreeMap, future::Future, pin::Pin as Pin_};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    future::Future,
+    pin::Pin as Pin_,
+};
 
 mod activity;
 
@@ -59,6 +64,8 @@ pub(super) enum Action {
     Remove,
     Trust,
     NeverDeliver,
+    Apply,
+    Unapply,
 }
 
 pub(super) fn route(method: &Method, path: &str) -> Option<Action> {
@@ -72,6 +79,8 @@ pub(super) fn route(method: &Method, path: &str) -> Option<Action> {
         (&Method::POST | &Method::OPTIONS, "/remove") => Some(Action::Remove),
         (&Method::POST | &Method::OPTIONS, "/trust") => Some(Action::Trust),
         (&Method::POST | &Method::OPTIONS, "/never-deliver") => Some(Action::NeverDeliver),
+        (&Method::POST | &Method::OPTIONS, "/apply") => Some(Action::Apply),
+        (&Method::POST | &Method::OPTIONS, "/unapply") => Some(Action::Unapply),
         _ => None,
     }
 }
@@ -207,6 +216,8 @@ pub(super) struct Pin {
     pub(super) enrolled_at: String,
     /// Another computer that answered for this one at the last contact, if any.
     pub(super) seen: Option<credential::ComputerId>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) profiles: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -248,13 +259,22 @@ impl Registry {
     pub(super) fn parse(bytes: &[u8]) -> Option<Self> {
         let doc: Self = serde_json::from_slice(bytes).ok()?;
         let fp = |f: &Option<String>| f.as_deref().is_none_or(credential::valid_fingerprint);
+        let valid_profile_use = |u: &ProfileUse| {
+            valid_name(&u.name)
+                && matches!(
+                    u.state.as_str(),
+                    "applied" | "other-token" | "not-applied" | "unreadable"
+                )
+        };
         let valid = doc.version == 1
             && doc.logins.len() <= MAX_LOGINS
             && doc.pending_events.len() <= aac_store::logins::BATCH_LIMIT
-            && doc
-                .computers
-                .iter()
-                .all(|p| credential::valid_computer_key(&p.key) && credential::valid_host(&p.host))
+            && doc.computers.iter().all(|p| {
+                credential::valid_computer_key(&p.key)
+                    && credential::valid_host(&p.host)
+                    && p.profiles.len() <= 64
+                    && p.profiles.iter().all(|name| valid_name(name))
+            })
             // One computer is pinned to one target: a key or a target never appears twice.
             && doc.computers.iter().enumerate().all(|(i, p)| {
                 doc.computers[i + 1..]
@@ -266,9 +286,11 @@ impl Registry {
                 .never_deliver
                 .iter()
                 .all(|id| credential::valid_account(id))
-            && doc.never_deliver.iter().enumerate().all(|(i, id)| {
-                doc.never_deliver[i + 1..].iter().all(|other| other != id)
-            })
+            && doc
+                .never_deliver
+                .iter()
+                .enumerate()
+                .all(|(i, id)| doc.never_deliver[i + 1..].iter().all(|other| other != id))
             && doc.logins.iter().all(|e| {
                 credential::valid_login_id(&e.login_id)
                     && credential::valid_provider(&e.provider)
@@ -278,6 +300,13 @@ impl Registry {
                     && e.holders.iter().all(|h| {
                         fp(&h.fingerprint)
                             && h.expires_at.as_deref().is_none_or(credential::valid_stamp)
+                            && h.profiles.as_ref().is_none_or(|list| {
+                                list.len() <= 64 && list.iter().all(valid_profile_use)
+                            })
+                            && h.applied_fingerprints.len() <= 64
+                            && h.applied_fingerprints
+                                .iter()
+                                .all(|(k, v)| valid_name(k) && credential::valid_fingerprint(v))
                     })
             });
         valid.then_some(doc)
@@ -381,9 +410,60 @@ impl Entry {
         self.holders.sort_by(|a, b| a.computer.cmp(&b.computer));
     }
 
-    /// Forget a computer: only after it answered that the login is not there, or it was removed.
+    fn set_profiles(&mut self, computer: &str, profiles: Option<Vec<ProfileUse>>) {
+        if let Some(h) = self.holders.iter_mut().find(|h| h.computer == computer) {
+            h.profiles = profiles;
+        }
+    }
+
+    fn set_profile_state(
+        &mut self,
+        computer: &str,
+        profile: &str,
+        state: &str,
+        applied_fp: Option<&str>,
+        clear_applied_fp: bool,
+    ) {
+        if let Some(h) = self.holders.iter_mut().find(|h| h.computer == computer) {
+            let list = h.profiles.get_or_insert_with(Vec::new);
+            match list.iter_mut().find(|item| item.name == profile) {
+                Some(item) => item.state = state.to_owned(),
+                None => {
+                    list.push(ProfileUse {
+                        name: profile.to_owned(),
+                        state: state.to_owned(),
+                    });
+                    list.sort_by(|a, b| a.name.cmp(&b.name));
+                }
+            }
+            if clear_applied_fp {
+                h.applied_fingerprints.remove(profile);
+            } else if let Some(fp) = applied_fp {
+                h.applied_fingerprints
+                    .insert(profile.to_owned(), fp.to_owned());
+            }
+        }
+    }
+
     fn drop_holder(&mut self, computer: &str) {
         self.holders.retain(|h| h.computer != computer);
+    }
+
+    fn applied_profiles(&self, computer: &str) -> Vec<String> {
+        let mut names = BTreeSet::new();
+        if let Some(h) = self.holder(computer) {
+            if let Some(profiles) = &h.profiles {
+                for p in profiles {
+                    if p.state == "applied" {
+                        names.insert(p.name.clone());
+                    }
+                }
+            }
+            for name in h.applied_fingerprints.keys() {
+                names.insert(name.clone());
+            }
+        }
+        names.into_iter().collect()
     }
 
     /// Mark a computer's holder with what the last contact found, keeping what it last read.
@@ -455,23 +535,85 @@ impl Calls for Live {
     }
 }
 
-/// One computer's inventory, after its identity checks.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ScannedProfile {
+    name: String,
+    state: String,
+    #[serde(default)]
+    fingerprint: Option<String>,
+}
+
+fn parse_scanned_profiles(value: Option<&Value>) -> Result<Option<Vec<ScannedProfile>>, ()> {
+    let Some(raw) = value.filter(|v| !v.is_null()) else {
+        return Ok(None);
+    };
+    let list: Vec<ScannedProfile> = serde_json::from_value(raw.clone()).map_err(|_| ())?;
+    if list.len() > 64 {
+        return Err(());
+    }
+    for item in &list {
+        if !valid_name(&item.name) {
+            return Err(());
+        }
+        match item.state.as_str() {
+            "absent" | "unreadable" if item.fingerprint.is_none() => {}
+            "token"
+                if item
+                    .fingerprint
+                    .as_deref()
+                    .is_some_and(credential::valid_fingerprint) => {}
+            _ => return Err(()),
+        }
+    }
+    Ok(Some(list))
+}
+
+fn profile_uses(scanned: &[ScannedProfile], holder_fp: &str) -> Vec<ProfileUse> {
+    let mut out: Vec<ProfileUse> = scanned
+        .iter()
+        .map(|item| {
+            let state = match item.state.as_str() {
+                "unreadable" => "unreadable",
+                "absent" => "not-applied",
+                "token" if item.fingerprint.as_deref() == Some(holder_fp) => "applied",
+                _ => "other-token",
+            };
+            ProfileUse {
+                name: item.name.clone(),
+                state: state.to_owned(),
+            }
+        })
+        .collect();
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    out
+}
+
+fn record_computer_profiles(registry: &mut Registry, computer: &str, scanned: &[ScannedProfile]) {
+    if let Some(pin) = registry
+        .computers
+        .iter_mut()
+        .find(|p| p.computer == computer)
+    {
+        let mut names: Vec<String> = scanned.iter().map(|p| p.name.clone()).collect();
+        names.sort();
+        names.dedup();
+        pin.profiles = names;
+    }
+}
+
 enum Inventory {
     Ours {
         logins: Vec<credential::Summary>,
         previous: Vec<credential::Summary>,
         unreadable: Vec<String>,
+        profiles: Option<Vec<ScannedProfile>>,
         key: String,
     },
-    /// It answered, but has never been enrolled.
     New(credential::ComputerId),
-    /// Another computer of the same operating system answered (another key or host).
     Other(credential::ComputerId),
-    /// A computer already pinned to another target answered.
     Taken(credential::ComputerId),
-    /// A computer with another operating system answered: never trusted, nothing read from it.
     WrongOs,
-    /// No usable answer.
     Unreachable,
 }
 
@@ -502,11 +644,13 @@ async fn inventory(calls: &dyn Calls, registry: &Registry, target: &Target) -> I
                 Some(prev) => serde_json::from_value::<Vec<credential::Summary>>(prev.clone()),
             };
             let unreadable = serde_json::from_value::<Vec<String>>(value["unreadable"].clone());
-            match (logins, previous, unreadable) {
-                (Ok(logins), Ok(previous), Ok(unreadable)) => Inventory::Ours {
+            let profiles = parse_scanned_profiles(value.get("profiles"));
+            match (logins, previous, unreadable, profiles) {
+                (Ok(logins), Ok(previous), Ok(unreadable), Ok(profiles)) => Inventory::Ours {
                     logins,
                     previous,
                     unreadable,
+                    profiles,
                     key: pin.key.clone(),
                 },
                 _ => Inventory::Unreachable,
@@ -585,9 +729,97 @@ fn failed(cause: Cause) -> &'static str {
     }
 }
 
-/// Probe one target and say what its holder must be recorded as when it cannot be written.
+fn apply_failed(cause: Cause) -> &'static str {
+    match cause {
+        Cause::IdentityMismatch => "mismatch",
+        Cause::ConfirmationInvalid => "changed",
+        Cause::PermissionDenied | Cause::Damaged => "unreadable",
+        Cause::Refused => "refused",
+        _ => "unreachable",
+    }
+}
+
+fn apply_result(computer: &str, state: &str, has_signin: bool) -> DeliveryResult {
+    let text = match state {
+        "applied" if has_signin => {
+            "Applied (restart running Claude processes to use it; a full sign-in file is still there until step 3 quarantine moves it)"
+        }
+        "applied" => "Applied (restart running Claude processes to use it)",
+        "unchanged" if has_signin => {
+            "Already applied (a full sign-in file is still there until step 3 quarantine moves it)"
+        }
+        "unchanged" => "Already applied",
+        "changed" => {
+            "Not changed: settings changed or hold another token. Check computers, then confirm again"
+        }
+        "unreadable" => {
+            "Not changed: settings.json cannot be read safely; make it owner-only (chmod 600) and check again"
+        }
+        _ => return result(computer, state),
+    };
+    DeliveryResult {
+        computer: computer.to_owned(),
+        state: state.to_owned(),
+        text: text.to_owned(),
+    }
+}
+
+fn unapply_result(computer: &str, state: &str) -> DeliveryResult {
+    let text = match state {
+        "unapplied" => "Unapplied (restart running Claude processes to drop it)",
+        "absent" => "Was not applied",
+        "changed" => {
+            "Not changed: settings changed or hold another token. Check computers, then confirm again"
+        }
+        "unreadable" => {
+            "Not changed: settings.json cannot be read safely; make it owner-only (chmod 600) and check again"
+        }
+        _ => return result(computer, state),
+    };
+    DeliveryResult {
+        computer: computer.to_owned(),
+        state: state.to_owned(),
+        text: text.to_owned(),
+    }
+}
+
+fn scanned_applied_profiles(
+    scanned: Option<&[ScannedProfile]>,
+    fp: &str,
+    applied_fingerprints: &BTreeMap<String, String>,
+) -> Vec<String> {
+    let mut names = BTreeSet::new();
+    if let Some(list) = scanned {
+        for row in list {
+            if row.state == "token"
+                && let Some(row_fp) = row.fingerprint.as_deref()
+                && (row_fp == fp
+                    || applied_fingerprints.get(&row.name).map(String::as_str) == Some(row_fp))
+            {
+                names.insert(row.name.clone());
+            }
+        }
+    }
+    names.into_iter().collect()
+}
+
+fn remove_applied_refusal(computer: &str, profiles: &[String]) -> DeliveryResult {
+    DeliveryResult {
+        computer: computer.to_owned(),
+        state: "refused".to_owned(),
+        text: format!(
+            "Not removed: still in use on Claude profiles ({}). Stop using it on these profiles first",
+            profiles.join(", ")
+        ),
+    }
+}
+
 enum Probe {
-    Ready { held: Held, key: String },
+    Ready {
+        held: Held,
+        key: String,
+        profiles: Option<Vec<ScannedProfile>>,
+    },
     Stop(&'static str),
 }
 
@@ -602,6 +834,7 @@ async fn probe(
             logins,
             previous,
             unreadable,
+            profiles,
             key,
         } => {
             registry.note(&target.id, None);
@@ -612,9 +845,13 @@ async fn probe(
             {
                 pin.seen = None;
             }
+            if let Some(ref list) = profiles {
+                record_computer_profiles(registry, &target.id, list);
+            }
             Probe::Ready {
                 held: held(entry, &logins, &previous, &unreadable),
                 key,
+                profiles,
             }
         }
         Inventory::New(_) => Probe::Stop("unenrolled"),
@@ -661,25 +898,27 @@ async fn put_one(
     secret: &str,
     expires_at: Option<&str>,
     expect: &str,
-) -> &'static str {
+) -> (&'static str, Option<Vec<ScannedProfile>>) {
     let fingerprint = credential::fingerprint(secret);
-    let (held, key) = match probe(calls, registry, target, entry).await {
-        Probe::Ready { held, key } => (held, key),
-        Probe::Stop(state) => return state,
+    let (held, key, profiles) = match probe(calls, registry, target, entry).await {
+        Probe::Ready {
+            held,
+            key,
+            profiles,
+        } => (held, key, profiles),
+        Probe::Stop(state) => return (state, None),
     };
     let (on_disk, disk_end) = match held {
-        Held::Unreadable => return "unreadable",
-        Held::OtherAccount => return "mismatch",
+        Held::Unreadable => return ("unreadable", None),
+        Held::OtherAccount => return ("mismatch", None),
         Held::Absent => ("absent".to_owned(), None),
         Held::Has(fp, end) => (fp, end),
     };
     if on_disk != expect {
-        // Only an exact repeat (same value, same end) already there is fine; anything else
-        // differs from what the page confirmed and is refused, never rewritten.
         return if on_disk == fingerprint && disk_end.as_deref() == expires_at {
-            "unchanged"
+            ("unchanged", profiles)
         } else {
-            "changed"
+            ("changed", None)
         };
     }
     let mut args = entry.args();
@@ -694,14 +933,14 @@ async fn put_one(
                 && value["os"].as_str() == Some(target.os()) =>
         {
             if value["written"] == "unchanged" {
-                "unchanged"
+                ("unchanged", profiles)
             } else {
-                "delivered"
+                ("delivered", profiles)
             }
         }
-        LoginReply::Value(_) => "mismatch",
-        LoginReply::Failed(cause) => failed(cause),
-        LoginReply::NoAnswer => "unreachable",
+        LoginReply::Value(_) => ("mismatch", None),
+        LoginReply::Failed(cause) => (failed(cause), None),
+        LoginReply::NoAnswer => ("unreachable", None),
     }
 }
 
@@ -917,7 +1156,7 @@ async fn write_targets(
         let Some(target) = find(known, id) else {
             continue;
         };
-        let state = put_one(
+        let (state, scanned_profiles) = put_one(
             calls,
             registry,
             target,
@@ -931,6 +1170,11 @@ async fn write_targets(
             "delivered" | "unchanged" => {
                 landed = true;
                 entry.hold(id, Some(&fingerprint), expires_at.as_deref(), now, "seen");
+                if entry.kind == Kind::ClaudeToken
+                    && let Some(ref scanned) = scanned_profiles
+                {
+                    entry.set_profiles(id, Some(profile_uses(scanned, &fingerprint)));
+                }
             }
             "wrong-computer" => entry.mark(id, "wrong-computer"),
             "unreadable" => entry.hold(id, None, None, now, "unreadable"),
@@ -1029,7 +1273,7 @@ pub(super) async fn deliver(
 /// the fingerprint the page showed for it; each destination names what it showed there). The
 /// secret passes through this process only, from one agent's answer to the others' requests.
 #[cfg(test)]
-async fn copy(
+pub(super) async fn copy(
     calls: &dyn Calls,
     registry: &mut Registry,
     known: &[Target],
@@ -1082,6 +1326,7 @@ pub(super) async fn copy_with_accounts(
         Probe::Ready {
             held: Held::Has(fp, _),
             key,
+            ..
         } if fp == source_fp => key,
         // What the source turned out to hold is recorded before answering, so the page never
         // shows it "ok" with Copy offered again.
@@ -1168,34 +1413,71 @@ pub(super) async fn remove(
         let Some(target) = find(known, computer) else {
             continue;
         };
+        let recorded_applied = entry.applied_profiles(computer);
+        if !recorded_applied.is_empty() {
+            results.push(remove_applied_refusal(computer, &recorded_applied));
+            continue;
+        }
+        let mut applied_now: Option<Vec<String>> = None;
         let state = match probe(calls, registry, target, &entry).await {
             Probe::Stop(state) => state,
-            Probe::Ready { held, key } => match held {
-                Held::Unreadable => "unreadable",
-                Held::OtherAccount => "mismatch",
-                Held::Absent => "absent",
-                Held::Has(fp, _) if &fp != expect => "changed",
-                Held::Has(fp, _) => {
-                    let mut args = entry.args();
-                    args["expect"] = json!(fp);
-                    args["computer"] = json!(key);
-                    match calls.call(target, "login-remove", args).await {
-                        LoginReply::Value(value)
-                            if value["ok"] == true && value["os"].as_str() == Some(target.os()) =>
-                        {
-                            if value["removed"] == true {
-                                "removed"
-                            } else {
-                                "absent"
+            Probe::Ready {
+                held,
+                key,
+                profiles: scanned,
+            } => {
+                let prev_applied = entry
+                    .holder(computer)
+                    .map(|h| h.applied_fingerprints.clone())
+                    .unwrap_or_default();
+                let active_fp = match &held {
+                    Held::Has(fp, _) => fp.as_str(),
+                    _ => expect.as_str(),
+                };
+                if entry.kind == Kind::ClaudeToken
+                    && let Some(ref list) = scanned
+                {
+                    entry.set_profiles(computer, Some(profile_uses(list, active_fp)));
+                }
+                let live_applied =
+                    scanned_applied_profiles(scanned.as_deref(), active_fp, &prev_applied);
+                if !live_applied.is_empty() {
+                    applied_now = Some(live_applied);
+                    "refused"
+                } else {
+                    match held {
+                        Held::Unreadable => "unreadable",
+                        Held::OtherAccount => "mismatch",
+                        Held::Absent => "absent",
+                        Held::Has(fp, _) if &fp != expect => "changed",
+                        Held::Has(fp, _) => {
+                            let mut args = entry.args();
+                            args["expect"] = json!(fp);
+                            args["computer"] = json!(key);
+                            match calls.call(target, "login-remove", args).await {
+                                LoginReply::Value(value)
+                                    if value["ok"] == true
+                                        && value["os"].as_str() == Some(target.os()) =>
+                                {
+                                    if value["removed"] == true {
+                                        "removed"
+                                    } else {
+                                        "absent"
+                                    }
+                                }
+                                LoginReply::Value(_) => "mismatch",
+                                LoginReply::Failed(cause) => failed(cause),
+                                LoginReply::NoAnswer => "unreachable",
                             }
                         }
-                        LoginReply::Value(_) => "mismatch",
-                        LoginReply::Failed(cause) => failed(cause),
-                        LoginReply::NoAnswer => "unreachable",
                     }
                 }
-            },
+            }
         };
+        if let Some(names) = applied_now {
+            results.push(remove_applied_refusal(computer, &names));
+            continue;
+        }
         match state {
             "removed" | "absent" => entry.drop_holder(computer),
             "unreadable" => entry.mark(computer, "unreadable"),
@@ -1219,13 +1501,17 @@ pub(super) async fn remove(
     })
 }
 
-/// Ask every computer what it holds, enrol computers seen for the first time (the owner asked
-/// for this check), and record exactly what each answered. The files on the computers are the
-/// truth: a login the registry lost is added back with every computer that holds it, and when
-/// the computers disagree on its value no generation is chosen for it.
+struct CheckAnswer {
+    computer: String,
+    logins: Vec<credential::Summary>,
+    previous: Vec<credential::Summary>,
+    unreadable: Vec<String>,
+    profiles: Option<Vec<ScannedProfile>>,
+}
+
 pub(super) async fn check(calls: &dyn Calls, registry: &mut Registry, known: &[Target], at: i64) {
     let now = stamp(at).unwrap_or_default();
-    let mut answers = Vec::new();
+    let mut answers: Vec<CheckAnswer> = Vec::new();
     for target in known {
         match inventory(calls, registry, target).await {
             Inventory::New(id) => {
@@ -1237,6 +1523,7 @@ pub(super) async fn check(calls: &dyn Calls, registry: &mut Registry, known: &[T
                     host: id.host,
                     enrolled_at: now.clone(),
                     seen: None,
+                    profiles: vec![],
                 });
                 registry
                     .computers
@@ -1245,10 +1532,20 @@ pub(super) async fn check(calls: &dyn Calls, registry: &mut Registry, known: &[T
                     logins,
                     previous,
                     unreadable,
+                    profiles,
                     ..
                 } = inventory(calls, registry, target).await
                 {
-                    answers.push((target.id.clone(), logins, previous, unreadable));
+                    if let Some(ref list) = profiles {
+                        record_computer_profiles(registry, &target.id, list);
+                    }
+                    answers.push(CheckAnswer {
+                        computer: target.id.clone(),
+                        logins,
+                        previous,
+                        unreadable,
+                        profiles,
+                    });
                 } else {
                     mark_all(registry, &target.id, "unchecked");
                 }
@@ -1257,6 +1554,7 @@ pub(super) async fn check(calls: &dyn Calls, registry: &mut Registry, known: &[T
                 logins,
                 previous,
                 unreadable,
+                profiles,
                 ..
             } => {
                 if let Some(pin) = registry
@@ -1267,13 +1565,22 @@ pub(super) async fn check(calls: &dyn Calls, registry: &mut Registry, known: &[T
                     pin.seen = None;
                 }
                 registry.note(&target.id, None);
-                answers.push((target.id.clone(), logins, previous, unreadable));
+                if let Some(ref list) = profiles {
+                    record_computer_profiles(registry, &target.id, list);
+                }
+                answers.push(CheckAnswer {
+                    computer: target.id.clone(),
+                    logins,
+                    previous,
+                    unreadable,
+                    profiles,
+                });
             }
             refused => answered_wrong(registry, &target.id, refused),
         }
     }
-    for (_, logins, previous, _) in &answers {
-        for s in logins.iter().chain(previous.iter()) {
+    for answer in &answers {
+        for s in answer.logins.iter().chain(answer.previous.iter()) {
             if registry.entry(&s.login_id).is_none()
                 && registry.logins.len() < MAX_LOGINS
                 && static_kind(s.kind.word(), &s.provider).is_ok()
@@ -1293,16 +1600,23 @@ pub(super) async fn check(calls: &dyn Calls, registry: &mut Registry, known: &[T
     }
     for entry in &mut registry.logins {
         let mut ends: Vec<(String, Option<String>)> = Vec::new();
-        for (computer, logins, previous, unreadable) in &answers {
-            match held(entry, logins, previous, unreadable) {
+        for answer in &answers {
+            let computer = &answer.computer;
+            match held(entry, &answer.logins, &answer.previous, &answer.unreadable) {
                 Held::Absent => entry.drop_holder(computer),
                 Held::Unreadable => entry.hold(computer, None, None, &now, "unreadable"),
                 Held::OtherAccount => entry.hold(computer, None, None, &now, "other-account"),
                 Held::Has(fp, _) => {
-                    let written = logins
+                    let written = answer
+                        .logins
                         .iter()
                         .find(|s| s.login_id == entry.login_id)
-                        .or_else(|| previous.iter().find(|s| s.login_id == entry.login_id))
+                        .or_else(|| {
+                            answer
+                                .previous
+                                .iter()
+                                .find(|s| s.login_id == entry.login_id)
+                        })
                         .map(|s| (s.written_at.clone(), s.expires_at.clone()));
                     let (written_at, expires_at) = written.unwrap_or_default();
                     entry.hold(
@@ -1312,6 +1626,11 @@ pub(super) async fn check(calls: &dyn Calls, registry: &mut Registry, known: &[T
                         &written_at,
                         "seen",
                     );
+                    if entry.kind == Kind::ClaudeToken
+                        && let Some(list) = &answer.profiles
+                    {
+                        entry.set_profiles(computer, Some(profile_uses(list, &fp)));
+                    }
                     ends.push((fp, expires_at));
                 }
             }
@@ -1380,6 +1699,7 @@ pub(super) async fn trust(
         host: shown.host,
         enrolled_at: stamp(at)?,
         seen: None,
+        profiles: vec![],
     });
     registry
         .computers
@@ -1425,6 +1745,305 @@ pub(super) fn set_never_deliver(
         registry.never_deliver.retain(|id| id != account);
     }
     Ok(())
+}
+
+fn profile_list(body: &Map<String, Value>, key: &str) -> Result<Vec<String>, Refuse> {
+    let list = body
+        .get(key)
+        .and_then(Value::as_array)
+        .ok_or(Refuse::InvalidBody)?;
+    if list.is_empty() || list.len() > 64 {
+        return Err(Refuse::InvalidBody);
+    }
+    let mut out = Vec::with_capacity(list.len());
+    for item in list {
+        let name = item.as_str().ok_or(Refuse::InvalidBody)?;
+        if !valid_name(name) || out.iter().any(|existing| existing == name) {
+            return Err(Refuse::InvalidBody);
+        }
+        out.push(name.to_owned());
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+pub(super) async fn apply(
+    calls: &dyn Calls,
+    registry: &mut Registry,
+    known: &[Target],
+    body: &Map<String, Value>,
+    at: i64,
+) -> Result<DeliveryReceipt, Refuse> {
+    apply_with_accounts(calls, registry, known, &[], body, at).await
+}
+
+pub(super) async fn apply_with_accounts(
+    calls: &dyn Calls,
+    registry: &mut Registry,
+    known: &[Target],
+    accounts: &[DeliveryAccount],
+    body: &Map<String, Value>,
+    at: i64,
+) -> Result<DeliveryReceipt, Refuse> {
+    only(
+        body,
+        &["loginId", "computer", "fingerprint", "profiles", "confirm"],
+    )?;
+    let id = word(body, "loginId")?;
+    let computer = word(body, "computer")?;
+    let fp = word(body, "fingerprint")?;
+    let confirm = word(body, "confirm")?;
+    let profiles = profile_list(body, "profiles")?;
+    let mut entry = registry.entry(id).ok_or(Refuse::UnknownLogin)?.clone();
+    if entry.kind != Kind::ClaudeToken || entry.provider != "claude" {
+        return Err(Refuse::NotStatic);
+    }
+    if is_never_deliver(registry, &entry.account, accounts) {
+        return Err(Refuse::NeverDeliver);
+    }
+    let target = find(known, computer).ok_or(Refuse::UnknownComputer)?;
+    if confirm != "apply"
+        || !credential::valid_fingerprint(fp)
+        || !agrees(Some(&entry), computer, fp)
+    {
+        return Err(Refuse::Confirm);
+    }
+    let login_id = entry.login_id.clone();
+    let recorded = entry.fingerprint.clone().unwrap_or_default();
+    let all = |state: &str| DeliveryReceipt {
+        login_id: login_id.clone(),
+        fingerprint: recorded.clone(),
+        results: profiles
+            .iter()
+            .map(|p| apply_result(&format!("{computer}:{p}"), state, false))
+            .collect(),
+    };
+    let (key, scanned) = match probe(calls, registry, target, &entry).await {
+        Probe::Stop(state) => {
+            if state == "wrong-computer" {
+                entry.mark(computer, "wrong-computer");
+                registry.put_entry(entry.clone());
+            }
+            return Ok(all(state));
+        }
+        Probe::Ready {
+            held: Held::Unreadable,
+            ..
+        } => {
+            entry.hold(computer, None, &stamp(at)?, "unreadable");
+            registry.put_entry(entry.clone());
+            return Ok(all("unreadable"));
+        }
+        Probe::Ready {
+            held: Held::OtherAccount,
+            ..
+        } => {
+            entry.hold(computer, None, &stamp(at)?, "other-account");
+            registry.put_entry(entry.clone());
+            return Ok(all("mismatch"));
+        }
+        Probe::Ready {
+            held: Held::Has(on_disk_fp, _),
+            key,
+            profiles: scanned,
+        } if on_disk_fp == fp => (key, scanned),
+        Probe::Ready { .. } => return Ok(all("changed")),
+    };
+    if let Some(ref list) = scanned {
+        entry.set_profiles(computer, Some(profile_uses(list, fp)));
+    }
+    let prev_applied = entry
+        .holder(computer)
+        .map(|h| h.applied_fingerprints.clone())
+        .unwrap_or_default();
+    let mut results = Vec::with_capacity(profiles.len());
+    for profile in &profiles {
+        let label = format!("{computer}:{profile}");
+        let scanned_row = scanned
+            .as_deref()
+            .and_then(|list| list.iter().find(|item| item.name == *profile));
+        let expect = match scanned_row {
+            Some(row) if row.state == "unreadable" => {
+                entry.set_profile_state(computer, profile, "unreadable", None, false);
+                results.push(apply_result(&label, "unreadable", false));
+                continue;
+            }
+            Some(row) if row.state == "token" => {
+                if row.fingerprint.as_deref() == Some(fp) {
+                    fp.to_owned()
+                } else if let Some(existing_fp) = row.fingerprint.as_deref()
+                    && prev_applied.get(profile).map(String::as_str) == Some(existing_fp)
+                {
+                    existing_fp.to_owned()
+                } else {
+                    entry.set_profile_state(computer, profile, "other-token", None, false);
+                    results.push(apply_result(&label, "changed", false));
+                    continue;
+                }
+            }
+            _ => "absent".to_owned(),
+        };
+        let mut args = entry.args();
+        args["fingerprint"] = json!(fp);
+        args["profile"] = json!(profile);
+        args["expect"] = json!(expect);
+        args["computer"] = json!(key);
+        match calls.call(target, "login-apply", args).await {
+            LoginReply::Value(value)
+                if value["ok"] == true
+                    && value["fingerprint"] == fp
+                    && value["os"].as_str() == Some(target.os()) =>
+            {
+                let state = if value["written"] == "unchanged" {
+                    "unchanged"
+                } else {
+                    "applied"
+                };
+                let has_signin = value["hasSignin"] == true;
+                entry.set_profile_state(computer, profile, "applied", Some(fp), false);
+                results.push(apply_result(&label, state, has_signin));
+            }
+            LoginReply::Value(_) => results.push(apply_result(&label, "mismatch", false)),
+            LoginReply::Failed(cause) => {
+                let state = apply_failed(cause);
+                if state == "unreadable" {
+                    entry.set_profile_state(computer, profile, "unreadable", None, false);
+                }
+                results.push(apply_result(&label, state, false));
+            }
+            LoginReply::NoAnswer => results.push(apply_result(&label, "unreachable", false)),
+        }
+    }
+    registry.put_entry(entry);
+    Ok(DeliveryReceipt {
+        login_id,
+        fingerprint: recorded,
+        results,
+    })
+}
+
+pub(super) async fn unapply(
+    calls: &dyn Calls,
+    registry: &mut Registry,
+    known: &[Target],
+    body: &Map<String, Value>,
+    at: i64,
+) -> Result<DeliveryReceipt, Refuse> {
+    only(
+        body,
+        &["loginId", "computer", "fingerprint", "profiles", "confirm"],
+    )?;
+    let id = word(body, "loginId")?;
+    let computer = word(body, "computer")?;
+    let fp = word(body, "fingerprint")?;
+    let confirm = word(body, "confirm")?;
+    let profiles = profile_list(body, "profiles")?;
+    let mut entry = registry.entry(id).ok_or(Refuse::UnknownLogin)?.clone();
+    if entry.kind != Kind::ClaudeToken || entry.provider != "claude" {
+        return Err(Refuse::NotStatic);
+    }
+    let target = find(known, computer).ok_or(Refuse::UnknownComputer)?;
+    if confirm != "unapply"
+        || !credential::valid_fingerprint(fp)
+        || !agrees(Some(&entry), computer, fp)
+    {
+        return Err(Refuse::Confirm);
+    }
+    let login_id = entry.login_id.clone();
+    let recorded = entry.fingerprint.clone().unwrap_or_default();
+    let all = |state: &str| DeliveryReceipt {
+        login_id: login_id.clone(),
+        fingerprint: recorded.clone(),
+        results: profiles
+            .iter()
+            .map(|p| unapply_result(&format!("{computer}:{p}"), state))
+            .collect(),
+    };
+    let (key, scanned) = match probe(calls, registry, target, &entry).await {
+        Probe::Stop(state) => {
+            if state == "wrong-computer" {
+                entry.mark(computer, "wrong-computer");
+                registry.put_entry(entry.clone());
+            }
+            return Ok(all(state));
+        }
+        Probe::Ready {
+            held: Held::Unreadable,
+            ..
+        } => {
+            entry.hold(computer, None, &stamp(at)?, "unreadable");
+            registry.put_entry(entry.clone());
+            return Ok(all("unreadable"));
+        }
+        Probe::Ready {
+            held: Held::OtherAccount,
+            ..
+        } => {
+            entry.hold(computer, None, &stamp(at)?, "other-account");
+            registry.put_entry(entry.clone());
+            return Ok(all("mismatch"));
+        }
+        Probe::Ready {
+            held: Held::Has(on_disk_fp, _),
+            key,
+            profiles: scanned,
+        } if on_disk_fp == fp => (key, scanned),
+        Probe::Ready { .. } => return Ok(all("changed")),
+    };
+    if let Some(ref list) = scanned {
+        entry.set_profiles(computer, Some(profile_uses(list, fp)));
+    }
+    let mut results = Vec::with_capacity(profiles.len());
+    for profile in &profiles {
+        let label = format!("{computer}:{profile}");
+        let scanned_row = scanned
+            .as_deref()
+            .and_then(|list| list.iter().find(|item| item.name == *profile));
+        if let Some(row) = scanned_row {
+            if row.state == "unreadable" {
+                entry.set_profile_state(computer, profile, "unreadable", None, false);
+                results.push(unapply_result(&label, "unreadable"));
+                continue;
+            }
+            if row.state == "token" && row.fingerprint.as_deref() != Some(fp) {
+                entry.set_profile_state(computer, profile, "other-token", None, false);
+                results.push(unapply_result(&label, "changed"));
+                continue;
+            }
+        }
+        let mut args = entry.args();
+        args["profile"] = json!(profile);
+        args["expect"] = json!(fp);
+        args["computer"] = json!(key);
+        match calls.call(target, "login-unapply", args).await {
+            LoginReply::Value(value)
+                if value["ok"] == true && value["os"].as_str() == Some(target.os()) =>
+            {
+                let state = if value["removed"] == true {
+                    "unapplied"
+                } else {
+                    "absent"
+                };
+                entry.set_profile_state(computer, profile, "not-applied", None, true);
+                results.push(unapply_result(&label, state));
+            }
+            LoginReply::Value(_) => results.push(unapply_result(&label, "mismatch")),
+            LoginReply::Failed(cause) => {
+                let state = apply_failed(cause);
+                if state == "unreadable" {
+                    entry.set_profile_state(computer, profile, "unreadable", None, false);
+                }
+                results.push(unapply_result(&label, state));
+            }
+            LoginReply::NoAnswer => results.push(unapply_result(&label, "unreachable")),
+        }
+    }
+    registry.put_entry(entry);
+    Ok(DeliveryReceipt {
+        login_id,
+        fingerprint: recorded,
+        results,
+    })
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1500,10 +2119,68 @@ pub(super) fn accounts(rows: &[Value]) -> Vec<DeliveryAccount> {
     out
 }
 
+fn signin_profiles(sign_in: &[Value]) -> BTreeMap<String, Vec<(String, Option<String>)>> {
+    let mut by_computer: BTreeMap<String, BTreeMap<String, Option<String>>> = BTreeMap::new();
+    for row in sign_in {
+        if row["provider"].as_str() != Some("claude") {
+            continue;
+        }
+        if row["name"].as_str() == Some("saved-profiles")
+            && row["configDir"].as_str() == Some("discovery")
+        {
+            continue;
+        }
+        if matches!(
+            row["error"].as_str(),
+            Some("collection unavailable" | "no collection route from this host")
+        ) {
+            continue;
+        }
+        let Some(computer) = row["machine"]
+            .as_str()
+            .or_else(|| row["platform"].as_str())
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let Some(profile) = row["name"].as_str().filter(|name| valid_name(name)) else {
+            continue;
+        };
+        let static_fp = row["staticToken"]
+            .as_str()
+            .filter(|tok| credential::valid_fingerprint(tok))
+            .map(str::to_owned);
+        by_computer
+            .entry(computer.to_owned())
+            .or_default()
+            .entry(profile.to_owned())
+            .and_modify(|existing| {
+                if existing.is_none() {
+                    *existing = static_fp.clone();
+                }
+            })
+            .or_insert(static_fp);
+    }
+    by_computer
+        .into_iter()
+        .map(|(computer, profiles)| (computer, profiles.into_iter().collect()))
+        .collect()
+}
+
 pub(super) fn view(
     registry: &Registry,
     known: &[Target],
+    accounts: Vec<DeliveryAccount>,
+    at: i64,
+) -> DeliveryView {
+    view_with_signins(registry, known, accounts, &[], at)
+}
+
+pub(super) fn view_with_signins(
+    registry: &Registry,
+    known: &[Target],
     mut accounts: Vec<DeliveryAccount>,
+    sign_in: &[Value],
     at: i64,
 ) -> DeliveryView {
     for account in &mut accounts {
@@ -1518,6 +2195,7 @@ pub(super) fn view(
         .map(|row| row.id.as_str().to_owned())
         .collect();
     key_providers.sort();
+    let scanned_by_computer = signin_profiles(sign_in);
     let label = |id: &str| {
         accounts.iter().find(|a| a.id == id).map_or_else(
             || "Not on the Accounts page".to_owned(),
@@ -1542,12 +2220,39 @@ pub(super) fn view(
                 holders: e
                     .holders
                     .iter()
-                    .map(|h| LoginHolder {
-                        computer: h.computer.clone(),
-                        delivered_at: h.delivered_at.clone(),
-                        fingerprint: h.fingerprint.clone().unwrap_or_default(),
-                        state: e.state(h).into(),
-                        profiles: Vec::new(),
+                    .map(|h| {
+                        let profiles = if e.kind == Kind::ClaudeToken {
+                            let mut list = h.profiles.clone().unwrap_or_default();
+                            if let Some(scanned) = scanned_by_computer.get(&h.computer) {
+                                for (name, static_fp) in scanned {
+                                    if list.iter().any(|u| u.name == *name) {
+                                        continue;
+                                    }
+                                    let state = match static_fp.as_deref() {
+                                        Some(fp) if h.fingerprint.as_deref() == Some(fp) => {
+                                            "applied"
+                                        }
+                                        Some(_) => "other-token",
+                                        None => "not-applied",
+                                    };
+                                    list.push(ProfileUse {
+                                        name: name.clone(),
+                                        state: state.to_owned(),
+                                    });
+                                }
+                                list.sort_by(|a, b| a.name.cmp(&b.name));
+                            }
+                            list
+                        } else {
+                            vec![]
+                        };
+                        LoginHolder {
+                            computer: h.computer.clone(),
+                            delivered_at: h.delivered_at.clone(),
+                            fingerprint: h.fingerprint.clone().unwrap_or_default(),
+                            state: e.state(h).into(),
+                            profiles,
+                        }
                     })
                     .collect(),
             }
@@ -1563,7 +2268,16 @@ pub(super) fn view(
                 let pin = registry.pin(&t.id);
                 let seen = pin.and_then(|p| p.seen.clone());
                 let pinned = pin.map(|p| p.host.clone()).unwrap_or_default();
-                // A refusal without a trust step wins: nothing is offered to trust there.
+                let mut profiles: Vec<String> = pin.map(|p| p.profiles.clone()).unwrap_or_default();
+                if let Some(scanned) = scanned_by_computer.get(&t.id) {
+                    for (name, _) in scanned {
+                        if !profiles.contains(name) {
+                            profiles.push(name.clone());
+                        }
+                    }
+                }
+                profiles.sort();
+                profiles.dedup();
                 if let Some(note) = registry.notes.iter().find(|n| n.computer == t.id) {
                     return DeliveryComputer {
                         id: t.id.clone(),
@@ -1575,7 +2289,7 @@ pub(super) fn view(
                             note.host.clone()
                         },
                         seen_key: String::new(),
-                        profiles: Vec::new(),
+                        profiles,
                     };
                 }
                 DeliveryComputer {
@@ -1589,7 +2303,7 @@ pub(super) fn view(
                     .into(),
                     host: seen.as_ref().map(|s| s.host.clone()).unwrap_or(pinned),
                     seen_key: seen.map(|s| s.key).unwrap_or_default(),
-                    profiles: Vec::new(),
+                    profiles,
                 }
             })
             .collect(),
@@ -1805,6 +2519,20 @@ fn reply<T: Serialize>(status: u16, value: &T) -> Reply {
     super::no_store(crate::public_auth::json_bytes(status, bytes))
 }
 
+fn signin_rows_snapshot(native: &NativeOwners) -> Vec<Value> {
+    native
+        .usage
+        .as_ref()
+        .and_then(|usage| {
+            usage
+                .signin_rows
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone()
+        })
+        .unwrap_or_default()
+}
+
 pub(super) async fn handle(native: &NativeOwners, action: Action, request: Request) -> Reply {
     if request.method() == Method::OPTIONS {
         return match action {
@@ -1821,12 +2549,16 @@ pub(super) async fn handle(native: &NativeOwners, action: Action, request: Reque
         }
         let known = known_targets(native).await;
         let accounts = account_rows(native).await;
+        let sign_in = signin_rows_snapshot(native);
         let root = native.agents.root().to_owned();
         let registry = tokio::task::spawn_blocking(move || load_registry(&root))
             .await
             .unwrap_or(Err(Refuse::Registry));
         return match registry {
-            Ok(registry) => reply(200, &view(&registry, &known, accounts, now())),
+            Ok(registry) => reply(
+                200,
+                &view_with_signins(&registry, &known, accounts, &sign_in, now()),
+            ),
             Err(refuse) => refuse.reply(),
         };
     }
@@ -1846,7 +2578,7 @@ pub(super) async fn handle(native: &NativeOwners, action: Action, request: Reque
     };
     let known = known_targets(native).await;
     let accounts = account_rows(native).await;
-    // Parse before queueing: a refused body never waits, and the secret is judged first.
+    let sign_in = signin_rows_snapshot(native);
     let put = if action == Action::Put {
         match parse_put(&body, &accounts, &known) {
             Ok(put) => Some(put),
@@ -1909,6 +2641,13 @@ pub(super) async fn handle(native: &NativeOwners, action: Action, request: Reque
                             .await?,
                     ),
                     Action::Remove => Some(remove(&calls, &mut registry, &known, &body).await?),
+                    Action::Apply => Some(
+                        apply_with_accounts(&calls, &mut registry, &known, &accounts, &body, at)
+                            .await?,
+                    ),
+                    Action::Unapply => {
+                        Some(unapply(&calls, &mut registry, &known, &body, at).await?)
+                    }
                     Action::Check => {
                         check(&calls, &mut registry, &known, at).await;
                         None
@@ -1947,8 +2686,10 @@ pub(super) async fn handle(native: &NativeOwners, action: Action, request: Reque
                 native.changed();
                 Ok(match receipt {
                     Some(receipt) => serde_json::to_value(receipt).unwrap_or(Value::Null),
-                    None => serde_json::to_value(view(&registry, &known, accounts, at))
-                        .unwrap_or(Value::Null),
+                    None => serde_json::to_value(view_with_signins(
+                        &registry, &known, accounts, &sign_in, at,
+                    ))
+                    .unwrap_or(Value::Null),
                 })
             })
             .await
@@ -1981,8 +2722,8 @@ mod tests {
         os: BTreeMap<String, String>,
         routes: BTreeMap<String, String>,
         down: Vec<String>,
-        /// Computers whose inventory answer leaves out `computer`.
         strip: Vec<String>,
+        calls_log: std::sync::Mutex<Vec<(String, &'static str)>>,
     }
 
     impl Fake {
@@ -1996,7 +2737,11 @@ mod tests {
                 routes: BTreeMap::new(),
                 down: vec![],
                 strip: vec![],
+                calls_log: std::sync::Mutex::new(vec![]),
             }
+        }
+        fn take_verbs(&self) -> Vec<(String, &'static str)> {
+            std::mem::take(&mut self.calls_log.lock().unwrap())
         }
         fn home(&self, id: &str) -> PathBuf {
             self.homes[id].path().to_path_buf()
@@ -2015,6 +2760,10 @@ mod tests {
             mut args: Value,
         ) -> Pending<'a> {
             Box::pin(async move {
+                self.calls_log
+                    .lock()
+                    .unwrap()
+                    .push((target.id.clone(), verb));
                 if self.down.contains(&target.id) {
                     return LoginReply::NoAnswer;
                 }
@@ -2306,6 +3055,10 @@ mod tests {
             at(&Method::POST, "/never-deliver"),
             Some(Action::NeverDeliver)
         );
+        assert_eq!(at(&Method::POST, "/apply"), Some(Action::Apply));
+        assert_eq!(at(&Method::GET, "/apply"), None);
+        assert_eq!(at(&Method::POST, "/unapply"), Some(Action::Unapply));
+        assert_eq!(at(&Method::GET, "/unapply"), None);
         assert_eq!(at(&Method::POST, "/x"), None);
     }
 
@@ -2861,6 +3614,8 @@ mod tests {
                 Action::Check,
                 Action::Trust,
                 Action::NeverDeliver,
+                Action::Apply,
+                Action::Unapply,
             ] {
                 let bytes = json!({"secret":TOKEN}).to_string();
                 let mut request = Request::builder()
@@ -2909,7 +3664,14 @@ mod tests {
             "args":{}, "deadlineMs":1000, "timeoutMs":2000, "maxBytes":4096,
             "callId":"review-test"})
         .to_string();
-        for verb in ["login-inventory", "login-put", "login-remove", "login-copy"] {
+        for verb in [
+            "login-inventory",
+            "login-put",
+            "login-remove",
+            "login-copy",
+            "login-apply",
+            "login-unapply",
+        ] {
             let call = Call::parse(bytes.as_bytes()).unwrap();
             assert!(internal_only(verb));
             assert!(call.bounded(verb));
@@ -3454,6 +4216,7 @@ mod tests {
         let mut reg = enrolled(&fake, &known).await;
         let entry = first(&fake, &mut reg, &known, &["ubuntu"]).await;
         let id = entry.login_id.clone();
+
         let put = parse_put(
             &replace_body(&id, OTHER, &[("ubuntu", &fp(TOKEN))]),
             &accounts(),
@@ -3914,6 +4677,8 @@ mod tests {
             Action::Check,
             Action::Trust,
             Action::NeverDeliver,
+            Action::Apply,
+            Action::Unapply,
         ] {
             let polled = Arc::new(AtomicBool::new(false));
             let flag = polled.clone();
@@ -4119,5 +4884,806 @@ mod tests {
         assert_eq!(state(seen.clone()), "other-end");
         seen["expiresAt"] = json!("not a date");
         assert!(Registry::parse(&doc(seen)).is_none());
+    }
+
+    fn write_0600(path: &std::path::Path, bytes: &[u8]) {
+        std::fs::write(path, bytes).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn apply_writes_only_token_records_profiles_and_unapply_cleans_up() {
+        let fake = Fake::new(&["ubuntu", "nas1"]);
+        let known = known();
+        let default_dir = fake.home("ubuntu").join(".claude");
+        let work_dir = fake.home("ubuntu").join(".claude-t3/work");
+        std::fs::create_dir_all(&default_dir).unwrap();
+        std::fs::create_dir_all(&work_dir).unwrap();
+        write_0600(
+            &default_dir.join(".credentials.json"),
+            br#"{"claudeAiOauth":{}}"#,
+        );
+        let work_settings = work_dir.join("settings.json");
+        write_0600(&work_settings, br#"{"theme":"dark","env":{"KEEP":"yes"}}"#);
+
+        let mut reg = enrolled(&fake, &known).await;
+        let entry = first(&fake, &mut reg, &known, &["ubuntu"]).await;
+        let id = entry.login_id.clone();
+
+        let v0 = view(&reg, &known, accounts(), AT);
+        let ubuntu = v0.computers.iter().find(|c| c.id == "ubuntu").unwrap();
+        assert_eq!(ubuntu.profiles, vec!["default", "work"]);
+        assert_eq!(
+            v0.logins[0].holders[0].profiles,
+            vec![
+                ProfileUse {
+                    name: "default".into(),
+                    state: "not-applied".into(),
+                },
+                ProfileUse {
+                    name: "work".into(),
+                    state: "not-applied".into(),
+                },
+            ]
+        );
+
+        let with_scan = view_with_signins(
+            &reg,
+            &known,
+            accounts(),
+            &[
+                json!({"provider":"claude","machine":"nas1","name":"personal","configDir":"~/.claude-t3/personal","state":"ok"}),
+                json!({"provider":"claude","machine":"nas1","name":"saved-profiles","configDir":"discovery","state":"unavailable"}),
+                json!({"provider":"claude","machine":"nas1","name":"nas1","state":"unavailable","error":"collection unavailable"}),
+            ],
+            AT,
+        );
+        let nas1 = with_scan.computers.iter().find(|c| c.id == "nas1").unwrap();
+        assert_eq!(nas1.profiles, vec!["personal"]);
+
+        let applied = apply(
+            &fake,
+            &mut reg,
+            &known,
+            &body(json!({
+                "loginId": id,
+                "computer": "ubuntu",
+                "fingerprint": fp(TOKEN),
+                "profiles": ["default", "work"],
+                "confirm": "apply"
+            })),
+            AT,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            applied
+                .results
+                .iter()
+                .map(|r| (r.computer.as_str(), r.state.as_str()))
+                .collect::<Vec<_>>(),
+            vec![("ubuntu:default", "applied"), ("ubuntu:work", "applied")]
+        );
+        assert!(applied.results[0].text.contains("restart"));
+        assert!(applied.results[0].text.contains("full sign-in"));
+        assert!(applied.results[1].text.contains("restart"));
+        assert!(default_dir.join(".credentials.json").exists());
+
+        let work_json: Value =
+            serde_json::from_slice(&std::fs::read(&work_settings).unwrap()).unwrap();
+        assert_eq!(work_json["theme"], "dark");
+        assert_eq!(work_json["env"]["KEEP"], "yes");
+        assert_eq!(work_json["env"]["CLAUDE_CODE_OAUTH_TOKEN"], TOKEN);
+
+        let v1 = view(&reg, &known, accounts(), AT);
+        assert_eq!(
+            v1.logins[0].holders[0].profiles,
+            vec![
+                ProfileUse {
+                    name: "default".into(),
+                    state: "applied".into(),
+                },
+                ProfileUse {
+                    name: "work".into(),
+                    state: "applied".into(),
+                },
+            ]
+        );
+
+        let repeat = apply(
+            &fake,
+            &mut reg,
+            &known,
+            &body(json!({
+                "loginId": id,
+                "computer": "ubuntu",
+                "fingerprint": fp(TOKEN),
+                "profiles": ["work"],
+                "confirm": "apply"
+            })),
+            AT,
+        )
+        .await
+        .unwrap();
+        assert_eq!(states(&repeat), ["unchanged"]);
+
+        let put = parse_put(
+            &replace_body(&id, OTHER, &[("ubuntu", &fp(TOKEN))]),
+            &accounts(),
+            &known,
+        )
+        .unwrap();
+        deliver(&fake, &mut reg, &known, put, AT + 1000)
+            .await
+            .unwrap();
+        let v_rot = view(&reg, &known, accounts(), AT + 1000);
+        assert!(
+            v_rot.logins[0].holders[0]
+                .profiles
+                .iter()
+                .all(|p| p.state == "other-token")
+        );
+
+        let rotated = apply(
+            &fake,
+            &mut reg,
+            &known,
+            &body(json!({
+                "loginId": id,
+                "computer": "ubuntu",
+                "fingerprint": fp(OTHER),
+                "profiles": ["work"],
+                "confirm": "apply"
+            })),
+            AT + 2000,
+        )
+        .await
+        .unwrap();
+        assert_eq!(states(&rotated), ["applied"]);
+
+        let unapplied = unapply(
+            &fake,
+            &mut reg,
+            &known,
+            &body(json!({
+                "loginId": id,
+                "computer": "ubuntu",
+                "fingerprint": fp(OTHER),
+                "profiles": ["default", "work"],
+                "confirm": "unapply"
+            })),
+            AT + 3000,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            unapplied
+                .results
+                .iter()
+                .map(|r| (r.computer.as_str(), r.state.as_str()))
+                .collect::<Vec<_>>(),
+            vec![("ubuntu:default", "changed"), ("ubuntu:work", "unapplied")]
+        );
+
+        let default_json: Value =
+            serde_json::from_slice(&std::fs::read(default_dir.join("settings.json")).unwrap())
+                .unwrap();
+        assert_eq!(default_json["env"]["CLAUDE_CODE_OAUTH_TOKEN"], TOKEN);
+
+        let work_after: Value =
+            serde_json::from_slice(&std::fs::read(&work_settings).unwrap()).unwrap();
+        assert_eq!(work_after["theme"], "dark");
+        assert_eq!(work_after["env"]["KEEP"], "yes");
+        assert!(work_after["env"].get("CLAUDE_CODE_OAUTH_TOKEN").is_none());
+
+        let v2 = view(&reg, &known, accounts(), AT + 3000);
+        assert_eq!(
+            v2.logins[0].holders[0].profiles,
+            vec![
+                ProfileUse {
+                    name: "default".into(),
+                    state: "other-token".into(),
+                },
+                ProfileUse {
+                    name: "work".into(),
+                    state: "not-applied".into(),
+                },
+            ]
+        );
+        let bytes = serde_json::to_vec(&reg).unwrap();
+        assert_eq!(Registry::parse(&bytes), Some(reg.clone()));
+        for text in [
+            serde_json::to_string(&applied).unwrap(),
+            serde_json::to_string(&repeat).unwrap(),
+            serde_json::to_string(&rotated).unwrap(),
+            serde_json::to_string(&unapplied).unwrap(),
+            serde_json::to_string(&v1).unwrap(),
+            serde_json::to_string(&v2).unwrap(),
+            String::from_utf8(bytes).unwrap(),
+        ] {
+            assert!(!text.contains("TESTONLY"), "{text}");
+            assert!(!text.contains("sk-ant"), "{text}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn apply_refuses_foreign_token_and_unsafe_settings_and_checks_confirm() {
+        use std::os::unix::fs::PermissionsExt;
+        let fake = Fake::new(&["ubuntu", "nas1"]);
+        let known = known();
+        let foreign_dir = fake.home("ubuntu").join(".claude-t3/foreign");
+        let link_dir = fake.home("ubuntu").join(".claude-t3/linked");
+        let loose_dir = fake.home("ubuntu").join(".claude-t3/loose");
+        std::fs::create_dir_all(&foreign_dir).unwrap();
+        std::fs::create_dir_all(&link_dir).unwrap();
+        std::fs::create_dir_all(&loose_dir).unwrap();
+
+        let foreign_settings = foreign_dir.join("settings.json");
+        write_0600(
+            &foreign_settings,
+            &serde_json::to_vec(&json!({"env":{"CLAUDE_CODE_OAUTH_TOKEN":THIRD},"keep":1}))
+                .unwrap(),
+        );
+        let outside = fake.home("ubuntu").join("target.json");
+        write_0600(&outside, b"{}");
+        std::os::unix::fs::symlink(&outside, link_dir.join("settings.json")).unwrap();
+        let loose_settings = loose_dir.join("settings.json");
+        std::fs::write(&loose_settings, b"{}").unwrap();
+        std::fs::set_permissions(&loose_settings, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        let mut reg = enrolled(&fake, &known).await;
+        let entry = first(&fake, &mut reg, &known, &["ubuntu"]).await;
+        let id = entry.login_id.clone();
+
+        let v = view(&reg, &known, accounts(), AT);
+        assert_eq!(
+            v.logins[0].holders[0].profiles,
+            vec![
+                ProfileUse {
+                    name: "foreign".into(),
+                    state: "other-token".into(),
+                },
+                ProfileUse {
+                    name: "linked".into(),
+                    state: "unreadable".into(),
+                },
+                ProfileUse {
+                    name: "loose".into(),
+                    state: "unreadable".into(),
+                },
+            ]
+        );
+
+        let receipt = apply(
+            &fake,
+            &mut reg,
+            &known,
+            &body(json!({
+                "loginId": id,
+                "computer": "ubuntu",
+                "fingerprint": fp(TOKEN),
+                "profiles": ["foreign", "linked", "loose"],
+                "confirm": "apply"
+            })),
+            AT,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            receipt
+                .results
+                .iter()
+                .map(|r| (r.computer.as_str(), r.state.as_str()))
+                .collect::<Vec<_>>(),
+            vec![
+                ("ubuntu:foreign", "changed"),
+                ("ubuntu:linked", "unreadable"),
+                ("ubuntu:loose", "unreadable"),
+            ]
+        );
+        assert!(
+            receipt.results[2]
+                .text
+                .contains("make it owner-only (chmod 600) and check again")
+        );
+        let stayed: Value =
+            serde_json::from_slice(&std::fs::read(&foreign_settings).unwrap()).unwrap();
+        assert_eq!(stayed["env"]["CLAUDE_CODE_OAUTH_TOKEN"], THIRD);
+        assert_eq!(std::fs::read(&outside).unwrap(), b"{}");
+        assert_eq!(
+            std::fs::symlink_metadata(&loose_settings)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o644
+        );
+
+        let un_receipt = unapply(
+            &fake,
+            &mut reg,
+            &known,
+            &body(json!({
+                "loginId": id,
+                "computer": "ubuntu",
+                "fingerprint": fp(TOKEN),
+                "profiles": ["foreign", "linked", "loose"],
+                "confirm": "unapply"
+            })),
+            AT,
+        )
+        .await
+        .unwrap();
+        assert_eq!(states(&un_receipt), ["changed", "unreadable", "unreadable"]);
+        assert!(
+            un_receipt.results[2]
+                .text
+                .contains("make it owner-only (chmod 600) and check again")
+        );
+        let stayed2: Value =
+            serde_json::from_slice(&std::fs::read(&foreign_settings).unwrap()).unwrap();
+        assert_eq!(stayed2["env"]["CLAUDE_CODE_OAUTH_TOKEN"], THIRD);
+
+        assert_eq!(
+            apply(
+                &fake,
+                &mut reg,
+                &known,
+                &body(json!({
+                    "loginId": id,
+                    "computer": "ubuntu",
+                    "fingerprint": fp(TOKEN),
+                    "profiles": ["foreign"],
+                    "confirm": "deliver"
+                })),
+                AT,
+            )
+            .await
+            .err(),
+            Some(Refuse::Confirm)
+        );
+        assert_eq!(
+            apply(
+                &fake,
+                &mut reg,
+                &known,
+                &body(json!({
+                    "loginId": id,
+                    "computer": "ubuntu",
+                    "fingerprint": fp(OTHER),
+                    "profiles": ["foreign"],
+                    "confirm": "apply"
+                })),
+                AT,
+            )
+            .await
+            .err(),
+            Some(Refuse::Confirm)
+        );
+        assert_eq!(
+            apply(
+                &fake,
+                &mut reg,
+                &known,
+                &body(json!({
+                    "loginId": id,
+                    "computer": "ubuntu",
+                    "fingerprint": fp(TOKEN),
+                    "profiles": [],
+                    "confirm": "apply"
+                })),
+                AT,
+            )
+            .await
+            .err(),
+            Some(Refuse::InvalidBody)
+        );
+
+        let api_put = parse_put(
+            &body(json!({
+                "kind": "api-key",
+                "provider": "zai",
+                "account": "zai:1",
+                "secret": "zai.TESTONLY.key0000",
+                "expiresOn": null,
+                "targets": targets(&[("ubuntu", "absent")]),
+                "confirm": "deliver"
+            })),
+            &accounts(),
+            &known,
+        )
+        .unwrap();
+        let api_receipt = deliver(&fake, &mut reg, &known, api_put, AT).await.unwrap();
+        assert_eq!(
+            apply(
+                &fake,
+                &mut reg,
+                &known,
+                &body(json!({
+                    "loginId": api_receipt.login_id,
+                    "computer": "ubuntu",
+                    "fingerprint": api_receipt.fingerprint,
+                    "profiles": ["foreign"],
+                    "confirm": "apply"
+                })),
+                AT,
+            )
+            .await
+            .err(),
+            Some(Refuse::NotStatic)
+        );
+    }
+
+    #[tokio::test]
+    async fn m1_apply_refuses_never_deliver_and_cl5_accounts_while_unapply_remains_allowed() {
+        let fake = Fake::new(&["ubuntu", "nas1"]);
+        let known = known();
+        let default_dir = fake.home("ubuntu").join(".claude");
+        let work_dir = fake.home("ubuntu").join(".claude-t3/work");
+        std::fs::create_dir_all(&default_dir).unwrap();
+        std::fs::create_dir_all(&work_dir).unwrap();
+        let work_settings = work_dir.join("settings.json");
+        write_0600(&work_settings, br#"{"theme":"dark"}"#);
+
+        let rows = super::accounts(&[
+            json!({"id": "claude:me", "provider": "claude", "email": "me@example.test"}),
+            json!({"id": "claude:playtr", "provider": "claude", "email": "owner-excluded@example.test"}),
+            json!({"id": "claude:acct-9", "provider": "claude", "email": "playtr@example.test"}),
+        ]);
+        let mut reg = enrolled(&fake, &known).await;
+        let entry = first(&fake, &mut reg, &known, &["ubuntu"]).await;
+        let id = entry.login_id.clone();
+
+        let applied = apply_with_accounts(
+            &fake,
+            &mut reg,
+            &known,
+            &rows,
+            &body(json!({
+                "loginId": id,
+                "computer": "ubuntu",
+                "fingerprint": fp(TOKEN),
+                "profiles": ["work"],
+                "confirm": "apply"
+            })),
+            AT,
+        )
+        .await
+        .unwrap();
+        assert_eq!(states(&applied), ["applied"]);
+
+        set_never_deliver(
+            &mut reg,
+            &rows,
+            &body(json!({
+                "account": "claude:me",
+                "neverDeliver": true,
+                "confirm": "never-deliver"
+            })),
+        )
+        .unwrap();
+        fake.take_verbs();
+
+        assert_eq!(
+            apply_with_accounts(
+                &fake,
+                &mut reg,
+                &known,
+                &rows,
+                &body(json!({
+                    "loginId": id,
+                    "computer": "ubuntu",
+                    "fingerprint": fp(TOKEN),
+                    "profiles": ["default"],
+                    "confirm": "apply"
+                })),
+                AT,
+            )
+            .await
+            .err(),
+            Some(Refuse::NeverDeliver)
+        );
+        assert!(fake.take_verbs().is_empty());
+        assert!(!default_dir.join("settings.json").exists());
+
+        let unapplied = unapply(
+            &fake,
+            &mut reg,
+            &known,
+            &body(json!({
+                "loginId": id,
+                "computer": "ubuntu",
+                "fingerprint": fp(TOKEN),
+                "profiles": ["work"],
+                "confirm": "unapply"
+            })),
+            AT,
+        )
+        .await
+        .unwrap();
+        assert_eq!(states(&unapplied), ["unapplied"]);
+        let work_after: Value =
+            serde_json::from_slice(&std::fs::read(&work_settings).unwrap()).unwrap();
+        assert!(work_after.get("env").is_none());
+
+        for (login_id, account) in [("1a2b3c4d", "claude:playtr"), ("2b3c4d5e", "claude:acct-9")] {
+            reg.logins.push(Entry {
+                login_id: login_id.into(),
+                kind: Kind::ClaudeToken,
+                provider: "claude".into(),
+                account: account.into(),
+                fingerprint: Some(fp(TOKEN)),
+                expires_at: None,
+                created_at: "2026-11-27T05:00:00Z".into(),
+                holders: vec![Holder {
+                    computer: "ubuntu".into(),
+                    fingerprint: Some(fp(TOKEN)),
+                    delivered_at: "2026-11-27T05:00:00Z".into(),
+                    seen: "seen".into(),
+                    profiles: None,
+                    applied_fingerprints: BTreeMap::new(),
+                }],
+            });
+            fake.take_verbs();
+            assert_eq!(
+                apply_with_accounts(
+                    &fake,
+                    &mut reg,
+                    &known,
+                    &rows,
+                    &body(json!({
+                        "loginId": login_id,
+                        "computer": "ubuntu",
+                        "fingerprint": fp(TOKEN),
+                        "profiles": ["default"],
+                        "confirm": "apply"
+                    })),
+                    AT,
+                )
+                .await
+                .err(),
+                Some(Refuse::NeverDeliver),
+                "{account}"
+            );
+            assert!(fake.take_verbs().is_empty(), "{account}");
+            assert!(!default_dir.join("settings.json").exists());
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let (native, jobs) = NativeOwners::start(
+            root.clone(),
+            crate::public_auth::native_owners::Groups::from_config(&json!({
+                "rustService": {
+                    "store": "off",
+                    "groups": {
+                        "collection": "off",
+                        "writes": "on",
+                        "renewal": "off",
+                        "home": "off"
+                    }
+                }
+            })),
+            crate::public_auth::HubCache::default(),
+            crate::public_auth::DashboardEvents(tokio::sync::broadcast::channel(4).0),
+            Default::default(),
+            std::sync::Arc::new(crate::agent_transport::Agents::with_default(root, true)),
+        )
+        .unwrap();
+        {
+            let (store, mut stored_reg) = read_registry(&native).unwrap();
+            stored_reg.logins.push(Entry {
+                login_id: "3c4d5e6f".into(),
+                kind: Kind::ClaudeToken,
+                provider: "claude".into(),
+                account: "claude:playtr".into(),
+                fingerprint: Some(fp(TOKEN)),
+                expires_at: None,
+                created_at: "2026-11-27T05:00:00Z".into(),
+                holders: vec![Holder {
+                    computer: "ubuntu".into(),
+                    fingerprint: Some(fp(TOKEN)),
+                    delivered_at: "2026-11-27T05:00:00Z".into(),
+                    seen: "seen".into(),
+                    profiles: None,
+                    applied_fingerprints: BTreeMap::new(),
+                }],
+            });
+            save_registry(&store, &stored_reg).unwrap();
+        }
+        let raw_apply = json!({
+            "loginId": "3c4d5e6f",
+            "computer": "ubuntu",
+            "fingerprint": fp(TOKEN),
+            "profiles": ["work"],
+            "confirm": "apply"
+        })
+        .to_string();
+        let mut req = Request::builder()
+            .method(Method::POST)
+            .uri(format!("{PATH}/apply"))
+            .header("content-type", "application/json")
+            .header("content-length", raw_apply.len())
+            .body(axum::body::Body::from(raw_apply))
+            .unwrap();
+        req.extensions_mut().insert(DashboardAccess {
+            auth_enabled: true,
+            principal: crate::public_auth::DashboardPrincipal::Browser {
+                username: "fixture".into(),
+            },
+            secure_transport: true,
+            plain_transport: false,
+            trusted_peer: false,
+            same_origin: true,
+            origin_present: true,
+            local_access: true,
+            session_id: Some("fixture".into()),
+            credential_transport: "https",
+            direct_loopback: true,
+            lan_proxy: false,
+            client_address: None,
+        });
+        let http_answer = handle(&native, Action::Apply, req).await;
+        assert_eq!(http_answer.status().as_u16(), 403);
+        let http_bytes = axum::body::to_bytes(http_answer.into_body(), 4096)
+            .await
+            .unwrap();
+        let http_text = String::from_utf8_lossy(&http_bytes);
+        assert!(http_text.contains("account_never_deliver"), "{http_text}");
+        assert!(!http_text.contains("TESTONLY"), "{http_text}");
+        jobs.stop().await;
+    }
+
+    #[tokio::test]
+    async fn m2_remove_refused_while_applied_and_succeeds_after_unapply() {
+        let fake = Fake::new(&["ubuntu", "nas1"]);
+        let known = known();
+        let work_dir = fake.home("ubuntu").join(".claude-t3/work");
+        std::fs::create_dir_all(&work_dir).unwrap();
+        let work_settings = work_dir.join("settings.json");
+        write_0600(&work_settings, br#"{"theme":"dark","env":{"KEEP":"yes"}}"#);
+
+        let mut reg = enrolled(&fake, &known).await;
+        let entry = first(&fake, &mut reg, &known, &["ubuntu", "nas1"]).await;
+        let id = entry.login_id.clone();
+
+        let applied = apply(
+            &fake,
+            &mut reg,
+            &known,
+            &body(json!({
+                "loginId": id,
+                "computer": "ubuntu",
+                "fingerprint": fp(TOKEN),
+                "profiles": ["work"],
+                "confirm": "apply"
+            })),
+            AT,
+        )
+        .await
+        .unwrap();
+        assert_eq!(states(&applied), ["applied"]);
+        let backup = fake
+            .home("ubuntu")
+            .join(".ccs/logins-settings/previous/work.json");
+        assert!(backup.exists());
+
+        fake.take_verbs();
+        let refused = remove(
+            &fake,
+            &mut reg,
+            &known,
+            &body(json!({
+                "loginId": id,
+                "targets": targets(&[("ubuntu", &fp(TOKEN))]),
+                "confirm": "remove"
+            })),
+        )
+        .await
+        .unwrap();
+        assert_eq!(states(&refused), ["refused"]);
+        assert!(refused.results[0].text.contains("work"));
+        assert!(
+            refused.results[0]
+                .text
+                .contains("Stop using it on these profiles first")
+        );
+        assert!(
+            fake.take_verbs()
+                .iter()
+                .all(|(_, verb)| *verb != "login-remove")
+        );
+        assert!(fake.file("ubuntu", &id).exists());
+        assert!(backup.exists());
+        let stayed: Value =
+            serde_json::from_slice(&std::fs::read(&work_settings).unwrap()).unwrap();
+        assert_eq!(stayed["env"]["CLAUDE_CODE_OAUTH_TOKEN"], TOKEN);
+        assert!(reg.entry(&id).unwrap().holder("ubuntu").is_some());
+
+        {
+            let h = reg.logins[0]
+                .holders
+                .iter_mut()
+                .find(|h| h.computer == "ubuntu")
+                .unwrap();
+            h.profiles = None;
+            h.applied_fingerprints.clear();
+        }
+        fake.take_verbs();
+        let refused_live = remove(
+            &fake,
+            &mut reg,
+            &known,
+            &body(json!({
+                "loginId": id,
+                "targets": targets(&[("ubuntu", &fp(TOKEN))]),
+                "confirm": "remove"
+            })),
+        )
+        .await
+        .unwrap();
+        assert_eq!(states(&refused_live), ["refused"]);
+        assert!(refused_live.results[0].text.contains("work"));
+        assert!(
+            fake.take_verbs()
+                .iter()
+                .all(|(_, verb)| *verb != "login-remove")
+        );
+        assert!(fake.file("ubuntu", &id).exists());
+        assert_eq!(
+            reg.entry(&id)
+                .unwrap()
+                .holder("ubuntu")
+                .unwrap()
+                .profiles
+                .as_deref(),
+            Some(
+                [ProfileUse {
+                    name: "work".into(),
+                    state: "applied".into(),
+                }]
+                .as_slice()
+            )
+        );
+
+        let unapplied = unapply(
+            &fake,
+            &mut reg,
+            &known,
+            &body(json!({
+                "loginId": id,
+                "computer": "ubuntu",
+                "fingerprint": fp(TOKEN),
+                "profiles": ["work"],
+                "confirm": "unapply"
+            })),
+            AT,
+        )
+        .await
+        .unwrap();
+        assert_eq!(states(&unapplied), ["unapplied"]);
+        assert!(!backup.exists());
+
+        let removed = remove(
+            &fake,
+            &mut reg,
+            &known,
+            &body(json!({
+                "loginId": id,
+                "targets": targets(&[("ubuntu", &fp(TOKEN)), ("nas1", &fp(TOKEN))]),
+                "confirm": "remove"
+            })),
+        )
+        .await
+        .unwrap();
+        assert_eq!(states(&removed), ["removed", "removed"]);
+        assert!(reg.logins.is_empty());
+        assert!(!fake.file("ubuntu", &id).exists());
+        assert!(!fake.file("nas1", &id).exists());
     }
 }

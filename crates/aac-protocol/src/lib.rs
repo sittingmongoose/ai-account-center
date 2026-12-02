@@ -30,11 +30,15 @@ pub const MAX_DEADLINE_MS: u64 = 600_000;
 /// Interactive sign-in sessions keep the CLI's own 15-minute window plus the install and
 /// cleanup margin; every other verb keeps the ten-minute cap.
 pub const MAX_SIGNIN_SESSION_DEADLINE_MS: u64 = 960_000;
+#[allow(missing_docs)]
+pub const MAX_LOGIN_APPLY_DEADLINE_MS: u64 = 60_000;
 
 /// The deadline cap for one verb.
 pub fn max_deadline_ms(verb: &str) -> u64 {
     if verb == "signin-session" {
         MAX_SIGNIN_SESSION_DEADLINE_MS
+    } else if matches!(verb, "login-apply" | "login-unapply") {
+        MAX_LOGIN_APPLY_DEADLINE_MS
     } else {
         MAX_DEADLINE_MS
     }

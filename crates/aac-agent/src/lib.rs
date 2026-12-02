@@ -581,6 +581,8 @@ async fn dispatch(request: &Request) -> Result<serde_json::Value, Failure> {
             | "login-put"
             | "login-remove"
             | "login-copy"
+            | "login-apply"
+            | "login-unapply"
     ) {
         let args = request.args.clone();
         let verb = request.verb.clone();
@@ -591,9 +593,8 @@ async fn dispatch(request: &Request) -> Result<serde_json::Value, Failure> {
             "failover-inventory" => failover::run(&args),
             "signin-expiry" => signin::run(&args),
             "muse-login-identity" => muse_login::run(&args),
-            "login-inventory" | "login-put" | "login-remove" | "login-copy" => {
-                logins::run(&verb, &args)
-            }
+            "login-inventory" | "login-put" | "login-remove" | "login-copy" | "login-apply"
+            | "login-unapply" => logins::run(&verb, &args),
             _ => history::run(&args),
         })
         .await;

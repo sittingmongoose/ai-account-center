@@ -16,6 +16,8 @@ pub mod windows_acl;
 
 pub mod antigravity_store;
 pub mod auth_owner;
+#[allow(missing_docs)]
+pub mod claude_profile_settings;
 pub mod claude_settings;
 pub mod codex_identity;
 pub mod codex_registry;

@@ -13,10 +13,11 @@
 //! `copy` answer carries a secret, and only to the dashboard process, which never returns it.
 use crate::proof;
 use aac_core::{Cause, Failure};
+use aac_files::claude_profile_settings::{self, Applied, Inspect, Unapplied};
 use aac_files::credential::{self, CredentialFile, Kind, Record, Refusal, Summary, Written};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 const REFUSED_ROTATING: &str = "rotating sign-ins are never delivered";
 const REFUSED_KIND: &str = "not a static login";
@@ -69,14 +70,14 @@ fn environment_roots() -> BTreeMap<String, String> {
 
 /// The computer's AAC private folder: `home/.ccs` (tests), else the dashboard's root rule
 /// (`CCS_DIR`, legacy `CCS_HOME` plus `.ccs`, then the home's `.ccs`).
-fn root(args: &Value) -> Result<PathBuf, Failure> {
+fn roots(args: &Value) -> Result<(PathBuf, PathBuf), Failure> {
     if let Some(home) = args.get("home") {
-        let root =
-            PathBuf::from(home.as_str().ok_or_else(|| refused("invalid home"))?).join(".ccs");
-        if !root.is_absolute() {
+        let home = PathBuf::from(home.as_str().ok_or_else(|| refused("invalid home"))?);
+        if !home.is_absolute() {
             return Err(refused("invalid home"));
         }
-        return Ok(root);
+        let ccs = home.join(".ccs");
+        return Ok((home, ccs));
     }
     let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
         .map(PathBuf::from)
@@ -88,7 +89,11 @@ fn root(args: &Value) -> Result<PathBuf, Failure> {
     if !root.is_absolute() {
         return Err(refused("invalid home"));
     }
-    Ok(root)
+    Ok((home, root))
+}
+
+fn root(args: &Value) -> Result<PathBuf, Failure> {
+    Ok(roots(args)?.1)
 }
 
 /// The kind, refused by type when it rotates, and its provider rule: a Claude token is Claude's,
@@ -165,6 +170,8 @@ pub(crate) fn run(verb: &str, args: &Value) -> Result<Value, Failure> {
         "login-put" => put(args),
         "login-remove" => remove(args),
         "login-copy" => copy(args),
+        "login-apply" => apply(args),
+        "login-unapply" => unapply(args),
         _ => Err(refused("unsupported agent verb")),
     }
 }
@@ -187,11 +194,15 @@ fn host() -> String {
 }
 
 /// This computer's identity: its key (made once) and host name.
-fn computer(args: &Value) -> Result<credential::ComputerId, Failure> {
+fn computer_at(ccs: &Path) -> Result<credential::ComputerId, Failure> {
     Ok(credential::ComputerId {
-        key: credential::computer_key(&root(args)?)?,
+        key: credential::computer_key(ccs)?,
         host: host(),
     })
+}
+
+fn computer(args: &Value) -> Result<credential::ComputerId, Failure> {
+    computer_at(&root(args)?)
 }
 
 /// A write or copy names the computer the dashboard pinned; another computer refuses it before
@@ -221,9 +232,9 @@ fn push_unreadable(unreadable: &mut Vec<String>, id: String) {
 
 fn inventory(args: &Value) -> Result<Value, Failure> {
     keys(args, &["home"], &[])?;
-    let computer = computer(args)?;
-    let folder = root(args)?;
-    let listed = credential::list(&folder)?;
+    let (home, ccs) = roots(args)?;
+    let computer = computer_at(&ccs)?;
+    let listed = credential::list(&ccs)?;
     let mut logins = Vec::new();
     let mut unreadable = Vec::new();
     for (name, summary) in listed {
@@ -233,7 +244,7 @@ fn inventory(args: &Value) -> Result<Value, Failure> {
         }
     }
     let mut previous = Vec::new();
-    match credential::list_previous(&folder) {
+    match credential::list_previous(&ccs) {
         Ok(prev_listed) => {
             for (name, summary) in prev_listed {
                 match summary {
@@ -244,9 +255,28 @@ fn inventory(args: &Value) -> Result<Value, Failure> {
         }
         Err(_) => push_unreadable(&mut unreadable, "?".to_owned()),
     }
-    Ok(
-        json!({"os": os(), "computer": computer, "logins": logins, "previous": previous, "unreadable": unreadable}),
-    )
+    let mut profiles = Vec::new();
+    for dir in crate::signin::claude_profile_dirs(&home, &ccs) {
+        if dir.name == "default" && !claude_profile_settings::profile_present(&dir.path) {
+            continue;
+        }
+        let item = match claude_profile_settings::inspect(&dir.root, &dir.path) {
+            Inspect::Absent => json!({"name": dir.name, "state": "absent"}),
+            Inspect::Token(fp) => {
+                json!({"name": dir.name, "state": "token", "fingerprint": fp})
+            }
+            Inspect::Unreadable => json!({"name": dir.name, "state": "unreadable"}),
+        };
+        profiles.push(item);
+    }
+    Ok(json!({
+        "os": os(),
+        "computer": computer,
+        "logins": logins,
+        "previous": previous,
+        "unreadable": unreadable,
+        "profiles": profiles,
+    }))
 }
 
 fn put(args: &Value) -> Result<Value, Failure> {
@@ -401,6 +431,129 @@ fn copy(args: &Value) -> Result<Value, Failure> {
         "ok": true,
         "expiresAt": record.summary.expires_at,
         "secret": record.secret(),
+        "os": os(),
+    }))
+}
+
+fn apply(args: &Value) -> Result<Value, Failure> {
+    keys(
+        args,
+        &[
+            "computer",
+            "loginId",
+            "kind",
+            "provider",
+            "account",
+            "fingerprint",
+            "profile",
+            "expect",
+            "home",
+        ],
+        &[
+            "computer",
+            "loginId",
+            "kind",
+            "provider",
+            "account",
+            "fingerprint",
+            "profile",
+            "expect",
+        ],
+    )?;
+    let wanted = identity(args)?;
+    if wanted.1 != Kind::ClaudeToken {
+        return Err(refused(REFUSED_KIND));
+    }
+    same_computer(args)?;
+    let fingerprint = text(args, "fingerprint")?;
+    if !credential::valid_fingerprint(fingerprint) {
+        return Err(refused("invalid login request"));
+    }
+    let profile = text(args, "profile")?;
+    if !aac_files::login_rollback::valid_name(profile) {
+        return Err(refused("invalid login request"));
+    }
+    let expect = text(args, "expect")?;
+    if expect != "absent" && !credential::valid_fingerprint(expect) {
+        return Err(refused("invalid login request"));
+    }
+    let (home, ccs) = roots(args)?;
+    let target = crate::signin::find_claude_profile_dir(&home, &ccs, profile)
+        .ok_or_else(|| refused("unknown Claude profile"))?;
+    if !claude_profile_settings::profile_present(&target.path) {
+        return Err(refused("unknown Claude profile"));
+    }
+    let file = claim(&ccs, &wanted.2, &wanted.0)?;
+    let record = file
+        .read()?
+        .ok_or_else(|| Failure::new(Cause::ConfirmationInvalid, CHANGED))?;
+    if !same(&record.summary, &wanted) {
+        return Err(Failure::new(Cause::IdentityMismatch, IDENTITY));
+    }
+    if record.summary.fingerprint != fingerprint {
+        return Err(Failure::new(Cause::ConfirmationInvalid, CHANGED));
+    }
+    credential::admit_secret(Kind::ClaudeToken, record.secret()).map_err(refusal)?;
+    let applied = claude_profile_settings::apply(
+        &ccs,
+        &target.root,
+        &target.path,
+        &target.name,
+        record.secret(),
+        expect,
+    )?;
+    let written = match applied {
+        Applied::Applied => "applied",
+        Applied::Unchanged => "unchanged",
+    };
+    let has_signin = claude_profile_settings::has_signin_file(&target.root, &target.path);
+    Ok(json!({
+        "ok": true,
+        "fingerprint": fingerprint,
+        "written": written,
+        "hasSignin": has_signin,
+        "os": os(),
+    }))
+}
+
+fn unapply(args: &Value) -> Result<Value, Failure> {
+    keys(
+        args,
+        &[
+            "computer", "loginId", "kind", "provider", "account", "profile", "expect", "home",
+        ],
+        &[
+            "computer", "loginId", "kind", "provider", "account", "profile", "expect",
+        ],
+    )?;
+    let wanted = identity(args)?;
+    if wanted.1 != Kind::ClaudeToken {
+        return Err(refused(REFUSED_KIND));
+    }
+    same_computer(args)?;
+    let profile = text(args, "profile")?;
+    if !aac_files::login_rollback::valid_name(profile) {
+        return Err(refused("invalid login request"));
+    }
+    let expect = text(args, "expect")?;
+    if !credential::valid_fingerprint(expect) {
+        return Err(refused("invalid login request"));
+    }
+    let (home, ccs) = roots(args)?;
+    let target = crate::signin::find_claude_profile_dir(&home, &ccs, profile)
+        .ok_or_else(|| refused("unknown Claude profile"))?;
+    let file = claim(&ccs, &wanted.2, &wanted.0)?;
+    if let Some(record) = file.read()?
+        && !same(&record.summary, &wanted)
+    {
+        return Err(Failure::new(Cause::IdentityMismatch, IDENTITY));
+    }
+    let outcome =
+        claude_profile_settings::unapply(&ccs, &target.root, &target.path, &target.name, expect)?;
+    let removed = matches!(outcome, Unapplied::Removed);
+    Ok(json!({
+        "ok": true,
+        "removed": removed,
         "os": os(),
     }))
 }
@@ -884,5 +1037,244 @@ mod tests {
         );
         assert!(live.exists());
         assert!(backup.exists());
+    }
+
+    fn write_0600(path: &std::path::Path, bytes: &[u8]) {
+        std::fs::write(path, bytes).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+    }
+
+    fn apply_args(home: &tempfile::TempDir, profile: &str, fp: &str, expect: &str) -> Value {
+        json!({
+            "loginId": "0a1b2c3d",
+            "kind": "claude-token",
+            "provider": "claude",
+            "account": "claude:test",
+            "fingerprint": fp,
+            "profile": profile,
+            "expect": expect,
+            "home": home.path().to_str().unwrap(),
+            "computer": key(home),
+        })
+    }
+
+    fn unapply_args(home: &tempfile::TempDir, profile: &str, expect: &str) -> Value {
+        json!({
+            "loginId": "0a1b2c3d",
+            "kind": "claude-token",
+            "provider": "claude",
+            "account": "claude:test",
+            "profile": profile,
+            "expect": expect,
+            "home": home.path().to_str().unwrap(),
+            "computer": key(home),
+        })
+    }
+
+    #[test]
+    fn login_apply_and_unapply_write_only_token_and_preserve_settings() {
+        let home = home();
+        let profile = home.path().join(".claude-t3/work");
+        std::fs::create_dir_all(&profile).unwrap();
+        let settings = profile.join("settings.json");
+        write_0600(&settings, br#"{"theme":"dark","env":{"KEEP":"yes"}}"#);
+        run("login-put", &put_args(&home, TOKEN, "absent")).unwrap();
+        let fp = credential::fingerprint(TOKEN);
+
+        let inv = run(
+            "login-inventory",
+            &json!({"home": home.path().to_str().unwrap()}),
+        )
+        .unwrap();
+        assert_eq!(
+            inv["profiles"],
+            json!([{"name": "work", "state": "absent"}])
+        );
+
+        let applied = run("login-apply", &apply_args(&home, "work", &fp, "absent")).unwrap();
+        assert_eq!(applied["ok"], true);
+        assert_eq!(applied["written"], "applied");
+        assert_eq!(applied["fingerprint"], fp);
+        assert_eq!(applied["hasSignin"], false);
+        assert!(!applied.to_string().contains("TESTONLY"));
+        assert!(!applied.to_string().contains("sk-ant"));
+
+        let parsed: Value = serde_json::from_slice(&std::fs::read(&settings).unwrap()).unwrap();
+        assert_eq!(parsed["theme"], "dark");
+        assert_eq!(parsed["env"]["KEEP"], "yes");
+        assert_eq!(parsed["env"]["CLAUDE_CODE_OAUTH_TOKEN"], TOKEN);
+
+        let inv_after = run(
+            "login-inventory",
+            &json!({"home": home.path().to_str().unwrap()}),
+        )
+        .unwrap();
+        assert_eq!(
+            inv_after["profiles"],
+            json!([{"name": "work", "state": "token", "fingerprint": fp}])
+        );
+        assert!(!inv_after.to_string().contains("TESTONLY"));
+
+        let creds = profile.join(".credentials.json");
+        write_0600(&creds, br#"{"claudeAiOauth":{}}"#);
+        let repeat = run("login-apply", &apply_args(&home, "work", &fp, &fp)).unwrap();
+        assert_eq!(repeat["written"], "unchanged");
+        assert_eq!(repeat["hasSignin"], true);
+        assert!(creds.exists());
+
+        let removed = run("login-unapply", &unapply_args(&home, "work", &fp)).unwrap();
+        assert_eq!(removed["ok"], true);
+        assert_eq!(removed["removed"], true);
+        assert!(!removed.to_string().contains("TESTONLY"));
+
+        let after: Value = serde_json::from_slice(&std::fs::read(&settings).unwrap()).unwrap();
+        assert_eq!(after["theme"], "dark");
+        assert_eq!(after["env"]["KEEP"], "yes");
+        assert!(after["env"].get("CLAUDE_CODE_OAUTH_TOKEN").is_none());
+
+        let again = run("login-unapply", &unapply_args(&home, "work", &fp)).unwrap();
+        assert_eq!(again["removed"], false);
+    }
+
+    #[test]
+    fn login_apply_refuses_foreign_token_and_unapply_leaves_different_token_alone() {
+        let home = home();
+        let profile = home.path().join(".claude-t3/work");
+        std::fs::create_dir_all(&profile).unwrap();
+        let settings = profile.join("settings.json");
+        write_0600(
+            &settings,
+            &serde_json::to_vec(&json!({"env": {"CLAUDE_CODE_OAUTH_TOKEN": OTHER}, "keep": 1}))
+                .unwrap(),
+        );
+        run("login-put", &put_args(&home, TOKEN, "absent")).unwrap();
+        let fp = credential::fingerprint(TOKEN);
+
+        let err = run("login-apply", &apply_args(&home, "work", &fp, "absent")).unwrap_err();
+        assert_eq!(err.cause, Cause::ConfirmationInvalid);
+        assert!(!serde_json::to_string(&err).unwrap().contains("TESTONLY"));
+
+        let err = run("login-unapply", &unapply_args(&home, "work", &fp)).unwrap_err();
+        assert_eq!(err.cause, Cause::ConfirmationInvalid);
+
+        let after: Value = serde_json::from_slice(&std::fs::read(&settings).unwrap()).unwrap();
+        assert_eq!(after["env"]["CLAUDE_CODE_OAUTH_TOKEN"], OTHER);
+        assert_eq!(after["keep"], 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn login_apply_refuses_symlinked_and_group_readable_settings() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = home();
+        let profile = home.path().join(".claude-t3/work");
+        std::fs::create_dir_all(&profile).unwrap();
+        run("login-put", &put_args(&home, TOKEN, "absent")).unwrap();
+        let fp = credential::fingerprint(TOKEN);
+        let settings = profile.join("settings.json");
+
+        let target = home.path().join("outside.json");
+        write_0600(&target, b"{}");
+        std::os::unix::fs::symlink(&target, &settings).unwrap();
+        let inv = run(
+            "login-inventory",
+            &json!({"home": home.path().to_str().unwrap()}),
+        )
+        .unwrap();
+        assert_eq!(
+            inv["profiles"],
+            json!([{"name": "work", "state": "unreadable"}])
+        );
+        let err = run("login-apply", &apply_args(&home, "work", &fp, "absent")).unwrap_err();
+        assert_eq!(err.cause, Cause::PermissionDenied);
+        assert_eq!(std::fs::read(&target).unwrap(), b"{}");
+        std::fs::remove_file(&settings).unwrap();
+
+        std::fs::write(&settings, b"{}").unwrap();
+        std::fs::set_permissions(&settings, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let inv = run(
+            "login-inventory",
+            &json!({"home": home.path().to_str().unwrap()}),
+        )
+        .unwrap();
+        assert_eq!(
+            inv["profiles"],
+            json!([{"name": "work", "state": "unreadable"}])
+        );
+        let err = run("login-apply", &apply_args(&home, "work", &fp, "absent")).unwrap_err();
+        assert_eq!(err.cause, Cause::PermissionDenied);
+        assert_eq!(
+            std::fs::symlink_metadata(&settings)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o644
+        );
+    }
+
+    #[test]
+    fn login_apply_and_unapply_enforce_kind_computer_and_profile_rules() {
+        let dir = home();
+        let other = home();
+        let profile = dir.path().join(".claude-t3/work");
+        std::fs::create_dir_all(&profile).unwrap();
+        run("login-put", &put_args(&dir, TOKEN, "absent")).unwrap();
+        let fp = credential::fingerprint(TOKEN);
+
+        for kind in credential::ROTATING_KINDS {
+            let mut a = apply_args(&dir, "work", &fp, "absent");
+            a["kind"] = json!(kind);
+            assert_eq!(
+                run("login-apply", &a).unwrap_err().detail.as_str(),
+                REFUSED_ROTATING
+            );
+            let mut u = unapply_args(&dir, "work", &fp);
+            u["kind"] = json!(kind);
+            assert_eq!(
+                run("login-unapply", &u).unwrap_err().detail.as_str(),
+                REFUSED_ROTATING
+            );
+        }
+
+        let mut api = apply_args(&dir, "work", &fp, "absent");
+        api["kind"] = json!("api-key");
+        api["provider"] = json!("zai");
+        assert_eq!(
+            run("login-apply", &api).unwrap_err().detail.as_str(),
+            REFUSED_KIND
+        );
+
+        let mut wrong_computer = apply_args(&dir, "work", &fp, "absent");
+        wrong_computer["computer"] = json!(key(&other));
+        assert_eq!(
+            run("login-apply", &wrong_computer).unwrap_err().cause,
+            Cause::IdentityMismatch
+        );
+
+        let unknown = apply_args(&dir, "nonexistent", &fp, "absent");
+        assert_eq!(
+            run("login-apply", &unknown).unwrap_err().cause,
+            Cause::Refused
+        );
+
+        let traversal = apply_args(&dir, "../escape", &fp, "absent");
+        assert_eq!(
+            run("login-apply", &traversal).unwrap_err().cause,
+            Cause::Refused
+        );
+
+        let missing_default = dir.path().join(".claude");
+        assert!(!missing_default.exists());
+        let default_req = apply_args(&dir, "default", &fp, "absent");
+        assert_eq!(
+            run("login-apply", &default_req).unwrap_err().cause,
+            Cause::Refused
+        );
+        assert!(!missing_default.exists());
     }
 }

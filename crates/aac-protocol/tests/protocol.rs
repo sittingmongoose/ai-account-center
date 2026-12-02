@@ -53,3 +53,23 @@ fn control_frames_refuse_mixed_or_unknown_fields() {
         serde_json::from_str::<Control>(r#"{"input":"private fixture","unknown":true}"#).is_err()
     );
 }
+
+#[test]
+fn login_apply_and_unapply_have_tight_deadline_caps() {
+    for verb in ["login-apply", "login-unapply"] {
+        assert_eq!(max_deadline_ms(verb), MAX_LOGIN_APPLY_DEADLINE_MS);
+        let ok = Request {
+            protocol: PROTOCOL_VERSION,
+            verb: verb.into(),
+            id: "apply-1".into(),
+            deadline_ms: MAX_LOGIN_APPLY_DEADLINE_MS,
+            args: json!({}),
+        };
+        ok.validate().unwrap();
+        let over = Request {
+            deadline_ms: MAX_LOGIN_APPLY_DEADLINE_MS + 1,
+            ..ok
+        };
+        assert!(over.validate().is_err());
+    }
+}

@@ -1184,3 +1184,73 @@ fn run_inner(args: &Value) -> Result<Value, Failure> {
     }
     Ok(json!({"schemaVersion":1,"generatedAt":iso(Some(now)),"profiles":rows}))
 }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ClaudeProfileDir {
+    pub(crate) name: String,
+    pub(crate) path: PathBuf,
+    pub(crate) root: PathBuf,
+}
+
+pub(crate) fn claude_profile_dirs(home: &Path, ccs: &Path) -> Vec<ClaudeProfileDir> {
+    let platform = if cfg!(windows) {
+        "win32"
+    } else if cfg!(target_os = "macos") {
+        "darwin"
+    } else {
+        "linux"
+    };
+    let env = BTreeMap::new();
+    let mut discovered = Vec::new();
+    let _ = crate::proof::scope_opt(|| {
+        let (list, _) = roots(home, ccs, false, platform, &env);
+        discovered = list;
+    });
+    let reserved: HashSet<String> = discovered.iter().map(|r| r.name.clone()).collect();
+    let mut used = HashSet::new();
+    let mut out = Vec::new();
+    for root in discovered {
+        let base = root.name;
+        let name = if used.insert(base.clone()) {
+            base
+        } else {
+            let mut n = 2;
+            while reserved.contains(&format!("{base}-{n}")) || used.contains(&format!("{base}-{n}"))
+            {
+                n += 1;
+            }
+            let next = format!("{base}-{n}");
+            used.insert(next.clone());
+            next
+        };
+        if !aac_files::login_rollback::valid_name(&name) {
+            continue;
+        }
+        let allowed_root = if root.path.starts_with(ccs) {
+            ccs.to_path_buf()
+        } else if root.path.starts_with(home) {
+            home.to_path_buf()
+        } else {
+            continue;
+        };
+        out.push(ClaudeProfileDir {
+            name,
+            path: root.path,
+            root: allowed_root,
+        });
+    }
+    out
+}
+
+pub(crate) fn find_claude_profile_dir(
+    home: &Path,
+    ccs: &Path,
+    profile: &str,
+) -> Option<ClaudeProfileDir> {
+    if !aac_files::login_rollback::valid_name(profile) {
+        return None;
+    }
+    claude_profile_dirs(home, ccs)
+        .into_iter()
+        .find(|entry| entry.name == profile)
+}
