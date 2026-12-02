@@ -712,7 +712,12 @@ textarea.note::placeholder { color: var(--ink-4); }
 @container content (max-width: 1279.98px) {
   .spend-table th, .spend-table td { padding: 8px; }
   .spend-table th:first-child, .spend-table td:first-child { padding-left: 16px; }
-  .cellbar { min-width: 86px; grid-template-columns: 1fr 38px; gap: 6px; }
+  .spend-table th:first-child, .spend-table td.sname { position: sticky; left: 0; z-index: 1; }
+  .spend-table td.sname { min-width: 128px; max-width: 168px; background: var(--paper); }
+  .spend-table .sname, .spend-table .acct, .spend-table .credits, .spend-table .fold .nw {
+    white-space: normal; overflow-wrap: anywhere;
+  }
+  .spend-table .cellbar { min-width: 68px; grid-template-columns: minmax(0, 1fr) 38px; gap: 4px; }
 }
 .spend-blocks { border-top: 1px solid var(--rule-2); }
 .sblock { padding: 12px 16px; border-bottom: 1px solid var(--rule-2); display: grid; gap: 7px; }
@@ -2860,8 +2865,11 @@ details.block > summary { cursor: pointer; font-weight: 560; font-variation-sett
   .hcol .full { display: none; }
   .hcol .short { display: inline; }
 }
-/* Stacked rows lay their meters out like the heads above them: as many to a line as fit at 96 px (a section with many
-   windows, Antigravity, wraps to a second line). */
+@container hsec (max-width: 335.98px) {
+  .htable.cols-3 > .hhead, .htable.cols-3 .hcells {
+    grid-template-columns: repeat(3, minmax(0, 1fr)); column-gap: 8px;
+  }
+}
 /* Table rows, once the section is wide enough for its columns: one column per window, the account and the slot sized
    to their content, the heads and rows on the same tracks (subgrid). */
 @container hsec (min-width: 600px) {
