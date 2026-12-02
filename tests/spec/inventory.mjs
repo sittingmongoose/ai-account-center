@@ -56,7 +56,7 @@ for (const file of [...new Set(tracked)].sort()) {
     /(?:\.(?:test|spec)\.[cm]?[jt]s|(?:_test|test_)\w*\.py|Tests?\.swift|Tests?\.cs)$/.test(file) ||
     (/\.rs$/.test(file) &&
       /#\[(?:tokio::)?test\]/.test(fs.readFileSync(path.join(root, file), 'utf8'))) ||
-    /^web-dashboard\/tests\/browser\/checks\/.*\.[cm]?[jt]s$/.test(file);
+    (file.startsWith('web-dashboard/tests/browser/') && file.endsWith('.check.mjs'));
   if (!isTest) continue;
   const source = fs.readFileSync(path.join(root, file), 'utf8');
   const evidence = [];

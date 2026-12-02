@@ -4,19 +4,36 @@ set -e
 # Protected branches still enforce full CI parity in .husky/pre-push.
 # Feature branches use a faster pre-push gate plus GitHub CI.
 
+# Keep watching the web dashboard, service-worker crate, and packaging code as well as the
+# paths in the source fingerprint. Literal pathspecs also match files removed under a directory.
+ui_inputs=crates/aac-xtask/src/ui-inputs.txt
+set -- web-dashboard crates/aac-sw crates/aac-xtask/src/ui.rs crates/aac-xtask/src/bundle.rs \
+  crates/aac-xtask/src/release.rs package.json "$ui_inputs"
+while IFS= read -r input || [ -n "$input" ]; do
+  case "$input" in
+    ''|\#*) ;;
+    *) set -- "$@" ":(top,literal)$input" ;;
+  esac
+done < "$ui_inputs"
+
+status=0
+git diff --cached --quiet --no-renames -- "$@" || status=$?
+case "$status" in
+  0) exit 0 ;;
+  1) ;;
+  *) exit "$status" ;;
+esac
+
 # ui:validate runs `cargo run -p aac-xtask`, so it compiles Rust. The landing VM (ubuntuserver)
 # and any machine that sets AAC_NO_LOCAL_RUST_BUILD=1 must not build Rust here: the same rule as
 # scripts/ci-parity-gate.sh and .husky/pre-push. Such a commit says what it skipped and why instead
 # of starting a build; Push CI and the landing gate still run the real validation.
-# It also validates the already-built assets, so a checkout with no dist/ui cannot run it: that
-# commit warns instead of compiling Rust to end in "no dist/ui".
-if git diff --cached --name-only | grep -qE '^(web-dashboard/|crates/aac-sw/|crates/aac-xtask/src/(ui|bundle|release)\.rs|package\.json)'; then
-  if [ "$(hostname)" = "ubuntuserver" ] || [ "${AAC_NO_LOCAL_RUST_BUILD:-}" = "1" ]; then
-    echo "[!] pre-commit: ui:validate NOT CHECKED: no local Rust build on $(hostname) (AAC_NO_LOCAL_RUST_BUILD)."
-  elif [ ! -d dist/ui ]; then
-    echo "[!] pre-commit: ui:validate NOT CHECKED: this checkout has no dist/ui; run bun run build first."
-  else
-    echo "[i] UI changes detected, running ui:validate..."
-    bun run ui:validate
-  fi
+# It also validates the already-built assets, so a checkout with no dist/ui cannot run it.
+if [ "$(hostname)" = "ubuntuserver" ] || [ "${AAC_NO_LOCAL_RUST_BUILD:-}" = "1" ]; then
+  echo "[!] pre-commit: ui:validate NOT CHECKED: no local Rust build on $(hostname) (AAC_NO_LOCAL_RUST_BUILD)."
+elif [ ! -d dist/ui ]; then
+  echo "[!] pre-commit: ui:validate NOT CHECKED: this checkout has no dist/ui; run bun run build first."
+else
+  echo "[i] UI changes detected, running ui:validate..."
+  bun run ui:validate
 fi

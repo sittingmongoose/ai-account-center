@@ -2919,6 +2919,16 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "crates/aac-xtask/src/guards.rs",
+      "kind": "safety",
+      "evidence": [
+        "safety",
+        "HTTP",
+        "helper",
+        "table"
+      ]
+    },
+    {
       "file": "crates/aac-xtask/src/pins.rs",
       "kind": "internal",
       "evidence": [],
@@ -3369,6 +3379,13 @@
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
+    },
+    {
+      "file": "tests/unit/scripts/pre-commit.test.ts",
+      "kind": "helper",
+      "evidence": [
+        "helper"
+      ]
     },
     {
       "file": "tests/unit/shared/test-environment-cleanup.test.ts",
@@ -3875,6 +3892,20 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "web-dashboard/tests/browser/accounts-images/images.check.mjs",
+      "kind": "HTTP",
+      "evidence": [
+        "HTTP"
+      ]
+    },
+    {
+      "file": "web-dashboard/tests/browser/analytics-images/images.check.mjs",
+      "kind": "HTTP",
+      "evidence": [
+        "HTTP"
+      ]
+    },
+    {
       "file": "web-dashboard/tests/browser/checks/accounts-clicks.check.mjs",
       "kind": "internal",
       "evidence": [],
@@ -4103,6 +4134,149 @@
       "kind": "safety",
       "evidence": [
         "safety",
+        "HTTP"
+      ]
+    },
+    {
+      "file": "web-dashboard/tests/browser/frame-images/images.check.mjs",
+      "kind": "HTTP",
+      "evidence": [
+        "HTTP"
+      ]
+    },
+    {
+      "file": "web-dashboard/tests/browser/frame-signin/signin.check.mjs",
+      "kind": "HTTP",
+      "evidence": [
+        "HTTP"
+      ]
+    },
+    {
+      "file": "web-dashboard/tests/browser/frames/duo-fixes.check.mjs",
+      "kind": "HTTP",
+      "evidence": [
+        "HTTP"
+      ]
+    },
+    {
+      "file": "web-dashboard/tests/browser/frames/duo-focus.check.mjs",
+      "kind": "HTTP",
+      "evidence": [
+        "HTTP"
+      ]
+    },
+    {
+      "file": "web-dashboard/tests/browser/frames/duo-gap.check.mjs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "web-dashboard/tests/browser/frames/duo-intent.check.mjs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "web-dashboard/tests/browser/frames/duo-lists.check.mjs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "web-dashboard/tests/browser/frames/duo-native-poll.check.mjs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "web-dashboard/tests/browser/frames/duo-polish.check.mjs",
+      "kind": "HTTP",
+      "evidence": [
+        "HTTP"
+      ]
+    },
+    {
+      "file": "web-dashboard/tests/browser/frames/duo-poll.check.mjs",
+      "kind": "HTTP",
+      "evidence": [
+        "HTTP"
+      ]
+    },
+    {
+      "file": "web-dashboard/tests/browser/frames/duo-portals.check.mjs",
+      "kind": "HTTP",
+      "evidence": [
+        "HTTP"
+      ]
+    },
+    {
+      "file": "web-dashboard/tests/browser/frames/duo-reorder.check.mjs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "web-dashboard/tests/browser/frames/duo-status-clear.check.mjs",
+      "kind": "HTTP",
+      "evidence": [
+        "HTTP"
+      ]
+    },
+    {
+      "file": "web-dashboard/tests/browser/frames/frames.check.mjs",
+      "kind": "HTTP",
+      "evidence": [
+        "HTTP"
+      ]
+    },
+    {
+      "file": "web-dashboard/tests/browser/frames/standalone.check.mjs",
+      "kind": "HTTP",
+      "evidence": [
+        "HTTP"
+      ]
+    },
+    {
+      "file": "web-dashboard/tests/browser/home-images/images.check.mjs",
+      "kind": "HTTP",
+      "evidence": [
+        "HTTP"
+      ]
+    },
+    {
+      "file": "web-dashboard/tests/browser/share-route/sandbox.check.mjs",
+      "kind": "HTTP",
+      "evidence": [
+        "HTTP"
+      ]
+    },
+    {
+      "file": "web-dashboard/tests/browser/upgrade/captions.check.mjs",
+      "kind": "HTTP",
+      "evidence": [
+        "HTTP",
+        "table"
+      ]
+    },
+    {
+      "file": "web-dashboard/tests/browser/upgrade/consistent.check.mjs",
+      "kind": "HTTP",
+      "evidence": [
+        "HTTP"
+      ]
+    },
+    {
+      "file": "web-dashboard/tests/browser/upgrade/reload.check.mjs",
+      "kind": "HTTP",
+      "evidence": [
+        "HTTP"
+      ]
+    },
+    {
+      "file": "web-dashboard/tests/browser/upgrade/upgrade.check.mjs",
+      "kind": "HTTP",
+      "evidence": [
         "HTTP"
       ]
     },

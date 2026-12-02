@@ -229,8 +229,7 @@ pub fn inventory(root: &Path) -> Result<(String, usize)> {
         let source = fs::read_to_string(root.join(&f)).unwrap_or_default();
         if !(test.is_match(&f)
             || (f.ends_with(".rs") && rust.is_match(&source))
-            || (f.starts_with("web-dashboard/tests/browser/checks/")
-                && rx(r"\.[cm]?[jt]s$").is_match(&f)))
+            || (f.starts_with("web-dashboard/tests/browser/") && f.ends_with(".check.mjs")))
         {
             continue;
         }
@@ -579,5 +578,34 @@ pub fn quickstart(root: &Path) -> Result<()> {
         Err(Box::new(crate::SilentExit(1)))
     } else {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod inventory_tests {
+    use super::*;
+
+    #[test]
+    fn inventories_browser_checks_outside_checks_directory() {
+        let checkout = tempfile::tempdir().expect("checkout");
+        let root = checkout.path();
+        assert!(
+            Command::new("git")
+                .args(["init", "--quiet"])
+                .current_dir(root)
+                .status()
+                .expect("git init")
+                .success()
+        );
+        let check = "web-dashboard/tests/browser/upgrade/nested/reload.check.mjs";
+        let folder = root.join(check).parent().expect("check folder").to_owned();
+        fs::create_dir_all(&folder).expect("fixture folder");
+        fs::write(root.join(check), "export const tests = {};\n").expect("check fixture");
+        fs::write(folder.join("fixture.mjs"), "").expect("helper fixture");
+
+        let (report, count) = inventory(root).expect("inventory");
+        let report: Value = serde_json::from_str(&report).expect("JSON");
+        assert_eq!(report["tests"][0]["file"], check);
+        assert_eq!(count, 1);
     }
 }

@@ -83,7 +83,8 @@ function fakeCaches() {
 }
 
 function response(status, contentType, { redirected = false, body = '' } = {}) {
-	const headers = new Headers({ 'content-type': contentType });
+	const headers = new Headers();
+	if (contentType !== undefined) headers.set('content-type', contentType);
 	return { status, type: 'basic', redirected, headers, text: async () => body, clone() { return this; } };
 }
 
@@ -164,7 +165,10 @@ test('installing downloads the whole app into the new cache, each address fresh 
 	}, storage);
 	await lifecycle(handlers, 'install');
 	assert.deepEqual(asked.map(([a]) => a).sort(), [...PRECACHE].sort());
-	assert.ok(asked.every(([, mode]) => mode === 'no-cache'), 'the HTTP cache answers only what the server confirms');
+	const scripts = new Set(['/transport.mjs', '/pkg/0123456789ab/aac_web.js', '/bridge.js']);
+	for (const [address, mode] of asked) {
+		assert.equal(mode, scripts.has(address) ? 'reload' : 'no-cache', address);
+	}
 	// The worker asked for the pages themselves, not only the assets beside them.
 	for (const page of PAGE_ADDRESSES) assert.ok(asked.some(([address]) => address === page), `${page} is precached`);
 	const mine = storage.named.get(NEW);
@@ -203,6 +207,31 @@ test('a precached page needs a readable content-type header', async () => {
 	await assert.rejects(lifecycle(handlers, 'install'), /incomplete: \/app\/status/);
 	assert.equal(storage.named.has(NEW), false);
 });
+
+for (const [label, address, faultyResponse] of [
+	['missing', '/pkg/0123456789ab/aac_web.js', () => response(200)],
+	['unreadable', '/pkg/0123456789ab/aac_web.js', () => {
+		const reply = response(200, 'text/javascript');
+		const get = reply.headers.get.bind(reply.headers);
+		reply.headers.get = (name) => {
+			if (name === 'content-type') throw new Error('content-type unavailable');
+			return get(name);
+		};
+		return reply;
+	}],
+	['incorrect', '/transport.mjs', () => response(200, 'text/plain')],
+	['ambiguous', '/transport.mjs', () => response(200, 'text/javascript; charset=utf-8, text/plain')],
+]) {
+	test(`a precached script response with ${label} content type fails install and keeps the installed copy`, async () => {
+		const storage = fakeCaches();
+		const retained = await oldCopy(storage);
+		const { handlers } = loadWorker(async (url) => url === address ? faultyResponse() : served(url), storage);
+		await assert.rejects(lifecycle(handlers, 'install'), { message: `The new app copy is incomplete: ${address}.` });
+		assert.deepEqual(await storage.keys(), [OLD]);
+		assert.ok(await retained.match('/'));
+		assert.equal((await retained.match('/pkg/000000000001/aac_web.js')).headers.get('content-type'), 'text/javascript');
+	});
+}
 
 test('a page address answered with something other than the page fails the install too', async () => {
 	const storage = fakeCaches();

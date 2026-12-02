@@ -1,6 +1,6 @@
 // Real, different packaged builds served through native Rust StaticUi (aac-http).
 // Opt in with --set previousUi=<c281 UI> --set fix1Ui=<5c206f UI>.
-// No worker bytes, response bytes or UI routes are rewritten. Failure is only a 503 at the replacement wasm.
+// The proxy can interrupt a replacement asset or remove its Content-Type while preserving the bytes.
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
@@ -201,4 +201,88 @@ tests['two tabs keep replacement waiting; canonical trailing slash aliases work 
   await t.app.cancelledReads(t, 'requests: only the refused route and reads the test cancelled', {
     allow: [/\/app\/x(?:\?|$)/],
   });
+};
+
+
+async function activateWaiting(page) {
+  return page.evaluate(async () => {
+    const workers = navigator.serviceWorker;
+    const waiting = (await workers.getRegistration('/'))?.waiting;
+    if (!waiting) return false;
+
+    return new Promise((resolve, reject) => {
+      function finish() {
+        clearTimeout(deadline);
+        workers.removeEventListener('controllerchange', finish);
+        resolve(workers.controller === waiting);
+      }
+      const deadline = setTimeout(() => {
+        workers.removeEventListener('controllerchange', finish);
+        reject(new Error('The waiting worker did not claim the page.'));
+      }, 15000);
+      workers.addEventListener('controllerchange', finish);
+      waiting.postMessage({ type: 'activate-now' });
+    });
+  });
+}
+
+tests['a replacement script missing its MIME leaves Home usable after repair and reload'] = async (t) => {
+  const older = t.args.fix1Ui ? 'fix1' : 'older';
+  const { origin, builds } = await start(t, older);
+  const retained = 'aac-shell-' + builds[older].shellBuildId;
+  const replacement = 'aac-shell-' + builds.current.shellBuildId;
+  const script = '/pkg/' + builds.current.buildId + '/aac_web.js';
+  const home = '/app/home?e2e';
+  await t.check('installed worker controls Home and has a complete older cache', !!(await active(t, builds[older].shellBuildId)) &&
+    (await state(t.page)).names.includes(retained), retained, { hard: true });
+  await t.goto('/__upgrade/ready');
+
+  await t.app.control({ uiVersion: 'current', omitContentTypePath: script });
+  let faultyBytes;
+  try {
+    const fault = await fetch(new URL(script, origin));
+    faultyBytes = Buffer.from(await fault.arrayBuffer());
+    await t.check('proxy serves the whole script with HTTP 200 and no content type',
+      fault.status === 200 && faultyBytes.length > 0 && !fault.headers.has('content-type'), script, { hard: true });
+    await t.equal('the MIME fault rejects the replacement install', await outcome(t.page), 'redundant');
+  } finally {
+    await t.app.control({ omitContentTypePath: null });
+  }
+
+  const repaired = await fetch(new URL(script, origin));
+  const repairedBytes = Buffer.from(await repaired.arrayBuffer());
+  await t.check('origin repair restores JavaScript MIME without changing the script',
+    repaired.status === 200 && /^(?:text|application)\/javascript(?:;|$)/i.test(repaired.headers.get('content-type') ?? '') &&
+    faultyBytes.equals(repairedBytes), script, { hard: true });
+
+  // Exercise the activation message if the browser wrongly let the faulty worker wait.
+  const wronglyWaiting = await activateWaiting(t.page);
+  if (wronglyWaiting) {
+    await t.page.waitForFunction(async (name) => !(await caches.keys()).includes(name), retained, { timeout: 15000 });
+  }
+  await t.equal('no faulty replacement can be activated', wronglyWaiting, false);
+
+  const retainedHome = await offline(t, origin, home);
+  await t.check('retained Home opens offline after repair',
+    retainedHome.frame && retainedHome.path === home && !retainedHome.splash, JSON.stringify(retainedHome));
+  await t.equal('the old complete cache survived', JSON.stringify(retainedHome.names), JSON.stringify([retained]));
+
+  await t.goto('/__upgrade/ready');
+  if (!wronglyWaiting) {
+    await t.equal('the repaired replacement now installs', await outcome(t.page), 'installed');
+    await t.equal('the repaired worker takes control after activation', await activateWaiting(t.page), true);
+  }
+  await t.page.goto(origin + home, { waitUntil: 'commit' });
+  await frame(t.page, 5000).catch(() => {});
+  await t.page.reload({ waitUntil: 'commit' });
+  // The account-view fixture has its own coverage. Here the signed-in frame must start and leave
+  // the boot splash after the worker's handover.
+  const signedIn = await t.page.waitForFunction(() => window.__aacFrame === true &&
+    !!document.querySelector('.shell') && !document.querySelector('#aac-boot,.boot-splash'),
+  null, { timeout: 10000 }).then(() => true, () => false);
+  const reloaded = await state(t.page);
+  await t.check('Home starts after activation and reload',
+    signedIn && reloaded.path === home, JSON.stringify(reloaded));
+  await t.equal('only the repaired cache remains after activation', JSON.stringify(reloaded.names), JSON.stringify([replacement]));
+  await t.app.cancelledReads(t);
 };

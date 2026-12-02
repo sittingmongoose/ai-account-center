@@ -35,6 +35,8 @@ const SLOW_TESTS: &[&str] = &[
     // Runs the memory measurement process and its fixture phases. (Deleted with
     // its script by dec02-aac-js-perf; selection below drops missing files.)
     "tests/unit/scripts/memory-budget.test.ts",
+    // Runs the commit hook and validator stub inside a staged fixture checkout.
+    "tests/unit/scripts/pre-commit.test.ts",
     // Spawns a node copy of tests/spec/inventory.mjs outside a checkout.
     "tests/unit/spec/inventory-needs-git.test.ts",
     // Spawns a bun child to prove the fixture home reaches it.

@@ -1,0 +1,39 @@
+# Paths relative to the repository root. The Leptos fingerprint and pre-commit both read this list.
+web-dashboard/leptos/.cargo/config.toml
+web-dashboard/leptos/rust-toolchain.toml
+web-dashboard/leptos/Cargo.toml
+web-dashboard/leptos/Cargo.lock
+web-dashboard/leptos/index.html
+web-dashboard/leptos/build
+web-dashboard/leptos/fonts
+web-dashboard/leptos/src
+web-dashboard/leptos/style
+web-dashboard/public/computers.json
+
+# Workspace dependencies of the page and service worker.
+Cargo.toml
+Cargo.lock
+rust-toolchain.toml
+crates/aac-api/Cargo.toml
+crates/aac-api/src
+crates/aac-num/Cargo.toml
+crates/aac-num/src
+crates/aac-views/Cargo.toml
+crates/aac-views/src
+crates/aac-presentation/Cargo.toml
+crates/aac-presentation/src
+crates/aac-providers/Cargo.toml
+crates/aac-providers/build.rs
+crates/aac-providers/src
+crates/aac-sw/Cargo.toml
+crates/aac-sw/src
+
+# Tables and text compiled into the runtime.
+config/tables/providers.json
+config/tables/tools.json
+config/tables/hosts.json
+config/tables/antigravity-columns.json
+config/tables/cursor-plans.json
+crates/aac-views/src/pricing/data.json
+config/words/transport.json
+config/words/claude-open.json

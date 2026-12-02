@@ -322,13 +322,15 @@ function readJsonBody(req) {
   });
 }
 
-function forwardHttp(req, res, targetPort, { stripCookie = false } = {}) {
+function forwardHttp(req, res, targetPort, { stripCookie = false, omitContentType = false } = {}) {
   const headers = { ...req.headers };
   if (stripCookie) delete headers.cookie;
   const upstream = http.request(
     { host: '127.0.0.1', port: targetPort, path: req.url, method: req.method, headers },
     (upstreamRes) => {
-      if (!res.headersSent) res.writeHead(upstreamRes.statusCode || 502, upstreamRes.headers);
+      const responseHeaders = { ...upstreamRes.headers };
+      if (omitContentType) delete responseHeaders['content-type'];
+      if (!res.headersSent) res.writeHead(upstreamRes.statusCode || 502, responseHeaders);
       upstreamRes.pipe(res);
     }
   );
@@ -372,6 +374,9 @@ const server = http.createServer(async (req, res) => {
           state.delayClassicMs = body.delayClassicMs;
         }
         if (body.failPath === null || typeof body.failPath === 'string') state.failPath = body.failPath;
+        if (body.omitContentTypePath === null || typeof body.omitContentTypePath === 'string') {
+          state.omitContentTypePath = body.omitContentTypePath;
+        }
         res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
         res.end(JSON.stringify({ ...state, builds }));
       } catch {
@@ -418,7 +423,10 @@ const server = http.createServer(async (req, res) => {
       res.end(`Unknown or unconfigured UI version: ${state.uiVersion}`);
       return;
     }
-    forwardHttp(req, res, targetPort, { stripCookie: targetPort !== mainPort });
+    forwardHttp(req, res, targetPort, {
+      stripCookie: targetPort !== mainPort,
+      omitContentType: req.method === 'GET' && pathname === state.omitContentTypePath,
+    });
   };
 
   if (state.delayClassicMs > 0 && classicRoute) {

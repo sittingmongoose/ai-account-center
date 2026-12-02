@@ -11,17 +11,6 @@ use std::{
 };
 /// Pinned Leptos version.
 pub const LEPTOS_VERSION: &str = "0.9.0-rc1";
-const INPUTS: &[&str] = &[
-    ".cargo/config.toml",
-    "rust-toolchain.toml",
-    "Cargo.toml",
-    "Cargo.lock",
-    "index.html",
-    "build",
-    "fonts",
-    "src",
-    "style",
-];
 const SKIP: &[&str] = &[".gitignore", ".npmignore", "package.json", "README.md"];
 /// Sorted POSIX paths, refusing symbolic links.
 pub fn list_files(root: &Path) -> Result<Vec<String>> {
@@ -113,62 +102,19 @@ pub fn fingerprint_inputs(root: &Path, inputs: &[String]) -> Result<Value> {
     }
     Ok(hash_rows(rows))
 }
-/// The tables and words compiled into the runtime. Editing any of these inputs must roll the
-/// source stamp so a stale bundle cannot validate.
-pub const EMBEDDED_TABLES: &[&str] = &[
-    "config/tables/antigravity-columns.json",
-    "config/tables/cursor-plans.json",
-    "crates/aac-views/src/pricing/data.json",
-    "config/words/transport.json",
-    "config/words/claude-open.json",
-];
-/// Every path the page's source stamp hashes, relative to the checkout: the crate's own inputs,
-/// the shared view and number types it compiles against, the provider tables, and the tables the
-/// runtime embeds. `EMBEDDED_TABLES` is the only place an embedded table is named, so no input is
-/// hashed twice. The fixture tests pin both the input list and the emitted fingerprint.
+/// Paths hashed by the Leptos source stamp and watched by the pre-commit hook.
 fn leptos_inputs() -> Vec<String> {
-    let mut inputs: Vec<_> = INPUTS
-        .iter()
-        .map(|p| format!("web-dashboard/leptos/{p}"))
-        .collect();
-    inputs.extend(
-        [
-            "web-dashboard/public/computers.json",
-            "Cargo.toml",
-            // The service worker uses the workspace lockfile and toolchain.
-            "Cargo.lock",
-            "rust-toolchain.toml",
-            "crates/aac-api/Cargo.toml",
-            "crates/aac-api/src",
-            "crates/aac-num/Cargo.toml",
-            "crates/aac-num/src",
-            // The page's words: aac-views without its `server` feature, and the facts crate
-            // it parses. The provider tables are `include_str!` in aac-providers' source.
-            "crates/aac-views/Cargo.toml",
-            "crates/aac-views/src",
-            "crates/aac-presentation/Cargo.toml",
-            "crates/aac-presentation/src",
-            "crates/aac-providers/Cargo.toml",
-            "crates/aac-providers/build.rs",
-            "crates/aac-providers/src",
-            "config/tables/providers.json",
-            "config/tables/tools.json",
-            "config/tables/hosts.json",
-            // The service worker the build compiles beside the page (its sw-runtime.js ships in the shell).
-            "crates/aac-sw/Cargo.toml",
-            "crates/aac-sw/src",
-        ]
-        .map(str::to_string),
-    );
-    inputs.extend(EMBEDDED_TABLES.iter().map(|p| p.to_string()));
-    inputs
+    include_str!("ui-inputs.txt")
+        .lines()
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .map(str::to_owned)
+        .collect()
 }
 /// Source stamp includes shared view and number types and the embedded page tables.
 pub fn leptos_fingerprint(root: &Path) -> Result<Value> {
-    fingerprint_inputs(
-        &root.join("web-dashboard/leptos"),
-        &INPUTS.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
-    )?;
+    // The workspace fingerprint permits missing individual inputs, but the Leptos root itself
+    // must exist. The workspace pass checks the parents of every file for symlinks.
+    fingerprint_inputs(&root.join("web-dashboard/leptos"), &[])?;
     fingerprint_inputs(root, &leptos_inputs())
 }
 /// Render app files with runtime and stylesheet addresses.
@@ -1179,6 +1125,15 @@ mod tests {
         }
     }
 
+    // Independently pin the tables and words compiled into the runtime.
+    const EMBEDDED_TABLES: &[&str] = &[
+        "config/tables/antigravity-columns.json",
+        "config/tables/cursor-plans.json",
+        "crates/aac-views/src/pricing/data.json",
+        "config/words/transport.json",
+        "config/words/claude-open.json",
+    ];
+
     /// A scratch checkout holding the tables and words the runtime embeds, and nothing else.
     fn tables_checkout() -> PathBuf {
         let root = tempfile::Builder::new()
@@ -1202,23 +1157,16 @@ mod tests {
     fn every_embedded_table_alone_rolls_the_source_stamp() {
         let root = tables_checkout();
         let base = leptos_fingerprint(&root).expect("fingerprint");
-        // Each table is a build input, named once: a table missing from the list would not roll the
-        // stamp, and a second name for it would hash the same file twice (the JavaScript oracle
-        // lists each one once).
-        let listed = leptos_inputs();
-        let mut named: Vec<&str> = listed
-            .iter()
-            .map(String::as_str)
-            .filter(|input| EMBEDDED_TABLES.contains(input))
-            .collect();
-        named.sort_unstable();
-        named.dedup();
-        assert_eq!(
-            named.len(),
-            EMBEDDED_TABLES.len(),
-            "each embedded table is a build input"
-        );
+        let inputs = leptos_inputs();
         for table in EMBEDDED_TABLES {
+            assert_eq!(
+                inputs
+                    .iter()
+                    .filter(|input| input.as_str() == *table)
+                    .count(),
+                1,
+                "{table} must appear once in the input list"
+            );
             let path = root.join(table);
             let original = fs::read(&path).expect("fixture");
             fs::write(&path, b"{\"changed\":true}").expect("fixture");

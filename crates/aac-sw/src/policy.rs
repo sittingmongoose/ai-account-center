@@ -292,11 +292,79 @@ pub fn is_page_address(address: &str) -> bool {
             .is_some_and(|tab| !tab.is_empty() && tab.bytes().all(|b| b.is_ascii_lowercase()))
 }
 
-/// Whether an install-time download may stand in the new copy: a [`cacheable`] 200 that was not redirected, a page
-/// address answered with HTML and anything else with something that is not HTML. A missing asset is redirected to
-/// the page by the server, so it fails here rather than being stored as the page.
-pub fn precacheable(address: &str, cacheable: bool, redirected: bool, html: bool) -> bool {
-    cacheable && !redirected && is_page_address(address) == html
+/// Match the browser's JavaScript MIME essences.
+fn is_javascript(content_type: Option<&str>) -> bool {
+    let Some(content_type) = content_type else {
+        return false;
+    };
+    // Content-Type is a single media type. Headers.get() can join multiple values with
+    // commas, so reject a list rather than accepting a JavaScript type before a wrong one.
+    let mut quoted = false;
+    let mut chars = content_type.chars();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\\' if quoted => {
+                chars.next();
+            }
+            '"' => quoted = !quoted,
+            ',' if !quoted => return false,
+            _ => {}
+        }
+    }
+    if quoted {
+        return false;
+    }
+    let essence = content_type
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim_matches([' ', '\t', '\r', '\n']);
+    // https://mimesniff.spec.whatwg.org/#javascript-mime-type
+    [
+        "application/ecmascript",
+        "application/javascript",
+        "application/x-ecmascript",
+        "application/x-javascript",
+        "text/ecmascript",
+        "text/javascript",
+        "text/javascript1.0",
+        "text/javascript1.1",
+        "text/javascript1.2",
+        "text/javascript1.3",
+        "text/javascript1.4",
+        "text/javascript1.5",
+        "text/jscript",
+        "text/livescript",
+        "text/x-ecmascript",
+        "text/x-javascript",
+    ]
+    .iter()
+    .any(|mime| essence.eq_ignore_ascii_case(mime))
+}
+
+/// Whether a precache address names a JavaScript asset, regardless of its query string.
+pub fn is_script_address(address: &str) -> bool {
+    let path = address.split('?').next().unwrap_or_default();
+    path.rsplit_once('.').is_some_and(|(_, extension)| {
+        extension.eq_ignore_ascii_case("js") || extension.eq_ignore_ascii_case("mjs")
+    })
+}
+
+/// Whether an install-time download may stand in the new copy. Pages require HTML, scripts
+/// require a readable JavaScript MIME type, and all other assets must not be HTML.
+pub fn precacheable(
+    address: &str,
+    cacheable: bool,
+    redirected: bool,
+    content_type: Option<&str>,
+) -> bool {
+    if !cacheable || redirected {
+        return false;
+    }
+    if is_script_address(address) {
+        return is_javascript(content_type);
+    }
+    is_page_address(address) == is_html(content_type)
 }
 
 /// The `/pkg/<12 hex>` folder at the start of `text`, when `text` is `/pkg/<12 hex>/aac_web.js` and then `rest`.
@@ -767,36 +835,82 @@ mod tests {
             "/app/status?x=1",
         ] {
             assert!(is_page_address(page), "{page}");
-            assert!(precacheable(page, stored, false, true), "{page}");
-            assert!(!precacheable(page, stored, false, false), "{page}");
+            assert!(
+                precacheable(page, stored, false, Some("text/html")),
+                "{page}"
+            );
+            assert!(!precacheable(page, stored, false, None), "{page}");
         }
         for asset in [
-            "/bridge.js",
             "/app/app.css?v=0123456789ab",
-            "/pkg/0123456789ab/aac_web.js",
             "/app/",
             "/app/Home",
             "/app/a/b",
             "/index.html",
         ] {
             assert!(!is_page_address(asset), "{asset}");
-            assert!(precacheable(asset, stored, false, false), "{asset}");
+            assert!(precacheable(asset, stored, false, None), "{asset}");
             // A missing asset the server answered with the page is refused.
-            assert!(!precacheable(asset, stored, false, true), "{asset}");
+            assert!(
+                !precacheable(asset, stored, false, Some("text/html")),
+                "{asset}"
+            );
+        }
+        for script in [
+            "/bridge.js",
+            "/assets/transport.MJS?v=1",
+            "/pkg/0123456789ab/aac_web.js",
+        ] {
+            for mime in [
+                None,
+                Some("text/html"),
+                Some("application/octet-stream"),
+                Some("text/javascript; charset=utf-8, text/plain"),
+            ] {
+                assert!(
+                    !precacheable(script, stored, false, mime),
+                    "{script} {mime:?}"
+                );
+            }
+            for mime in [
+                "text/javascript",
+                "Application/JavaScript; charset=utf-8",
+                r#"text/javascript; example="one,two""#,
+            ] {
+                assert!(
+                    precacheable(script, stored, false, Some(mime)),
+                    "{script} {mime}"
+                );
+            }
         }
         // Redirected or uncacheable downloads never stand in.
-        assert!(!precacheable("/bridge.js", stored, true, false));
-        assert!(!precacheable("/", stored, true, true));
+        assert!(!precacheable(
+            "/bridge.js",
+            stored,
+            true,
+            Some("text/javascript")
+        ));
+        assert!(!precacheable("/", stored, true, Some("text/html")));
         let missing = cacheable(&ResponseFacts {
             status: 404,
             ..ok("basic")
         });
-        assert!(!precacheable("/bridge.js", missing, false, false));
+        assert!(!precacheable(
+            "/bridge.js",
+            missing,
+            false,
+            Some("text/javascript")
+        ));
         let private = cacheable(&ResponseFacts {
             cache_control: Some("no-store"),
             ..ok("basic")
         });
-        assert!(!precacheable("/bridge.js", private, false, false));
+        assert!(!precacheable(
+            "/bridge.js",
+            private,
+            false,
+            Some("text/javascript")
+        ));
     }
 
     #[test]

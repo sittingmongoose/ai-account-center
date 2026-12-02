@@ -164,7 +164,7 @@ fn precacheable(address: &str, response: &JsValue) -> bool {
         address,
         cacheable(response),
         typed.redirected(),
-        is_html(response),
+        content_type(response).as_deref(),
     )
 }
 
@@ -580,18 +580,23 @@ impl Worker {
         let _ = event.respond_with(&answer);
     }
 
-    /// One address of the new copy, asked for fresh (`no-cache`: the HTTP cache may answer only after the server
-    /// confirms it); it must come back as what it is, and a page must name this copy's runtime and stylesheet.
+    /// Ask for one address of the new copy. Revalidate the HTTP cache for most assets. Reload scripts so a
+    /// repaired MIME header is read from a fresh 200 instead of reusing the previous header after a 304.
     async fn precache_one(self: &Shared, cache: Cache, address: String) -> JsResult<JsValue> {
         let init = RequestInit::new();
-        init.set_cache(RequestCache::NoCache);
+        let cache_mode = if policy::is_script_address(&address) {
+            RequestCache::Reload
+        } else {
+            RequestCache::NoCache
+        };
+        init.set_cache(cache_mode);
         let request = Request::new_with_str_and_init(&address, &init)?;
         let response = wait(scope().fetch_with_request(&request)).await?;
         if !precacheable(&address, &response) {
             return Err(error(&policy::incomplete_copy(&address)));
         }
         let typed: Response = response.unchecked_into();
-        if is_html(typed.as_ref()) {
+        if policy::is_page_address(&address) {
             let html = wait(typed.clone()?.text()?)
                 .await?
                 .as_string()

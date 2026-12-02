@@ -77,3 +77,23 @@ describe('tests/spec/inventory.mjs in an ignored build copy inside a checkout', 
     expect(written).toBe(false);
   });
 });
+
+it('inventories a browser check nested outside the checks directory', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aac-inventory-browser-'));
+  try {
+    expect(spawnSync('git', ['init', '--quiet'], { cwd: dir }).status).toBe(0);
+    const copy = path.join(dir, 'tests/spec/inventory.mjs');
+    const check = 'web-dashboard/tests/browser/upgrade/nested/reload.check.mjs';
+    fs.mkdirSync(path.dirname(copy), { recursive: true });
+    fs.copyFileSync(script, copy);
+    fs.mkdirSync(path.dirname(path.join(dir, check)), { recursive: true });
+    fs.writeFileSync(path.join(dir, check), 'export const tests = {};\n');
+    fs.writeFileSync(path.join(dir, path.dirname(check), 'fixture.mjs'), '');
+    expect(spawnSync(process.execPath, [copy, '--regenerate'], { cwd: dir }).status).toBe(0);
+
+    const inventory = JSON.parse(fs.readFileSync(path.join(dir, 'tests/spec/test-inventory.json'), 'utf8'));
+    expect(inventory.tests.map(({ file }: { file: string }) => file)).toEqual([check]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
