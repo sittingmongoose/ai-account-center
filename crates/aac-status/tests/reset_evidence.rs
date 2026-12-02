@@ -856,15 +856,18 @@ fn concurrent_read_issuance_races_allocation_and_keeps_orders_unique() {
     }
     release_tx.send(()).unwrap();
     holder.join().unwrap().unwrap();
+    // Open the stores sequentially so their schema migrations do not compete for the SQLite
+    // write lock. The barrier below synchronizes ticket issuance on the open connections.
+    let stores: Vec<_> = (0..4).map(|_| Store::open(&db).unwrap()).collect();
     // Allocation is one global clock: four connections capturing four distinct routes
     // behind one barrier race source_read_clock and must each take a unique order.
-    let barrier = std::sync::Arc::new(std::sync::Barrier::new(4));
-    let workers: Vec<_> = (0..4)
-        .map(|i| {
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(stores.len()));
+    let workers: Vec<_> = stores
+        .into_iter()
+        .enumerate()
+        .map(|(i, mut store)| {
             let barrier = barrier.clone();
-            let db = db.clone();
             std::thread::spawn(move || {
-                let mut store = Store::open(&db).unwrap();
                 barrier.wait();
                 store
                     .captured_ticket(&format!("route-{i}"))
