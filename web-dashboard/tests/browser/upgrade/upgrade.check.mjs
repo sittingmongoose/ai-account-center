@@ -4,6 +4,7 @@
 // The previous release is real (fixtures/previous); the app is this build served by Rust StaticUi.
 import fs from 'node:fs';
 import path from 'node:path';
+import { checkRenderedHome, offlineSignIn } from './home-checks.mjs';
 
 /** The precache list `aac-xtask build ui` stamped into a built sw.js (`var PRECACHE = [...]`), or null. */
 function stampedPrecache(swSource) {
@@ -56,12 +57,6 @@ const frameSignedIn = (t, ms) =>
     null,
     { timeout: ms }
   );
-
-/** The app frame started (shell or offline sign-in card) within `ms`. */
-const frameStarted = (t, ms) =>
-  t.page.waitForFunction(() => window.__aacFrame === true && !!document.querySelector('.shell,.signin-page'), null, {
-    timeout: ms,
-  });
 
 const runningBuild = (page) =>
   page.evaluate(
@@ -122,7 +117,7 @@ async function nextLaunch(t, build) {
 async function offlineLaunch(t, origin, address, label, expectedBuildId = null) {
   return t.app.offline(async () => {
     await t.page.goto(new URL(address, origin).href, { waitUntil: 'commit', timeout: 20000 });
-    await frameStarted(t, 20000).catch(() => {});
+    await offlineSignIn(t.page, 20000);
     const result = await t.page.evaluate(() => ({
       frame: window.__aacFrame === true,
       path: location.pathname,
@@ -131,7 +126,7 @@ async function offlineLaunch(t, origin, address, label, expectedBuildId = null) 
         null,
       text: document.body.innerText.slice(0, 160),
     }));
-    await t.check(`${label}: ${address} opens the app offline`, result.frame, JSON.stringify(result));
+    await t.check(`${label}: ${address} opens the offline Sign in page`, result.frame, JSON.stringify(result));
     if (expectedBuildId) {
       await t.equal(`${label}: ${address} runs the expected build (no stale shell)`, result.buildId, expectedBuildId);
     }
@@ -147,7 +142,7 @@ export const tests = {
     // The update is on the native server; the first launch after it is slow.
     await t.app.control({ oldWorker: false, delayClassicMs: SLOW_MS });
     await t.page.goto(new URL('/', origin).href, { waitUntil: 'commit', timeout: 20000 });
-    await frameSignedIn(t, 15000);
+    await checkRenderedHome(t, 'the classic page recovers a rendered Home', { address: '/app/home' });
     const state = await t.page.evaluate(() => ({
       path: location.pathname,
       search: location.search,
@@ -179,7 +174,7 @@ export const tests = {
     const precache = stampedPrecache(fs.readFileSync(path.join(builds.current.dir, 'sw.js'), 'utf8')) ?? [];
     // The previous release runs this app for a while and keeps its copy as it goes (warm-up after 4 s).
     await t.goto('/');
-    await frameSignedIn(t, 20000);
+    await checkRenderedHome(t, 'the previous worker renders Home before the update', { timeout: 20000 });
     await t.page.waitForTimeout(6000);
     await t.goto('/__upgrade/ready');
     await t.app.control({ oldWorker: false });
@@ -207,7 +202,7 @@ export const tests = {
     await previousRelease(t);
     const origin = new URL(t.page.url()).origin;
     await t.goto('/');
-    await frameSignedIn(t, 20000);
+    await checkRenderedHome(t, 'the previous worker renders Home before the refused update', { timeout: 20000 });
     await t.page.waitForTimeout(6000);
     await t.goto('/__upgrade/ready');
     await t.app.control({ oldWorker: false, failPath: '/bridge.js' });

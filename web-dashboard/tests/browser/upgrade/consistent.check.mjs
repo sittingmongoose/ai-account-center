@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { homeAccounts, homeProfiles } from '../home-fixture.mjs';
+import { checkRenderedHome, offlineSignIn, renderedHome } from './home-checks.mjs';
 
 const readBuild = (dir) => {
   const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'ui-build-manifest.json'), 'utf8'));
@@ -30,13 +31,15 @@ const state = (page) =>
     names: await caches.keys(),
   }));
 
-async function start(t, version) {
+async function start(t, version, { legacyHome = false } = {}) {
   await t.newContext({ viewport: { width: 1280, height: 900 }, serviceWorkers: 'allow' });
   await t.goto('/__upgrade/ready');
   await t.app.signIn();
   const { builds } = await t.app.control({ uiVersion: version, oldWorker: false, delayClassicMs: 0, failPath: null });
-  await t.page.route((u) => new URL(u).pathname === '/api/accounts/dashboard', (r) => r.fulfill({ json: homeAccounts() }));
-  await t.page.route((u) => new URL(u).pathname === '/api/claude/desktop-profiles', (r) => r.fulfill({ json: homeProfiles() }));
+  if (legacyHome) {
+    await t.page.route((u) => new URL(u).pathname === '/api/accounts/dashboard', (r) => r.fulfill({ json: homeAccounts() }));
+    await t.page.route((u) => new URL(u).pathname === '/api/claude/desktop-profiles', (r) => r.fulfill({ json: homeProfiles() }));
+  }
   await t.page.evaluate(async () => {
     await navigator.serviceWorker.register('/sw.js');
     await navigator.serviceWorker.ready;
@@ -63,11 +66,11 @@ async function outcome(page) {
   });
 }
 
-async function offline(t, origin, address) {
+async function offline(t, origin, address, waitFor = frame) {
   return t.app.offline(async () => {
     await t.page.goto(new URL(address, origin).href, { waitUntil: 'commit' });
-    await frame(t.page, 10000).catch(() => {});
-    return state(t.page);
+    const ready = await waitFor(t.page, 10000).then(() => true, () => false);
+    return { ...await state(t.page), ready };
   });
 }
 
@@ -116,24 +119,21 @@ for (const [version, setting] of [
 ]) {
   historicalTest(`cross-version ${version}: failed update, navigation, close last client, offline launch`, setting, async (t) => {
     const previous = readBuild(String(t.args[setting]));
-    const { origin, builds } = await start(t, version);
+    const { origin, builds } = await start(t, version, { legacyHome: true });
     await t.check('two genuinely different packaged runtimes', previous.buildId !== builds.current.buildId);
-    await t.check('old app starts offline before update', (await offline(t, origin, '/')).frame);
+    await t.check('the older shell shows offline Sign in before update', (await offline(t, origin, '/', offlineSignIn)).ready);
     await t.goto('/__upgrade/ready');
     await t.app.control({ uiVersion: 'current', failPath: '/' + builds.current.wasmPath });
     await t.equal('interrupted replacement cannot install', await outcome(t.page), 'redundant');
     await t.page.goto(origin + '/?e2e#kept', { waitUntil: 'commit' });
-    await frame(t.page, 10000).catch(() => {});
-    await t.page
-      .waitForFunction(() => document.querySelector('.home')?.innerText.includes('Claude'), null, { timeout: 10000 })
-      .catch(() => {});
+    await checkRenderedHome(t, 'entry page recovers a rendered Home online');
     const online = await state(t.page);
-    await t.check('entry page recovers usable Home with matching retained controllers online', online.frame && online.usableHome, JSON.stringify(online));
+    await t.check('retained controllers render the fixture account online', online.usableHome, JSON.stringify(online));
     await t.equal('recovery preserves destination, query and fragment', online.path, '/app/home?e2e#kept');
     await t.equal('the recovered app is not left under the loading splash', online.splash, false);
     await t.app.leavePage(() => t.page.goto('about:blank'));
-    const after = await offline(t, origin, '/?e2e#kept');
-    await t.check('next offline launch starts the retained app', after.frame, JSON.stringify(after));
+    const after = await offline(t, origin, '/?e2e#kept', offlineSignIn);
+    await t.check('next offline launch shows the retained shell Sign in page', after.ready, JSON.stringify(after));
     await t.equal('the offline retained app is not left under the loading splash', after.splash, false);
     await t.equal('only the retained cache survives the failed install', JSON.stringify(after.names), JSON.stringify(['aac-shell-' + previous.shellBuildId]));
     await t.shot('retained-' + version, 'Offline retained app after interrupted cross-version navigation. Synthetic data only.');
@@ -153,11 +153,11 @@ historicalTest('a fixed worker preserves its complete version across a different
   await t.app.control({ uiVersion: 'fix1', failPath: '/' + replacement.wasm.path });
   await t.equal('different runtime fails installation', await outcome(t.page), 'redundant');
   await t.page.goto(origin + '/', { waitUntil: 'commit' });
-  await frame(t.page, 10000).catch(() => {});
+  await checkRenderedHome(t, 'ordinary navigation renders Home from the installed build');
   const saved = await t.page.evaluate(async (name) => (await (await caches.open(name)).match('/')).text(), cacheName);
   await t.equal('ordinary navigation never overwrites the installed entry', saved, entry);
   await t.app.leavePage(() => t.page.goto('about:blank'));
-  await t.check('fixed worker still opens its original app offline', (await offline(t, origin, '/')).frame);
+  await t.check('the fixed worker still shows offline Sign in', (await offline(t, origin, '/', offlineSignIn)).ready);
   await t.noConsoleErrors('only the deliberately interrupted wasm request may fail', {
     allow: [/Failed to load resource:.*(?:status of 503|ERR_FAILED).*\/aac_web_bg\.wasm/],
   });
@@ -184,7 +184,7 @@ historicalTest('two tabs keep replacement waiting; canonical trailing slash alia
   await t.equal('only the complete new cache remains', JSON.stringify(next?.names), JSON.stringify(['aac-shell-' + builds.current.shellBuildId]));
   for (const tab of ['home', 'analytics', 'accounts', 'status', 'scoreboard']) {
     const address = '/app/' + tab + '/?e2e';
-    await t.check('offline alias ' + address, (await offline(t, origin, address)).frame);
+    await t.check('offline Sign in at alias ' + address, (await offline(t, origin, address, offlineSignIn)).ready);
   }
   const unknown = await offline(t, origin, '/app/x');
   await t.check('unknown app path still refuses shell fallback', !unknown.frame && unknown.text.includes('has not been downloaded'), JSON.stringify(unknown));
@@ -259,10 +259,11 @@ tests['a replacement script missing its MIME leaves Home usable after repair and
   }
   await t.equal('no faulty replacement can be activated', wronglyWaiting, false);
 
-  const retainedHome = await offline(t, origin, home);
-  await t.check('retained Home opens offline after repair',
-    retainedHome.frame && retainedHome.path === home && !retainedHome.splash, JSON.stringify(retainedHome));
-  await t.equal('the old complete cache survived', JSON.stringify(retainedHome.names), JSON.stringify([retained]));
+  const retainedOffline = await offline(t, origin, home, offlineSignIn);
+  await t.check('the retained shell shows offline Sign in at the Home URL',
+    retainedOffline.ready && retainedOffline.path === home, JSON.stringify(retainedOffline));
+  await t.equal('the Home predicate rejects offline Sign in', await t.page.evaluate(renderedHome, home), false);
+  await t.equal('the old complete cache survived', JSON.stringify(retainedOffline.names), JSON.stringify([retained]));
 
   await t.goto('/__upgrade/ready');
   if (!wronglyWaiting) {
@@ -272,12 +273,36 @@ tests['a replacement script missing its MIME leaves Home usable after repair and
   await t.page.goto(origin + home, { waitUntil: 'commit' });
   await frame(t.page, 5000).catch(() => {});
   await t.page.reload({ waitUntil: 'commit' });
-  const signedIn = await t.page.waitForFunction(() => window.__aacFrame === true &&
-    !!document.querySelector('.shell') && !document.querySelector('#aac-boot,.boot-splash'),
-  null, { timeout: 10000 }).then(() => true, () => false);
+  await checkRenderedHome(t, 'Home renders its account view after activation and reload', { address: home });
   const reloaded = await state(t.page);
-  await t.check('Home starts after activation and reload',
-    signedIn && reloaded.path === home, JSON.stringify(reloaded));
   await t.equal('only the repaired cache remains after activation', JSON.stringify(reloaded.names), JSON.stringify([replacement]));
   await t.app.cancelledReads(t);
+};
+
+tests['a served Home refusal after reload fails the rendered Home check'] = async (t) => {
+  await t.newContext({ viewport: { width: 1280, height: 900 }, serviceWorkers: 'block' });
+  await t.goto('/__upgrade/ready');
+  await t.app.signIn();
+  await t.app.control({ uiVersion: 'current', oldWorker: false, delayClassicMs: 0, failPath: null, homeFixture: false });
+  const home = '/app/home?e2e';
+  await t.goto(home);
+  await checkRenderedHome(t, 'Home renders before the refusal', { address: home, hard: true });
+
+  const homeRead = (url) => url.pathname === '/api/views/home';
+  const refusal = "Home needs the server's account view, and this server does not offer it. Reload the app.";
+  const refuseHome = async (route) => {
+    const response = await route.fetch();
+    const answer = await response.json();
+    await route.fulfill({ response, json: { ...answer, view: null, decline: refusal } });
+  };
+  await t.page.route(homeRead, refuseHome);
+  await t.page.reload({ waitUntil: 'commit' });
+  const visibleRefusal = t.page.locator('.shell .route:not([hidden]) .home .hstate.w-crit');
+  await visibleRefusal.waitFor({ state: 'visible', timeout: 15000 });
+  await t.equal('the displayed refusal is the one returned by Home', (await visibleRefusal.innerText()).trim(), refusal);
+  await t.equal('the Home predicate rejects the visible refusal', await t.page.evaluate(renderedHome, home), false);
+
+  await t.page.unroute(homeRead, refuseHome);
+  await t.page.reload({ waitUntil: 'commit' });
+  await checkRenderedHome(t, 'Home renders when the server supplies its view again', { address: home });
 };

@@ -5,17 +5,7 @@
 //      (including offline) and no reload loop, and preserves the signed-in session.
 //   2. Resuming with nothing typed hands over automatically once with no reload loop.
 //   3. A newer build whose worker cannot install (missing/503 wasm) is never offered and leaves the older build running.
-const frameSignedIn = (page, ms = 20000) =>
-  page.waitForFunction(
-    () => window.__aacFrame === true && !!document.querySelector('.shell') && !document.querySelector('.signin-page') && !document.querySelector('.boot-splash'),
-    null,
-    { timeout: ms }
-  );
-
-const frameAny = (page, ms = 20000) =>
-  page.waitForFunction(() => window.__aacFrame === true && !!document.querySelector('.shell,.signin-page'), null, {
-    timeout: ms,
-  });
+import { checkRenderedHome, offlineSignIn } from './home-checks.mjs';
 
 const runningBuild = (page) =>
   page.evaluate(
@@ -61,7 +51,7 @@ async function startOnOlderBuild(t) {
   await t.app.signIn();
   const { builds } = await t.app.control({ uiVersion: 'older', oldWorker: false, delayClassicMs: 0, failPath: null });
   await t.goto('/app/home');
-  await frameSignedIn(t.page, 30000);
+  await checkRenderedHome(t, 'the older build renders Home', { timeout: 30000, hard: true });
   // The app registers /sw.js itself (frame.rs warm_offline_copies); wait until that worker installs, activates and claims.
   await t.until(
     'older build service worker is registered and controlling the page',
@@ -94,7 +84,7 @@ export const tests = {
 
     // A plain reload stays on the installed older worker (never mixes old shell with new runtime).
     await t.page.reload();
-    await frameSignedIn(t.page, 20000);
+    await checkRenderedHome(t, 'a plain reload renders Home from the older build', { timeout: 20000 });
     await t.equal('a plain reload keeps the installed older build until hand-over', await runningBuild(t.page), builds.older.buildId);
 
     await typeInto(t.page);
@@ -110,7 +100,7 @@ export const tests = {
         t.page.waitForEvent('load', { timeout: 30000 }),
         t.page.click('.new-build button.btn.primary'),
       ]);
-      await frameSignedIn(t.page, 20000);
+      await checkRenderedHome(t, 'manual hand-over reload renders Home from the newer build', { timeout: 20000 });
       await t.equal('Reload runs the newer build', await runningBuild(t.page), builds.current.buildId);
       const after = await workerState(t.page);
       await t.check(
@@ -142,7 +132,7 @@ export const tests = {
     await t.app.offline(async () => {
       for (const address of ['/', '/app/home']) {
         await t.page.goto(new URL(address, origin).href, { waitUntil: 'commit', timeout: 20000 });
-        await frameAny(t.page, 20000);
+        await offlineSignIn(t.page, 20000);
         await t.equal(`offline ${address} serves the newer build (no stale shell)`, await runningBuild(t.page), builds.current.buildId);
       }
     });
@@ -158,7 +148,7 @@ export const tests = {
       const loaded = t.page.waitForEvent('load', { timeout: 60000 });
       await resume(t.page);
       await loaded;
-      await frameSignedIn(t.page, 20000);
+      await checkRenderedHome(t, 'automatic hand-over reload renders Home from the newer build', { timeout: 20000 });
       await t.equal('the resumed app runs the newer build', await runningBuild(t.page), builds.current.buildId);
       const after = await workerState(t.page);
       await t.equal(
@@ -212,6 +202,7 @@ export const tests = {
           JSON.stringify(state.names) === JSON.stringify([`aac-shell-${builds.older.shellBuildId}`]),
         JSON.stringify(state)
       );
+      await checkRenderedHome(t, 'Home remains rendered after the refused update');
       await t.equal('the installed older build keeps running', await runningBuild(t.page), builds.older.buildId);
       await t.noConsoleErrors('only the refused runtime download may fail', { allow: [/status of 503/] });
     } finally {

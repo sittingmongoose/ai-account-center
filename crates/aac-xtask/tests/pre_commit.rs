@@ -49,14 +49,30 @@ fn run_hook(
         fs::create_dir_all(scratch.join("dist/ui")).expect("fixture dist");
     }
     let root = repo_root();
-    let inputs = Path::new("crates/aac-xtask/src/ui-inputs.txt");
+    let inputs = "crates/aac-xtask/src/ui-inputs.txt";
     let fixture_inputs = scratch.join(inputs);
     fs::create_dir_all(fixture_inputs.parent().expect("input list folder")).expect("fixture");
     fs::copy(root.join(inputs), &fixture_inputs).expect("fixture input list");
     let staged = scratch.join(staged_path);
     fs::create_dir_all(staged.parent().expect("staged file folder")).expect("fixture");
     fs::write(staged, "fixture\n").expect("staged file");
-    for args in [&["init", "--quiet"][..], &["add", "--", staged_path][..]] {
+    for args in [
+        &["init", "--quiet"][..],
+        &["add", "--", inputs][..],
+        &[
+            "-c",
+            "user.name=Hook Fixture",
+            "-c",
+            "user.email=hook@example.invalid",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "commit",
+            "--quiet",
+            "-m",
+            "fixture",
+        ][..],
+        &["add", "--", staged_path][..],
+    ] {
         let result = Command::new("git")
             .args(args)
             .current_dir(scratch)

@@ -5,6 +5,10 @@ set -e
 # Feature branches use a faster pre-push gate plus GitHub CI.
 
 ui_inputs=crates/aac-xtask/src/ui-inputs.txt
+if ! staged_inputs=$(git show ":$ui_inputs"); then
+  echo "[!] pre-commit: the UI input manifest must be present in the index." >&2
+  exit 1
+fi
 set -- web-dashboard crates/aac-sw crates/aac-xtask/src/ui.rs crates/aac-xtask/src/bundle.rs \
   crates/aac-xtask/src/release.rs package.json "$ui_inputs"
 while IFS= read -r input || [ -n "$input" ]; do
@@ -12,7 +16,9 @@ while IFS= read -r input || [ -n "$input" ]; do
     ''|\#*) ;;
     *) set -- "$@" ":(top,literal)$input" ;;
   esac
-done < "$ui_inputs"
+done <<EOF
+$staged_inputs
+EOF
 
 status=0
 git diff --cached --quiet --no-renames -- "$@" || status=$?
@@ -31,6 +37,21 @@ if [ "$(hostname)" = "ubuntuserver" ] || [ "${AAC_NO_LOCAL_RUST_BUILD:-}" = "1" 
 elif [ ! -d dist/ui ]; then
   echo "[!] pre-commit: ui:validate NOT CHECKED: this checkout has no dist/ui; run bun run build first."
 else
-  echo "[i] UI changes detected, running ui:validate..."
-  bun run ui:validate
+  echo "[i] Staged UI changes detected, validating the index snapshot..."
+  staged_dir=$(mktemp -d "${TMPDIR:-/tmp}/aac-ui-index.XXXXXX")
+  trap 'rm -rf -- "$staged_dir"' EXIT
+  git checkout-index --all --ignore-skip-worktree-bits --prefix="$staged_dir/"
+  mkdir -p "$staged_dir/dist"
+  cp -pR dist/ui/. "$staged_dir/dist/ui"
+  cargo_target=${CARGO_TARGET_DIR:-target}
+  case "$cargo_target" in
+    /*|?:/*|?:\\*) ;;
+    *) cargo_target="$PWD/$cargo_target" ;;
+  esac
+  git_local_env=$(git rev-parse --local-env-vars)
+  (
+    unset $git_local_env
+    cd "$staged_dir"
+    CARGO_TARGET_DIR="$cargo_target" bun run ui:validate
+  )
 fi

@@ -61,6 +61,7 @@ function buildOlderUi(sourceUiDir, destDir) {
   fs.rmSync(destDir, { recursive: true, force: true });
   fs.cpSync(sourceUiDir, destDir, {
     recursive: true,
+    dereference: true,
     filter: (source) => !/\.(br|gz)$/.test(source),
   });
   fs.renameSync(path.join(destDir, 'pkg', pkg), path.join(destDir, 'pkg', ids.pkg));
