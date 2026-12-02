@@ -2985,12 +2985,6 @@
       "behaviourTest": "uncovered"
     },
     {
-      "file": "crates/aac-xtask/tests/reimport.rs",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
-    },
-    {
       "file": "crates/aac-xtask/tests/release_parity.rs",
       "kind": "HTTP",
       "evidence": [
