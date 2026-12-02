@@ -1180,6 +1180,129 @@ mod tests {
         assert_eq!(weekly_usage_group("Weeklyopus usage"), None);
     }
 
+    /// A test clock: 2026-10-01T15:16:00Z (the pending-reset golden's `now`), UTC zone.
+    fn meter_ctx() -> (Ctx, serde_json::Map<String, Value>) {
+        let zone = Zone::proven(0, aac_num::ecma::MAX_TIME, &[[0, 0]])
+            .expect("a UTC zone over the whole time domain");
+        let fmt = Fmt::fed(
+            std::sync::Arc::new(Ranks::new()),
+            STYLES[0],
+            zone,
+            1_790_867_760_000,
+        );
+        let cx = Ctx {
+            fmt,
+            computers: vec![],
+            updated_at: None,
+            memo: None,
+            partial_quota_numbers: false,
+        };
+        let account = serde_json::json!({
+            "id": "claude:pending",
+            "provider": "claude",
+            "status": "ok",
+            "source": "Native quota",
+            "platform": "mac",
+            "sampledAt": "2026-10-01T14:31:00.000Z",
+        });
+        let Value::Object(account) = account else {
+            unreachable!()
+        };
+        (cx, account)
+    }
+
+    fn meter_win(m: &serde_json::Map<String, Value>) -> Win<'_> {
+        Win {
+            m,
+            expires: None,
+            expires_idx: None,
+            plan_expiry: false,
+            idx: 0,
+        }
+    }
+
+    fn win_map(v: Value) -> serde_json::Map<String, Value> {
+        let Value::Object(m) = v else { unreachable!() };
+        m
+    }
+
+    #[test]
+    fn a_pending_reset_meter_keeps_the_accounts_status_word() {
+        // R23 Opus L2: the reset has passed and the last sample predates it, so the meter is
+        // pending a new reading. The account is healthy (Live); the meter's source must say
+        // so, not Unavailable. A meter with no window at all keeps M2's honest Unavailable.
+        let (cx, account) = meter_ctx();
+        let w = win_map(serde_json::json!({
+            "key": "five_hour",
+            "kind": "rate_limit",
+            "label": "Five-hour usage",
+            "usedPercent": 88,
+            "resetAt": "2026-10-01T14:46:00.000Z",
+        }));
+        let view = meter_view(&cx, &account, Some(&meter_win(&w)), MeterOpts::default())
+            .expect("pending meter builds");
+        assert!(!view.has_value);
+        assert_eq!(view.na_sub, "New reading pending");
+        assert!(
+            view.source.ends_with("· Live"),
+            "pending source keeps Live: {}",
+            view.source
+        );
+
+        let missing =
+            meter_view(&cx, &account, None, MeterOpts::default()).expect("missing meter builds");
+        assert!(!missing.has_value);
+        assert!(
+            missing.source.ends_with("· Unavailable"),
+            "a real no-value meter stays Unavailable: {}",
+            missing.source
+        );
+    }
+
+    #[test]
+    fn a_failed_meter_shows_no_amount_or_left() {
+        // R23 Neon L5: stale used/limit/remaining sent beside a failed status must never be
+        // formatted as the meter's amount or left. The same window healthy still shows both.
+        let (cx, account) = meter_ctx();
+        let numbers = |status: &str| {
+            win_map(serde_json::json!({
+                "key": "five_hour",
+                "kind": "rate_limit",
+                "label": "Five-hour usage",
+                "status": status,
+                "usedPercent": 40,
+                "used": 40,
+                "limit": 100,
+                "remaining": 60,
+                "unit": "requests",
+                "resetAt": "2026-10-02T15:16:00.000Z",
+            }))
+        };
+        let failed = numbers("unavailable");
+        let view = meter_view(
+            &cx,
+            &account,
+            Some(&meter_win(&failed)),
+            MeterOpts::default(),
+        )
+        .expect("failed meter builds");
+        assert!(!view.has_value);
+        assert_eq!(view.amount, "", "no amount on a failed meter");
+        assert_eq!(view.left, "", "no left on a failed meter");
+
+        let healthy = numbers("ok");
+        let view = meter_view(
+            &cx,
+            &account,
+            Some(&meter_win(&healthy)),
+            MeterOpts::default(),
+        )
+        .expect("healthy meter builds");
+        assert!(view.has_value);
+        assert!(!view.amount.is_empty(), "amount still shows: {view:?}");
+        assert!(!view.left.is_empty(), "left still shows: {view:?}");
+    }
+
     #[test]
     fn subscription_words_match_the_regex() {
         let w = |label: &str| {
