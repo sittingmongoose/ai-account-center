@@ -9,8 +9,8 @@ Leptos browser app / native Mac or Windows bar
                  |
      Rust route and background owners
         /            |             \
- native profiles   observed history  existing-host collectors
- saved logins        Analytics      Python / browser bridge
+ native profiles   observed history  pinned host agents
+ saved logins        Analytics      and local collectors
 ```
 
 The Leptos 0.9 dashboard compiles to WebAssembly. The Rust public service owns

@@ -34,8 +34,10 @@ The scanner reads the computer it runs on, from that computer's own environment:
 - **T3's settings are read from `~/.t3/userdata/settings.json` only**, and
   `~/PM-Experiments` is a fixed experiment-folder name.
 - **Windows app data is `%APPDATA%` for the tools whose documents live there**
-  (Claude, Codex, Cursor, Windsurf); `%LOCALAPPDATA%` homes are not searched
-  yet, so a tool that keeps its logs only there is seen as presence-only.
+  (Claude, Codex, Cursor, Windsurf). `%LOCALAPPDATA%` is searched beside
+  `%APPDATA%` for the data homes that use it: Devin and Muse usage reads, and
+  OpenCode and Kiro CLI presence discovery. It is not a generic fallback for
+  the Claude, Codex, Cursor or Windsurf application folders.
 - **Bounds are disclosed, never silent.** A home with more than 512 children
   is searched to 512 and the cut is reported (`discoveryTruncated`); one scan
   notes at most 20,000 files and a file left by that cap is reported partial,
