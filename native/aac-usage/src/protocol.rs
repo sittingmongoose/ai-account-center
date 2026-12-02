@@ -317,6 +317,9 @@ fn parse_request_inner(raw: &[u8], allow_fixture: bool) -> Result<(Request, Opti
         // zcodeRecords is the dashboard computer's experiment mode, never sent to this scanner.
         return Err("request.zcodeRecords is not supported by this reader".into());
     }
+    if messages_before_ms.is_some() && fields.fingerprints_present {
+        return Err("request.fingerprints must be omitted when messagesBeforeMs is set".into());
+    }
     if fields.fingerprints_present && !fields.fingerprints_valid {
         return Err("request.fingerprints must be an object".into());
     }
@@ -1072,7 +1075,11 @@ fn finalize_kind(
         }
         SettledWire::Full(full)
     };
-    let fresh = collector.fresh.remove(kind).unwrap_or_default();
+    let fresh = if collector.messages_before_ms.is_some() {
+        BTreeMap::new()
+    } else {
+        collector.fresh.remove(kind).unwrap_or_default()
+    };
 
     let answer = KindAnswer {
         state,
@@ -1102,10 +1109,12 @@ fn finalize_kind(
 }
 
 fn scan_inner(mut request: Request, home: &Path, env: &Env, index: Option<&Path>) -> ScanAnswer {
-    if !request.fingerprints.is_empty() {
+    if request.messages_before_ms.is_some() {
+        request.prior = PriorState::default();
+    } else if !request.fingerprints.is_empty() {
         request.prior.overlay_map(&request.fingerprints);
-        request.fingerprints.clear();
     }
+    request.fingerprints.clear();
     let packed_kinds: HashSet<String> = request.prior.settled_packed_kinds.clone();
     let prior = std::mem::take(&mut request.prior);
     let mut collector = Collector::with_prior(request.min_date_ms, request.budget, prior);

@@ -1788,3 +1788,65 @@ fn plain_codex_cursor_advances_past_the_message_cap_as_the_log_grows() {
     let quiet = scan_codex_messages(home.path(), Some(&previous));
     assert_eq!(quiet["messages"], json!([]));
 }
+
+#[test]
+fn bounded_scan_fingerprints_do_not_skip_the_later_message() {
+    let home = tempfile::tempdir().unwrap();
+    let file = fixture(home.path());
+    let log = rollout(2, 100);
+    let (earlier, later) = log.trim_end().rsplit_once('\n').unwrap();
+    let earlier_at = "2026-12-01T08:00:00Z";
+    let later_at = "2026-12-01T09:00:00Z";
+    let original_at = "2026-11-03T03:38:31Z";
+    fs::write(
+        file,
+        format!(
+            "{}\n{}\n",
+            earlier.replace(original_at, earlier_at),
+            later.replace(original_at, later_at),
+        ),
+    )
+    .unwrap();
+
+    let start = aac_usage::util::iso_ms(earlier_at).unwrap();
+    let end = aac_usage::util::iso_ms(later_at).unwrap();
+    let env = Env::from([(
+        "CCS_HOME".into(),
+        home.path().join("ccs").to_string_lossy().into_owned(),
+    )]);
+    let mut input = json!({"kinds":["codex"], "minDateMs":start, "messages":true, "messagesBeforeMs":end});
+    let scan = |input: &Value| {
+        let request = protocol::parse_request(input.to_string().as_bytes()).unwrap();
+        protocol::scan_persistent(&request, home.path(), &env)
+    };
+
+    let bounded = scan(&input);
+    assert_eq!(bounded["kinds"]["codex"]["state"], "ok");
+    assert_eq!(bounded["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(bounded["messages"][0]["at"], start);
+    input.as_object_mut().unwrap().shift_remove("messagesBeforeMs");
+    input["fingerprints"] = json!({"codex": bounded["kinds"]["codex"]["fingerprints"]});
+    let replayed = scan(&input);
+    let messages = replayed["messages"].as_array().unwrap();
+    assert!(
+        messages.iter().any(|message| message["at"] == end),
+        "the unbounded replay skipped the 09:00 message: {messages:?}"
+    );
+    assert_eq!(messages.len(), 2);
+    assert_eq!(messages[0]["key"], bounded["messages"][0]["key"]);
+    assert_eq!(bounded["kinds"]["codex"]["fingerprints"], json!({}));
+}
+
+#[test]
+fn bounded_scan_rejects_prior_fingerprints() {
+    for fingerprints in [json!({}), json!({"_store": {"settledSlot": 1}})] {
+        let input = json!({
+            "kinds": ["codex"], "minDateMs": 0, "messages": true, "messagesBeforeMs": 3600000,
+            "fingerprints": fingerprints,
+        });
+        assert_eq!(
+            protocol::parse_request(input.to_string().as_bytes()).err().as_deref(),
+            Some("request.fingerprints must be omitted when messagesBeforeMs is set")
+        );
+    }
+}
