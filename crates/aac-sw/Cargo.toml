@@ -1,0 +1,28 @@
+[package]
+name = "aac-sw"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "The dashboard's service worker: its routing policy and offline behavior, compiled to WebAssembly"
+
+# `rlib` for the native tests of every decision; `cdylib` for the browser (wasm-pack, `--target no-modules`).
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+# Natively the crate is the pure policy (no dependency). In the browser the worker drives fetch and CacheStorage
+# through the dashboard's pinned wasm-bindgen stack (the same versions as web-dashboard/leptos).
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "=0.2.130"
+wasm-bindgen-futures = "=0.4.80"
+js-sys = "=0.3.107"
+web-sys = { version = "=0.3.107", features = ["Cache", "CacheQueryOptions", "CacheStorage", "Clients", "EventTarget", "ExtendableEvent", "ExtendableMessageEvent", "FetchEvent", "Request", "RequestCache", "RequestInit", "RequestMode", "Response", "ResponseInit", "ResponseType", "Headers", "ServiceWorkerGlobalScope", "Url", "WorkerGlobalScope", "WorkerLocation"] }
+
+# The build runs no network download (wasm-opt), as for the Leptos runtime.
+[package.metadata.wasm-pack.profile.release]
+wasm-opt = false
+
+[lints]
+workspace = true
