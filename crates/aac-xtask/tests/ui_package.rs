@@ -1,0 +1,345 @@
+//! The Rust packager and release verifier run against isolated WebAssembly and shell inputs.
+//! The independent fixture captures the legacy builder's output at 05f967a77.
+use aac_xtask::{build, bundle, ui};
+use serde_json::{Value, json};
+use std::{fs, path::Path};
+
+const WASM_HEADER: [u8; 8] = [0, 97, 115, 109, 1, 0, 0, 0];
+const WORKER: &str = "var BUILD_ID = '__AAC_BUILD_ID__';\nvar PRECACHE = [/*__AAC_PRECACHE__*/];";
+const WORKER_PATH: &str = "web-dashboard/public/sw.js";
+const LOCK: &str = concat!(
+    "version = 4\n",
+    "[[package]]\nname='leptos'\nversion='0.9.0-rc1'\n",
+    "[[package]]\nname='wasm-bindgen'\nversion='0.2.130'\n",
+    "[[package]]\nname='wasm-bindgen-futures'\nversion='0.4.80'\n",
+    "[[package]]\nname='js-sys'\nversion='0.3.107'\n",
+    "[[package]]\nname='web-sys'\nversion='0.3.107'\n",
+);
+
+fn write(root: &Path, relative: &str, bytes: impl AsRef<[u8]>) {
+    let path = root.join(relative);
+    fs::create_dir_all(path.parent().expect("parent")).expect("directories");
+    fs::write(path, bytes).expect("fixture");
+}
+
+fn fixture() -> tempfile::TempDir {
+    let scratch = tempfile::tempdir().expect("fixture");
+    let root = scratch.path();
+    let leptos = root.join("web-dashboard/leptos");
+    let public = root.join("web-dashboard/public");
+    write(
+        &leptos,
+        "Cargo.toml",
+        "[package]\nname='fixture'\nversion='0.1.0'\n",
+    );
+    write(&leptos, "Cargo.lock", LOCK);
+    write(
+        &leptos,
+        "index.html",
+        "<link href='{{CSS}}'><script src='{{PKG}}/aac_web.js'></script><p>{{PKG}}/aac_web_bg.wasm</p>",
+    );
+    write(&leptos, "style/app.css", "body{color:red;}\n".repeat(100));
+    for font in ["MartianMono.ttf", "OFL-MartianMono.txt"] {
+        write(&leptos, &format!("fonts/{font}"), font);
+    }
+    let mut wasm = WASM_HEADER.to_vec();
+    wasm.extend_from_slice(&[0, 5, 4, b'n', b'a', b'm', b'e']);
+    write(&leptos, "pkg/aac_web_bg.wasm", wasm);
+    write(
+        &leptos,
+        "pkg/aac_web.js",
+        "export default function(){};\n".repeat(100),
+    );
+    write(&leptos, "pkg/package.json", "{}");
+    write(&leptos, "pkg/.gitignore", "*");
+    write(&public, "sw.js", WORKER);
+    // Only consumed by the WebAssembly worker packager. The legacy worker generates its route table instead.
+    write(
+        root,
+        "crates/aac-sw/pkg/aac_sw.js",
+        "function initSync() {}",
+    );
+    write(root, "crates/aac-sw/pkg/aac_sw_bg.wasm", WASM_HEADER);
+    write(&public, "a/asset.js", "nested asset\n".repeat(200));
+    write(&public, "a.js", "sibling asset\n".repeat(200));
+    write(&public, "status-bar.css", "body{}");
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    write(
+        &public,
+        "bridge.js",
+        fs::read(repo.join("web-dashboard/public/bridge.js")).expect("bridge"),
+    );
+    write(&public, "icons/icon.png", "icon");
+    write(
+        &public,
+        "manifest.webmanifest",
+        r#"{"name":"AI Account Center","short_name":"AAC","start_url":"/","display":"standalone","icons":[{"src":"/icons/icon.png","sizes":"192x192"}]}"#,
+    );
+    scratch
+}
+
+fn is_worker(path: &Value) -> bool {
+    matches!(
+        path.as_str(),
+        Some("sw.js" | "sw-route.js" | "sw-runtime.js")
+    )
+}
+
+#[test]
+fn whole_ui_package_matches_the_legacy_builder() {
+    let fixture = fixture();
+    let root = fixture.path();
+    let output = root.join("dist/ui");
+    let original = ui::package_ui(root).expect("package");
+    assert_eq!(
+        bundle::verify(&output).expect("verify")["manifest"],
+        original
+    );
+    assert_eq!(
+        fs::read(root.join(WORKER_PATH)).expect("worker source"),
+        WORKER.as_bytes()
+    );
+    let wasm_path = original["wasm"]["path"].as_str().expect("wasm path");
+    assert_eq!(fs::read(output.join(wasm_path)).expect("wasm"), WASM_HEADER);
+    assert_eq!(
+        fs::read(root.join("web-dashboard/leptos/pkg/aac_web_bg.wasm")).expect("stripped source"),
+        WASM_HEADER
+    );
+
+    let rows = original["precompressed"].as_array().expect("variants");
+    for row in rows {
+        let variant = fs::read(output.join(row["file"].as_str().expect("path"))).expect("variant");
+        assert_eq!(
+            variant.len(),
+            row["bytes"].as_u64().expect("bytes") as usize
+        );
+        assert_eq!(build::sha(&variant), row["sha256"]);
+    }
+    let mut stable = original.clone();
+    // The generated worker policy is versioned separately from the frame. Its source and stamp
+    // are covered by the shell tests. Only compressor-independent manifest fields are compared.
+    stable.as_object_mut().expect("manifest").remove("shell");
+    stable
+        .as_object_mut()
+        .expect("manifest")
+        .remove("shellBuildId");
+    stable["files"]
+        .as_array_mut()
+        .expect("files")
+        .retain(|row| !is_worker(&row["path"]));
+    stable["precompressed"] = json!(
+        rows.iter()
+            .filter(|row| !is_worker(&row["path"]))
+            .map(|row| {
+                json!({"path":row["path"],"encoding":row["encoding"],"file":row["file"]})
+            })
+            .collect::<Vec<_>>()
+    );
+    let oracle: Value =
+        serde_json::from_str(include_str!("fixtures/build-oracle.json")).expect("legacy output");
+    assert_eq!(stable, oracle["ui"]);
+
+    let next = ui::package_ui(root).expect("package again");
+    assert_eq!(
+        next, original,
+        "the same inputs reproduce every file and compression variant"
+    );
+    assert_eq!(
+        bundle::verify(&output).expect("verify again")["manifest"],
+        next
+    );
+}
+
+#[test]
+fn shell_changes_roll_the_worker_while_the_runtime_stays_addressed_by_wasm() {
+    let fixture = fixture();
+    let root = fixture.path();
+    let old = ui::package_ui(root).expect("first build");
+    let worker = root.join("dist/ui/sw.js");
+    let old_worker = fs::read(&worker).expect("previous worker");
+    write(root, "web-dashboard/public/a.js", "changed public module");
+    let edited = ui::package_ui(root).expect("module edit");
+    assert_eq!(old["buildId"], edited["buildId"]);
+    assert_ne!(old["shellBuildId"], edited["shellBuildId"]);
+    let edited_worker = fs::read(&worker).expect("new worker");
+    assert_ne!(old_worker, edited_worker);
+
+    write(
+        root,
+        "web-dashboard/leptos/style/app.css",
+        "body{color:black}",
+    );
+    let edited_css = ui::package_ui(root).expect("stylesheet edit");
+    assert_eq!(edited["buildId"], edited_css["buildId"]);
+    assert_ne!(edited["shellBuildId"], edited_css["shellBuildId"]);
+    assert_ne!(edited_worker, fs::read(worker).expect("new worker"));
+}
+
+#[test]
+fn invalid_build_inputs_preserve_the_existing_package() {
+    for (relative, bad, diagnostic) in [
+        (
+            "web-dashboard/leptos/index.html",
+            "a page without a runtime",
+            "page template",
+        ),
+        (
+            WORKER_PATH,
+            "var BUILD_ID = 'already-stamped';",
+            "placeholder exactly once",
+        ),
+        (
+            "web-dashboard/leptos/pkg/aac_web_bg.wasm",
+            "invalid wasm",
+            "valid WebAssembly",
+        ),
+    ] {
+        let fixture = fixture();
+        let root = fixture.path();
+        write(root, "dist/ui/previous", "existing");
+        write(root, relative, bad);
+        let error = ui::package_ui(root).expect_err("must refuse the broken input");
+        assert!(error.to_string().contains(diagnostic), "{error}");
+        assert_eq!(
+            fs::read_to_string(root.join("dist/ui/previous")).expect("previous build"),
+            "existing"
+        );
+    }
+}
+
+#[test]
+fn packaging_a_fixture_without_a_worker_does_not_create_one() {
+    let fixture = fixture();
+    let root = fixture.path();
+    fs::remove_file(root.join(WORKER_PATH)).expect("remove source worker");
+    let manifest = ui::package_ui(root).expect("package");
+    assert_eq!(manifest["buildId"].as_str().expect("build id").len(), 12);
+    assert!(!root.join("dist/ui/sw.js").exists());
+}
+
+#[test]
+fn the_locked_framework_and_binding_versions_are_required() {
+    let fixture = fixture();
+    let leptos = fixture.path().join("web-dashboard/leptos");
+    ui::assert_pins(&leptos).expect("valid lock");
+    for version in ["0.9.0-rc1", "0.2.130", "0.4.80", "0.3.107"] {
+        write(&leptos, "Cargo.lock", LOCK.replacen(version, "9.8.7", 1));
+        let error = ui::assert_pins(&leptos).expect_err("version drift");
+        assert!(error.to_string().contains(version), "{error}");
+    }
+    write(
+        &leptos,
+        "Cargo.lock",
+        format!("{LOCK}[[package]]\nname='wasm-bindgen'\nversion='0.2.130'\n"),
+    );
+    assert!(
+        ui::assert_pins(&leptos).is_err(),
+        "only one exact version can be resolved"
+    );
+}
+
+#[test]
+fn release_verifier_rejects_damaged_packaged_files() {
+    let fixture = fixture();
+    let root = fixture.path();
+    let output = root.join("dist/ui");
+    let manifest = ui::package_ui(root).expect("package");
+    let id = manifest["buildId"].as_str().expect("build id");
+    let wasm = manifest["wasm"]["path"].as_str().expect("wasm path");
+    let variant = manifest["precompressed"][0]["file"]
+        .as_str()
+        .expect("variant");
+    let retired_wasm = format!("pkg/{id}/ccs_account_dashboard_bg.wasm");
+
+    for (path, replacement, message) in [
+        (variant, Some("corrupt variant"), "precompressed"),
+        ("sw.js.gz", Some("unlisted variant"), "precompressed"),
+        (
+            wasm,
+            Some("corrupt wasm"),
+            "does not match its build manifest",
+        ),
+        ("pkg/aac_web_bg.wasm", Some("unversioned"), "unversioned"),
+        (
+            "app/index.html",
+            Some("<script src='/pkg/000000000000/aac_web.js'></script>"),
+            "versioned WebAssembly runtime",
+        ),
+        ("index.html", Some("<canvas></canvas>"), "retired Slint app"),
+        (&retired_wasm, Some("retired wasm"), "retired Slint app"),
+        ("sw.js", Some(WORKER), "stamped shell build id"),
+        ("extra.mjs", Some("export {};"), "download the whole app"),
+        (
+            "bridge.js",
+            Some("export default 0;"),
+            "upgrade module byte for byte",
+        ),
+        ("bridge.js", None, "Missing browser asset"),
+        ("app/MartianMono.ttf", None, "Missing browser asset"),
+        ("icons/icon.png", None, "Missing browser asset"),
+        ("manifest.webmanifest", Some("{}"), "not installable"),
+    ] {
+        let path = output.join(path);
+        let original = fs::read(&path).ok();
+        if let Some(replacement) = replacement {
+            fs::write(&path, replacement).expect("mutate package");
+        } else {
+            fs::remove_file(&path).expect("remove package asset");
+        }
+        let error = bundle::verify(&output).expect_err("invalid package");
+        assert!(
+            error.to_string().contains(message),
+            "{}: {error}",
+            path.display()
+        );
+        if let Some(original) = original {
+            fs::write(&path, original).expect("restore package");
+            build::mode(&path, 0o644).expect("restore mode");
+        } else {
+            fs::remove_file(&path).expect("restore package");
+        }
+    }
+
+    let path = output.join("sw.js");
+    let before = fs::read_to_string(&path).expect("worker");
+    let missing_bridge = before.replace("\"/bridge.js\",", "");
+    assert_ne!(missing_bridge, before);
+    fs::write(&path, missing_bridge).expect("incomplete precache");
+    let error = bundle::verify(&output).expect_err("incomplete precache");
+    assert!(
+        error.to_string().contains("download the whole app"),
+        "{error}"
+    );
+    fs::write(&path, before).expect("restore worker");
+    bundle::verify(&output).expect("original package");
+}
+
+#[cfg(unix)]
+#[test]
+fn packaging_normalizes_file_and_directory_modes() {
+    use std::os::unix::fs::PermissionsExt;
+    let fixture = fixture();
+    let root = fixture.path();
+    build::mode(&root.join("web-dashboard/public/a"), 0o700).expect("fixture folder");
+    build::mode(&root.join("web-dashboard/public/a/asset.js"), 0o600).expect("fixture file");
+
+    ui::package_ui(root).expect("package");
+    let output = root.join("dist/ui");
+    let mode = |path| {
+        fs::metadata(output.join(path))
+            .expect("asset")
+            .permissions()
+            .mode()
+            & 0o777
+    };
+    assert_eq!(mode("a"), 0o755);
+    assert_eq!(mode("a/asset.js"), 0o644);
+    assert_eq!(mode("app"), 0o755);
+    assert_eq!(mode("app/index.html"), 0o644);
+    bundle::verify(&output).expect("every mode normalized");
+    build::mode(&output.join("app/index.html"), 0o600).expect("wrong packaged mode");
+    let error = bundle::verify(&output)
+        .expect_err("wrong packaged mode")
+        .to_string();
+    assert!(error.contains("0644"), "{error}");
+}

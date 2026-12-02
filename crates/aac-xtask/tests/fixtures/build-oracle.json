@@ -1,0 +1,147 @@
+{
+  "baseline": "05f967a77",
+  "ui": {
+    "schemaVersion": 3,
+    "framework": "leptos",
+    "version": "0.9.0-rc1",
+    "target": "wasm32-unknown-unknown",
+    "entry": "app/index.html",
+    "source": {
+      "sha256": "5eb01de61b850a711e0acf024ebab7d27b9edeb43c3f552d475e0b6f073ad0ab",
+      "files": 6
+    },
+    "buildId": "93a44bbb96c7",
+    "wasm": {
+      "path": "pkg/93a44bbb96c7/aac_web_bg.wasm",
+      "bytes": 8,
+      "sha256": "93a44bbb96c751218e4c00d479e4c14358122a389acca16205b1e4d0dc5f9476"
+    },
+    "files": [
+      {
+        "path": "a/asset.js",
+        "bytes": 2600,
+        "sha256": "067953c6646009c3f3f6a39e44f3253621d69a9c1367210eb9973789118b1fbd"
+      },
+      {
+        "path": "a.js",
+        "bytes": 2800,
+        "sha256": "f2f9760d38af5d91eae206898f6318930ab4567546c205262455f76f1099b063"
+      },
+      {
+        "path": "app/MartianMono.ttf",
+        "bytes": 15,
+        "sha256": "609df92da84b64f46c5ddfa57b80a4e6589affc185f2a2fcd960a7017197687d"
+      },
+      {
+        "path": "app/OFL-MartianMono.txt",
+        "bytes": 19,
+        "sha256": "d212ccac781b806c190b566ab24db0f67e9b2aae1be5f6bd03200e81a0541899"
+      },
+      {
+        "path": "app/app.css",
+        "bytes": 1700,
+        "sha256": "4487aeaf213c5f0540e7d60aad6a6cb56af313a9d3a8b454ad703cb6d4d506cb"
+      },
+      {
+        "path": "app/index.html",
+        "bytes": 133,
+        "sha256": "8e3aba3a8ef5d1b40cb788e079ea46a35b2ccca175b9d40413778e0110de61ad"
+      },
+      {
+        "path": "bridge.js",
+        "bytes": 2946,
+        "sha256": "a38ef887dc3d89c2657765705b4c30503f64ea1d729cc57d20337839b682854c"
+      },
+      {
+        "path": "icons/icon.png",
+        "bytes": 4,
+        "sha256": "c2d4b446a44ce54fab8e01150e24dd24f3d850c7c14dcfe31f6321341dd86874"
+      },
+      {
+        "path": "manifest.webmanifest",
+        "bytes": 140,
+        "sha256": "59156e9d572b5c4a1b7d48bde850558b86219e739ea4bbf2a11fbeacd193fde0"
+      },
+      {
+        "path": "pkg/93a44bbb96c7/aac_web.js",
+        "bytes": 2900,
+        "sha256": "08a415ab41ce25d4c6fd2e5fc4b8c058c77bf2f93baa300a31dee7a793f6ba3e"
+      },
+      {
+        "path": "pkg/93a44bbb96c7/aac_web_bg.wasm",
+        "bytes": 8,
+        "sha256": "93a44bbb96c751218e4c00d479e4c14358122a389acca16205b1e4d0dc5f9476"
+      },
+      {
+        "path": "status-bar.css",
+        "bytes": 6,
+        "sha256": "7c98040a541657584690ae2a1cc3b42a8b53b159cc60c5d3abbfecbaeac6c94a"
+      }
+    ],
+    "precompressed": [
+      {
+        "path": "a/asset.js",
+        "encoding": "br",
+        "file": "a/asset.js.br"
+      },
+      {
+        "path": "a/asset.js",
+        "encoding": "gzip",
+        "file": "a/asset.js.gz"
+      },
+      {
+        "path": "a.js",
+        "encoding": "br",
+        "file": "a.js.br"
+      },
+      {
+        "path": "a.js",
+        "encoding": "gzip",
+        "file": "a.js.gz"
+      },
+      {
+        "path": "app/app.css",
+        "encoding": "br",
+        "file": "app/app.css.br"
+      },
+      {
+        "path": "app/app.css",
+        "encoding": "gzip",
+        "file": "app/app.css.gz"
+      },
+      {
+        "path": "bridge.js",
+        "encoding": "br",
+        "file": "bridge.js.br"
+      },
+      {
+        "path": "bridge.js",
+        "encoding": "gzip",
+        "file": "bridge.js.gz"
+      },
+      {
+        "path": "pkg/93a44bbb96c7/aac_web.js",
+        "encoding": "br",
+        "file": "pkg/93a44bbb96c7/aac_web.js.br"
+      },
+      {
+        "path": "pkg/93a44bbb96c7/aac_web.js",
+        "encoding": "gzip",
+        "file": "pkg/93a44bbb96c7/aac_web.js.gz"
+      }
+    ]
+  },
+  "compression": [
+    {
+      "encoding": "br",
+      "sha256": "477bb59bcd2be7a1d5d32fe30fd2378ca05daca00bf9713299ad7345c16eb7b1",
+      "bytes": 58
+    },
+    {
+      "encoding": "gzip",
+      "sha256": "a07cc537577e63ec4160bd06bde73675c753c3e1a2cc35d3ca0732fc6b0ab0af",
+      "bytes": 96
+    }
+  ],
+  "scanManifest": "{\n  \"name\": \"aac-usage-scan\",\n  \"version\": \"0.1.0\",\n  \"protocol\": 7,\n  \"sourceSha256\": \"67b03ac12d8047ba6220811d3b27dbea7fc19f50b579c939d8a9db8d5af5ec6f\",\n  \"targets\": {\n    \"x86_64-unknown-linux-gnu\": {\n      \"file\": \"x86_64-unknown-linux-gnu/aac-usage-scan\",\n      \"sha256\": \"f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d\",\n      \"size\": 7\n    }\n  }\n}\n"
+}

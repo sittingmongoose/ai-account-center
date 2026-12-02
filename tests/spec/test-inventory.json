@@ -548,12 +548,6 @@
       "behaviourTest": "uncovered"
     },
     {
-      "file": "crates/aac-files/src/install_gate.rs",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
-    },
-    {
       "file": "crates/aac-files/src/kernel.rs",
       "kind": "internal",
       "evidence": [],
@@ -1620,12 +1614,6 @@
     },
     {
       "file": "crates/aac-http/tests/g4_parity.rs",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
-    },
-    {
-      "file": "crates/aac-http/tests/install_gate.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
@@ -2860,6 +2848,18 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "crates/aac-xtask/src/clean.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "crates/aac-xtask/src/pins.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "crates/aac-xtask/src/release.rs",
       "kind": "internal",
       "evidence": [],
@@ -2878,18 +2878,10 @@
       "behaviourTest": "uncovered"
     },
     {
-      "file": "crates/aac-xtask/src/wire_words.rs",
-      "kind": "helper",
-      "evidence": [
-        "helper"
-      ]
-    },
-    {
       "file": "crates/aac-xtask/tests/build_parity.rs",
-      "kind": "helper",
-      "evidence": [
-        "helper"
-      ]
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
     },
     {
       "file": "crates/aac-xtask/tests/fixture.rs",
@@ -2905,6 +2897,12 @@
       ]
     },
     {
+      "file": "crates/aac-xtask/tests/native_build.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "crates/aac-xtask/tests/perf_parity.rs",
       "kind": "helper",
       "evidence": [
@@ -2916,9 +2914,14 @@
       "kind": "HTTP",
       "evidence": [
         "HTTP",
-        "helper",
         "table"
       ]
+    },
+    {
+      "file": "crates/aac-xtask/tests/ui_package.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
     },
     {
       "file": "crates/aac-xtask/tests/ui_stamps.rs",
@@ -2964,12 +2967,6 @@
     },
     {
       "file": "native/aac-usage/src/read/antigravity.rs",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
-    },
-    {
-      "file": "native/aac-usage/src/read/decoded.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
@@ -3042,12 +3039,6 @@
     },
     {
       "file": "native/aac-usage/tests/kimi_history.rs",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
-    },
-    {
-      "file": "native/aac-usage/tests/messages_db.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
@@ -3171,23 +3162,17 @@
       "behaviourTest": "uncovered"
     },
     {
-      "file": "tests/unit/scripts/build-agent.test.ts",
+      "file": "tests/unit/foundation/to-posix.test.ts",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
     },
     {
-      "file": "tests/unit/scripts/build-ui.test.ts",
+      "file": "tests/unit/scripts/deploy-lineage.test.ts",
       "kind": "helper",
       "evidence": [
         "helper"
       ]
-    },
-    {
-      "file": "tests/unit/scripts/build-usage-scan.test.ts",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
     },
     {
       "file": "tests/unit/scripts/github/ai-review-workflow.test.ts",
@@ -3226,6 +3211,14 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "tests/unit/scripts/memory-budget.test.ts",
+      "kind": "HTTP",
+      "evidence": [
+        "HTTP",
+        "helper"
+      ]
+    },
+    {
       "file": "tests/unit/scripts/native-crates.test.ts",
       "kind": "internal",
       "evidence": [],
@@ -3243,6 +3236,13 @@
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
+    },
+    {
+      "file": "tests/unit/scripts/personal-detail-guard.test.ts",
+      "kind": "safety",
+      "evidence": [
+        "safety"
+      ]
     },
     {
       "file": "tests/unit/scripts/pre-commit.test.js",
@@ -3264,19 +3264,6 @@
       "evidence": [
         "helper"
       ]
-    },
-    {
-      "file": "tests/unit/scripts/ui-build-lock.test.ts",
-      "kind": "helper",
-      "evidence": [
-        "helper"
-      ]
-    },
-    {
-      "file": "tests/unit/scripts/verify-agent-pins.test.ts",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
     },
     {
       "file": "tests/unit/shared/test-environment-cleanup.test.ts",
@@ -3461,13 +3448,6 @@
       "behaviourTest": "uncovered"
     },
     {
-      "file": "web-dashboard/leptos/src/analytics/controller_tests.rs",
-      "kind": "HTTP",
-      "evidence": [
-        "HTTP"
-      ]
-    },
-    {
       "file": "web-dashboard/leptos/src/analytics/feed.rs",
       "kind": "internal",
       "evidence": [],
@@ -3487,12 +3467,6 @@
     },
     {
       "file": "web-dashboard/leptos/src/analytics/models.rs",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
-    },
-    {
-      "file": "web-dashboard/leptos/src/analytics/page.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
@@ -3583,12 +3557,6 @@
     },
     {
       "file": "web-dashboard/leptos/src/host_labels.rs",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
-    },
-    {
-      "file": "web-dashboard/leptos/src/intl.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
@@ -3775,6 +3743,13 @@
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
+    },
+    {
+      "file": "web-dashboard/tests/auth-view.test.mjs",
+      "kind": "safety",
+      "evidence": [
+        "safety"
+      ]
     },
     {
       "file": "web-dashboard/tests/boot-order.test.mjs",
@@ -4032,6 +4007,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "web-dashboard/tests/frame-analytics.test.mjs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "web-dashboard/tests/frame-kit.test.mjs",
       "kind": "internal",
       "evidence": [],
@@ -4125,12 +4106,6 @@
       "behaviourTest": "uncovered"
     },
     {
-      "file": "web-dashboard/tests/sw-shell-stamp.test.mjs",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
-    },
-    {
       "file": "web-dashboard/tests/sw-update.test.mjs",
       "kind": "HTTP",
       "evidence": [
@@ -4138,7 +4113,25 @@
       ]
     },
     {
+      "file": "web-dashboard/tests/time-format.test.mjs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "web-dashboard/tests/transport-words.test.mjs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "web-dashboard/tests/typing-busy.test.mjs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "web-dashboard/tests/visible-usage.test.mjs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"

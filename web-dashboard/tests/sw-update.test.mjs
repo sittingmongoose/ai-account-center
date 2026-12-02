@@ -1,16 +1,28 @@
 // A new build's service worker replaces the installed app only with a whole one (review M1, Sol): it downloads every
 // address of its precache list while installing, fails the install if any part fails, and drops the older build's
 // cache at activation only once its own copy is complete. The real sw.js and sw-route.js run against fake
-// fetch/caches (the browser kit blocks service workers); the stamp is build-ui.js's own.
+// fetch/caches (the browser kit blocks service workers); the fixture stamps the worker as the packager does.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
-import buildUi from '../../scripts/build-ui.js';
-import precacheModule from '../../scripts/ui-precache.js';
+// The test's expected page list and stamping harness mirror the packaged worker contract;
+// aac-xtask owns the production build implementation.
+const PAGE_ADDRESSES = Object.freeze([
+  '/',
+  '/app/home',
+  '/app/analytics',
+  '/app/accounts',
+  '/app/status',
+  '/app/scoreboard',
+]);
 
-const { stampedSwSource } = buildUi;
-const { PAGE_ADDRESSES } = precacheModule;
+function stampedSwSource(source, buildId, precache = null) {
+  const stamped = source.replace('__AAC_BUILD_ID__', buildId);
+  return precache === null
+    ? stamped
+    : stamped.replace('[/*__AAC_PRECACHE__*/]', () => JSON.stringify(precache));
+}
 const publicDir = new URL('../public/', import.meta.url);
 const routeSource = fs.readFileSync(new URL('sw-route.js', publicDir), 'utf8');
 const ORIGIN = 'http://test';

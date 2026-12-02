@@ -11,12 +11,15 @@ function withValidationFixtures(check) {
   const root = path.resolve(__dirname, '../../../');
   const suitePath = path.join(directory, 'suite.test.ts');
   const standalonePath = path.join(directory, 'standalone.js');
+  const generatedOutputPath = path.join(directory, 'generated.test.ts');
   fs.writeFileSync(suitePath, "import { test } from 'bun:test';\n");
   fs.writeFileSync(standalonePath, "console.log('standalone fixture');\n");
+  fs.writeFileSync(generatedOutputPath, "const built = 'dist/native/ccs';\n");
   try {
     check({
       suite: path.relative(root, suitePath),
       standalone: path.relative(root, standalonePath),
+      generatedOutput: path.relative(root, generatedOutputPath),
     });
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
@@ -135,7 +138,9 @@ describe('run-test-bucket', () => {
   });
 
   test('still forces dist-dependent tests into the slow bucket', () => {
-    expect(bucket.shouldForceSlow('tests/unit/scripts/build-agent.test.ts')).toBe(true);
+    withValidationFixtures(({ generatedOutput }) => {
+      expect(bucket.shouldForceSlow(generatedOutput)).toBe(true);
+    });
   });
 
   // GitHub Actions gives the runner pipes, not a terminal. Node writes to a pipe

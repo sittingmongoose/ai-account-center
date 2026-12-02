@@ -85,7 +85,7 @@ upgrade row and zero installer requests. The Linux gate exercises a missing Mac
 pin and an older pinned Windows agent through the real transport client.
 
 ```sh
-bun test tests/unit/scripts/build-agent.test.ts
+cargo test --locked -p aac-xtask --test build_parity
 cargo test --locked -j2 -p aac-http --test app_updates fixture_transport_and_service_api
 ```
 

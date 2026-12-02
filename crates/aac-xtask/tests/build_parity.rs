@@ -3,7 +3,7 @@ use aac_xtask::{
     build::{self, Kind},
     ui,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 use std::{fs, path::PathBuf, process::Command};
 fn root() -> PathBuf {
     std::env::var_os("AAC_X1_REPO")
@@ -20,7 +20,7 @@ fn copy_only_filters_stale_sources_and_mixed_protocols() {
     for p in ["Cargo.lock", "rust-toolchain.toml", ".cargo/config.toml"] {
         fs::write(c.join(p), "").expect("input");
     }
-    fs::write(c.join("Cargo.toml"), "[package]\nversion=\"0.1.0\"\n").expect("manifest");
+    fs::write(c.join("Cargo.toml"), "[package]\nversion = \"0.1.0\"\n").expect("manifest");
     fs::write(c.join("src/protocol.rs"), "pub const PROTOCOL: u64 = 7;\n").expect("protocol");
     let hash = build::source_hash(r, Kind::Usage).expect("hash");
     for (n, target) in build::TARGETS.iter().enumerate() {
@@ -33,6 +33,14 @@ fn copy_only_filters_stale_sources_and_mixed_protocols() {
     let m = build::copy_only(r, Kind::Usage).expect("stage");
     assert_eq!(m["targets"].as_object().expect("targets").len(), 1);
     assert!(m["targets"][build::TARGETS[0]].is_object());
+    let oracle: Value =
+        serde_json::from_str(include_str!("fixtures/build-oracle.json")).expect("legacy output");
+    assert_eq!(
+        fs::read_to_string(r.join("dist/native/aac-usage/manifest.json")).expect("manifest"),
+        oracle["scanManifest"]
+            .as_str()
+            .expect("legacy scanner manifest")
+    );
 }
 
 #[test]
@@ -167,6 +175,44 @@ fn agent_source_hash_ignores_unrelated_lock_edits_and_tracks_closure_changes() {
     write("native/shared/secret_policy.rs", "// changed\n");
     let after_secret_change = build::source_hash(r, Kind::Agent).expect("secret policy");
     assert_ne!(after_secret_change, baseline);
+    write("native/shared/secret_policy.rs", "stub\n");
+    assert_eq!(
+        build::source_hash(r, Kind::Agent).expect("restored"),
+        baseline
+    );
+    write("config/tables/antigravity-columns.json", "// changed\n");
+    assert_ne!(
+        build::source_hash(r, Kind::Agent).expect("table change"),
+        baseline
+    );
+}
+
+#[test]
+fn packaged_agents_report_missing_pins_from_the_active_catalog() {
+    let root = root();
+    let fixture = tempfile::tempdir().expect("fixture");
+    build::write_json(
+        &fixture.path().join("manifest.json"),
+        &json!({"name":"aac-agent","targets":{}}),
+    )
+    .expect("manifest");
+    let catalog = build::read_json(&root.join("config/agent-artifacts.json")).expect("catalog");
+    let missing = catalog["artifacts"]
+        .as_array()
+        .expect("pins")
+        .iter()
+        .filter(|row| {
+            row["file"]
+                .as_str()
+                .is_some_and(|file| file.starts_with("dist/agent/"))
+        })
+        .map(|row| row["target"].clone())
+        .collect::<Vec<_>>();
+    assert!(!missing.is_empty());
+    assert_eq!(
+        build::verify_dist(&root, Kind::Agent, fixture.path()).expect("verify"),
+        json!({"present":true,"targets":[],"missing":missing})
+    );
 }
 
 #[test]
@@ -195,8 +241,24 @@ fn build_lock_refuses_concurrent_holder() {
     let path = dir.path().join("lock");
     let held = fs::File::create(&path).expect("lock");
     held.lock_exclusive().expect("acquire");
-    assert!(ui::with_build_lock(&path, std::time::Duration::ZERO, || Ok(())).is_err());
+    let blocked = ui::with_build_lock(&path, std::time::Duration::ZERO, || {
+        panic!("a busy lock must not start the build");
+    });
+    let blocked: build::Result<()> = blocked;
+    assert!(
+        blocked
+            .expect_err("busy")
+            .to_string()
+            .contains("UI build lane busy")
+    );
     held.unlock().expect("release");
+    let failed = ui::with_build_lock(&path, std::time::Duration::ZERO, || {
+        Err::<(), _>("fixture build failed".into())
+    });
+    assert_eq!(
+        failed.expect_err("build failure").to_string(),
+        "fixture build failed"
+    );
     assert!(ui::with_build_lock(&path, std::time::Duration::ZERO, || Ok(())).is_ok());
 }
 #[test]
@@ -320,6 +382,63 @@ fn cursor_reader_hash_tracks_its_own_and_each_dependency_source() {
         baseline,
         "a crate outside the reader's closure must not move its pin"
     );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn small_compression_fixture_matches_legacy_node_bytes() {
+    let fixture = tempfile::tempdir().expect("fixture");
+    fs::write(
+        fixture.path().join("test.js"),
+        "const repeated = 'abcdefghijklmnopqrstuvwxyz';\n".repeat(100),
+    )
+    .expect("fixture text");
+    let entries = ui::precompress_ui(fixture.path()).expect("compress");
+    let actual = entries.iter().map(|entry| {
+        json!({"encoding":entry["encoding"],"sha256":entry["sha256"],"bytes":entry["bytes"]})
+    }).collect::<Vec<_>>();
+    let oracle: Value =
+        serde_json::from_str(include_str!("fixtures/build-oracle.json")).expect("legacy output");
+    assert_eq!(json!(actual), oracle["compression"]);
+}
+
+#[test]
+fn sw_stamp_and_wasm_name_strip_preserve_legacy_bytes() {
+    let worker = "var BUILD = '__AAC_BUILD_ID__'; var PRECACHE = [/*__AAC_PRECACHE__*/];";
+    let assets = vec!["/".into(), "/a$&".into()];
+    assert_eq!(
+        ui::stamped_sw(worker, "abcd", Some(&assets)).expect("stamp"),
+        "var BUILD = 'abcd'; var PRECACHE = [\"/\",\"/a$&\"];"
+    );
+    assert!(ui::stamped_sw("__AAC_BUILD_ID____AAC_BUILD_ID__", "abcd", None).is_err());
+    let wasm = [
+        0, 97, 115, 109, 1, 0, 0, 0, 0, 5, 4, b'n', b'a', b'm', b'e', 0, 2, 1, b'x',
+    ];
+    assert_eq!(
+        ui::strip_names(&wasm).expect("strip"),
+        [0, 97, 115, 109, 1, 0, 0, 0, 0, 2, 1, b'x']
+    );
+    assert!(ui::strip_names(&[0, 97, 115, 109, 1, 0, 0, 0, 1, 127]).is_err());
+}
+
+#[test]
+fn ui_input_sort_normalizes_windows_separators() {
+    let fixture = tempfile::tempdir().expect("fixture");
+    let root = fixture.path();
+    fs::create_dir_all(root.join("leptos/build")).expect("directories");
+    fs::write(root.join("leptos/index.html"), "page").expect("page");
+    fs::write(root.join("leptos/build/input.txt"), "build").expect("build");
+    let expected = json!({
+        "sha256": build::sha(b"leptos/build/input.txt\0build\0leptos/index.html\0page\0"),
+        "files": 2
+    });
+    for folder in ["leptos/build", "leptos\\build"] {
+        assert_eq!(
+            ui::fingerprint_inputs(root, &["leptos/index.html".into(), folder.into()])
+                .expect("fingerprint"),
+            expected
+        );
+    }
 }
 #[test]
 fn dashboard_aliases_and_package_metadata_are_staged() {

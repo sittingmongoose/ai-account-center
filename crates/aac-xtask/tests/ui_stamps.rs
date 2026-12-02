@@ -195,3 +195,128 @@ fn rejects_a_stale_shell_after_a_public_file_changes_even_when_the_wasm_is_valid
     .expect("edit");
     assert_refused(&root, "shell changed");
 }
+
+const WASM_ID: &str = "586cb2ce4411";
+const SW_SOURCE: &str = "var BUILD_ID = '__AAC_BUILD_ID__';";
+
+fn shell_fixture() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().expect("shell fixture");
+    for (file, content) in [
+        ("sw.js", SW_SOURCE),
+        ("sw-route.js", "// routing"),
+        ("view-model.mjs", "export const a = 1;"),
+    ] {
+        fs::write(dir.path().join(file), content).expect("shell file");
+    }
+    dir
+}
+
+fn shell_stamp(public: &std::path::Path, wasm_id: &str, css: &str) -> (Value, String) {
+    let app = std::collections::BTreeMap::from([
+        (
+            "app/index.html".into(),
+            format!("<link rel='modulepreload' href='/pkg/{wasm_id}/aac_web.js'>").into_bytes(),
+        ),
+        ("app/app.css".into(), css.as_bytes().to_vec()),
+    ]);
+    let fingerprint = ui::shell_fingerprint(public, &app).expect("shell fingerprint");
+    let hash = fingerprint["sha256"].as_str().expect("shell hash");
+    let source = fs::read_to_string(public.join("sw.js")).expect("worker source");
+    let worker = ui::stamped_sw(&source, &hash[..12], None).expect("stamped worker");
+    (fingerprint, worker)
+}
+
+#[test]
+fn identical_shell_inputs_produce_identical_worker_bytes() {
+    let shell = shell_fixture();
+    let first = shell_stamp(shell.path(), WASM_ID, "body{}");
+    assert_eq!(first, shell_stamp(shell.path(), WASM_ID, "body{}"));
+    let id = &first.0["sha256"].as_str().expect("shell hash")[..12];
+    assert!(id.bytes().all(|digit| digit.is_ascii_hexdigit()));
+}
+
+#[test]
+fn hashes_the_real_packaged_shell_and_staged_frame() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let public = root.join("web-dashboard/public");
+    let app = ui::staged_app_files(&root.join("web-dashboard/leptos"), WASM_ID).expect("frame");
+    let first = ui::shell_fingerprint(&public, &app).expect("fingerprint");
+    assert_eq!(first, ui::shell_fingerprint(&public, &app).expect("repeat"));
+    let hashed = first["files"].as_u64().expect("count");
+    assert!(
+        hashed >= 31,
+        "expected the whole shell, hashed {hashed} files"
+    );
+    assert_eq!(
+        hashed as usize,
+        ui::list_files(&public).expect("public files").len() + 4
+    );
+    assert_ne!(
+        &first["sha256"].as_str().expect("shell hash")[..12],
+        WASM_ID
+    );
+    let page = std::str::from_utf8(&app["app/index.html"]).expect("page");
+    assert!(page.contains(&format!("/pkg/{WASM_ID}/aac_web.js")));
+    let css_id = aac_xtask::build::sha(&app["app/app.css"]);
+    assert!(page.contains(&format!("/app/app.css?v={}", &css_id[..12])));
+    assert!(!page.contains("{{PKG}}") && !page.contains("{{CSS}}"));
+}
+
+#[test]
+fn changing_the_worker_source_alone_rolls_the_shell_stamp() {
+    assert_shell_file_rolls_stamp("sw.js", "var BUILD_ID = '__AAC_BUILD_ID__'; // changed");
+}
+
+#[test]
+fn changing_the_routing_policy_alone_rolls_the_shell_stamp() {
+    assert_shell_file_rolls_stamp("sw-route.js", "// routing v2");
+}
+
+#[test]
+fn changing_a_module_alone_rolls_the_shell_stamp() {
+    assert_shell_file_rolls_stamp("view-model.mjs", "export const a = 2;");
+}
+
+#[test]
+fn adding_a_module_alone_rolls_the_shell_stamp() {
+    assert_shell_file_rolls_stamp("extra.mjs", "export const extra = true;");
+}
+
+fn assert_shell_file_rolls_stamp(file: &str, new_content: &str) {
+    let shell = shell_fixture();
+    let before = shell_stamp(shell.path(), WASM_ID, "body{}");
+    fs::write(shell.path().join(file), new_content).expect("change shell file");
+    let after = shell_stamp(shell.path(), WASM_ID, "body{}");
+    assert_ne!(after.0["sha256"], before.0["sha256"]);
+    assert_ne!(after.1, before.1);
+}
+
+#[test]
+fn changing_the_stylesheet_alone_rolls_the_shell_stamp() {
+    let shell = shell_fixture();
+    let before = shell_stamp(shell.path(), WASM_ID, "body{}");
+    let after = shell_stamp(shell.path(), WASM_ID, "body{color:red}");
+    assert_ne!(after.0["sha256"], before.0["sha256"]);
+    assert_ne!(after.1, before.1);
+}
+
+#[test]
+fn changing_the_wasm_id_rolls_the_shell_stamp_via_the_frame() {
+    let shell = shell_fixture();
+    let before = shell_stamp(shell.path(), "aaaaaaaaaaaa", "body{}");
+    let after = shell_stamp(shell.path(), "bbbbbbbbbbbb", "body{}");
+    assert_ne!(after.0["sha256"], before.0["sha256"]);
+    assert_ne!(after.1, before.1);
+}
+
+#[test]
+fn the_shell_worker_replaces_previously_wasm_stamped_worker_bytes() {
+    let shell = shell_fixture();
+    let (fingerprint, worker) = shell_stamp(shell.path(), WASM_ID, "body{}");
+    let shell_id = &fingerprint["sha256"].as_str().expect("shell hash")[..12];
+    let old_worker = ui::stamped_sw(SW_SOURCE, WASM_ID, None).expect("old worker");
+    assert_ne!(shell_id, WASM_ID);
+    assert_ne!(worker, old_worker);
+    assert_eq!(worker.matches(&format!("'{shell_id}'")).count(), 1);
+    assert!(!worker.contains("__AAC_BUILD_ID__"));
+}
