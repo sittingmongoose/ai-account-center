@@ -892,10 +892,9 @@ pub(crate) async fn run(args: &Value) -> Result<Value, Failure> {
     // No helper stands behind this verb: an unproven request is refused at the boundary
     // instead of delegated as a fallback answer (G-02).
     match run_inner(args).await.map(publish) {
-        Ok(value) if value == proof::fallback() => Err(Failure::new(
-            Cause::Refused,
-            "unsupported quota request",
-        )),
+        Ok(value) if value == proof::fallback() => {
+            Err(Failure::new(Cause::Refused, "unsupported quota request"))
+        }
         other => other,
     }
 }
