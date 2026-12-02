@@ -47,7 +47,7 @@ or API routing product.
 | --- | --- |
 | Dashboard listener, CLI and native owners | `crates/`, `config/` |
 | Dashboard | `web-dashboard/leptos/`, `web-dashboard/public/` |
-| Build/package verification | `scripts/build-ui.js`, `scripts/verify-bundle.js` |
+| Build/package verification | `crates/aac-xtask/src/ui.rs`, `crates/aac-xtask/src/bundle.rs` |
 | Native clients | `macos-bar/`, `windows-bar/` |
 | Collectors and updates | `crates/aac-agent/`, `crates/aac-http/`, `crates/aac-providers/` |
 | Container | `docker/Dockerfile`, `docker/compose.yaml` |

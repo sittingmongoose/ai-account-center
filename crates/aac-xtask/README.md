@@ -5,7 +5,9 @@ X2 adds these commands; `scripts/dev-install.sh` now stages through `release sta
 
 | Original entry | Rust command |
 | --- | --- |
-| `scripts/verify-bundle.js` | `release verify-bundle` |
+| Retired JavaScript dashboard and native builders | `build ui`, `build dashboard`, `build agent`, `build usage-scan` |
+| Retired distribution cleaner | `clean` |
+| Retired bundle and agent pin verifiers | `release verify-bundle`, `release verify-agent-pins` |
 | `scripts/deploy-lineage.js <operation>` | `release lineage <operation>` |
 | `scripts/stage-dashboard-package.js --verify-release-artifacts <package>` | `release stage --verify-release-artifacts <package>` |
 | `scripts/postinstall.js` core | `release postinstall` |

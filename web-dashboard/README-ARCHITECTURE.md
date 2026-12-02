@@ -38,7 +38,7 @@ public/bridge.js            the classic page's upgrade module: forgets aac-frame
 
 **Updates of the installed app.** A new build's worker downloads the whole app while installing (`PRECACHE`, the
 page's addresses and every packaged asset, stamped by `aac-xtask build ui` and checked again by
-verify-bundle.js); one failed download fails the install and the installed copy stays. It activates on the next
+`aac-xtask release verify-bundle`); one failed download fails the install and the installed copy stays. It activates on the next
 launch, or when the person presses the frame's "New version · Reload": the notice appears only once a worker for that
 build is waiting (fully installed), and Reload asks it to take over (`activate-now`, the only skipWaiting) and reloads
 once on `controllerchange` (frame.rs `hand_over`; a plain reload under the old worker would get the old build back).

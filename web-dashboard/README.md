@@ -21,8 +21,8 @@ bun run ui:build      # cargo run -p aac-xtask -- build ui
 
 `leptos` is pinned to **=0.9.0-rc1** and the wasm-bindgen crates to the CLI wasm-pack downloads (0.2.130); the
 builder checks both locks and the wasm-pack version before it replaces the packaged UI. The release build uses
-`opt-level = "z"`, LTO and one codegen unit; the builder strips the wasm's `name` section (about 90% of a release
-build) with `leptos/build/strip-names.cjs`. `leptos/.cargo/config.toml` keeps WebAssembly tail calls and SIMD off
+`opt-level = "z"`, LTO and one codegen unit. The Rust builder removes the wasm's `name` custom section
+(about 90% of a release build) after wasm-bindgen. `leptos/.cargo/config.toml` keeps WebAssembly tail calls and SIMD off
 (WebKit bug 325447 crashed iOS 27 on tail calls). The builder stages `public/` into `dist/ui/`, the runtime into
 `pkg/<buildId>/` (named after the wasm's hash, cached forever), `app/index.html` (the frame page, naming that
 runtime and its stylesheet by content), `app/app.css` and the mono font, stamps the service worker with the shell
