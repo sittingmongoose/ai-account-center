@@ -107,6 +107,70 @@ pub(super) fn attention(registry: &Registry, now: i64) -> LoginAttention {
             .iter()
             .filter(|entry| logins::ending_soon(entry.expires_at.as_deref(), now))
             .count(),
-        unapplied: 0,
+        unapplied: registry
+            .logins
+            .iter()
+            .filter(|entry| entry.kind == CredentialKind::ClaudeToken)
+            .flat_map(|entry| &entry.holders)
+            .filter(|holder| {
+                holder.seen == "seen"
+                    && holder.fingerprint.is_some()
+                    && holder.profiles.as_ref().is_some_and(|profiles| {
+                        profiles.iter().all(|profile| {
+                            matches!(profile.state.as_str(), "not-applied" | "other-token")
+                        })
+                    })
+            })
+            .count(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn login_attention_counts_only_verified_unused_claude_copies() {
+        let registry = json!({
+            "version": 1,
+            "checkedAt": null,
+            "logins": [{
+                "loginId": "01234567",
+                "kind": "claude-token",
+                "provider": "claude",
+                "account": "claude:fixture",
+                "fingerprint": "sha256:0000000000000000",
+                "expiresAt": null,
+                "createdAt": "2026-12-02T00:00:00Z",
+                "holders": [{
+                    "computer": "ubuntu",
+                    "fingerprint": "sha256:0000000000000000",
+                    "deliveredAt": "2026-12-02T00:00:00Z",
+                    "seen": "seen"
+                }]
+            }]
+        });
+        let warnings = |registry: &serde_json::Value| {
+            let parsed = Registry::parse(registry.to_string().as_bytes()).expect("fixture registry");
+            attention(&parsed, 1_796_169_600_000).unapplied
+        };
+        assert_eq!(warnings(&registry), 0);
+        for (state, expected) in [
+            ("not-applied", 1),
+            ("other-token", 1),
+            ("applied", 0),
+            ("unreadable", 0),
+        ] {
+            let mut checked = registry.clone();
+            checked["logins"][0]["holders"][0]["profiles"] =
+                json!([{"name": "fixture", "state": state}]);
+            assert_eq!(warnings(&checked), expected);
+        }
+        let mut empty = registry;
+        empty["logins"][0]["holders"][0]["profiles"] = json!([]);
+        assert_eq!(warnings(&empty), 1);
+        empty["logins"][0]["holders"][0]["seen"] = json!("wrong-computer");
+        assert_eq!(warnings(&empty), 0);
     }
 }

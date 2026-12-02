@@ -692,11 +692,14 @@ impl StoreHost {
 
     fn call_blocking(&self, method: &str, args: &str) -> Result<String, String> {
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if method == "recordLoginEvents" {
+                self.read_ready()?;
+                return self.record_login_events(args);
+            }
             self.wait_ready();
             match method {
                 "open" => self.open_idempotent(args),
                 "recordDashboard" => self.record_dashboard(args),
-                "recordLoginEvents" => self.record_login_events(args),
                 "hostJobs" => Ok(self.jobs_json()),
                 "hostIdentity" => Ok(aac_store::build_identity().to_string()),
                 "activityPricingFacts" => self.pricing_facts_json(),

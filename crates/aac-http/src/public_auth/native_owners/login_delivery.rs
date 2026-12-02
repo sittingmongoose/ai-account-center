@@ -31,7 +31,7 @@ use crate::{
 };
 use aac_api::login_delivery::{
     DELIVERY_VIEW_VERSION, DeliveredLogin, DeliveryAccount, DeliveryComputer, DeliveryKind,
-    DeliveryReceipt, DeliveryResult, DeliveryView, LoginHolder,
+    DeliveryReceipt, DeliveryResult, DeliveryView, LoginHolder, ProfileUse,
 };
 use aac_core::Cause;
 use aac_files::credential::{self, Kind, Refusal};
@@ -234,6 +234,10 @@ pub(super) struct Holder {
     /// What the last contact found: `seen`, `unreadable`, `unchecked`, `other-account` or
     /// `wrong-computer`.
     pub(super) seen: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) profiles: Option<Vec<ProfileUse>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) applied_fingerprints: BTreeMap<String, String>,
 }
 
 impl Registry {
@@ -341,17 +345,19 @@ impl Entry {
 
     /// Record what a computer holds now (a delivery, or a check that read it).
     fn hold(&mut self, computer: &str, fingerprint: Option<&str>, at: &str, seen: &str) {
-        let delivered_at = match self.holder(computer) {
-            Some(h) if h.fingerprint.as_deref() == fingerprint && fingerprint.is_some() => {
-                h.delivered_at.clone()
-            }
-            _ => at.to_owned(),
-        };
+        let previous = self.holder(computer);
+        let same_generation =
+            previous.filter(|h| h.fingerprint.as_deref() == fingerprint && fingerprint.is_some());
+        let delivered_at = same_generation.map_or_else(|| at.to_owned(), |h| h.delivered_at.clone());
         let holder = Holder {
             computer: computer.to_owned(),
             fingerprint: fingerprint.map(str::to_owned),
             delivered_at,
             seen: seen.to_owned(),
+            profiles: same_generation.and_then(|h| h.profiles.clone()),
+            applied_fingerprints: previous
+                .map(|h| h.applied_fingerprints.clone())
+                .unwrap_or_default(),
         };
         self.holders.retain(|h| h.computer != computer);
         self.holders.push(holder);
@@ -1671,9 +1677,10 @@ async fn flush_activity(
     registry: &mut Registry,
     at: i64,
 ) {
-    if !registry.pending_events.is_empty()
-        && sink.record(&registry.pending_events).await
-    {
+    if !registry.pending_events.is_empty() {
+        if !sink.record(&registry.pending_events).await {
+            return;
+        }
         let mut saved = registry.clone();
         saved.pending_events.clear();
         if tokio::task::spawn_blocking({
@@ -2094,6 +2101,67 @@ mod tests {
         assert_eq!(records[0].transition, Transition::Removed);
         assert_eq!(records[0].fact.fingerprint, fp(TOKEN));
         assert_eq!(records[0].fact.expires_at, prior.expires_at);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn login_outbox_survives_a_store_failure_and_clears_after_acknowledgement() {
+        use crate::{
+            public_auth::{DashboardEvents, HubCache},
+            store_host::{StoreBoot, StoreHost},
+        };
+        use std::sync::Arc;
+
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().canonicalize().unwrap();
+        let (native, jobs) = NativeOwners::start(
+            path.clone(),
+            Default::default(),
+            HubCache::default(),
+            DashboardEvents(tokio::sync::broadcast::channel(4).0),
+            Default::default(),
+            Arc::new(crate::agent_transport::Agents::with_default(path.clone(), true)),
+        )
+        .unwrap();
+        let (store, _) = read_registry(&native).unwrap();
+        let store = Arc::new(store);
+        let fake = Fake::new(&["ubuntu", "nas1"]);
+        let known = known();
+        let mut registry = enrolled(&fake, &known).await;
+        let put = parse_put(&put_body(TOKEN, &["ubuntu"]), &accounts(), &known).unwrap();
+        let receipt = deliver(&fake, &mut registry, &known, put, AT).await.unwrap();
+        let records = activity::receipt_records(
+            None, &registry, &receipt, "abcdef0123456789abcdef0123456789", AT,
+        );
+        registry.pending_events = records.clone();
+        save_registry(&store, &registry).unwrap();
+
+        let boot = |dir| StoreBoot {
+            binding_identity: aac_store::build_identity(),
+            dir,
+            retention_days: 0,
+            cache_bytes: None,
+            activity_retention_days: None,
+            snapshot_directory: None,
+            share_backup_dir: None,
+            share_backup_off: true,
+        };
+        let blocked = path.join("blocked");
+        std::fs::write(&blocked, b"fixture").unwrap();
+        let failed = StoreHost::new(boot(blocked));
+        failed.open_at_boot();
+        flush_activity(&LoginEventSink::Private(failed), &store, &mut registry, AT).await;
+        assert_eq!(load_registry(&path).unwrap().pending_events, records);
+
+        let healthy = StoreHost::new(boot(path.join("store")));
+        healthy.open_at_boot();
+        flush_activity(&LoginEventSink::Private(healthy.clone()), &store, &mut registry, AT).await;
+        assert!(load_registry(&path).unwrap().pending_events.is_empty());
+        let engine = healthy.engine_for_test().unwrap();
+        assert_eq!(aac_store::logins::record(&engine, &records).unwrap(), 0);
+        drop(engine);
+        healthy.close_engine();
+        jobs.stop().await;
     }
 
     #[tokio::test]

@@ -121,14 +121,18 @@ enum LoginEventSink {
 
 impl LoginEventSink {
     async fn record(&self, records: &[aac_store::logins::Record]) -> bool {
-        match self {
-            Self::Public(host) => match host.upgrade() {
-                Some(host) => host.record_login_events(records).await,
-                None => false,
-            },
-            #[cfg(unix)]
-            Self::Private(store) => store.submit_login_events(records).await,
-        }
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            match self {
+                Self::Public(host) => match host.upgrade() {
+                    Some(host) => host.record_login_events(records).await,
+                    None => false,
+                },
+                #[cfg(unix)]
+                Self::Private(store) => store.submit_login_events(records).await,
+            }
+        })
+        .await
+        .unwrap_or(false)
     }
 }
 

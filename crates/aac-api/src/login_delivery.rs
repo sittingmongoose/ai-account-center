@@ -163,6 +163,16 @@ pub struct ProfileUse {
     pub state: String,
 }
 
+#[allow(missing_docs)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ProfileUse {
+    #[serde(deserialize_with = "nullable")]
+    pub name: String,
+    #[serde(deserialize_with = "nullable")]
+    pub state: String,
+}
+
 /// The answer to one delivery, copy or removal: one result per computer. Never a secret.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default, rename_all = "camelCase")]

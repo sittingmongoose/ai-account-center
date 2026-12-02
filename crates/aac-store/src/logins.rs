@@ -84,8 +84,17 @@ pub fn account_key(account: &str) -> String {
 
 pub fn ending_soon(expires_at: Option<&str>, now: i64) -> bool {
     expires_at
-        .and_then(aac_num::ecma::parse_instant)
+        .and_then(end_ms)
         .is_some_and(|end| end > now && end <= now.saturating_add(WINDOW_MS))
+}
+
+fn end_ms(stamp: &str) -> Option<i64> {
+    if stamp.len() != 20 || !stamp.is_ascii() || !stamp.ends_with('Z') {
+        return None;
+    }
+    let at = aac_num::ecma::parse_instant(stamp)?;
+    let canonical = aac_num::ecma::to_iso_string(at)?;
+    (canonical.get(..19) == stamp.get(..19)).then_some(at)
 }
 
 impl Fact {
@@ -101,11 +110,7 @@ impl Fact {
                 .fingerprint
                 .strip_prefix("sha256:")
                 .is_some_and(|fp| hex(fp, 16))
-            && self.expires_at.as_deref().is_none_or(|stamp| {
-                stamp.len() == 20
-                    && stamp.ends_with('Z')
-                    && aac_num::ecma::parse_instant(stamp).is_some()
-            })
+            && self.expires_at.as_deref().is_none_or(|stamp| end_ms(stamp).is_some())
     }
 }
 
