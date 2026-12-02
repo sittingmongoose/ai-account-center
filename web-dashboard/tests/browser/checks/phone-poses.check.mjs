@@ -1,12 +1,13 @@
 // The production phone pass's layout misses (2026-12-02-audit DEVICE-PROD.md) at the real poses: iPhone portrait and
 // landscape, the Duo open upright (669x869) and open on its side (951x669), plus the folded rails.
-//   M3: Scoreboard "By model and effort" two cards across: each model heading spans the row above its own efforts.
+//   M3: Scoreboard "By model and effort" two cards across: each model heading spans the row above its own efforts,
+//       and a known pair of efforts shares a line, the second on the right.
 //   M4: the same table in the wide layout fits its card with no clipped word; past the card it scrolls with the
-//       Model and effort column held at the left.
+//       Model and effort column held at the left; no word in it splits across lines ("Recommended").
 //   M5: an open Status thread sheet reaches the screen's bottom; nothing unscrimmed paints over the page or the rail.
 //   Lead items: an empty meter cell says "Not reported" after a good read, "Unavailable" after a failed one (and the
-//   legend says what Not reported means); the rail layouts show
-//   the header's freshness words.
+//   legend says what Not reported means); the rail layouts show the header's freshness in one line, live and with
+//   the real "Account data unavailable" lead, down to the 375 pt iPhone rail, with no rail scrolling.
 // Synthetic data only, answered in the page.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -24,6 +25,30 @@ const POSE = {
 	duoFoldedTurned: { name: 'duo-folded-turned', w: 678, h: 466, safe: '0,84,34,0', duo: true },
 	duoOpenUpright: { name: 'duo-open-upright', w: 669, h: 869, safe: '0,0,34,0', duo: true },
 	duoOpenLandscape: { name: 'duo-open-landscape', w: 951, h: 669, safe: '0,84,34,0', duo: true },
+	// The shortest rail: a 375 pt iPhone (mini, X, XS) on its side.
+	iphoneShortLandscape: { name: 'iphone-short-landscape', w: 812, h: 375, safe: '0,50,21,50', duo: false },
+};
+
+/** Model mark images in `sel` that failed to load (a missing asset draws the broken-image placeholder). */
+const brokenMarks = (sel) => [...document.querySelectorAll(`${sel} img`)].filter((i) => i.getClientRects().length && (!i.complete || i.naturalWidth === 0)).map((i) => i.getAttribute('src'));
+
+/** Words in the table's cells that break across lines ("Recommende" / "d"): dense layouts never split a word. */
+const splitWords = () => {
+	const out = [];
+	const box = document.querySelector('.sb-matrix');
+	const walker = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);
+	for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+		if (!n.parentElement.getClientRects().length) continue;
+		const text = n.textContent;
+		for (const m of text.matchAll(/\S+/g)) {
+			const range = document.createRange();
+			range.setStart(n, m.index);
+			range.setEnd(n, m.index + m[0].length);
+			const tops = new Set([...range.getClientRects()].filter((r) => r.width > 0).map((r) => Math.round(r.top)));
+			if (tops.size > 1) out.push(m[0]);
+		}
+	}
+	return out;
 };
 
 async function poseContext(t, p) {
@@ -71,7 +96,8 @@ function prodBoard(extraJobs = 0) {
 			tests: cell('recommended', 'Recommended', ['passed blind review 4 of 5']), research: cell('recommended', 'Recommended', ['5 of 10', 'benchmark']),
 		}, null),
 		row(base, 'deepseek/deepseek-v4.1-flash|opencode|high', 'DeepSeek V4.1 Flash', 'high', 69, { research: NED(4) }, null),
-		row(base, 'openai/gpt-6.1-sol|codex|high', 'Sol 6.1', 'high', 33, { fix: cell('recommended', 'Recommended', ['10 of 14']) }, 'openai'),
+		// The shipped board marks GPT and Codex rows with the codex mark (there is no openai image).
+		row(base, 'openai/gpt-6.1-sol|codex|high', 'Sol 6.1', 'high', 33, { fix: cell('recommended', 'Recommended', ['10 of 14']) }, 'codex'),
 	].map((m) => ({ ...m, cells: fill(m.cells) }));
 	const keys = {
 		[models[0].key]: K('anthropic', 0, 2, 2), [models[1].key]: K('anthropic', 0, 3, 9), [models[2].key]: K('anthropic', 0, 4, 820),
@@ -185,13 +211,25 @@ const sheetFloor = () => {
 
 export const tests = {
 	async 'phone poses: Scoreboard model headings sit above their own efforts (M3)'(t) {
-		for (const p of [POSE.iphonePortrait, POSE.iphoneLandscape, POSE.duoOpenUpright]) {
+		for (const p of [POSE.iphonePortrait, { ...POSE.iphoneLandscape, twoAcross: true }, { ...POSE.duoOpenUpright, twoAcross: true }]) {
 			await t.step(p.name, async () => {
 				await poseContext(t, p);
 				await openBoard(t, p, prodBoard());
 				const facts = await t.page.evaluate(listOrder);
 				await t.check(`${p.name}: the list layout shows`, !!facts, 'the .sb-models list is hidden at this pose', { hard: true });
 				await t.check(`${p.name}: the grouped list has model headings`, facts.models.length >= 2, JSON.stringify(facts));
+				await t.equal(`${p.name}: no model mark is a broken image`, (await t.page.evaluate(brokenMarks, '.sb-models')).join(' | '), '');
+				if (p.twoAcross) {
+					// Two across: Opus 5.5's low and medium efforts share the first line, medium on the right.
+					const opus = facts.models.find((m) => m.name.startsWith('Opus 5.5'));
+					const [low, medium] = opus?.rows ?? [];
+					await t.equal(`${p.name}: the list has two columns`, facts.columns, 2);
+					await t.check(`${p.name}: Opus 5.5 low and medium share a line, medium on the right`,
+						!!low && !!medium && /^low/i.test(low.effort ?? '') && /^medium/i.test(medium.effort ?? '') && medium.left > low.left + 40
+							// The same line: the cards overlap vertically for most of the shorter one (the selected card sits 4 px in).
+							&& Math.min(low.bottom, medium.bottom) - Math.max(low.top, medium.top) >= 0.8 * Math.min(low.bottom - low.top, medium.bottom - medium.top),
+						JSON.stringify(opus));
+				}
 				for (const m of facts.models) {
 					const where = JSON.stringify(m);
 					await t.check(`${p.name}: ${m.name} heading spans the list from its left edge`, Math.abs(m.left - facts.listLeft) <= 1 && Math.abs(m.right - facts.listRight) <= 1, where);
@@ -250,6 +288,8 @@ export const tests = {
 			return one <= room;
 		}).map((n) => n.textContent));
 		await t.check('duo-open-landscape: verdict notes break only between their parts (or inside a part wider than its column)', broken.length === 0, broken.join(' | '));
+		await t.equal('duo-open-landscape: no word in the table splits across lines', (await t.page.evaluate(splitWords)).join(' | '), '');
+		await t.equal('duo-open-landscape: no model mark is a broken image', (await t.page.evaluate(brokenMarks, '.sb-matrix')).join(' | '), '');
 		await t.page.evaluate(() => document.querySelector('.sb-matrix').scrollIntoView({ block: 'start' }));
 		await t.page.waitForTimeout(150);
 		await t.shot('m4-duo-open-landscape', 'M4 Duo open landscape: the five-job table fits its card');
@@ -281,6 +321,8 @@ export const tests = {
 		await t.check('nine jobs: the table scrolls sideways', held.wider && held.scrolled > 0, JSON.stringify(held).slice(0, 300));
 		await t.check('nine jobs: every row name stays at the card edge after scrolling', held.names.length > 0 && held.names.every((n) => Math.abs(n.left - held.left) <= 1.5 && n.top), JSON.stringify(held).slice(0, 400));
 		await t.check('nine jobs: the family and model headings stay in view after scrolling', held.heads.length > 0 && held.heads.every((h) => h.left >= held.left - 0.5 && h.left <= held.left + 24), JSON.stringify(held.heads));
+		// Scrolling tables give each job room for its longest verdict, so "Recommended" never splits.
+		await t.equal('nine jobs: no word in the table splits across lines', (await t.page.evaluate(splitWords)).join(' | '), '');
 		await t.page.evaluate(() => document.querySelector('.sb-matrix').scrollIntoView({ block: 'start' }));
 		await t.shot('m4-duo-open-landscape-scrolled', 'M4 nine jobs, scrolled to the end: the Model and effort column stays');
 	},
@@ -365,39 +407,67 @@ export const tests = {
 	},
 
 	async 'phone poses: the rail shows the header freshness'(t) {
-		for (const p of [POSE.duoFolded, POSE.duoFoldedTurned, POSE.duoOpenLandscape, POSE.iphoneLandscape]) {
-			await t.step(p.name, async () => {
+		// Live: the fixture's reading. Unavailable: the same accounts with an unreadable reading time, which the native
+		// server serves as is and the header reads as its real "Account data unavailable" lead (a missing time the kit's
+		// builder would fill with now); the rail shows it as one word.
+		const states = [
+			{ name: 'live', data: () => homeAccounts(), header: /Updated/ },
+			{ name: 'unavailable', data: () => ({ ...homeAccounts(), updatedAt: 'unknown' }), header: /Account data unavailable/ },
+		];
+		const poses = [POSE.duoFolded, POSE.duoFoldedTurned, POSE.duoOpenLandscape, POSE.iphoneLandscape, POSE.iphoneShortLandscape];
+		for (const st of states) for (const p of poses) {
+			await t.step(`${p.name} ${st.name}`, async () => {
+				const tag = `${p.name} ${st.name}`;
 				await poseContext(t, p);
-				await t.app.stub('/api/accounts/dashboard', homeAccounts());
+				await t.app.stub('/api/accounts/dashboard', st.data());
 				await t.app.stub('/api/claude/desktop-profiles', homeProfiles());
 				await t.app.open({ page: 'home', query: `safe=${p.safe}` });
-				await t.until('Home drew its rows', () => document.querySelectorAll('.route:not([hidden]) .hrow').length >= 5, null, { timeout: 45000, hard: true });
-				await t.until('the header has a reading time', () => !!document.querySelector('.topbar .status-line b'), null, { timeout: 15000 });
+				await t.until(`the header says ${st.header}`, (src) => new RegExp(src).test(document.querySelector('.topbar .status-line')?.textContent ?? ''), st.header.source, { timeout: 45000, hard: true });
+				if (st.name === 'live') await t.until('the header has a reading time', () => !!document.querySelector('.topbar .status-line b'), null, { timeout: 15000 });
 				const f = await t.page.evaluate(() => {
 					const html = document.documentElement;
 					const rail = document.querySelector('.rail');
 					const fresh = rail?.querySelector('.rail-fresh');
-					const box = (el) => { const r = el.getBoundingClientRect(); return { x: r.left, y: r.top, r: r.right, b: r.bottom }; };
+					const box = (el) => { const r = el.getBoundingClientRect(); return { x: r.left, y: r.top, r: r.right, b: r.bottom, h: r.height }; };
 					const header = document.querySelector('.topbar .status-line')?.textContent.replace(/\s+/g, ' ').trim() ?? '';
 					if (!fresh || !fresh.getClientRects().length) return { chrome: html.dataset.chrome, header, shown: false };
-					const controls = [...rail.querySelectorAll('a, button')].map(box);
+					const controls = [...rail.querySelectorAll('a, button')].filter((c) => c.getClientRects().length);
 					const fb = box(fresh);
 					const words = fresh.innerText.replace(/\s+/g, ' ').trim();
+					// Lines of text: the tops of the words' boxes, a line apart (the dot is not text).
+					const tops = [];
+					const walker = document.createTreeWalker(fresh, NodeFilter.SHOW_TEXT);
+					for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+						const range = document.createRange();
+						range.selectNodeContents(n);
+						for (const r of range.getClientRects()) if (r.width > 0 && r.height > 0) tops.push(r.top);
+					}
+					const lines = tops.sort((a, b) => a - b).filter((y, i, a) => i === 0 || y - a[i - 1] > 4).length;
+					const account = rail.querySelector('button[aria-label="Account"]');
+					const safeBottom = parseFloat(getComputedStyle(html).getPropertyValue('--safe-bottom')) || 0;
 					return {
-						chrome: html.dataset.chrome, header, shown: true, label: fresh.getAttribute('aria-label'), words, fb,
+						chrome: html.dataset.chrome, header, shown: true, label: fresh.getAttribute('aria-label'), words, fb, lines,
+						clipped: fresh.scrollWidth > fresh.clientWidth + 0.5,
 						rail: box(rail), reserve: parseFloat(getComputedStyle(html).getPropertyValue('--rail-reserve')) || 0,
-						overlaps: controls.filter((c) => c.x < fb.r && c.r > fb.x && c.y < fb.b && c.b > fb.y).length,
-						railFits: rail.scrollHeight <= rail.clientHeight + 1, h: innerHeight,
+						overlaps: controls.map(box).filter((c) => c.x < fb.r && c.r > fb.x && c.y < fb.b && c.b > fb.y).length,
+						railFits: rail.scrollHeight <= rail.clientHeight + 1, h: innerHeight, safeBottom,
+						account: account && box(account),
+						smallest: Math.min(...controls.map((c) => Math.min(c.getBoundingClientRect().width, c.getBoundingClientRect().height))),
 					};
 				});
-				await t.check(`${p.name}: a rail layout`, f.chrome === 'rail', JSON.stringify(f), { hard: true });
-				await t.check(`${p.name}: the rail shows a freshness line`, f.shown, JSON.stringify(f), { hard: true });
-				await t.equal(`${p.name}: its name is the header's sentence`, f.label, f.header);
-				await t.check(`${p.name}: its words come from the header`, f.words.split(' ').every((w) => f.header.includes(w)), `${f.words} / ${f.header}`);
-				await t.check(`${p.name}: clear of the clock cluster`, f.fb.y >= Math.max(f.reserve, 0) + 8, JSON.stringify(f));
-				await t.check(`${p.name}: inside the rail, off its buttons and above the bottom corner`, f.fb.x >= f.rail.x - 0.5 && f.fb.r <= f.rail.r + 0.5 && f.overlaps === 0 && f.fb.b <= f.h - 40, JSON.stringify(f));
-				await t.check(`${p.name}: every rail control still fits without scrolling`, f.railFits, JSON.stringify(f));
-				await t.crop(`rail-fresh-${p.name}`, '.rail', `${p.name}: the rail with its freshness line`);
+				const facts = JSON.stringify(f);
+				await t.check(`${tag}: a rail layout`, f.chrome === 'rail', facts, { hard: true });
+				await t.check(`${tag}: the rail shows a freshness line`, f.shown, facts, { hard: true });
+				await t.equal(`${tag}: its name is the header's sentence`, f.label, f.header);
+				await t.check(`${tag}: its words come from the header`, f.words.split(' ').every((w) => f.header.toLowerCase().includes(w.toLowerCase())), `${f.words} / ${f.header}`);
+				if (st.name === 'unavailable') await t.equal(`${tag}: the rail says Unavailable`, f.words, 'Unavailable');
+				await t.check(`${tag}: one line, nothing clipped`, f.lines === 1 && !f.clipped && f.fb.h <= 14, facts);
+				await t.check(`${tag}: clear of the clock cluster`, f.fb.y >= Math.max(f.reserve, 0) + 8, facts);
+				await t.check(`${tag}: inside the rail, off its buttons and above the bottom corner`, f.fb.x >= f.rail.x - 0.5 && f.fb.r <= f.rail.r + 0.5 && f.overlaps === 0 && f.fb.b <= f.h - 40, facts);
+				await t.check(`${tag}: every rail control still fits without scrolling`, f.railFits, facts);
+				await t.check(`${tag}: Account sits above the safe inset`, !!f.account && f.account.b <= f.h - f.safeBottom + 0.5 && f.account.y >= 0, facts);
+				await t.check(`${tag}: the rail's touch targets keep their size (38 pt or more)`, f.smallest >= 38 - 0.5, facts);
+				await t.crop(`rail-fresh-${p.name}-${st.name}`, '.rail', `${tag}: the rail with its freshness line`);
 			});
 		}
 	},

@@ -372,11 +372,12 @@ textarea.note::placeholder { color: var(--ink-4); }
 /* The rail's freshness, the header line's words for layouts without a header: one line just above Refresh (clear of
    the clock cluster at the rail's top and of the screen's corners), in the slack the rail already had above its tools
    (18 pt folded upright), so no rail scrolls. A live reading shows its dot and time ("1m ago"); any other state its
-   dot and word ("old reading", "Offline"). The whole sentence is its name. */
-.rail-fresh { width: 60px; display: flex; align-items: center; justify-content: center; gap: 3px; text-align: center;
-  font-size: 9.5px; line-height: 1.15; color: var(--ink-2); font-weight: 560; font-variation-settings: 'wght' 560; }
-.rail-fresh .rf-w { display: inline-flex; align-items: center; justify-content: center; gap: 3px; }
-.rail-fresh .rf-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; color: var(--good-text); flex: none; }
+   dot and word ("old reading", "Offline", "Unavailable"). Always one line: the longest word, "Unavailable", is 51 px
+   in the rail's font, so with its 5 px dot it fits the 60 px slot. The whole sentence is its name. */
+.rail-fresh { width: 60px; display: flex; align-items: center; justify-content: center; gap: 2px; text-align: center;
+  font-size: 9.5px; line-height: 1; white-space: nowrap; color: var(--ink-2); font-weight: 560; font-variation-settings: 'wght' 560; }
+.rail-fresh .rf-w { display: inline-flex; align-items: center; justify-content: center; gap: 2px; }
+.rail-fresh .rf-dot { width: 5px; height: 5px; border-radius: 50%; background: currentColor; color: var(--good-text); flex: none; }
 .rail-fresh[data-state='old'] .rf-dot, .rail-fresh[data-state='busy'] .rf-dot { color: var(--warn-text); }
 .rail-fresh[data-state='off'] .rf-dot { color: var(--crit-text); }
 .rail-fresh[data-state='off'] .rf-w { color: var(--crit-text); }
@@ -391,12 +392,13 @@ textarea.note::placeholder { color: var(--ink-4); }
   :root[data-chrome='rail'] .rail a { min-height: 44px; }
   :root[data-chrome='rail'] .rail .rail-tools { gap: 6px; }
 }
-/* A short screen (an iPhone on its side, 402 pt) fits every tab and button without scrolling the rail. */
+/* A short screen (an iPhone on its side, 402 or 375 pt) fits every tab, button and the freshness line without
+   scrolling the rail: the tabs and buttons keep their size and only the gaps close up. */
 @media (max-height: 430px) {
-  :root[data-chrome='rail'] .rail { gap: 2px; }
+  :root[data-chrome='rail'] .rail { gap: 1px; }
   :root[data-chrome='rail'] .rail a { min-height: 40px; gap: 2px; }
   :root[data-chrome='rail'] .rail a .ic { width: 18px; height: 18px; }
-  :root[data-chrome='rail'] .rail .rail-tools { gap: 4px; }
+  :root[data-chrome='rail'] .rail .rail-tools { gap: 2px; }
   :root[data-chrome='rail'] .rail .icon-btn { width: 38px; height: 38px; }
 }
 
@@ -785,10 +787,11 @@ textarea.note::placeholder { color: var(--ink-4); }
 .runs-col { text-align: right; font-variant-numeric: tabular-nums; color: var(--ink-2); white-space: nowrap; }
 /* Below desktop (the Duo open on its side, a small laptop window) the table fits its card: fixed columns, the Model
    and effort column 168 px, Pass 60 px and the jobs sharing the rest, words wrapping inside their cells (DEVICE-PROD
-   M4). Only when each job would get less than 92 px does the table grow past the card; it then scrolls sideways with
-   the Model and effort column held at the left, so a row never loses its name. */
+   M4). Only when each job would get less than 108 px does the table grow past the card; it then scrolls sideways with
+   the Model and effort column held at the left, so a row never loses its name. 108 px is the longest verdict,
+   "Recommended" (95 px at 13 px, weight 640), plus the cell's 12 px of padding, so a verdict word never splits. */
 @container content (min-width: 760px) and (max-width: 1279.98px) {
-  .sb-matrix table { table-layout: fixed; min-width: calc(168px + 60px + var(--sb-jobs, 5) * 92px); }
+  .sb-matrix table { table-layout: fixed; min-width: calc(168px + 60px + var(--sb-jobs, 5) * 108px); }
   .sb-matrix th:first-child { width: 168px; }
   .sb-matrix th.num-col { width: 60px; }
   /* The Last run and Runs columns stay in the table at no width (hidden with display: none, the family lines' colspan

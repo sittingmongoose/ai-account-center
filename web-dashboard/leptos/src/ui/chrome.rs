@@ -225,13 +225,20 @@ fn rail_freshness(ctx: FrameCtx) -> impl IntoView {
     }
 }
 
-/// The rail's state and word for a lead ("Updated" or another first word) and whether the reading is live.
+/// The rail's state and word for a lead ("Updated" or another first word) and whether the reading is live. The rail is
+/// 60 pt wide and has room for one line, so a longer lead shows one word: "Account data unavailable" is "Unavailable",
+/// and any other lead of several words its last word, capitalized. The header's whole sentence stays its name.
 pub(crate) fn rail_fresh_words(lead: &str, live: bool) -> (&'static str, String) {
     match (lead, live) {
         ("Updated", true) => ("live", "live".into()),
         ("Updated", false) => ("old", "old reading".into()),
         ("Refreshing", _) => ("busy", "Refreshing".into()),
-        (other, _) => ("off", other.to_string()),
+        (other, _) => {
+            let last = other.split_whitespace().last().unwrap_or("");
+            let mut word: String = last.chars().take(1).flat_map(char::to_uppercase).collect();
+            word.extend(last.chars().skip(1));
+            ("off", word)
+        }
     }
 }
 
@@ -448,6 +455,12 @@ mod tests {
             rail_fresh_words("Refreshing", true),
             ("busy", "Refreshing".to_string())
         );
+        // One line on a 60 pt rail: the unavailable lead shows its last word.
+        assert_eq!(
+            rail_fresh_words("Account data unavailable", false),
+            ("off", "Unavailable".to_string())
+        );
+        assert_eq!(rail_fresh_words("", false), ("off", String::new()));
     }
 
     #[test]
