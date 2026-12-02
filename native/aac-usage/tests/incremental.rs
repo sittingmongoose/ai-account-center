@@ -1224,3 +1224,407 @@ fn unterminated_trailing_jsonl_line_delivers_message_once_when_complete() {
         pass3["messages"]
     );
 }
+
+#[test]
+fn unreached_old_files_past_message_cap_do_not_settle_and_deliver_once() {
+    use std::collections::HashSet;
+    use std::io::Write as _;
+
+    const CAP: usize = 8_389_552;
+    const KINDS: [&str; 3] = ["claude", "codex", "omp"];
+
+    let now = std::time::SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock")
+        .as_millis() as i64;
+    let old_ms = now - 10 * 86_400_000;
+    let settled_before = now - 3 * 86_400_000;
+    let slot = now as u64 / aac_usage::collector::SETTLED_CHECK_MS;
+
+    let home = tempfile::tempdir().expect("temp home");
+    let ccs = tempfile::tempdir().expect("temp ccs");
+    let h = home.path();
+    let write_old = |path: &Path, body: &str| {
+        fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        let mut f = fs::File::create(path).expect("create");
+        f.write_all(body.as_bytes()).expect("write");
+        f.set_modified(UNIX_EPOCH + Duration::from_millis(old_ms as u64))
+            .expect("mtime");
+    };
+    let iso = aac_usage::util::iso_from_ms;
+
+    // 30 Claude files x 700 lines = 21,000 (> 20,000 page cap), plus 3 Codex x 50 and 3 omp x 50:
+    // page 1 hits the 20,000-message cap inside Claude, leaving unreached old files in Claude,
+    // Codex, and omp whose first message was never reached.
+    let mut expected = 0usize;
+    for f in 0..30usize {
+        let mut body = String::new();
+        for l in 0..700usize {
+            let at = old_ms - (f as i64 * 1000) - (l as i64 * 10);
+            body.push_str(
+                &(json!({
+                    "type": "assistant",
+                    "timestamp": iso(at),
+                    "sessionId": format!("s-{f}"),
+                    "cwd": "/home/fixture/work",
+                    "requestId": format!("req-{f}-{l}"),
+                    "message": {
+                        "id": format!("msg-{f}-{l}"),
+                        "role": "assistant",
+                        "model": "claude-sonnet-5",
+                        "content": [{"type": "text", "text": "ok"}],
+                        "usage": {
+                            "input_tokens": 10,
+                            "output_tokens": 2,
+                            "cache_read_input_tokens": 0,
+                            "cache_creation_input_tokens": 0
+                        }
+                    }
+                })
+                .to_string()
+                    + "\n"),
+            );
+            expected += 1;
+        }
+        write_old(
+            &h.join(format!(".claude/projects/proj-{:02}/sess-{f:05}.jsonl", f % 8)),
+            &body,
+        );
+    }
+    for f in 0..3usize {
+        let mut body = format!(
+            "{}\n{}\n",
+            json!({"type": "session_meta", "payload": {"id": format!("codex-{f}"), "model_provider": "openai"}}),
+            json!({"type": "turn_context", "payload": {"model": "gpt-6.1-sol"}})
+        );
+        for l in 1..=50usize {
+            let at = old_ms - (f as i64 * 1000) + (l as i64 * 10);
+            body.push_str(
+                &(json!({
+                    "timestamp": iso(at),
+                    "type": "event_msg",
+                    "payload": {
+                        "type": "token_count",
+                        "info": {"total_token_usage": {"input_tokens": l * 10, "output_tokens": l}}
+                    }
+                })
+                .to_string()
+                    + "\n"),
+            );
+            expected += 1;
+        }
+        write_old(
+            &h.join(format!(
+                ".codex/sessions/2026/11/20/rollout-2026-11-20T03-38-31-{f:08x}-b191-7a42-9bd9-c0b3dd7f3f33.jsonl"
+            )),
+            &body,
+        );
+    }
+    for f in 0..3usize {
+        let mut body = String::new();
+        for l in 0..50usize {
+            let at = old_ms - (f as i64 * 1000) - (l as i64 * 10);
+            body.push_str(
+                &(json!({
+                    "type": "message",
+                    "timestamp": iso(at),
+                    "message": {
+                        "role": "assistant",
+                        "model": "gpt-6",
+                        "provider": "openai",
+                        "content": "ok",
+                        "usage": {"input": 10, "output": 2, "cacheRead": 0, "cacheWrite": 0}
+                    }
+                })
+                .to_string()
+                    + "\n"),
+            );
+            expected += 1;
+        }
+        write_old(
+            &h.join(format!(".omp/agent/sessions/2026-11-20T10-00-00_f{f:05}.jsonl")),
+            &body,
+        );
+    }
+
+    let env = Env::from([
+        ("CCS_HOME".into(), ccs.path().to_string_lossy().into_owned()),
+        ("HOME".into(), h.to_string_lossy().into_owned()),
+        ("PATH".into(), String::new()),
+    ]);
+
+    let mut prints = serde_json::Map::new();
+    let build_req = |prints: &serde_json::Map<String, Value>| -> (Vec<u8>, usize) {
+        let mut store = json!({"settledBefore": {}, "settledSlot": slot});
+        let mut fps = serde_json::Map::new();
+        let mut half_paged_packed = 0usize;
+        for kind in KINDS {
+            store["settledBefore"][kind] = json!(settled_before);
+            let kind_prints = prints.get(kind).and_then(Value::as_object).cloned().unwrap_or_default();
+            let mut settled = serde_json::Map::new();
+            let mut open = serde_json::Map::new();
+            for (key, print) in kind_prints {
+                if aac_usage::collector::settled_print(&print, settled_before) {
+                    if print["msgThrough"].as_u64().is_some() && !print["msgHead"].is_string() {
+                        half_paged_packed += 1;
+                    }
+                    settled.insert(key, print);
+                } else {
+                    open.insert(key, print);
+                }
+            }
+            if !settled.is_empty() {
+                store["settledPacked"][kind] = json!(protocol::pack_settled(&settled).expect("pack"));
+            }
+            fps.insert(kind.into(), Value::Object(open));
+        }
+        fps.insert("_store".into(), store);
+        let req = json!({
+            "kinds": KINDS,
+            "minDateMs": 0,
+            "cwd": false,
+            "messages": true,
+            "fingerprints": fps
+        });
+        (req.to_string().into_bytes(), half_paged_packed)
+    };
+    let apply_answer = |prints: &mut serde_json::Map<String, Value>, answer: &Value| {
+        for kind in KINDS {
+            let Some(fps) = answer["kinds"][kind]["fingerprints"].as_object() else {
+                continue;
+            };
+            let entry = prints.entry(kind.to_owned()).or_insert_with(|| json!({}));
+            for (key, print) in fps {
+                if print["settledConfirmed"] == true {
+                    if let Some(prior) = entry.get_mut(key)
+                        && let Some(slot_val) = print.get("settledCheckedSlot")
+                    {
+                        prior["settledCheckedSlot"] = slot_val.clone();
+                    }
+                    continue;
+                }
+                entry[key] = print.clone();
+            }
+        }
+    };
+
+    let mut seen: HashSet<(String, String)> = HashSet::new();
+    let mut dups = 0usize;
+    let mut pages = 0usize;
+    loop {
+        pages += 1;
+        assert!(
+            pages <= 12,
+            "paging never finished (delivered {} of {expected})",
+            seen.len()
+        );
+        let (req, half_packed) = build_req(&prints);
+        assert_eq!(half_packed, 0, "a half-paged print was packed as settled");
+        let reply =
+            protocol::scan_persistent_bounded_bytes(protocol::parse_request(&req).expect("parse"), h, &env, CAP);
+        assert!(reply.len() <= CAP, "page {pages}: reply {} > cap {CAP}", reply.len());
+        let answer: Value = serde_json::from_slice(&reply).expect("decode");
+        let msgs = answer["messages"].as_array().cloned().unwrap_or_default();
+        for kind in KINDS {
+            if let Some(fps) = answer["kinds"][kind]["fingerprints"].as_object() {
+                for (key, print) in fps {
+                    if print["settledConfirmed"] == true {
+                        let prior = &prints[kind][key];
+                        assert!(
+                            !(prior["msgThrough"].as_u64().is_some() && !prior["msgHead"].is_string()),
+                            "half-paged {kind} {key} confirmed settled"
+                        );
+                    }
+                }
+            }
+        }
+        for m in &msgs {
+            let id = (
+                m["k"].as_str().expect("k").to_owned(),
+                m["key"].as_str().expect("key").to_owned(),
+            );
+            if !seen.insert(id) {
+                dups += 1;
+            }
+        }
+        apply_answer(&mut prints, &answer);
+        if pages == 1 {
+            // Unreached old files in every cut kind must have a headless cursor (msgThrough: 0)
+            // and remain unsettled so page 2 visits them.
+            for kind in KINDS {
+                let unsent: Vec<&Value> = prints[kind]
+                    .as_object()
+                    .expect("kind prints")
+                    .values()
+                    .filter(|p| !p["msgHead"].is_string())
+                    .collect();
+                assert!(!unsent.is_empty(), "expected unsent files in {kind} after page 1 cap");
+                for p in unsent {
+                    assert!(
+                        p["msgThrough"].as_u64().is_some(),
+                        "unreached {kind} print must carry msgThrough so it does not settle: {p}"
+                    );
+                    assert!(
+                        !aac_usage::collector::settled_print(p, settled_before),
+                        "unreached {kind} print must not settle before messages send: {p}"
+                    );
+                }
+            }
+        }
+        let half = KINDS
+            .iter()
+            .filter_map(|k| prints.get(*k).and_then(Value::as_object))
+            .flat_map(|m| m.values())
+            .filter(|p| !p["msgHead"].is_string())
+            .count();
+        if msgs.is_empty() && half == 0 {
+            break;
+        }
+    }
+    assert_eq!(dups, 0, "duplicated messages across pages");
+    assert_eq!(seen.len(), expected, "every usage line delivered once");
+
+    // Steady state: all 36 files settled with cursors, 0 messages, small reply.
+    let (req, _) = build_req(&prints);
+    let reply = protocol::scan_persistent_bounded_bytes(protocol::parse_request(&req).expect("parse"), h, &env, CAP);
+    let answer: Value = serde_json::from_slice(&reply).expect("decode steady");
+    assert_eq!(answer["messages"].as_array().map_or(0, Vec::len), 0);
+    assert!(reply.len() < CAP / 2);
+
+    // Pre-66 prints (no msgThrough/msgHead keys at all) must stay settled and skipped.
+    for kind in KINDS {
+        if let Some(m) = prints.get_mut(kind).and_then(Value::as_object_mut) {
+            for p in m.values_mut() {
+                let obj = p.as_object_mut().expect("obj");
+                obj.remove("msgThrough");
+                obj.remove("msgHead");
+            }
+        }
+    }
+    let (req, _) = build_req(&prints);
+    let reply = protocol::scan_persistent_bounded_bytes(protocol::parse_request(&req).expect("parse"), h, &env, CAP);
+    let answer: Value = serde_json::from_slice(&reply).expect("decode r65");
+    let confirmed: usize = KINDS
+        .iter()
+        .filter_map(|k| answer["kinds"][*k]["fingerprints"].as_object())
+        .flat_map(|m| m.values())
+        .filter(|p| p["settledConfirmed"] == true)
+        .count();
+    assert_eq!(confirmed, 36, "all 36 pre-66 settled prints must stay settledConfirmed");
+    assert_eq!(answer["messages"].as_array().map_or(0, Vec::len), 0);
+    assert!(reply.len() < CAP / 2);
+}
+
+#[test]
+fn bounded_bytes_hours_only_fallback_keeps_old_files_unsettled_until_messages_send() {
+    let now = std::time::SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock")
+        .as_millis() as i64;
+    let old_ms = now - 10 * 86_400_000;
+    let settled_before = now - 3 * 86_400_000;
+    let slot = now as u64 / aac_usage::collector::SETTLED_CHECK_MS;
+
+    let home = tempfile::tempdir().expect("temp home");
+    let ccs = tempfile::tempdir().expect("temp ccs");
+    let path = fixture(home.path());
+    let mut body = format!("{HEADER}\n{MODEL}\n");
+    for turn in 1..=5u64 {
+        let iso = aac_usage::util::iso_from_ms(old_ms + (turn as i64) * 1000);
+        let record = json!({
+            "timestamp": iso,
+            "type": "event_msg",
+            "payload": {
+                "type": "token_count",
+                "info": {"total_token_usage": {"input_tokens": turn * 100, "output_tokens": turn}}
+            }
+        });
+        body.push_str(&format!("{record}\n"));
+    }
+    fs::write(&path, &body).expect("write rollout");
+    fs::File::options()
+        .write(true)
+        .open(&path)
+        .expect("open rollout")
+        .set_modified(UNIX_EPOCH + Duration::from_millis(old_ms as u64))
+        .expect("set mtime");
+
+    let env = Env::from([
+        ("CCS_HOME".into(), ccs.path().to_string_lossy().into_owned()),
+        ("HOME".into(), home.path().to_string_lossy().into_owned()),
+        ("PATH".into(), String::new()),
+    ]);
+
+    // Pass 1: cap smaller than the hours-only reply forces bounded_bytes' hours-only fallback.
+    let req1 = protocol::parse_request(
+        json!({
+            "kinds": ["codex"],
+            "minDateMs": 0,
+            "cwd": false,
+            "messages": true,
+            "fingerprints": {"_store": {"settledBefore": {"codex": 0}, "settledSlot": slot}}
+        })
+        .to_string()
+        .as_bytes(),
+    )
+    .expect("req1");
+    let reply1 = protocol::scan_persistent_bounded_bytes(req1, home.path(), &env, 1);
+    let answer1: Value = serde_json::from_slice(&reply1).expect("answer1");
+    assert!(
+        answer1.get("messages").is_none(),
+        "tiny cap must trigger hours-only fallback: {answer1}"
+    );
+    let fp1 = print(&answer1);
+    assert_eq!(
+        fp1["msgThrough"].as_u64(),
+        Some(0),
+        "hours-only fallback must mark fresh print with msgThrough=0: {fp1}"
+    );
+    assert!(
+        fp1.get("msgHead").is_none(),
+        "hours-only fallback must keep fresh print headless: {fp1}"
+    );
+    assert!(
+        !aac_usage::collector::settled_print(fp1, settled_before),
+        "hours-only fallback print must not settle before messages send: {fp1}"
+    );
+
+    // Pass 2: with settledBefore active and normal cap, the headless print stays open and sends all 5 messages.
+    let fps1 = answer1["kinds"]["codex"]["fingerprints"].as_object().expect("fps1");
+    let mut settled = serde_json::Map::new();
+    let mut open = serde_json::Map::new();
+    for (k, p) in fps1 {
+        if aac_usage::collector::settled_print(p, settled_before) {
+            settled.insert(k.clone(), p.clone());
+        } else {
+            open.insert(k.clone(), p.clone());
+        }
+    }
+    assert!(settled.is_empty(), "fallback print must not pack as settled");
+    let req2 = protocol::parse_request(
+        json!({
+            "kinds": ["codex"],
+            "minDateMs": 0,
+            "cwd": false,
+            "messages": true,
+            "fingerprints": {
+                "_store": {"settledBefore": {"codex": settled_before}, "settledSlot": slot},
+                "codex": open
+            }
+        })
+        .to_string()
+        .as_bytes(),
+    )
+    .expect("req2");
+    let reply2 = protocol::scan_persistent_bounded_bytes(req2, home.path(), &env, 8_389_552);
+    let answer2: Value = serde_json::from_slice(&reply2).expect("answer2");
+    assert_eq!(
+        answer2["messages"].as_array().expect("p2 msgs").len(),
+        5,
+        "pass 2 must deliver all 5 messages once after fallback: {answer2}"
+    );
+    assert!(
+        print(&answer2)["msgHead"].is_string(),
+        "pass 2 must seal msgHead after delivering messages"
+    );
+}

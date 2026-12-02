@@ -4665,8 +4665,8 @@ mod shaped_tests {
             .expect("file-11 saved for hours")
             .to_value();
         assert!(
-            f11_print.get("msgThrough").is_none() && f11_print.get("msgHead").is_none(),
-            "file-11 must keep its old (empty) message cursor while back-pressured: {f11_print}"
+            f11_print["msgThrough"] == json!(0) && f11_print.get("msgHead").is_none(),
+            "brand-new file-11 must keep a headless msgThrough=0 cursor while back-pressured: {f11_print}"
         );
         assert!(
             cache_11.rows.iter().any(|r| &*r.file == "file-11"),
@@ -4708,8 +4708,8 @@ mod shaped_tests {
         let cache_11b = scan_state::Cache::load(&engine, "ubuntu").expect("load cache 11b");
         let f11b_print = cache_11b.fingerprints["codex"]["file-11"].to_value();
         assert!(
-            f11b_print.get("msgThrough").is_none(),
-            "file-11 cursor must stay unadvanced while above low-water: {f11b_print}"
+            f11b_print["msgThrough"] == json!(0) && f11b_print.get("msgHead").is_none(),
+            "file-11 cursor must stay headless at 0 while above low-water: {f11b_print}"
         );
 
         // Drain hours 2..=6 (100,000 more messages -> outbox drops to 80,000 < low-water 100,000).

@@ -3512,4 +3512,97 @@ mod tests {
         assert_eq!(refused.code, "changed");
         assert_eq!(stored(&store), before);
     }
+
+    #[test]
+    fn keep_old_message_cursor_marks_new_and_rewritten_files_unsent_and_preserves_pre_r66() {
+        let make_print = |value: Value| Print::from_value(&value);
+        let cutoff = 100i64;
+        let saved = make_print(json!({
+            "pathKey": "pk-1",
+            "size": 500,
+            "mtimeMs": 50,
+            "newestUsageMs": 50,
+            "head": "head-a",
+            "tail": "tail-a",
+            "msgThrough": 500,
+            "msgHead": "mh-a"
+        }));
+
+        // Brand-new file under back-pressure: must get msgThrough=0, no msgHead, and not settle.
+        let new_file = keep_old_message_cursor("codex", saved.clone(), None);
+        let new_val = new_file.to_value();
+        assert_eq!(
+            new_val["msgThrough"],
+            json!(0),
+            "brand-new back-pressured file must carry msgThrough=0: {new_val}"
+        );
+        assert!(
+            new_val.get("msgHead").is_none(),
+            "brand-new back-pressured file must stay headless: {new_val}"
+        );
+        assert!(
+            !scan_print::settled(&new_file.fields(), cutoff),
+            "brand-new back-pressured file must not settle before messages send: {new_val}"
+        );
+
+        // If that still-unsent brand-new file grows on a later paused pass, it must stay msgThrough=0 headless.
+        let saved_grown = make_print(json!({
+            "pathKey": "pk-1",
+            "size": 700,
+            "mtimeMs": 60,
+            "newestUsageMs": 60,
+            "head": "head-a",
+            "tail": "tail-b"
+        }));
+        let grown_new = keep_old_message_cursor("codex", saved_grown, Some(&new_file));
+        let grown_val = grown_new.to_value();
+        assert_eq!(
+            grown_val["msgThrough"],
+            json!(0),
+            "growing an unsent back-pressured file must keep msgThrough=0: {grown_val}"
+        );
+        assert!(grown_val.get("msgHead").is_none());
+        assert!(!scan_print::settled(&grown_new.fields(), cutoff));
+
+        // Rewritten previously tracked file (head changed) under back-pressure: must stay msgThrough=0 headless.
+        let old_sealed = make_print(json!({
+            "pathKey": "pk-1",
+            "size": 500,
+            "mtimeMs": 40,
+            "newestUsageMs": 40,
+            "head": "head-old",
+            "tail": "tail-old",
+            "msgThrough": 500,
+            "msgHead": "mh-old"
+        }));
+        let rewritten = keep_old_message_cursor("codex", saved.clone(), Some(&old_sealed));
+        let rewritten_val = rewritten.to_value();
+        assert_eq!(
+            rewritten_val["msgThrough"],
+            json!(0),
+            "rewritten tracked file under back-pressure must keep msgThrough=0: {rewritten_val}"
+        );
+        assert!(rewritten_val.get("msgHead").is_none());
+        assert!(!scan_print::settled(&rewritten.fields(), cutoff));
+
+        // Real pre-66 print (old exists with no msgThrough key at all): must stay without cursor keys and settle.
+        let old_pre66 = make_print(json!({
+            "pathKey": "pk-1",
+            "size": 500,
+            "mtimeMs": 50,
+            "newestUsageMs": 50,
+            "head": "head-a",
+            "tail": "tail-a"
+        }));
+        let kept_pre66 = keep_old_message_cursor("codex", saved, Some(&old_pre66));
+        let pre66_val = kept_pre66.to_value();
+        assert!(
+            pre66_val.get("msgThrough").is_none() && pre66_val.get("msgHead").is_none(),
+            "real pre-66 print must keep no cursor keys: {pre66_val}"
+        );
+        assert!(
+            scan_print::settled(&kept_pre66.fields(), cutoff),
+            "real pre-66 print must remain eligible to settle: {pre66_val}"
+        );
+    }
 }
