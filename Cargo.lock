@@ -356,7 +356,6 @@ dependencies = [
  "aac-files",
  "aac-num",
  "aac-store",
- "aac-views",
  "axum",
  "base64 0.22.1",
  "brotli-decompressor",

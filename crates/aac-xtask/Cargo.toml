@@ -16,7 +16,6 @@ aac-core.workspace = true
 aac-files.workspace = true
 aac-num.workspace = true
 aac-store.workspace = true
-aac-views.workspace = true
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"] }
 base64 = "0.22"
 brotli-decompressor = "4"
