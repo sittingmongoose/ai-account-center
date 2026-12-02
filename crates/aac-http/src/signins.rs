@@ -123,16 +123,24 @@ fn renewed(row: &Value, host: &str, now: i64, collector: Option<&Value>) -> Resu
     // reason, and the delivered token's fingerprint — so the row never claims an unknown reason, and
     // [`step3_static::project`] can read it as the token it runs on.
     if let Some(collector) = collector {
-        if state == "unavailable"
-            && let Some(error) = collector["error"].as_str().filter(|text| !text.is_empty())
-        {
-            profile["error"] = json!(error);
-        }
-        if let Some(token) = collector["staticToken"]
-            .as_str()
-            .filter(|text| !text.is_empty())
-        {
-            profile["staticToken"] = json!(token);
+        if collector["error"].as_str() == Some(aac_files::claude_settings::UNSAFE_ERROR) {
+            profile["state"] = json!("unavailable");
+            profile["error"] = json!(aac_files::claude_settings::UNSAFE_ERROR);
+            for stamp in STAMPS {
+                profile[stamp] = Value::Null;
+            }
+        } else {
+            if state == "unavailable"
+                && let Some(error) = collector["error"].as_str().filter(|text| !text.is_empty())
+            {
+                profile["error"] = json!(error);
+            }
+            if let Some(token) = collector["staticToken"]
+                .as_str()
+                .filter(|text| !text.is_empty())
+            {
+                profile["staticToken"] = json!(token);
+            }
         }
     }
     Ok(profile)
@@ -358,5 +366,68 @@ mod tests {
         let row = &answer["machines"]["windows"][0];
         assert_eq!(row["state"], "ok");
         assert!(row.get("error").is_none(), "{row}");
+    }
+
+    #[test]
+    fn f2_profile_rows_and_merge_keep_unsafe_settings_attention() {
+        let raw = json!({
+            "schemaVersion": 1,
+            "profiles": [{
+                "name": "work",
+                "provider": "claude",
+                "configDir": "~/.claude-t3/work",
+                "accessExpiresAt": null,
+                "refreshExpiresAt": null,
+                "loggedOutAt": null,
+                "state": "unavailable",
+                "fixCommand": "",
+                "error": "settings file is not private"
+            }]
+        });
+        let rows = profile_rows::profiles(&raw, "mac").expect("profiles");
+        assert_eq!(rows[0]["state"], "unavailable");
+        assert_eq!(rows[0]["error"], "settings file is not private");
+
+        let input = json!({
+            "machines": {"mac": rows},
+            "renewal": {
+                "stale": false,
+                "hosts": [{"host": "mac", "error": null}],
+                "signIns": [{
+                    "profile": "work",
+                    "host": "mac",
+                    "state": "ok",
+                    "logoutAt": "2026-12-01T00:00:00Z",
+                    "signInEndsAt": "2026-12-01T00:00:00Z",
+                    "autoRenew": true
+                }]
+            },
+            "now": AT
+        });
+        let merged = answer(input.to_string().as_bytes()).expect("merge");
+        let row = &merged["machines"]["mac"][0];
+        assert_eq!(row["state"], "unavailable");
+        assert_eq!(row["error"], "settings file is not private");
+        assert!(row.get("staticToken").is_none());
+
+        let projected = project_static(
+            vec![json!({
+                "name": "work",
+                "provider": "claude",
+                "platform": "mac",
+                "machine": "mac",
+                "state": "unavailable",
+                "fixCommand": "",
+                "error": "settings file is not private",
+                "staticToken": "sha256:b5d781900a1859d1"
+            })],
+            &Static::new(
+                "ubuntu",
+                &[("mac", "sha256:b5d781900a1859d1", "claude:me", None)],
+            ),
+            AT,
+        );
+        assert_eq!(projected[0]["state"], "unavailable");
+        assert_eq!(projected[0]["error"], "settings file is not private");
     }
 }

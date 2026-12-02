@@ -1,0 +1,269 @@
+#![allow(missing_docs)]
+use crate::credential::{self, Kind};
+use crate::read::{self, Ancestors, Mode, Owner, Read, ReadPolicy};
+use crate::{single_link, sync_directory, try_lock_file};
+use aac_core::{Cause, Failure};
+use serde_json::{Map, Value};
+use std::fs;
+use std::io::{self, Write};
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+pub const FILE_NAME: &str = "settings.json";
+pub const MAX_BYTES: usize = 65_536;
+pub const UNSAFE_ERROR: &str = "settings file is not private";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Problem {
+    Symlink,
+    NotPrivate,
+    Foreign,
+    HardLinked,
+    NotRegular,
+    Unreadable,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Inspection {
+    Absent,
+    NoToken,
+    Token(String),
+    Unsafe(Problem),
+}
+
+fn unsafe_settings() -> Failure {
+    Failure::new(Cause::Refused, UNSAFE_ERROR)
+}
+
+fn strict_policy(root: &Path) -> ReadPolicy<'_> {
+    ReadPolicy::capped(MAX_BYTES as u64)
+        .mode(Mode::OwnerOnly)
+        .owner(Owner::Mine)
+        .ancestors(Ancestors::NoLinkBelow(root))
+}
+
+fn extract_token(bytes: &[u8]) -> Option<String> {
+    let value = serde_json::from_slice::<Value>(bytes).ok()?;
+    let token = value.get("env")?.get("CLAUDE_CODE_OAUTH_TOKEN")?.as_str()?;
+    let shape = token.as_bytes();
+    (!shape.is_empty() && shape.len() <= 4096 && shape.iter().all(u8::is_ascii_graphic))
+        .then(|| token.to_owned())
+}
+
+fn has_any_token(bytes: &[u8]) -> bool {
+    let Ok(value) = serde_json::from_slice::<Value>(bytes) else {
+        return false;
+    };
+    value
+        .get("env")
+        .and_then(|env| env.get("CLAUDE_CODE_OAUTH_TOKEN"))
+        .and_then(Value::as_str)
+        .is_some_and(|token| !token.is_empty())
+}
+
+fn existing_fingerprint(object: &Map<String, Value>) -> Option<String> {
+    let token = object
+        .get("env")
+        .and_then(Value::as_object)
+        .and_then(|env| env.get("CLAUDE_CODE_OAUTH_TOKEN"))
+        .and_then(Value::as_str)
+        .filter(|token| !token.is_empty())?;
+    Some(credential::fingerprint(token))
+}
+
+pub fn inspect(root: &Path, dir: &Path) -> Inspection {
+    let file = dir.join(FILE_NAME);
+    match read::read(&file, &strict_policy(root)) {
+        Read::Absent | Read::Unreadable(io::ErrorKind::NotADirectory) => Inspection::Absent,
+        Read::Bytes(bytes, _) => {
+            if !single_link(&file) {
+                return Inspection::Unsafe(Problem::HardLinked);
+            }
+            match extract_token(&bytes) {
+                Some(token) => Inspection::Token(credential::fingerprint(&token)),
+                None => Inspection::NoToken,
+            }
+        }
+        Read::Link => Inspection::Unsafe(Problem::Symlink),
+        Read::Foreign => Inspection::Unsafe(Problem::Foreign),
+        Read::Directory | Read::NotRegular => Inspection::Unsafe(Problem::NotRegular),
+        Read::BadMode => {
+            let mode_any = ReadPolicy::capped(MAX_BYTES as u64)
+                .mode(Mode::Any)
+                .owner(Owner::Mine)
+                .ancestors(Ancestors::NoLinkBelow(root));
+            match read::read(&file, &mode_any) {
+                Read::Bytes(bytes, _) => {
+                    if !single_link(&file) {
+                        Inspection::Unsafe(Problem::HardLinked)
+                    } else if has_any_token(&bytes) {
+                        Inspection::Unsafe(Problem::NotPrivate)
+                    } else {
+                        Inspection::NoToken
+                    }
+                }
+                Read::Link => Inspection::Unsafe(Problem::Symlink),
+                Read::Foreign => Inspection::Unsafe(Problem::Foreign),
+                Read::Directory | Read::NotRegular => Inspection::Unsafe(Problem::NotRegular),
+                Read::Absent | Read::Unreadable(io::ErrorKind::NotADirectory) => Inspection::Absent,
+                _ => Inspection::Unsafe(Problem::Unreadable),
+            }
+        }
+        Read::TooLarge | Read::Unreadable(_) | Read::ChainUnreadable(_) | Read::Unproved => {
+            Inspection::Unsafe(Problem::Unreadable)
+        }
+    }
+}
+
+fn verify_dir(root: &Path, dir: &Path) -> Result<(), Failure> {
+    if !root.is_absolute() || !dir.is_absolute() {
+        return Err(unsafe_settings());
+    }
+    let rest = dir.strip_prefix(root).map_err(|_| unsafe_settings())?;
+    let mut current = root.to_path_buf();
+    for component in rest.components() {
+        let std::path::Component::Normal(part) = component else {
+            return Err(unsafe_settings());
+        };
+        current.push(part);
+        let meta = fs::symlink_metadata(&current).map_err(|_| unsafe_settings())?;
+        if !meta.is_dir() || meta.file_type().is_symlink() {
+            return Err(unsafe_settings());
+        }
+    }
+    let meta = fs::symlink_metadata(dir).map_err(|_| unsafe_settings())?;
+    if !meta.is_dir() || meta.file_type().is_symlink() {
+        return Err(unsafe_settings());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if meta.uid() != crate::path::uid() {
+            return Err(unsafe_settings());
+        }
+    }
+    Ok(())
+}
+
+fn lock_settings(dir: &Path) -> Result<fs::File, Failure> {
+    let path = dir.join(".settings.json.lock");
+    let start = Instant::now();
+    loop {
+        match try_lock_file(&path) {
+            Err(error)
+                if error.cause == Cause::Busy && start.elapsed() < Duration::from_secs(2) =>
+            {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            other => return other,
+        }
+    }
+}
+
+fn read_object_for_write(root: &Path, file: &Path) -> Result<Option<Map<String, Value>>, Failure> {
+    match read::read(file, &strict_policy(root)) {
+        Read::Absent => Ok(None),
+        Read::Bytes(bytes, _) if single_link(file) => {
+            match serde_json::from_slice::<Value>(&bytes) {
+                Ok(Value::Object(map)) => Ok(Some(map)),
+                _ => Err(Failure::new(
+                    Cause::Damaged,
+                    "settings file is not a valid JSON object",
+                )),
+            }
+        }
+        _ => Err(unsafe_settings()),
+    }
+}
+
+fn atomic_replace_private(
+    root: &Path,
+    dir: &Path,
+    file: &Path,
+    bytes: &[u8],
+) -> Result<(), Failure> {
+    if bytes.len() > MAX_BYTES {
+        return Err(Failure::new(
+            Cause::OutputTooLarge,
+            "settings byte cap exceeded",
+        ));
+    }
+    verify_dir(root, dir)?;
+    let mut staged = tempfile::Builder::new()
+        .prefix(".settings.json.")
+        .suffix(".tmp")
+        .tempfile_in(dir)?;
+    crate::set_private(staged.as_file())?;
+    staged.as_file_mut().write_all(bytes)?;
+    staged.as_file_mut().flush()?;
+    staged.as_file().sync_all()?;
+    verify_dir(root, dir)?;
+    match read::read(file, &strict_policy(root)) {
+        Read::Absent => {}
+        Read::Bytes(_, _) if single_link(file) => {}
+        _ => return Err(unsafe_settings()),
+    }
+    staged
+        .persist(file)
+        .map_err(|_| Failure::new(Cause::NotWritable, "atomic replacement failed"))?;
+    sync_directory(dir)
+}
+
+pub fn write_token(
+    root: &Path,
+    dir: &Path,
+    token: &str,
+    decide: impl FnOnce(Option<&str>) -> Result<(), Failure>,
+) -> Result<String, Failure> {
+    credential::admit_secret(Kind::ClaudeToken, token)
+        .map_err(|_| Failure::new(Cause::Refused, "not a static Claude token"))?;
+    verify_dir(root, dir)?;
+    let _lease = lock_settings(dir)?;
+    let file = dir.join(FILE_NAME);
+    let mut object = read_object_for_write(root, &file)?.unwrap_or_default();
+    let existing = existing_fingerprint(&object);
+    decide(existing.as_deref())?;
+    let env_value = object
+        .entry("env".to_owned())
+        .or_insert_with(|| Value::Object(Map::new()));
+    let Some(env) = env_value.as_object_mut() else {
+        return Err(Failure::new(
+            Cause::Damaged,
+            "settings env field is not an object",
+        ));
+    };
+    env.insert(
+        "CLAUDE_CODE_OAUTH_TOKEN".to_owned(),
+        Value::String(token.to_owned()),
+    );
+    let mut bytes = serde_json::to_vec_pretty(&Value::Object(object))
+        .map_err(|_| Failure::new(Cause::Refused, "settings encoding failed"))?;
+    bytes.push(b'\n');
+    atomic_replace_private(root, dir, &file, &bytes)?;
+    Ok(credential::fingerprint(token))
+}
+
+pub fn remove_token(
+    root: &Path,
+    dir: &Path,
+    decide: impl FnOnce(&str) -> Result<(), Failure>,
+) -> Result<bool, Failure> {
+    verify_dir(root, dir)?;
+    let _lease = lock_settings(dir)?;
+    let file = dir.join(FILE_NAME);
+    let Some(mut object) = read_object_for_write(root, &file)? else {
+        return Ok(false);
+    };
+    let Some(existing) = existing_fingerprint(&object) else {
+        return Ok(false);
+    };
+    decide(&existing)?;
+    if let Some(env) = object.get_mut("env").and_then(Value::as_object_mut) {
+        env.remove("CLAUDE_CODE_OAUTH_TOKEN");
+    }
+    let mut bytes = serde_json::to_vec_pretty(&Value::Object(object))
+        .map_err(|_| Failure::new(Cause::Refused, "settings encoding failed"))?;
+    bytes.push(b'\n');
+    atomic_replace_private(root, dir, &file, &bytes)?;
+    Ok(true)
+}

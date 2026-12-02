@@ -191,6 +191,20 @@ mod unix {
         {
             return reply;
         }
+        if !collection
+            && !matches!(*request.method(), Method::GET | Method::HEAD)
+            && request
+                .uri()
+                .path()
+                .starts_with("/api/accounts/logins/delivery/")
+            && !access.secure_transport
+        {
+            return super::super::error(
+                403,
+                "secure_transport_required",
+                "Use the secure dashboard address (HTTPS or a tunnel) for keys and sign-in codes.",
+            );
+        }
         let (principal, device_platform) = match &access.principal {
             DashboardPrincipal::Browser { .. } => {
                 let Some(session) = &access.session_id else {

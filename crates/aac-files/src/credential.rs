@@ -413,30 +413,66 @@ impl CredentialFile {
         Ok(written)
     }
 
-    /// Remove the record after `decide` accepts it; the old file is backed up first. An absent
-    /// file answers `false` without calling `decide`.
+    #[allow(missing_docs)]
     pub fn remove(
         &self,
         decide: impl FnOnce(&Record) -> Result<(), Failure>,
     ) -> Result<bool, Failure> {
-        let Some(old) = read_private(&self.root, self.store.path())? else {
-            return Ok(false);
-        };
-        decide(&Record::decode(&old)?)?;
-        self.backup(&old)?;
-        self.store.remove()?;
-        Ok(true)
+        if let Some(old) = read_private(&self.root, self.store.path())? {
+            decide(&Record::decode(&old)?)?;
+            self.erase_backup()?;
+            self.store.remove()?;
+            return Ok(true);
+        }
+        if let Some(previous) = self.read_backup()? {
+            decide(&Record::decode(&previous)?)?;
+            self.erase_backup()?;
+            return Ok(true);
+        }
+        Ok(false)
     }
 
-    /// The one-generation copy of what a write replaces: `logins/previous/<name>`, 0600, staged,
-    /// fsynced and renamed under this file's own lease (the same open file description).
-    fn backup(&self, bytes: &[u8]) -> Result<(), Failure> {
+    fn backup_dir(&self) -> Result<PathBuf, Failure> {
         let parent = self
             .store
             .path()
             .parent()
             .ok_or_else(|| Failure::new(Cause::Refused, "missing login folder"))?;
-        let path = parent.join(PREVIOUS).join(&self.name);
+        Ok(parent.join(PREVIOUS))
+    }
+
+    fn read_backup(&self) -> Result<Option<Vec<u8>>, Failure> {
+        let dir = self.backup_dir()?;
+        match std::fs::symlink_metadata(&dir) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => {}
+            _ => return Err(unsafe_file()),
+        }
+        read_private(&self.root, &dir.join(&self.name))
+    }
+
+    fn erase_backup(&self) -> Result<(), Failure> {
+        let dir = self.backup_dir()?;
+        match std::fs::symlink_metadata(&dir) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => {}
+            _ => return Err(unsafe_file()),
+        }
+        let path = dir.join(&self.name);
+        if read_private(&self.root, &path)?.is_none() {
+            return Ok(());
+        }
+        match std::fs::remove_file(&path) {
+            Ok(()) => crate::sync_directory(&dir),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// The one-generation copy of what a write replaces: `logins/previous/<name>`, 0600, staged,
+    /// fsynced and renamed under this file's own lease (the same open file description).
+    fn backup(&self, bytes: &[u8]) -> Result<(), Failure> {
+        let path = self.backup_dir()?.join(&self.name);
         let lock = match &self.store._lock {
             crate::StoreLock::Kernel { _file } => _file.try_clone()?,
             crate::StoreLock::Config { .. } => return Err(unsafe_file()),
@@ -458,11 +494,8 @@ impl CredentialFile {
 /// One listed file: its name and its facts, or why it could not be read safely.
 pub type Listed = (String, Result<Summary, Failure>);
 
-/// Every login file on this computer, by name, each read by the class's rules: a file that
-/// cannot be read safely is listed as an error, never skipped silently or repaired.
-pub fn list(root: &Path) -> Result<Vec<Listed>, Failure> {
-    let folder = root.join(FOLDER);
-    let entries = match read::entries(&folder, MAX_SCAN_ENTRIES) {
+fn list_in(root: &Path, folder: &Path) -> Result<Vec<Listed>, Failure> {
+    let entries = match read::entries(folder, MAX_SCAN_ENTRIES) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
         Err(error) => return Err(error.into()),
@@ -474,7 +507,6 @@ pub fn list(root: &Path) -> Result<Vec<Listed>, Failure> {
         let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
             continue;
         };
-        // Lock files, staging files and the backup folder are not logins.
         if row.file(Some(&name)).is_err() {
             continue;
         }
@@ -495,6 +527,29 @@ pub fn list(root: &Path) -> Result<Vec<Listed>, Failure> {
     }
     out.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(out)
+}
+
+/// Every login file on this computer, by name, each read by the class's rules: a file that
+/// cannot be read safely is listed as an error, never skipped silently or repaired.
+pub fn list(root: &Path) -> Result<Vec<Listed>, Failure> {
+    list_in(root, &root.join(FOLDER))
+}
+
+#[allow(missing_docs)]
+pub fn list_previous(root: &Path) -> Result<Vec<Listed>, Failure> {
+    let parent = root.join(FOLDER);
+    match std::fs::symlink_metadata(&parent) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+        Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => {}
+        _ => return Err(unsafe_file()),
+    }
+    let folder = parent.join(PREVIOUS);
+    match std::fs::symlink_metadata(&folder) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+        Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => {}
+        _ => return Err(unsafe_file()),
+    }
+    list_in(root, &folder)
 }
 
 /// The registry row of this computer's login identity (`login-computer.json`).
@@ -724,8 +779,8 @@ mod tests {
         assert_eq!(listed.len(), 1);
         let text = serde_json::to_string(listed[0].1.as_ref().unwrap()).unwrap();
         assert!(!text.contains("TESTONLY"));
-        // Remove backs up and deletes.
         assert!(file.remove(|_| Ok(())).unwrap());
+        assert!(!backup.exists());
         assert!(file.read().unwrap().is_none());
         assert!(!file.remove(|_| Ok(())).unwrap());
     }
@@ -773,6 +828,13 @@ mod tests {
             let login_id = format!("{i:08x}");
             write(&login_id);
         }
+        let replaced_secret = "sk-ant-oat01-TESTONLY-inventory-replaced-00000040";
+        let mut replaced_summary = summary(replaced_secret);
+        replaced_summary.login_id = "00000040".into();
+        let replaced_record = Record::new(replaced_summary, replaced_secret.into()).unwrap();
+        let active_first = CredentialFile::claim_as_agent(&root, "claude", "00000040").unwrap();
+        active_first.replace(&replaced_record, |_| Ok(())).unwrap();
+        drop(active_first);
         let folder = root.join("logins");
         let raw_entries = std::fs::read_dir(&folder).unwrap().count();
         assert_eq!(raw_entries, 321);
@@ -849,5 +911,196 @@ mod tests {
         assert_eq!(row.max_bytes, MAX_BYTES as u64);
         assert!(row.file(Some("claude-0a1b2c3d.json")).is_ok());
         assert!(row.file(Some("claude-0a1b2c3d.json.lock")).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn f1_remove_erases_live_and_previous_backup_and_lists_leftovers() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_dir, root) = root();
+        let other = "sk-ant-oat01-TESTONLY-second-token-2222222222";
+        let first = Record::new(summary(TOKEN), TOKEN.into()).unwrap();
+        let second = Record::new(summary(other), other.into()).unwrap();
+        let file = CredentialFile::claim_as_agent(&root, "claude", "0a1b2c3d").unwrap();
+        file.replace(&first, |_| Ok(())).unwrap();
+        file.replace(&second, |_| Ok(())).unwrap();
+        let live = root.join("logins/claude-0a1b2c3d.json");
+        let backup = root.join("logins/previous/claude-0a1b2c3d.json");
+        assert!(live.exists());
+        assert!(backup.exists());
+        let prev = list_previous(&root).unwrap();
+        assert_eq!(prev.len(), 1);
+        assert_eq!(prev[0].1.as_ref().unwrap().fingerprint, fingerprint(TOKEN));
+        let prev_json = serde_json::to_string(prev[0].1.as_ref().unwrap()).unwrap();
+        assert!(!prev_json.contains("TESTONLY"));
+
+        assert!(file.remove(|_| Ok(())).unwrap());
+        assert!(!live.exists());
+        assert!(!backup.exists());
+        assert!(list(&root).unwrap().is_empty());
+        assert!(list_previous(&root).unwrap().is_empty());
+
+        file.replace(&first, |_| Ok(())).unwrap();
+        file.replace(&second, |_| Ok(())).unwrap();
+        std::fs::remove_file(&live).unwrap();
+        assert_eq!(list_previous(&root).unwrap().len(), 1);
+        assert!(
+            file.remove(|_| Err(Failure::new(Cause::ConfirmationInvalid, "mismatch")))
+                .is_err()
+        );
+        assert!(backup.exists());
+        assert!(
+            file.remove(|record| {
+                assert_eq!(record.summary.fingerprint, fingerprint(TOKEN));
+                Ok(())
+            })
+            .unwrap()
+        );
+        assert!(!backup.exists());
+        assert!(list_previous(&root).unwrap().is_empty());
+
+        file.replace(&first, |_| Ok(())).unwrap();
+        file.replace(&second, |_| Ok(())).unwrap();
+        std::fs::set_permissions(&backup, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(list_previous(&root).unwrap()[0].1.is_err());
+        assert!(file.remove(|_| Ok(())).is_err());
+        assert!(live.exists());
+        assert!(backup.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn f2_claude_settings_private_write_atomic_replace_and_check() {
+        use crate::claude_settings::{self, Inspection, Problem};
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = crate::path::node::absolute(dir.path()).unwrap();
+        let profile = home.join(".claude-t3/work");
+        std::fs::create_dir_all(&profile).unwrap();
+        let settings = profile.join("settings.json");
+
+        assert_eq!(
+            claude_settings::inspect(&home, &profile),
+            Inspection::Absent
+        );
+
+        let fp1 = claude_settings::write_token(&home, &profile, TOKEN, |existing| {
+            assert!(existing.is_none());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(fp1, fingerprint(TOKEN));
+        assert!(!fp1.contains("TESTONLY"));
+        let mode = std::fs::symlink_metadata(&settings)
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+        assert_eq!(
+            claude_settings::inspect(&home, &profile),
+            Inspection::Token(fp1.clone())
+        );
+
+        let existing = serde_json::json!({
+            "model": "opus",
+            "env": {
+                "CLAUDE_CODE_OAUTH_TOKEN": TOKEN,
+                "OTHER": "kept"
+            }
+        });
+        std::fs::write(&settings, serde_json::to_vec(&existing).unwrap()).unwrap();
+        std::fs::set_permissions(&settings, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+        let other = "sk-ant-oat01-TESTONLY-settings-second-11111111";
+        assert!(
+            claude_settings::write_token(&home, &profile, other, |_| {
+                Err(Failure::new(Cause::ConfirmationInvalid, "changed"))
+            })
+            .is_err()
+        );
+        assert_eq!(
+            claude_settings::inspect(&home, &profile),
+            Inspection::Token(fp1.clone())
+        );
+
+        let fp2 = claude_settings::write_token(&home, &profile, other, |existing| {
+            assert_eq!(existing, Some(fp1.as_str()));
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(fp2, fingerprint(other));
+        let mode = std::fs::symlink_metadata(&settings)
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+        let parsed: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&settings).unwrap()).unwrap();
+        assert_eq!(parsed["model"], "opus");
+        assert_eq!(parsed["env"]["OTHER"], "kept");
+        assert_eq!(parsed["env"]["CLAUDE_CODE_OAUTH_TOKEN"], other);
+
+        assert!(
+            claude_settings::write_token(&home, &profile, "sk-ant-ort01-TESTONLY-refresh", |_| {
+                Ok(())
+            })
+            .is_err()
+        );
+
+        std::fs::set_permissions(&settings, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(
+            claude_settings::inspect(&home, &profile),
+            Inspection::Unsafe(Problem::NotPrivate)
+        );
+        assert!(claude_settings::write_token(&home, &profile, TOKEN, |_| Ok(())).is_err());
+
+        std::fs::set_permissions(&settings, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(
+            claude_settings::remove_token(&home, &profile, |existing| {
+                assert_eq!(existing, fp2);
+                Ok(())
+            })
+            .unwrap()
+        );
+        let after_remove: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&settings).unwrap()).unwrap();
+        assert_eq!(after_remove["model"], "opus");
+        assert_eq!(after_remove["env"]["OTHER"], "kept");
+        assert!(after_remove["env"].get("CLAUDE_CODE_OAUTH_TOKEN").is_none());
+        assert_eq!(
+            claude_settings::inspect(&home, &profile),
+            Inspection::NoToken
+        );
+
+        std::fs::set_permissions(&settings, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(
+            claude_settings::inspect(&home, &profile),
+            Inspection::NoToken
+        );
+        assert!(claude_settings::write_token(&home, &profile, TOKEN, |_| Ok(())).is_err());
+
+        std::fs::set_permissions(&settings, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::fs::hard_link(&settings, profile.join("extra-link")).unwrap();
+        assert_eq!(
+            claude_settings::inspect(&home, &profile),
+            Inspection::Unsafe(Problem::HardLinked)
+        );
+        assert!(claude_settings::write_token(&home, &profile, TOKEN, |_| Ok(())).is_err());
+        std::fs::remove_file(profile.join("extra-link")).unwrap();
+
+        let target = home.join("outside-settings.json");
+        std::fs::write(&target, serde_json::to_vec(&existing).unwrap()).unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::fs::remove_file(&settings).unwrap();
+        std::os::unix::fs::symlink(&target, &settings).unwrap();
+        assert_eq!(
+            claude_settings::inspect(&home, &profile),
+            Inspection::Unsafe(Problem::Symlink)
+        );
+        assert!(claude_settings::write_token(&home, &profile, other, |_| Ok(())).is_err());
+        let untouched: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&target).unwrap()).unwrap();
+        assert_eq!(untouched["env"]["CLAUDE_CODE_OAUTH_TOKEN"], TOKEN);
     }
 }

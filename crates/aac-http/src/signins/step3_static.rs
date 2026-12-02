@@ -103,6 +103,9 @@ pub fn project(rows: Vec<Value>, stat: &Static, now: i64) -> Vec<Value> {
     };
     rows.into_iter()
         .map(|row| {
+            if row["error"].as_str() == Some(aac_files::claude_settings::UNSAFE_ERROR) {
+                return row;
+            }
             let (Some(computer), Some(fingerprint)) = (
                 row["machine"]
                     .as_str()

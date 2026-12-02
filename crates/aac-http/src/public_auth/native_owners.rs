@@ -253,6 +253,8 @@ fn the_login_delivery_routes_are_lifecycle_routes() {
         (Method::POST, "/api/accounts/logins/delivery/put"),
         (Method::POST, "/api/accounts/logins/delivery/copy"),
         (Method::POST, "/api/accounts/logins/delivery/remove"),
+        (Method::POST, "/api/accounts/logins/delivery/trust"),
+        (Method::POST, "/api/accounts/logins/delivery/never-deliver"),
     ] {
         assert!(NativeOwners::owns_lifecycle(&method, path), "{path}");
     }

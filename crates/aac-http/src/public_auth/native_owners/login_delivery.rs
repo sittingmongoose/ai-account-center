@@ -54,6 +54,7 @@ pub(super) enum Action {
     Copy,
     Remove,
     Trust,
+    NeverDeliver,
 }
 
 pub(super) fn route(method: &Method, path: &str) -> Option<Action> {
@@ -66,6 +67,7 @@ pub(super) fn route(method: &Method, path: &str) -> Option<Action> {
         (&Method::POST | &Method::OPTIONS, "/copy") => Some(Action::Copy),
         (&Method::POST | &Method::OPTIONS, "/remove") => Some(Action::Remove),
         (&Method::POST | &Method::OPTIONS, "/trust") => Some(Action::Trust),
+        (&Method::POST | &Method::OPTIONS, "/never-deliver") => Some(Action::NeverDeliver),
         _ => None,
     }
 }
@@ -77,6 +79,7 @@ pub(super) fn route(method: &Method, path: &str) -> Option<Action> {
 pub(super) enum Refuse {
     InvalidBody,
     Secure,
+    NeverDeliver,
     Rotating,
     NotStatic,
     UnknownAccount,
@@ -98,6 +101,11 @@ impl Refuse {
                 403,
                 "secure_transport_required",
                 "Use the secure dashboard address (HTTPS or a tunnel) for keys and sign-in codes.",
+            ),
+            NeverDeliver => error(
+                403,
+                "account_never_deliver",
+                "This account is marked never deliver. Central login delivery is disabled for it. Nothing was sent.",
             ),
             Rotating => error(
                 422,
@@ -169,6 +177,8 @@ pub(super) struct Registry {
     /// operating system answered, or a computer already pinned to another target answered.
     #[serde(default)]
     pub(super) notes: Vec<Note>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) never_deliver: Vec<String>,
     pub(super) logins: Vec<Entry>,
 }
 
@@ -236,6 +246,14 @@ impl Registry {
                     .iter()
                     .all(|q| q.key != p.key && q.computer != p.computer)
             })
+            && doc.never_deliver.len() <= MAX_LOGINS
+            && doc
+                .never_deliver
+                .iter()
+                .all(|id| credential::valid_account(id))
+            && doc.never_deliver.iter().enumerate().all(|(i, id)| {
+                doc.never_deliver[i + 1..].iter().all(|other| other != id)
+            })
             && doc.logins.iter().all(|e| {
                 credential::valid_login_id(&e.login_id)
                     && credential::valid_provider(&e.provider)
@@ -284,6 +302,29 @@ impl Registry {
             None => self.logins.push(entry),
         }
     }
+}
+
+const CL5_ACCOUNT: &str = "playtr";
+
+pub(super) fn is_cl5_account(value: &str) -> bool {
+    let lower = value.trim().to_ascii_lowercase();
+    lower
+        .split(':')
+        .any(|part| part.split_once('@').map_or(part, |(head, _)| head) == CL5_ACCOUNT)
+}
+
+pub(super) fn is_never_deliver(
+    registry: &Registry,
+    account_id: &str,
+    accounts: &[DeliveryAccount],
+) -> bool {
+    if registry.never_deliver.iter().any(|id| id == account_id) || is_cl5_account(account_id) {
+        return true;
+    }
+    accounts
+        .iter()
+        .find(|a| a.id == account_id)
+        .is_some_and(|a| a.never_deliver || is_cl5_account(&a.label))
 }
 
 impl Entry {
@@ -382,9 +423,9 @@ impl Calls for Live {
 
 /// One computer's inventory, after its identity checks.
 enum Inventory {
-    /// It answered as the computer pinned for this target.
     Ours {
         logins: Vec<credential::Summary>,
+        previous: Vec<credential::Summary>,
         unreadable: Vec<String>,
         key: String,
     },
@@ -422,10 +463,15 @@ async fn inventory(calls: &dyn Calls, registry: &Registry, target: &Target) -> I
         Some(pin) => {
             let logins =
                 serde_json::from_value::<Vec<credential::Summary>>(value["logins"].clone());
+            let previous = match value.get("previous") {
+                None | Some(Value::Null) => Ok(vec![]),
+                Some(prev) => serde_json::from_value::<Vec<credential::Summary>>(prev.clone()),
+            };
             let unreadable = serde_json::from_value::<Vec<String>>(value["unreadable"].clone());
-            match (logins, unreadable) {
-                (Ok(logins), Ok(unreadable)) => Inventory::Ours {
+            match (logins, previous, unreadable) {
+                (Ok(logins), Ok(previous), Ok(unreadable)) => Inventory::Ours {
                     logins,
+                    previous,
                     unreadable,
                     key: pin.key.clone(),
                 },
@@ -444,14 +490,23 @@ enum Held {
     Unreadable,
 }
 
-fn held(entry: &Entry, logins: &[credential::Summary], unreadable: &[String]) -> Held {
+fn held(
+    entry: &Entry,
+    logins: &[credential::Summary],
+    previous: &[credential::Summary],
+    unreadable: &[String],
+) -> Held {
     if unreadable
         .iter()
         .any(|id| id == &entry.login_id || id == "?")
     {
         return Held::Unreadable;
     }
-    match logins.iter().find(|s| s.login_id == entry.login_id) {
+    let found = logins
+        .iter()
+        .find(|s| s.login_id == entry.login_id)
+        .or_else(|| previous.iter().find(|s| s.login_id == entry.login_id));
+    match found {
         None => Held::Absent,
         Some(s)
             if s.kind != entry.kind
@@ -511,10 +566,10 @@ async fn probe(
     match inventory(calls, registry, target).await {
         Inventory::Ours {
             logins,
+            previous,
             unreadable,
             key,
         } => {
-            // It answers as itself again: an old refusal no longer holds.
             registry.note(&target.id, None);
             if let Some(pin) = registry
                 .computers
@@ -524,7 +579,7 @@ async fn probe(
                 pin.seen = None;
             }
             Probe::Ready {
-                held: held(entry, &logins, &unreadable),
+                held: held(entry, &logins, &previous, &unreadable),
                 key,
             }
         }
@@ -744,9 +799,15 @@ pub(super) fn parse_put(
     if !public_account_id(&json!(account)) || !credential::valid_account(account) {
         return Err(Refuse::InvalidBody);
     }
+    if is_cl5_account(account) {
+        return Err(Refuse::NeverDeliver);
+    }
     match accounts.iter().find(|a| a.id == account) {
         None => return Err(Refuse::UnknownAccount),
         Some(row) if row.provider != provider => return Err(Refuse::Identity),
+        Some(row) if row.never_deliver || is_cl5_account(&row.label) => {
+            return Err(Refuse::NeverDeliver);
+        }
         Some(_) => {}
     }
     let login_id = match body.get("loginId") {
@@ -874,6 +935,9 @@ pub(super) async fn deliver(
     put: Put,
     at: i64,
 ) -> Result<DeliveryReceipt, Refuse> {
+    if is_never_deliver(registry, &put.account, &[]) {
+        return Err(Refuse::NeverDeliver);
+    }
     let now = stamp(at)?;
     let (entry, new) = match &put.login_id {
         None => {
@@ -937,14 +1001,27 @@ pub(super) async fn copy(
     body: &Map<String, Value>,
     at: i64,
 ) -> Result<DeliveryReceipt, Refuse> {
+    copy_with_accounts(calls, registry, known, &[], body, at).await
+}
+
+pub(super) async fn copy_with_accounts(
+    calls: &dyn Calls,
+    registry: &mut Registry,
+    known: &[Target],
+    accounts: &[DeliveryAccount],
+    body: &Map<String, Value>,
+    at: i64,
+) -> Result<DeliveryReceipt, Refuse> {
     only(body, &["loginId", "from", "to", "confirm"])?;
     let id = word(body, "loginId")?;
     let entry = registry.entry(id).ok_or(Refuse::UnknownLogin)?.clone();
     if word(body, "confirm")? != "copy" {
         return Err(Refuse::Confirm);
     }
-    // Judged by type again: a registry edited by hand into another kind is refused here.
     static_kind(entry.kind.word(), &entry.provider)?;
+    if is_never_deliver(registry, &entry.account, accounts) {
+        return Err(Refuse::NeverDeliver);
+    }
     let from = body
         .get("from")
         .and_then(Value::as_object)
@@ -1113,7 +1190,12 @@ pub(super) async fn remove(
 /// the computers disagree on its value no generation is chosen for it.
 pub(super) async fn check(calls: &dyn Calls, registry: &mut Registry, known: &[Target], at: i64) {
     let now = stamp(at).unwrap_or_default();
-    let mut answers: Vec<(String, Vec<credential::Summary>, Vec<String>)> = Vec::new();
+    let mut answers: Vec<(
+        String,
+        Vec<credential::Summary>,
+        Vec<credential::Summary>,
+        Vec<String>,
+    )> = Vec::new();
     for target in known {
         match inventory(calls, registry, target).await {
             Inventory::New(id) => {
@@ -1129,18 +1211,23 @@ pub(super) async fn check(calls: &dyn Calls, registry: &mut Registry, known: &[T
                 registry
                     .computers
                     .sort_by(|a, b| a.computer.cmp(&b.computer));
-                // Enrolled now; read it again as the pinned computer.
                 if let Inventory::Ours {
-                    logins, unreadable, ..
+                    logins,
+                    previous,
+                    unreadable,
+                    ..
                 } = inventory(calls, registry, target).await
                 {
-                    answers.push((target.id.clone(), logins, unreadable));
+                    answers.push((target.id.clone(), logins, previous, unreadable));
                 } else {
                     mark_all(registry, &target.id, "unchecked");
                 }
             }
             Inventory::Ours {
-                logins, unreadable, ..
+                logins,
+                previous,
+                unreadable,
+                ..
             } => {
                 if let Some(pin) = registry
                     .computers
@@ -1150,14 +1237,13 @@ pub(super) async fn check(calls: &dyn Calls, registry: &mut Registry, known: &[T
                     pin.seen = None;
                 }
                 registry.note(&target.id, None);
-                answers.push((target.id.clone(), logins, unreadable));
+                answers.push((target.id.clone(), logins, previous, unreadable));
             }
             refused => answered_wrong(registry, &target.id, refused),
         }
     }
-    // Logins on the computers that the registry does not know: rebuild them from the files.
-    for (_, logins, _) in &answers {
-        for s in logins {
+    for (_, logins, previous, _) in &answers {
+        for s in logins.iter().chain(previous.iter()) {
             if registry.entry(&s.login_id).is_none()
                 && registry.logins.len() < MAX_LOGINS
                 && static_kind(s.kind.word(), &s.provider).is_ok()
@@ -1177,8 +1263,8 @@ pub(super) async fn check(calls: &dyn Calls, registry: &mut Registry, known: &[T
     }
     for entry in &mut registry.logins {
         let mut ends: Vec<(String, Option<String>)> = Vec::new();
-        for (computer, logins, unreadable) in &answers {
-            match held(entry, logins, unreadable) {
+        for (computer, logins, previous, unreadable) in &answers {
+            match held(entry, logins, previous, unreadable) {
                 Held::Absent => entry.drop_holder(computer),
                 Held::Unreadable => entry.hold(computer, None, &now, "unreadable"),
                 Held::OtherAccount => entry.hold(computer, None, &now, "other-account"),
@@ -1186,6 +1272,7 @@ pub(super) async fn check(calls: &dyn Calls, registry: &mut Registry, known: &[T
                     let written = logins
                         .iter()
                         .find(|s| s.login_id == entry.login_id)
+                        .or_else(|| previous.iter().find(|s| s.login_id == entry.login_id))
                         .map(|s| (s.written_at.clone(), s.expires_at.clone()));
                     let (written_at, expires_at) = written.unwrap_or_default();
                     entry.hold(computer, Some(&fp), &written_at, "seen");
@@ -1261,8 +1348,46 @@ pub(super) async fn trust(
     registry
         .computers
         .sort_by(|a, b| a.computer.cmp(&b.computer));
-    // Whatever the old computer held is unknown for this one until the next check reads it.
     mark_all(registry, &target.id, "unchecked");
+    Ok(())
+}
+
+pub(super) fn set_never_deliver(
+    registry: &mut Registry,
+    accounts: &[DeliveryAccount],
+    body: &Map<String, Value>,
+) -> Result<(), Refuse> {
+    only(body, &["account", "neverDeliver", "confirm"])?;
+    let account = word(body, "account")?;
+    let mark = body
+        .get("neverDeliver")
+        .and_then(Value::as_bool)
+        .ok_or(Refuse::InvalidBody)?;
+    if word(body, "confirm")? != "never-deliver" {
+        return Err(Refuse::Confirm);
+    }
+    if !public_account_id(&json!(account)) || !credential::valid_account(account) {
+        return Err(Refuse::InvalidBody);
+    }
+    let row = accounts.iter().find(|a| a.id == account);
+    let cl5 = is_cl5_account(account) || row.is_some_and(|a| is_cl5_account(&a.label));
+    if mark {
+        if row.is_none() && !cl5 {
+            return Err(Refuse::UnknownAccount);
+        }
+        if !registry.never_deliver.iter().any(|id| id == account) {
+            if registry.never_deliver.len() >= MAX_LOGINS {
+                return Err(Refuse::TooMany);
+            }
+            registry.never_deliver.push(account.to_owned());
+            registry.never_deliver.sort();
+        }
+    } else {
+        if cl5 {
+            return Err(Refuse::NeverDeliver);
+        }
+        registry.never_deliver.retain(|id| id != account);
+    }
     Ok(())
 }
 
@@ -1330,7 +1455,7 @@ pub(super) fn accounts(rows: &[Value]) -> Vec<DeliveryAccount> {
                 id: id.to_owned(),
                 provider: provider.to_owned(),
                 label: label.to_owned(),
-                never_deliver: false,
+                never_deliver: is_cl5_account(id) || is_cl5_account(label),
             })
         })
         .collect();
@@ -1342,9 +1467,15 @@ pub(super) fn accounts(rows: &[Value]) -> Vec<DeliveryAccount> {
 pub(super) fn view(
     registry: &Registry,
     known: &[Target],
-    accounts: Vec<DeliveryAccount>,
+    mut accounts: Vec<DeliveryAccount>,
     at: i64,
 ) -> DeliveryView {
+    for account in &mut accounts {
+        account.never_deliver = account.never_deliver
+            || registry.never_deliver.iter().any(|id| id == &account.id)
+            || is_cl5_account(&account.id)
+            || is_cl5_account(&account.label);
+    }
     let mut key_providers: Vec<String> = aac_providers::PROVIDERS
         .iter()
         .filter(|row| row.key_store)
@@ -1583,17 +1714,20 @@ pub(super) async fn handle(native: &NativeOwners, action: Action, request: Reque
             Err(refuse) => refuse.reply(),
         };
     }
+    if let Err(reply) = lifecycle::mutation_admission(&request) {
+        return reply;
+    }
     let secure = request
         .extensions()
         .get::<DashboardAccess>()
         .is_some_and(|access| access.secure_transport);
+    if !secure {
+        return Refuse::Secure.reply();
+    }
     let body = match lifecycle::mutation_body(request).await {
         Ok(body) => body,
         Err(reply) => return reply,
     };
-    if !secure {
-        return Refuse::Secure.reply();
-    }
     let known = known_targets(native).await;
     let accounts = account_rows(native).await;
     // Parse before queueing: a refused body never waits, and the secret is judged first.
@@ -1622,10 +1756,18 @@ pub(super) async fn handle(native: &NativeOwners, action: Action, request: Reque
                 let at = now();
                 let receipt = match action {
                     Action::Put => match put {
-                        Some(put) => Some(deliver(&calls, &mut registry, &known, put, at).await?),
+                        Some(put) => {
+                            if is_never_deliver(&registry, &put.account, &accounts) {
+                                return Err(Refuse::NeverDeliver);
+                            }
+                            Some(deliver(&calls, &mut registry, &known, put, at).await?)
+                        }
                         None => return Err(Refuse::InvalidBody),
                     },
-                    Action::Copy => Some(copy(&calls, &mut registry, &known, &body, at).await?),
+                    Action::Copy => Some(
+                        copy_with_accounts(&calls, &mut registry, &known, &accounts, &body, at)
+                            .await?,
+                    ),
                     Action::Remove => Some(remove(&calls, &mut registry, &known, &body).await?),
                     Action::Check => {
                         check(&calls, &mut registry, &known, at).await;
@@ -1633,6 +1775,10 @@ pub(super) async fn handle(native: &NativeOwners, action: Action, request: Reque
                     }
                     Action::Trust => {
                         trust(&calls, &mut registry, &known, &body, at).await?;
+                        None
+                    }
+                    Action::NeverDeliver => {
+                        set_never_deliver(&mut registry, &accounts, &body)?;
                         None
                     }
                     Action::View => None,
@@ -1835,6 +1981,10 @@ mod tests {
         assert_eq!(at(&Method::POST, "/remove"), Some(Action::Remove));
         assert_eq!(at(&Method::POST, "/check"), Some(Action::Check));
         assert_eq!(at(&Method::POST, "/trust"), Some(Action::Trust));
+        assert_eq!(
+            at(&Method::POST, "/never-deliver"),
+            Some(Action::NeverDeliver)
+        );
         assert_eq!(at(&Method::POST, "/x"), None);
     }
 
@@ -1932,6 +2082,7 @@ mod tests {
             assert!(!text.contains("sk-ant"), "{text}");
         }
         for refuse in [
+            Refuse::NeverDeliver,
             Refuse::Rotating,
             Refuse::Identity,
             Refuse::Confirm,
@@ -2388,6 +2539,7 @@ mod tests {
                 Action::Remove,
                 Action::Check,
                 Action::Trust,
+                Action::NeverDeliver,
             ] {
                 let bytes = json!({"secret":TOKEN}).to_string();
                 let mut request = Request::builder()
@@ -2924,5 +3076,515 @@ mod tests {
             "an API key is no Claude token"
         );
         assert!(static_logins(tempfile::tempdir().unwrap().path()).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn f1_remove_erases_previous_backup_and_surfaces_leftovers() {
+        use std::os::unix::fs::PermissionsExt;
+        let fake = Fake::new(&["ubuntu", "nas1"]);
+        let known = known();
+        let mut reg = enrolled(&fake, &known).await;
+        let entry = first(&fake, &mut reg, &known, &["ubuntu"]).await;
+        let id = entry.login_id.clone();
+        let put = parse_put(
+            &replace_body(&id, OTHER, &[("ubuntu", &fp(TOKEN))]),
+            &accounts(),
+            &known,
+        )
+        .unwrap();
+        deliver(&fake, &mut reg, &known, put, AT + 1000)
+            .await
+            .unwrap();
+        let live = fake.file("ubuntu", &id);
+        let previous = fake
+            .home("ubuntu")
+            .join(format!(".ccs/logins/previous/claude-{id}.json"));
+        assert!(live.exists());
+        assert!(previous.exists());
+
+        let receipt = remove(
+            &fake,
+            &mut reg,
+            &known,
+            &body(json!({
+                "loginId": id,
+                "targets": targets(&[("ubuntu", &fp(OTHER))]),
+                "confirm": "remove"
+            })),
+        )
+        .await
+        .unwrap();
+        assert_eq!(states(&receipt), ["removed"]);
+        assert!(reg.logins.is_empty());
+        assert!(!live.exists());
+        assert!(!previous.exists());
+
+        let entry2 = first(&fake, &mut reg, &known, &["ubuntu"]).await;
+        let id2 = entry2.login_id.clone();
+        let put2 = parse_put(
+            &replace_body(&id2, OTHER, &[("ubuntu", &fp(TOKEN))]),
+            &accounts(),
+            &known,
+        )
+        .unwrap();
+        deliver(&fake, &mut reg, &known, put2, AT + 2000)
+            .await
+            .unwrap();
+        let live2 = fake.file("ubuntu", &id2);
+        let previous2 = fake
+            .home("ubuntu")
+            .join(format!(".ccs/logins/previous/claude-{id2}.json"));
+        std::fs::remove_file(&live2).unwrap();
+        check(&fake, &mut reg, &known, AT + 3000).await;
+        assert_eq!(reg.logins.len(), 1);
+        assert_eq!(
+            reg.logins[0]
+                .holder("ubuntu")
+                .unwrap()
+                .fingerprint
+                .as_deref(),
+            Some(fp(TOKEN).as_str())
+        );
+        let rm_orphan = remove(
+            &fake,
+            &mut reg,
+            &known,
+            &body(json!({
+                "loginId": id2,
+                "targets": targets(&[("ubuntu", &fp(TOKEN))]),
+                "confirm": "remove"
+            })),
+        )
+        .await
+        .unwrap();
+        assert_eq!(states(&rm_orphan), ["removed"]);
+        assert!(reg.logins.is_empty());
+        assert!(!previous2.exists());
+
+        let entry3 = first(&fake, &mut reg, &known, &["ubuntu"]).await;
+        let id3 = entry3.login_id.clone();
+        let put3 = parse_put(
+            &replace_body(&id3, OTHER, &[("ubuntu", &fp(TOKEN))]),
+            &accounts(),
+            &known,
+        )
+        .unwrap();
+        deliver(&fake, &mut reg, &known, put3, AT + 4000)
+            .await
+            .unwrap();
+        let previous3 = fake
+            .home("ubuntu")
+            .join(format!(".ccs/logins/previous/claude-{id3}.json"));
+        std::fs::set_permissions(&previous3, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let rm_unsafe = remove(
+            &fake,
+            &mut reg,
+            &known,
+            &body(json!({
+                "loginId": id3,
+                "targets": targets(&[("ubuntu", &fp(OTHER))]),
+                "confirm": "remove"
+            })),
+        )
+        .await
+        .unwrap();
+        assert_eq!(states(&rm_unsafe), ["unreadable"]);
+        assert_eq!(reg.logins.len(), 1);
+        assert!(fake.file("ubuntu", &id3).exists());
+        assert!(previous3.exists());
+    }
+
+    #[tokio::test]
+    async fn f3_cl5_account_is_marked_never_deliver_and_crafted_requests_are_refused() {
+        let fake = Fake::new(&["ubuntu", "nas1"]);
+        let known = known();
+        let mut reg = enrolled(&fake, &known).await;
+        let rows = super::accounts(&[
+            json!({"id": "claude:me", "provider": "claude", "email": "me@example.test"}),
+            json!({"id": "claude:playtr", "provider": "claude", "email": "owner-excluded@example.test"}),
+            json!({"id": "claude:acct-9", "provider": "claude", "email": "playtr@example.test"}),
+        ]);
+        let v = view(&reg, &known, rows.clone(), AT);
+        assert!(
+            !v.accounts
+                .iter()
+                .find(|a| a.id == "claude:me")
+                .unwrap()
+                .never_deliver
+        );
+        assert!(
+            v.accounts
+                .iter()
+                .find(|a| a.id == "claude:playtr")
+                .unwrap()
+                .never_deliver
+        );
+        assert!(
+            v.accounts
+                .iter()
+                .find(|a| a.id == "claude:acct-9")
+                .unwrap()
+                .never_deliver
+        );
+
+        for target_account in ["claude:playtr", "claude:acct-9"] {
+            let mut crafted = put_body(TOKEN, &["ubuntu"]);
+            crafted.insert("account".into(), json!(target_account));
+            assert_eq!(
+                parse_put(&crafted, &rows, &known).err(),
+                Some(Refuse::NeverDeliver),
+                "{target_account}"
+            );
+        }
+        let mut crafted_no_cache = put_body(TOKEN, &["ubuntu"]);
+        crafted_no_cache.insert("account".into(), json!("claude:playtr"));
+        assert_eq!(
+            parse_put(&crafted_no_cache, &[], &known).err(),
+            Some(Refuse::NeverDeliver)
+        );
+
+        let reply = Refuse::NeverDeliver.reply();
+        assert_eq!(reply.status().as_u16(), 403);
+        let reply_bytes = axum::body::to_bytes(reply.into_body(), 4096).await.unwrap();
+        let reply_text = String::from_utf8_lossy(&reply_bytes);
+        assert!(reply_text.contains("account_never_deliver"), "{reply_text}");
+        assert!(reply_text.contains("never deliver"), "{reply_text}");
+        assert!(!reply_text.contains("TESTONLY"));
+
+        let direct_put = Put {
+            login_id: None,
+            kind: Kind::ClaudeToken,
+            provider: "claude".into(),
+            account: "claude:playtr".into(),
+            secret: TOKEN.into(),
+            expires_at: None,
+            targets: vec![("ubuntu".into(), "absent".into())],
+            confirm: "deliver".into(),
+        };
+        assert_eq!(
+            deliver(&fake, &mut reg, &known, direct_put, AT).await.err(),
+            Some(Refuse::NeverDeliver)
+        );
+        assert!(!file_exists(&fake, "ubuntu"));
+
+        reg.logins.push(Entry {
+            login_id: "0a1b2c3d".into(),
+            kind: Kind::ClaudeToken,
+            provider: "claude".into(),
+            account: "claude:acct-9".into(),
+            fingerprint: Some(fp(TOKEN)),
+            expires_at: None,
+            created_at: "2026-11-27T05:00:00Z".into(),
+            holders: vec![Holder {
+                computer: "ubuntu".into(),
+                fingerprint: Some(fp(TOKEN)),
+                delivered_at: "2026-11-27T05:00:00Z".into(),
+                seen: "seen".into(),
+            }],
+        });
+        assert_eq!(
+            copy_with_accounts(
+                &fake,
+                &mut reg,
+                &known,
+                &rows,
+                &body(json!({
+                    "loginId": "0a1b2c3d",
+                    "from": {"computer": "ubuntu", "fingerprint": fp(TOKEN)},
+                    "to": targets(&[("nas1", "absent")]),
+                    "confirm": "copy"
+                })),
+                AT,
+            )
+            .await
+            .err(),
+            Some(Refuse::NeverDeliver)
+        );
+        assert!(!file_exists(&fake, "nas1"));
+
+        assert_eq!(
+            set_never_deliver(
+                &mut reg,
+                &rows,
+                &body(json!({
+                    "account": "claude:playtr",
+                    "neverDeliver": false,
+                    "confirm": "never-deliver"
+                })),
+            ),
+            Err(Refuse::NeverDeliver)
+        );
+        assert_eq!(
+            set_never_deliver(
+                &mut reg,
+                &rows,
+                &body(json!({
+                    "account": "claude:acct-9",
+                    "neverDeliver": false,
+                    "confirm": "never-deliver"
+                })),
+            ),
+            Err(Refuse::NeverDeliver)
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let (native, jobs) = NativeOwners::start(
+            root.clone(),
+            Default::default(),
+            crate::public_auth::HubCache::default(),
+            crate::public_auth::DashboardEvents(tokio::sync::broadcast::channel(4).0),
+            Default::default(),
+            std::sync::Arc::new(crate::agent_transport::Agents::with_default(root, true)),
+        )
+        .unwrap();
+        let raw_put = json!({
+            "kind": "claude-token",
+            "provider": "claude",
+            "account": "claude:playtr",
+            "secret": TOKEN,
+            "expiresOn": null,
+            "targets": [{"computer": "ubuntu", "expect": "absent"}],
+            "confirm": "deliver"
+        })
+        .to_string();
+        let mut req = Request::builder()
+            .method(Method::POST)
+            .uri(format!("{PATH}/put"))
+            .header("content-type", "application/json")
+            .header("content-length", raw_put.len())
+            .body(axum::body::Body::from(raw_put))
+            .unwrap();
+        req.extensions_mut().insert(DashboardAccess {
+            auth_enabled: true,
+            principal: crate::public_auth::DashboardPrincipal::Browser {
+                username: "fixture".into(),
+            },
+            secure_transport: true,
+            plain_transport: false,
+            trusted_peer: false,
+            same_origin: true,
+            origin_present: true,
+            local_access: true,
+            session_id: Some("fixture".into()),
+            credential_transport: "https",
+            direct_loopback: true,
+            lan_proxy: false,
+            client_address: None,
+        });
+        let http_answer = handle(&native, Action::Put, req).await;
+        assert_eq!(http_answer.status().as_u16(), 403);
+        let http_bytes = axum::body::to_bytes(http_answer.into_body(), 4096)
+            .await
+            .unwrap();
+        let http_text = String::from_utf8_lossy(&http_bytes);
+        assert!(http_text.contains("account_never_deliver"), "{http_text}");
+        assert!(!http_text.contains("TESTONLY"), "{http_text}");
+        jobs.stop().await;
+    }
+
+    #[tokio::test]
+    async fn f3_per_account_never_deliver_mark_refuses_put_and_copy_and_allows_remove() {
+        let fake = Fake::new(&["ubuntu", "nas1"]);
+        let known = known();
+        let rows = accounts();
+        let mut reg = enrolled(&fake, &known).await;
+        let entry = first(&fake, &mut reg, &known, &["ubuntu"]).await;
+        let id = entry.login_id.clone();
+
+        set_never_deliver(
+            &mut reg,
+            &rows,
+            &body(json!({
+                "account": "claude:me",
+                "neverDeliver": true,
+                "confirm": "never-deliver"
+            })),
+        )
+        .unwrap();
+        let bytes = serde_json::to_vec(&reg).unwrap();
+        assert_eq!(Registry::parse(&bytes), Some(reg.clone()));
+        let v = view(&reg, &known, rows.clone(), AT);
+        assert!(
+            v.accounts
+                .iter()
+                .find(|a| a.id == "claude:me")
+                .unwrap()
+                .never_deliver
+        );
+
+        let put_new = parse_put(&put_body(OTHER, &["nas1"]), &rows, &known).unwrap();
+        assert_eq!(
+            deliver(&fake, &mut reg, &known, put_new, AT).await.err(),
+            Some(Refuse::NeverDeliver)
+        );
+        let put_replace = parse_put(
+            &replace_body(&id, OTHER, &[("ubuntu", &fp(TOKEN))]),
+            &rows,
+            &known,
+        )
+        .unwrap();
+        assert_eq!(
+            deliver(&fake, &mut reg, &known, put_replace, AT)
+                .await
+                .err(),
+            Some(Refuse::NeverDeliver)
+        );
+        assert_eq!(
+            copy(
+                &fake,
+                &mut reg,
+                &known,
+                &body(json!({
+                    "loginId": id,
+                    "from": {"computer": "ubuntu", "fingerprint": fp(TOKEN)},
+                    "to": targets(&[("nas1", "absent")]),
+                    "confirm": "copy"
+                })),
+                AT,
+            )
+            .await
+            .err(),
+            Some(Refuse::NeverDeliver)
+        );
+        assert!(!file_exists(&fake, "nas1"));
+
+        let removed = remove(
+            &fake,
+            &mut reg,
+            &known,
+            &body(json!({
+                "loginId": id,
+                "targets": targets(&[("ubuntu", &fp(TOKEN))]),
+                "confirm": "remove"
+            })),
+        )
+        .await
+        .unwrap();
+        assert_eq!(states(&removed), ["removed"]);
+        assert!(reg.logins.is_empty());
+
+        set_never_deliver(
+            &mut reg,
+            &rows,
+            &body(json!({
+                "account": "claude:me",
+                "neverDeliver": false,
+                "confirm": "never-deliver"
+            })),
+        )
+        .unwrap();
+        let v_after = view(&reg, &known, rows.clone(), AT);
+        assert!(
+            !v_after
+                .accounts
+                .iter()
+                .find(|a| a.id == "claude:me")
+                .unwrap()
+                .never_deliver
+        );
+        let delivered = deliver(
+            &fake,
+            &mut reg,
+            &known,
+            parse_put(&put_body(TOKEN, &["ubuntu"]), &rows, &known).unwrap(),
+            AT,
+        )
+        .await
+        .unwrap();
+        assert_eq!(states(&delivered), ["delivered"]);
+    }
+
+    #[tokio::test]
+    async fn f5_insecure_transport_refuses_before_reading_the_body() {
+        use crate::public_auth::{DashboardEvents, DashboardPrincipal, HubCache};
+        use axum::body::{Body, Bytes, to_bytes};
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+        use std::task::Poll;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let (native, jobs) = NativeOwners::start(
+            root.clone(),
+            Default::default(),
+            HubCache::default(),
+            DashboardEvents(tokio::sync::broadcast::channel(4).0),
+            Default::default(),
+            Arc::new(crate::agent_transport::Agents::with_default(root, true)),
+        )
+        .unwrap();
+
+        let access = DashboardAccess {
+            auth_enabled: true,
+            principal: DashboardPrincipal::Browser {
+                username: "fixture".into(),
+            },
+            secure_transport: false,
+            plain_transport: true,
+            trusted_peer: false,
+            same_origin: true,
+            origin_present: true,
+            local_access: false,
+            session_id: Some("fixture".into()),
+            credential_transport: "http",
+            direct_loopback: false,
+            lan_proxy: false,
+            client_address: None,
+        };
+
+        for action in [
+            Action::Put,
+            Action::Copy,
+            Action::Remove,
+            Action::Check,
+            Action::Trust,
+            Action::NeverDeliver,
+        ] {
+            let polled = Arc::new(AtomicBool::new(false));
+            let flag = polled.clone();
+            let stream = futures_util::stream::poll_fn(move |_| {
+                flag.store(true, Ordering::SeqCst);
+                Poll::Ready(None::<Result<Bytes, std::io::Error>>)
+            });
+            let mut request = Request::builder()
+                .method(Method::POST)
+                .uri(PATH)
+                .header("content-type", "application/json")
+                .header("content-length", "64")
+                .body(Body::from_stream(stream))
+                .unwrap();
+            request.extensions_mut().insert(access.clone());
+            let answer = handle(&native, action, request).await;
+            assert_eq!(answer.status().as_u16(), 403, "{action:?}");
+            assert!(
+                !polled.load(Ordering::SeqCst),
+                "{action:?}: body was read before refusing insecure transport"
+            );
+            let bytes = to_bytes(answer.into_body(), 4096).await.unwrap();
+            let text = String::from_utf8_lossy(&bytes);
+            assert!(
+                text.contains("secure_transport_required"),
+                "{action:?}: {text}"
+            );
+        }
+
+        let mut malformed = Request::builder()
+            .method(Method::POST)
+            .uri(PATH)
+            .header("content-type", "application/json")
+            .header("content-length", "9")
+            .body(Body::from("{not-json"))
+            .unwrap();
+        malformed.extensions_mut().insert(access);
+        let answer = handle(&native, Action::Put, malformed).await;
+        assert_eq!(answer.status().as_u16(), 403);
+        let bytes = to_bytes(answer.into_body(), 4096).await.unwrap();
+        assert!(String::from_utf8_lossy(&bytes).contains("secure_transport_required"));
+
+        jobs.stop().await;
     }
 }

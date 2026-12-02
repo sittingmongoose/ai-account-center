@@ -15,6 +15,7 @@ const DAY_MS: i64 = 86_400_000;
 const HOUR_MS: i64 = 3_600_000;
 /// A sign-in nobody renews by itself counts as ending soon this many days ahead.
 const EXPIRING_DAYS: i64 = 7;
+const UNSAFE_SETTINGS_ERROR: &str = "settings file is not private";
 /// The Accounts page's order of providers: the shared table's Analytics order.
 static ORDER: std::sync::LazyLock<Vec<&'static str>> = std::sync::LazyLock::new(|| {
     aac_providers::analytics_provider_table()
@@ -232,6 +233,23 @@ fn order(provider: &str) -> usize {
         .unwrap_or(ORDER.len())
 }
 
+fn unsafe_settings(sign_in: &[Value]) -> std::collections::BTreeSet<(String, String)> {
+    sign_in
+        .iter()
+        .filter_map(|row| {
+            if row.get("provider")?.as_str()? != "claude" {
+                return None;
+            }
+            if row.get("error")?.as_str()? != UNSAFE_SETTINGS_ERROR {
+                return None;
+            }
+            let host = scan_host(row)?;
+            let profile = name(row.get("name"))?;
+            Some((host, profile))
+        })
+        .collect()
+}
+
 /// One Claude sign-in from the renewal report.
 fn renewal_row(
     row: &Value,
@@ -239,6 +257,7 @@ fn renewal_row(
     runner: &str,
     now: i64,
     tokens: &BTreeMap<(String, String), StaticToken>,
+    unsafe_set: &std::collections::BTreeSet<(String, String)>,
 ) -> Option<LoginRow> {
     let host = name(row.get("host"))?;
     let profile = name(row.get("profile"))?;
@@ -247,6 +266,25 @@ fn renewal_row(
     let auto = row.get("autoRenew") != Some(&Value::Bool(false));
     let ends = instant(row.get("signInEndsAt"));
     let last = instant(row.get("lastRenewAt"));
+    if unsafe_set.contains(&(host.clone(), profile.clone())) {
+        return Some(LoginRow {
+            id: format!("claude:{host}:{profile}"),
+            provider: "claude".into(),
+            provider_label: "Claude".into(),
+            account: email.unwrap_or_else(|| profile.clone()),
+            computer: computer_label(&host),
+            tool: format!("Claude Code · {profile}"),
+            location: "Claude settings".into(),
+            kind: "tool".into(),
+            kind_label: "Tool sign-in".into(),
+            ends_text: "Not known".into(),
+            ends_at: None,
+            renewer: "You".into(),
+            health: "needs_you".into(),
+            health_text: "Settings file not private".into(),
+            last_renewal: last.map(|(_, at)| ago(at, now)).unwrap_or_default(),
+        });
+    }
     // Central Logins step 3: this profile runs on a delivered static token, so its retired sign-in
     // file is no sign-out. Nothing renews it and nothing is asked of the owner.
     if let Some(token) = tokens.get(&(host.clone(), profile.clone())) {
@@ -355,7 +393,11 @@ fn scan_row(
     }
     let host = scan_host(row)?;
     let profile = name(row.get("name"))?;
-    if let Some(token) = tokens.get(&(host.clone(), profile.clone())) {
+    let settings_unsafe = row
+        .get("error")
+        .and_then(Value::as_str)
+        .is_some_and(|error| error == UNSAFE_SETTINGS_ERROR);
+    if !settings_unsafe && let Some(token) = tokens.get(&(host.clone(), profile.clone())) {
         return Some(static_row(&host, &profile, token, now));
     }
     let keychain = row
@@ -370,6 +412,7 @@ fn scan_row(
             Some((_, at)) if *at - now <= EXPIRING_DAYS * DAY_MS => ("expiring", "Ends soon"),
             _ => ("ok", "Working"),
         },
+        "unavailable" if settings_unsafe => ("needs_you", "Settings file not private"),
         "unavailable" if keychain => ("unknown", "Keychain not readable"),
         _ => return None,
     };
@@ -380,7 +423,9 @@ fn scan_row(
         account: email_value(row.get("email")).unwrap_or_else(|| profile.clone()),
         computer: computer_label(&host),
         tool: format!("Claude Code · {profile}"),
-        location: if keychain {
+        location: if settings_unsafe {
+            "Claude settings"
+        } else if keychain {
             "Mac Keychain"
         } else {
             claude_location(Some(&host))
@@ -533,6 +578,7 @@ pub fn compose(
     let mut notes = Vec::new();
     let mut claude_emails: Vec<String> = Vec::new();
     let tokens = static_tokens(sign_in);
+    let unsafe_set = unsafe_settings(sign_in);
     if let Some(report) = renewal {
         let runner = name(report.get("runner")).unwrap_or_else(|| "unknown".into());
         let needs: Vec<(String, String)> = report["needsYou"]
@@ -547,7 +593,7 @@ pub fn compose(
             })
             .collect();
         for row in report["signIns"].as_array().into_iter().flatten() {
-            if let Some(login) = renewal_row(row, &needs, &runner, now, &tokens) {
+            if let Some(login) = renewal_row(row, &needs, &runner, now, &tokens, &unsafe_set) {
                 claude_emails.push(login.account.clone());
                 rows.push(login);
             }
@@ -1175,5 +1221,45 @@ mod tests {
         assert_eq!(mac.ends_text, "in 10 days");
         assert_eq!(view.rows.len(), 2);
         assert_eq!(view.counts.expiring, 1);
+    }
+
+    #[test]
+    fn f2_unsafe_settings_profile_is_reported_as_needing_attention() {
+        let sign_in = [json!({
+            "name": "work",
+            "provider": "claude",
+            "platform": "mac",
+            "machine": "mac",
+            "state": "unavailable",
+            "fixCommand": "",
+            "error": "settings file is not private"
+        })];
+        let view = compose(&[], None, &sign_in, &[], NOW);
+        assert_eq!(view.rows.len(), 1);
+        assert_eq!(view.rows[0].health, "needs_you");
+        assert_eq!(view.rows[0].health_text, "Settings file not private");
+        assert_eq!(view.rows[0].location, "Claude settings");
+        assert_eq!(view.counts.needs_you, 1);
+
+        let report = json!({
+            "runner": "ubuntu",
+            "generatedAt": iso(NOW),
+            "stale": false,
+            "needsYou": [],
+            "signIns": [{
+                "host": "mac",
+                "profile": "work",
+                "email": "a@example.com",
+                "state": "ok",
+                "signInEndsAt": iso(NOW + 20 * DAY_MS),
+                "autoRenew": true
+            }]
+        });
+        let with_report = compose(&[], Some(&report), &sign_in, &[], NOW);
+        assert_eq!(with_report.rows.len(), 1);
+        assert_eq!(with_report.rows[0].health, "needs_you");
+        assert_eq!(with_report.rows[0].health_text, "Settings file not private");
+        assert_eq!(with_report.rows[0].location, "Claude settings");
+        assert_eq!(with_report.counts.needs_you, 1);
     }
 }

@@ -175,6 +175,15 @@ async fn signin_reports_a_static_token_fingerprint_and_never_the_token() {
         json!({"env": {"CLAUDE_CODE_OAUTH_TOKEN": token, "OTHER": "kept"}}).to_string(),
     )
     .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(
+            dir.join("settings.json"),
+            std::fs::Permissions::from_mode(0o600),
+        )
+        .unwrap();
+    }
     let payload = json!({"protocol":1,"verb":"signin-expiry","id":"static","deadlineMs":1000,
         "args":{"home":home.path(),"nowMs":1800000000123_i64}})
     .to_string()
@@ -214,6 +223,99 @@ async fn signin_reports_a_static_token_fingerprint_and_never_the_token() {
         .find(|row| row["name"] == "me")
         .expect("me row");
     assert!(me.get("staticToken").is_none(), "{me}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn f2_signin_refuses_loose_or_linked_settings_json_and_reports_attention() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir().unwrap();
+    let token = "sk-ant-oat01-FIXTUREUNSAFETOKEN000";
+
+    let loose = home.path().join(".claude-t3/loose");
+    std::fs::create_dir_all(&loose).unwrap();
+    std::fs::write(
+        loose.join("settings.json"),
+        json!({"env": {"CLAUDE_CODE_OAUTH_TOKEN": token}}).to_string(),
+    )
+    .unwrap();
+    std::fs::set_permissions(
+        loose.join("settings.json"),
+        std::fs::Permissions::from_mode(0o644),
+    )
+    .unwrap();
+
+    let linked = home.path().join(".claude-t3/linked");
+    std::fs::create_dir_all(&linked).unwrap();
+    let outside = home.path().join("other-settings.json");
+    std::fs::write(
+        &outside,
+        json!({"env": {"CLAUDE_CODE_OAUTH_TOKEN": token}}).to_string(),
+    )
+    .unwrap();
+    std::fs::set_permissions(&outside, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::os::unix::fs::symlink(&outside, linked.join("settings.json")).unwrap();
+
+    let hardlinked = home.path().join(".claude-t3/hardlinked");
+    std::fs::create_dir_all(&hardlinked).unwrap();
+    let hl_settings = hardlinked.join("settings.json");
+    std::fs::write(
+        &hl_settings,
+        json!({"env": {"CLAUDE_CODE_OAUTH_TOKEN": token}}).to_string(),
+    )
+    .unwrap();
+    std::fs::set_permissions(&hl_settings, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::fs::hard_link(&hl_settings, hardlinked.join("extra-copy")).unwrap();
+
+    let plain = home.path().join(".claude-t3/plain");
+    std::fs::create_dir_all(&plain).unwrap();
+    std::fs::write(
+        plain.join("settings.json"),
+        json!({"model": "opus"}).to_string(),
+    )
+    .unwrap();
+    std::fs::set_permissions(
+        plain.join("settings.json"),
+        std::fs::Permissions::from_mode(0o644),
+    )
+    .unwrap();
+    std::fs::write(
+        plain.join(".credentials.json"),
+        r#"{"claudeAiOauth":{"accessToken":"fixture-access","refreshToken":"fixture-refresh","expiresAt":1800007200123,"refreshTokenExpiresAt":1800108000123}}"#,
+    )
+    .unwrap();
+
+    let payload = json!({"protocol":1,"verb":"signin-expiry","id":"f2","deadlineMs":1000,
+        "args":{"home":home.path(),"nowMs":1800000000123_i64}})
+    .to_string()
+        + "\n";
+    let mut output = Vec::new();
+    let code = aac_agent::run(tokio::io::BufReader::new(payload.as_bytes()), &mut output)
+        .await
+        .unwrap();
+    assert_eq!(code, 0);
+    let text = String::from_utf8(output).unwrap();
+    assert!(!text.contains(token), "{text}");
+    let event: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let profiles = event["value"]["profiles"].as_array().unwrap();
+    for name in ["loose", "linked", "hardlinked"] {
+        let row = profiles
+            .iter()
+            .find(|row| row["name"] == name)
+            .unwrap_or_else(|| panic!("missing {name}"));
+        assert_eq!(row["state"], "unavailable", "{name}: {row}");
+        assert_eq!(
+            row["error"], "settings file is not private",
+            "{name}: {row}"
+        );
+        assert!(row.get("staticToken").is_none(), "{name}: {row}");
+    }
+    let plain_row = profiles
+        .iter()
+        .find(|row| row["name"] == "plain")
+        .expect("plain row");
+    assert_eq!(plain_row["state"], "ok", "{plain_row}");
+    assert!(plain_row.get("error").is_none(), "{plain_row}");
 }
 
 /// AR5b (LIVE r34): T3 Code's settings name instances in non-ASCII and Claude Code's

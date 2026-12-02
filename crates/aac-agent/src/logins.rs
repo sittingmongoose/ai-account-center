@@ -204,28 +204,49 @@ fn same_computer(args: &Value) -> Result<(), Failure> {
     Ok(())
 }
 
+fn inventory_login_id(name: &str) -> String {
+    name.strip_suffix(".json")
+        .and_then(|stem| stem.rsplit_once('-'))
+        .map(|(_, id)| id)
+        .filter(|id| credential::valid_login_id(id))
+        .unwrap_or("?")
+        .to_owned()
+}
+
+fn push_unreadable(unreadable: &mut Vec<String>, id: String) {
+    if !unreadable.contains(&id) {
+        unreadable.push(id);
+    }
+}
+
 fn inventory(args: &Value) -> Result<Value, Failure> {
     keys(args, &["home"], &[])?;
     let computer = computer(args)?;
-    let listed = credential::list(&root(args)?)?;
+    let folder = root(args)?;
+    let listed = credential::list(&folder)?;
     let mut logins = Vec::new();
-    // Files that exist but cannot be read safely, by the login id their name carries (`?` when
-    // even that is unknown): the dashboard must never take them for absent.
     let mut unreadable = Vec::new();
     for (name, summary) in listed {
         match summary {
             Ok(summary) => logins.push(summary),
-            Err(_) => unreadable.push(
-                name.strip_suffix(".json")
-                    .and_then(|stem| stem.rsplit_once('-'))
-                    .map(|(_, id)| id)
-                    .filter(|id| credential::valid_login_id(id))
-                    .unwrap_or("?")
-                    .to_owned(),
-            ),
+            Err(_) => push_unreadable(&mut unreadable, inventory_login_id(&name)),
         }
     }
-    Ok(json!({"os": os(), "computer": computer, "logins": logins, "unreadable": unreadable}))
+    let mut previous = Vec::new();
+    match credential::list_previous(&folder) {
+        Ok(prev_listed) => {
+            for (name, summary) in prev_listed {
+                match summary {
+                    Ok(summary) => previous.push(summary),
+                    Err(_) => push_unreadable(&mut unreadable, inventory_login_id(&name)),
+                }
+            }
+        }
+        Err(_) => push_unreadable(&mut unreadable, "?".to_owned()),
+    }
+    Ok(
+        json!({"os": os(), "computer": computer, "logins": logins, "previous": previous, "unreadable": unreadable}),
+    )
 }
 
 fn put(args: &Value) -> Result<Value, Failure> {
@@ -772,9 +793,96 @@ mod tests {
         )
         .unwrap();
         assert_eq!(inventory["logins"][0]["expiresAt"], "2028-11-19T00:00:00Z");
-        // The same value with the same end is a no-op, not a refusal.
         let mut same = put_args(&home, OTHER, "absent");
         same["expiresAt"] = json!("2028-11-19T00:00:00Z");
         assert_eq!(run("login-put", &same).unwrap()["written"], "unchanged");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn f1_login_remove_erases_backup_and_inventory_surfaces_previous_copies() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = home();
+        run("login-put", &put_args(&home, TOKEN, "absent")).unwrap();
+        run(
+            "login-put",
+            &put_args(&home, OTHER, &credential::fingerprint(TOKEN)),
+        )
+        .unwrap();
+        let live = home.path().join(".ccs/logins/claude-0a1b2c3d.json");
+        let backup = home
+            .path()
+            .join(".ccs/logins/previous/claude-0a1b2c3d.json");
+        assert!(live.exists());
+        assert!(backup.exists());
+
+        let inv = run(
+            "login-inventory",
+            &json!({"home": home.path().to_str().unwrap()}),
+        )
+        .unwrap();
+        assert_eq!(inv["previous"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            inv["previous"][0]["fingerprint"],
+            credential::fingerprint(TOKEN)
+        );
+        assert!(!inv.to_string().contains("TESTONLY"));
+
+        let mut rm = ident(&home);
+        rm["expect"] = json!(credential::fingerprint(OTHER));
+        let removed = run("login-remove", &rm).unwrap();
+        assert_eq!(removed["removed"], true);
+        assert!(!live.exists());
+        assert!(!backup.exists());
+
+        let after = run(
+            "login-inventory",
+            &json!({"home": home.path().to_str().unwrap()}),
+        )
+        .unwrap();
+        assert!(after["logins"].as_array().unwrap().is_empty());
+        assert!(after["previous"].as_array().unwrap().is_empty());
+        assert!(after["unreadable"].as_array().unwrap().is_empty());
+
+        run("login-put", &put_args(&home, TOKEN, "absent")).unwrap();
+        run(
+            "login-put",
+            &put_args(&home, OTHER, &credential::fingerprint(TOKEN)),
+        )
+        .unwrap();
+        std::fs::remove_file(&live).unwrap();
+        let orphaned = run(
+            "login-inventory",
+            &json!({"home": home.path().to_str().unwrap()}),
+        )
+        .unwrap();
+        assert!(orphaned["logins"].as_array().unwrap().is_empty());
+        assert_eq!(orphaned["previous"].as_array().unwrap().len(), 1);
+        let mut rm_orphan = ident(&home);
+        rm_orphan["expect"] = json!(credential::fingerprint(TOKEN));
+        assert_eq!(run("login-remove", &rm_orphan).unwrap()["removed"], true);
+        assert!(!backup.exists());
+
+        run("login-put", &put_args(&home, TOKEN, "absent")).unwrap();
+        run(
+            "login-put",
+            &put_args(&home, OTHER, &credential::fingerprint(TOKEN)),
+        )
+        .unwrap();
+        std::fs::set_permissions(&backup, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let bad_inv = run(
+            "login-inventory",
+            &json!({"home": home.path().to_str().unwrap()}),
+        )
+        .unwrap();
+        assert_eq!(bad_inv["unreadable"], json!(["0a1b2c3d"]));
+        let mut rm_bad = ident(&home);
+        rm_bad["expect"] = json!(credential::fingerprint(OTHER));
+        assert_eq!(
+            run("login-remove", &rm_bad).unwrap_err().cause,
+            Cause::Refused
+        );
+        assert!(live.exists());
+        assert!(backup.exists());
     }
 }
