@@ -27,6 +27,7 @@ const POSE = {
 	duoOpenLandscape: { name: 'duo-open-landscape', w: 951, h: 669, safe: '0,84,34,0', duo: true },
 	// The shortest rail: a 375 pt iPhone (mini, X, XS) on its side.
 	iphoneShortLandscape: { name: 'iphone-short-landscape', w: 812, h: 375, safe: '0,50,21,50', duo: false },
+	iphoneToolbarLandscape: { name: 'iphone-toolbar-landscape', w: 874, h: 353, safe: '0,62,21,62', duo: false },
 };
 
 /** Model mark images in `sel` that failed to load (a missing asset draws the broken-image placeholder). */
@@ -427,7 +428,7 @@ export const tests = {
 			{ name: 'live', data: () => homeAccounts(), header: /Updated/ },
 			{ name: 'unavailable', data: () => ({ ...homeAccounts(), updatedAt: 'unknown' }), header: /Account data unavailable/ },
 		];
-		const poses = [POSE.duoFolded, POSE.duoFoldedTurned, POSE.duoOpenLandscape, POSE.iphoneLandscape, POSE.iphoneShortLandscape];
+		const poses = [POSE.duoFolded, POSE.duoFoldedTurned, POSE.duoOpenLandscape, POSE.iphoneLandscape, POSE.iphoneShortLandscape, POSE.iphoneToolbarLandscape];
 		for (const st of states) for (const p of poses) {
 			await t.step(`${p.name} ${st.name}`, async () => {
 				const tag = `${p.name} ${st.name}`;

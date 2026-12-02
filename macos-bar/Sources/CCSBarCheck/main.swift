@@ -3171,10 +3171,10 @@ private func checkDynamicClaudeWindows() throws {
     return try JSONDecoder().decode(AccountQuotaWindow.self, from: JSONSerialization.data(withJSONObject: object))
   }
   func account(_ id: String, _ provider: String, plan: String?, windows: [[String: Any]],
-               planClass: Any? = nil) throws -> DashboardAccount {
+               planClass: Any? = nil, status: String = "ok") throws -> DashboardAccount {
     let base: [String: Any] = [
       "id": id, "provider": provider, "providerLabel": provider, "label": id, "email": NSNull(),
-      "plan": plan.map { $0 as Any } ?? NSNull(), "platform": "mac", "source": "Fixture", "status": "ok",
+      "plan": plan.map { $0 as Any } ?? NSNull(), "platform": "mac", "source": "Fixture", "status": status,
       "message": NSNull(), "fetchedAt": NSNull(), "sampledAt": "2026-10-01T10:00:00Z", "isActive": false,
       "windows": windows, "capabilities": ["codexProfile": NSNull(), "claudeProfileId": NSNull(), "claudePlatforms": []],
     ]
@@ -3255,6 +3255,13 @@ private func checkDynamicClaudeWindows() throws {
   ])
   guard case .notReported = maxSurfaceOnly.fableCell else {
     throw CheckFailure(description: "Max with only a surface window must read Not reported yet")
+  }
+  for status in ["ok", "cached", "error", "unavailable", "needs_sign_in"] {
+    let row = try account("claude-max-missing", "claude", plan: "Max", windows: [], status: status)
+    let reportsNoWindow: Bool
+    if case .notReported = row.fableCell { reportsNoWindow = true } else { reportsNoWindow = false }
+    try expect(reportsNoWindow == (status == "ok" || status == "cached"),
+      "A missing Fable window may say Not reported yet only for a healthy or cached read: \(status)")
   }
   let maxBothOrders = try account("claude-max-both", "claude", plan: "Max", windows: [
     rawWindow("seven_day_fable_monthly", "Weekly Fable Monthly usage", ["usedPercent": 9, "windowMinutes": 10080]),

@@ -21,15 +21,30 @@ fn case(name: &str) -> Value {
 }
 
 /// The five-hour cell of `codex:a` after `edit` changes its windows.
-fn five_cell(edit: impl FnOnce(&mut Vec<Value>)) -> Result<Value, String> {
+fn five_cell(
+    edit: impl FnOnce(&mut Vec<Value>),
+    only_failed_five: bool,
+) -> Result<Value, String> {
     let case = case("view-model#10");
     let mut dashboard = case["dashboard"].clone();
-    let account = dashboard["accounts"]
+    let accounts = dashboard["accounts"]
         .as_array_mut()
-        .ok_or("dashboard.accounts")?
+        .ok_or("dashboard.accounts")?;
+    if only_failed_five {
+        for account in accounts.iter_mut() {
+            account["windows"]
+                .as_array_mut()
+                .ok_or("windows")?
+                .retain(|window| window["key"] != "five_hour");
+        }
+    }
+    let account = accounts
         .iter_mut()
         .find(|account| account["id"] == "codex:a")
         .ok_or("codex:a")?;
+    if only_failed_five {
+        account["status"] = "error".into();
+    }
     edit(account["windows"].as_array_mut().ok_or("windows")?);
     let envelope: Envelope = serde_json::from_value(json!({
         "data": {
@@ -55,7 +70,7 @@ fn five_cell(edit: impl FnOnce(&mut Vec<Value>)) -> Result<Value, String> {
         .ok_or("columns")?
         .iter()
         .position(|column| column["key"] == "five")
-        .ok_or("the 5-hour column (codex:c supplies it)")?;
+        .ok_or("the 5-hour column")?;
     let row = section["rows"]
         .as_array()
         .ok_or("rows")?
@@ -67,7 +82,7 @@ fn five_cell(edit: impl FnOnce(&mut Vec<Value>)) -> Result<Value, String> {
 
 #[test]
 fn an_absent_five_hour_window_is_an_empty_cell() -> Result<(), String> {
-    let cell = five_cell(|_| {})?;
+    let cell = five_cell(|_| {}, false)?;
     assert_eq!(
         cell["key"], "",
         "no five-hour window: an empty cell: {cell}"
@@ -77,13 +92,25 @@ fn an_absent_five_hour_window_is_an_empty_cell() -> Result<(), String> {
 
 #[test]
 fn a_five_hour_window_without_a_percentage_keeps_an_unavailable_meter() -> Result<(), String> {
-    let cell = five_cell(|windows| {
-        windows.push(json!({
-            "key": "five_hour", "label": "5h", "kind": "rate_limit", "usedPercent": null,
-            "remainingPercent": null, "resetAt": null, "windowMinutes": 300, "used": null,
-            "limit": null, "unit": null, "status": "error",
-        }));
-    })?;
+    assert_unavailable_five_cell(false)
+}
+
+#[test]
+fn the_only_five_hour_window_keeps_the_column_even_when_it_failed() -> Result<(), String> {
+    assert_unavailable_five_cell(true)
+}
+
+fn assert_unavailable_five_cell(only_failed_five: bool) -> Result<(), String> {
+    let cell = five_cell(
+        |windows| {
+            windows.push(json!({
+                "key": "five_hour", "label": "5h", "kind": "rate_limit", "usedPercent": null,
+                "remainingPercent": null, "resetAt": null, "windowMinutes": 300, "used": null,
+                "limit": null, "unit": null, "status": "error",
+            }));
+        },
+        only_failed_five,
+    )?;
     assert_eq!(
         cell["key"], "codex:a|five_hour",
         "a keyed meter, never an empty cell: {cell}"

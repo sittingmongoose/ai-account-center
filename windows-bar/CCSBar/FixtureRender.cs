@@ -66,6 +66,26 @@ public static class FixtureRender
                 && FindUid(window.ContentPanel, "mutation:toggle") is null
                 && FindUid(window.ContentPanel, "mutation:drop") is null;
 
+            var missingFable = Clone(fixture);
+            var healthyMax = missingFable.Accounts.First(account => account.Id == "claude:example-1");
+            healthyMax.Status = "ok";
+            healthyMax.Windows.RemoveAll(Formatting.IsFable);
+            var failedMax = missingFable.Accounts.First(account => account.Id == "claude:example-3");
+            failedMax.Status = "error";
+            failedMax.Windows.RemoveAll(Formatting.IsFable);
+            var cachedMax = missingFable.Accounts.First(account => account.Id == "claude:example-4");
+            cachedMax.Status = "cached";
+            cachedMax.Windows.RemoveAll(Formatting.IsFable);
+            window.ApplyDashboardSample(missingFable);
+            await Settle(window);
+            var fableMeters = All(window.ContentPanel).OfType<Meter>().Where(meter => meter.IsVisible).ToArray();
+            bool MissingFableReads(DashboardAccount account, string text) =>
+                fableMeters.Any(meter => meter.Key == account.Id + "|fable" && meter.Target is null
+                    && meter.DrawnUnavailable && meter.ValueShown == text);
+            report.Checks[$"{name}_missing_fable_after_healthy_or_cached_read"] =
+                MissingFableReads(healthyMax, "Not reported yet") && MissingFableReads(cachedMax, "Not reported yet");
+            report.Checks[$"{name}_missing_fable_after_failed_read"] = MissingFableReads(failedMax, "Unavailable");
+
             // Two Antigravity accounts share the same quota columns.
             var twoAg = Clone(fixture);
             var first = twoAg.Accounts.First(account => account.Provider == "antigravity");
