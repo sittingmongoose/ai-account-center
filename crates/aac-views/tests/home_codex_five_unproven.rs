@@ -90,5 +90,8 @@ fn a_five_hour_window_without_a_percentage_keeps_an_unavailable_meter() -> Resul
     );
     assert_eq!(cell["hasValue"], false, "{cell}");
     assert_eq!(cell["naText"], "Unavailable", "{cell}");
+    assert!(cell["value"].is_null(), "no value, never a zero: {cell}");
+    assert_eq!(cell["reset"], "", "no reset time: {cell}");
+    assert_eq!(cell["resetExact"], "", "no reset time: {cell}");
     Ok(())
 }

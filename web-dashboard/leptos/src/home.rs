@@ -352,9 +352,10 @@ fn Legend() -> impl IntoView {
     }
 }
 
-/// The words in a meter cell the row has no reading for. "Not reported" only when the account's own read succeeded
-/// (Live, or an honestly Cached reading) and the provider sent nothing for that window. After a failed, refused or
-/// unknown read the window's value cannot be proven, so the cell says "Unavailable" (phone UI review, 2026-12-02).
+/// The words in a meter cell the row has no reading for, when the server sent none in the cell's `naText` (it words
+/// the cell by the account's read). "Not reported" only when the account's own read succeeded (Live, or an honestly
+/// Cached reading) and the provider sent nothing for that window. After a failed, refused or unknown read the
+/// window's value cannot be proven, so the cell says "Unavailable" (phone UI review, 2026-12-02).
 pub fn empty_cell_words(status: &str) -> &'static str {
     match status {
         "Live" | "Cached" => "Not reported",
@@ -419,6 +420,17 @@ fn Row(id: String, sec: Memo<SectionView>, delay: u32) -> impl IntoView {
                 // every meter replay its first sweep from 0 on each refresh (owner report 2026-11-20, the page
                 // "flashes" every 30-60 s). Only a cell turning empty or back rebuilds.
                 let empty = Memo::new(move |_| view.with(|v| v.key.is_empty()));
+                // The server words a missing window by the account's read (`naText`); an older answer without them
+                // falls back to the row's status words.
+                let words = Memo::new(move |_| {
+                    view.with(|v| {
+                        if v.na_text.is_empty() {
+                            empty_words.get().to_string()
+                        } else {
+                            v.na_text.clone()
+                        }
+                    })
+                });
                 let owner = owner.clone();
                 // The column's name over the cell, shown when a section with many windows stacks (its heads would wrap).
                 let caption = move || {
@@ -445,7 +457,7 @@ fn Row(id: String, sec: Memo<SectionView>, delay: u32) -> impl IntoView {
                         } else if !explained.get() {
                             view! {
                                 <span class="cap hcell-cap">{caption}</span>
-                                <span class="hcell-nr">{move || empty_words.get()}</span>
+                                <span class="hcell-nr">{move || words.get()}</span>
                             }.into_any()
                         } else {
                             ().into_any()

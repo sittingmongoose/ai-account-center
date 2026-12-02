@@ -788,7 +788,9 @@ pub fn meter_view(cx: &Ctx, account: Acc, w: Option<&Win>, opts: MeterOpts) -> R
         None => "Usage".into(),
     };
     let v = value.unwrap_or(0.0);
-    let rejected = !pending && value.is_none() && reported.is_some();
+    // A rejected reading, or a window whose own read failed, carries no value at all: never the 0 an empty slot keeps
+    // (phone UI fix round 2, review Low 4).
+    let rejected = !pending && value.is_none() && (reported.is_some() || failed);
     let pending_clock = match (pending, reset_ms) {
         (true, Some(t)) => Some(reset_clock(cx, t)?),
         _ => None,

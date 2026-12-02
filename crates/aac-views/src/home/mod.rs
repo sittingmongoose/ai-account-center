@@ -356,6 +356,26 @@ fn normal(account: Acc) -> bool {
     is_str(account.get("status"), "ok") || is_str(account.get("status"), "cached")
 }
 
+/// A cell for a window the account's reading lacks. Its words follow the read, never the row's display status (a
+/// Claude row says "Sign-in needed on Mac" over a good read): "Not reported" only on a Live or Cached read, where
+/// the provider sent nothing for the window; after a failed, refused or unknown read the window cannot be proven,
+/// so "Unavailable" (phone UI fix round 2, 2026-12-02).
+fn missing_cell(account: Acc) -> MeterView {
+    MeterView {
+        na_text: missing_words(account, "Not reported").into(),
+        ..windows::empty_cell()
+    }
+}
+
+/// `reported` on a Live or Cached read, else "Unavailable".
+fn missing_words(account: Acc, reported: &'static str) -> &'static str {
+    if normal(account) {
+        reported
+    } else {
+        "Unavailable"
+    }
+}
+
 /// Each provider section's age-or-status word. A reading that is not normal says why (its status) and, when the
 /// reading itself carries a sample time, how old it is: a ten-minute-old failure and a twelve-hour-old one never
 /// look alike. `fetchedAt` is when we last tried, not when the provider read, so it is never an age here.
@@ -532,11 +552,11 @@ fn claude_section(
             cells.push(match col.key.as_str() {
                 "five" => match &five {
                     Some(w) => meter(cx, account, Some(w), "5-hour")?,
-                    None => windows::empty_cell(),
+                    None => missing_cell(account),
                 },
                 "weekly" => match &weekly {
                     Some(w) => meter(cx, account, Some(w), "Weekly")?,
-                    None => windows::empty_cell(),
+                    None => missing_cell(account),
                 },
                 "seven_day_fable" => {
                     if is_max_plan(account)? {
@@ -546,16 +566,16 @@ fn claude_section(
                             fable.as_ref(),
                             MeterOpts {
                                 label: "Fable",
-                                na_text: "Not reported yet",
+                                na_text: missing_words(account, "Not reported yet"),
                             },
                         )?
                     } else {
-                        windows::empty_cell()
+                        missing_cell(account)
                     }
                 }
                 key => match meters.iter().find(|w| w.key() == Some(key)) {
                     Some(w) => meter(cx, account, Some(w), &col.label)?,
-                    None => windows::empty_cell(),
+                    None => missing_cell(account),
                 },
             });
         }
@@ -751,7 +771,7 @@ fn codex_section(cx: &Ctx, accounts: &[Acc]) -> R<SectionView> {
             // it), keeps its meter, which says Unavailable; only a window the reading lacks is an empty cell.
             cells.push(match five {
                 Some(w) => meter(cx, account, Some(w), "5-hour")?,
-                None => windows::empty_cell(),
+                None => missing_cell(account),
             });
         }
         let mut weekly_cell = meter(cx, account, weekly, "Weekly")?;
