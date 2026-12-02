@@ -65,10 +65,18 @@ The release wasm build ends in a multi-GB link, so the builder runs only one
 at a time per computer: it locks
 `${XDG_CACHE_HOME:-~/.cache}/ai-account-center/ui-build.lock`, waits up to
 `AAC_UI_BUILD_LOCK_WAIT_S` seconds (default 600) and then fails with "UI build
-lane busy". Unless `CARGO_TARGET_DIR` is set, it compiles into the shared
-`ai-account-center/cargo-target-wasm` folder in that cache, so a fresh worktree
-reuses earlier work; the output still lands in the worktree's own `pkg` and
-`dist/ui`.
+lane busy". Unless `CARGO_TARGET_DIR` is set, the wasm link compiles into the
+shared `ai-account-center/cargo-target-wasm` folder in that cache, so a fresh
+worktree reuses earlier work; the output still lands in the worktree's own
+`pkg` and `dist/ui`. That shared wasm cache is the one exception: it is only
+incremental objects behind the build lock, and `pkg` and `dist/ui` stay
+worktree-local.
+
+Every other Rust build and test uses ONE FRESH target folder PER CHECKOUT
+(lows-batch-T1). Never point reviews, lanes or `cargo test` at another
+checkout's `CARGO_TARGET_DIR`: a shared target silently reuses the base build
+and once gave a reviewer a stale false pass. Use a fresh per-checkout folder
+(for example `~/aac-lanes/<lane>-target`) and `CARGO_TARGET_DIR` explicitly.
 
 The [contributor guide](../CONTRIBUTING.md) defines current commands. Document
 what changed, why and what was verified. Packaging, provider refresh, remote

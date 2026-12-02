@@ -93,6 +93,13 @@ bun run build
 bun run ui:validate
 ```
 
+Every Rust build and test uses ONE FRESH target folder PER CHECKOUT
+(lows-batch-T1): set `CARGO_TARGET_DIR` to a fresh folder under
+`~/aac-lanes/<lane>-target` (or this checkout's own `target/`) and never share
+it across worktrees, reviews or lanes — a shared target reuses the base build
+and once gave a reviewer a stale false pass. The wasm link's shared cache is
+the only exception (see [code standards](docs/code-standards.md)).
+
 The UI gate verifies the Leptos and wasm-bindgen pins, Rust formatting, the
 dashboard's node tests, the source and shell fingerprints and the packaged WASM. `build:server` stages the
 native binaries into `dist/native/` and records the build lineage; it does
