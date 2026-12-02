@@ -32,9 +32,6 @@ const SLOW_TESTS: &[&str] = &[
     "tests/unit/docker/docker-hygiene.test.ts",
     // Reads package.json at the repo root.
     "tests/unit/foundation/npm-rust-files.test.ts",
-    // Runs the memory measurement process and its fixture phases. (Deleted with
-    // its script by dec02-aac-js-perf; selection below drops missing files.)
-    "tests/unit/scripts/memory-budget.test.ts",
     "tests/unit/scripts/pre-commit.test.ts",
     // Spawns a node copy of tests/spec/inventory.mjs outside a checkout.
     "tests/unit/spec/inventory-needs-git.test.ts",

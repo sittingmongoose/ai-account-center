@@ -50,8 +50,8 @@ test('a large successful output is kept in full, not truncated', () => {
 
 test('failingStep takes the innermost command line', () => {
   const output =
-    'Command failed: node tests/spec/run.mjs\nnoise\nCommand failed: bun tests/spec/capture.ts\n';
-  expect(failingStep(output)).toBe('bun tests/spec/capture.ts');
+    'Command failed: node tests/spec/run.mjs\nnoise\nCommand failed: node tests/spec/read-number-vectors.mjs\n';
+  expect(failingStep(output)).toBe('node tests/spec/read-number-vectors.mjs');
   expect(failingStep('')).toBeNull();
 });
 

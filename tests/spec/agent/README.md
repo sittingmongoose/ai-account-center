@@ -122,15 +122,11 @@ calls: `python3 tests/spec/agent/capture-signin.py`. The table lists all 90
 source tests, including helper/safety checks that still run in Python; 96 calls
 become agent requests. Synthetic credentials only.
 
-The `capture-inventory.ts` / `inventory.ts` pair this section once described was
-deleted with `src/` on 2026-11-27; `inventory.json` stays as the record of the
-inventory it captured against `status-collectors.ts`.
-
 Build **on Nas1 or Mac only** with `cargo build -p aac-agent --features
 parity-fixtures`. Run `python3 tests/spec/agent/run.py target/debug/aac-agent`
 there. This re-executes the original Python helper for every sign-in request and
 compares Python, the committed golden reply, and the agent reply; any difference
-fails and prints all three. It also compares inventory against the TS goldens.
+fails and prints all three.
 
 Normalization is limited to JSON object key order, relocation of fixture roots
 (including settings text, symlinks, working directories and recomputed Keychain
@@ -405,7 +401,6 @@ reference. Witnesses:
   `python-round8.json` table still drives the Rust unit test.
 - `part4.py`: `key-twins-*` (Python cuts slot names to 128 before deduplicating) and
   `default-home-*` (the environment's home spelled with `//`, `/.`, `/`, `/..`).
-- `inventory.json`: `review-big-L6-cpu-grouping` rows from the real TS parser.
 
 ## Big review fix round 2
 
