@@ -92,7 +92,7 @@ const child = spawn(
     '--port',
     String(nativePort),
   ],
-  { env: process.env, stdio: ['ignore', 'pipe', 'pipe'] }
+  { env: process.env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }
 );
 child.stderr?.on('data', (chunk: Buffer) => {
   process.stderr.write(chunk);

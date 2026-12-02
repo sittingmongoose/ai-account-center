@@ -339,7 +339,9 @@ export const tests = {
 			await t.page.click('.chrome .select-btn[aria-label="Account"]');
 			await t.check('the account menu offers no classic app', await t.page.evaluate(() => ![...document.querySelectorAll('.acct-menu .menu-item')].some((b) => /Classic/.test(b.textContent))));
 		});
-		await t.app.provokedRequests([/\/app\/MartianMono\.ttf$/], 'the font load each redirect cancels');
+		// A redirect also cancels the session read of the document it leaves, when that read was still in
+		// flight (about 1 run in 3 under load). Both cancellations are this test's own navigation.
+		await t.app.provokedRequests([/\/app\/MartianMono\.ttf$/, /\/api\/auth\/session$/], 'the font load and the session read each redirect cancels');
 	},
 
 	async 'frame: the installed app opens offline from the service worker'(t) {

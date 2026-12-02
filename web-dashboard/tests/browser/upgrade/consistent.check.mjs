@@ -132,6 +132,7 @@ for (const [version, setting] of [
     await t.noConsoleErrors('only the deliberately interrupted wasm request may fail', {
       allow: [/Failed to load resource:.*(?:status of 503|ERR_FAILED).*\/aac_web_bg\.wasm/],
     });
+    await t.app.cancelledReads(t);
   };
 }
 
@@ -156,6 +157,7 @@ tests['a fixed worker preserves its complete version across a different real bui
   await t.noConsoleErrors('only the deliberately interrupted wasm request may fail', {
     allow: [/Failed to load resource:.*(?:status of 503|ERR_FAILED).*\/aac_web_bg\.wasm/],
   });
+  await t.app.cancelledReads(t);
 };
 
 tests['two tabs keep replacement waiting; canonical trailing slash aliases work offline'] = async (t) => {
@@ -185,7 +187,18 @@ tests['two tabs keep replacement waiting; canonical trailing slash aliases work 
   }
   const unknown = await offline(t, origin, '/app/x');
   await t.check('unknown app path still refuses shell fallback', !unknown.frame && unknown.text.includes('has not been downloaded'), JSON.stringify(unknown));
+  const refused = t.run.events.failedRequests
+    .slice(t.requestStart)
+    .filter((r) => new URL(r.url).pathname === '/app/x');
+  await t.check(
+    'the unknown route was refused with exactly the 503',
+    refused.length === 1 && refused.every((r) => r.status === 503),
+    JSON.stringify(refused)
+  );
   await t.noConsoleErrors('only the explicitly refused unknown route may return 503', {
     allow: [/status of 503.*\/app\/x(?:\s|$)/],
+  });
+  await t.app.cancelledReads(t, 'requests: only the refused route and reads the test cancelled', {
+    allow: [/\/app\/x(?:\?|$)/],
   });
 };

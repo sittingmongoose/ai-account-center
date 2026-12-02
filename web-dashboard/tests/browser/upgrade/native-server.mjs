@@ -184,7 +184,7 @@ function stopChildren() {
 }
 
 function spawnTracked(name, command, args, env) {
-  const child = spawn(command, args, { cwd: repo, env, stdio: ['ignore', 'pipe', 'pipe'] });
+  const child = spawn(command, args, { cwd: repo, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
   const tail = [];
   const remember = (chunk) => {
     for (const line of chunk.toString('utf8').split(/\r?\n/)) {

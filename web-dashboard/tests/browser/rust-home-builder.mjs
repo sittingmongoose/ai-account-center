@@ -35,7 +35,7 @@ export async function startRustBuilder(binary, _repo) {
 	fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
 	for (const p of [root, run, dir]) fs.chmodSync(p, 0o700);
 	const socketPath = path.join(dir, 'http.sock');
-	const child = spawn(binary, [], { stdio: ['pipe', 'ignore', 'ignore'] });
+	const child = spawn(binary, [], { stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true });
 	child.stdin.write(`${JSON.stringify({ ccsDir: root, socketPath, secret, bootId })}\n`);
 	for (let waited = 0; !fs.existsSync(socketPath); waited += 20) {
 		if (child.exitCode !== null || waited > 5000) throw new Error('the harness\'s aac-http did not start');

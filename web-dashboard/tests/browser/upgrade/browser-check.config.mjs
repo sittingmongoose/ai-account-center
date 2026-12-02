@@ -12,6 +12,8 @@ export default (ctx) => {
   const cli = path.join(repo, 'dist', 'native', `ai-account-center${ext}`);
   const httpBin = path.join(repo, 'dist', 'native', `aac-http${ext}`);
   const uiDir = ctx.args.uiDir ? path.resolve(String(ctx.args.uiDir)) : path.join(repo, 'dist', 'ui');
+  // The sign-in reads an offline launch cannot answer; the kit expects these, and only these, to fail.
+  const OFFLINE_READS = ['/api/auth/setup', '/api/auth/check'];
   if (!fs.existsSync(cli) || !fs.existsSync(httpBin) || !fs.existsSync(path.join(uiDir, 'app', 'index.html'))) {
     throw new Error(
       `no built native dashboard in ${repo}/dist: run bun run build on a Rust build host (Nas1 or the 1070ti; never the VM), or copy a built dist/ (see web-dashboard/tests/browser/README.md)`
@@ -51,10 +53,7 @@ export default (ctx) => {
     // Offline launches intentionally disconnect the network and /ws; tests assert zero online errors explicitly.
     consoleErrors: { fail: true, allow: [/WebSocket.*(?:failed|handshake)/i, /ERR_INTERNET_DISCONNECTED/] },
     failedRequests: { fail: true },
-    beforeEach: checkRequestFailures('net::ERR_INTERNET_DISCONNECTED', [
-      '/api/auth/setup',
-      '/api/auth/check',
-    ]),
+    beforeEach: checkRequestFailures('net::ERR_INTERNET_DISCONNECTED', OFFLINE_READS),
     helpers: {
       // Real loopback setup/login against the temporary CCS_HOME on native ai-account-center (test login only).
       async signIn(t, { username = 'labadmin', password = 'Lab-Correct-Horse-Battery-9' } = {}) {
@@ -83,6 +82,26 @@ export default (ctx) => {
         });
         if (!res.ok) throw new Error(`control answered ${res.status}`);
         return res.json();
+      },
+      /**
+       * A test's own navigation, tab close or offline switch cancels the API reads still in flight and the
+       * runner records each as `net::ERR_ABORTED`. Allow exactly those cancellations since the last request
+       * check; a refused read or any other transport failure still fails.
+       */
+      async cancelledReads(t, name = 'requests: only reads the test\'s transitions cancelled', { allow = [] } = {}) {
+        const start = t.requestStart;
+        const origin = new URL(t.run.baseURL).origin;
+        const offline = (r) =>
+          r.status === undefined &&
+          r.error === 'net::ERR_INTERNET_DISCONNECTED' &&
+          OFFLINE_READS.some((p) => new URL(r.url).pathname === p);
+        const cancelled = (r) =>
+          offline(r) ||
+          (r.status === undefined && r.error === 'net::ERR_ABORTED' && r.url.startsWith(origin + '/api/')) ||
+          allow.some((pattern) => pattern.test(r.url));
+        const bad = t.run.events.failedRequests.slice(start).filter((r) => !cancelled(r));
+        t.requestStart = t.run.events.failedRequests.length;
+        return t.check(name, bad.length === 0, `${bad.length} failed: ` + bad.slice(0, 3).map((r) => `${r.status || r.error} ${r.url}`).join(' | '));
       },
       async builds(t) {
         const res = await fetch(new URL('/__upgrade/control', t.run.baseURL), { cache: 'no-store' });

@@ -30,4 +30,14 @@ export default async function (t) {
   await t.goto('/');
   const hits = await t.page.evaluate(async () => (await (await fetch('/hits')).json()).hits);
   await t.check('no script, image or frame reached protected API', hits === 0);
+  // The concept page is the hostile content: only its sandbox block and its four CSP refusals may log.
+  await t.noConsoleErrors('only the concept page sandbox and CSP refusals', {
+    allow: [
+      /Blocked script execution in '[^']*\/api\/status\/deliverable\?path=share%2Fconcept\.html' because the document's frame is sandboxed/,
+      /Loading the image '[^']*\/api\/private' violates the following Content Security Policy directive: "img-src data:"\./,
+      /Framing 'http:\/\/127\.0\.0\.1:\d+\/' violates the following Content Security Policy directive: "default-src 'none'"\./,
+      /Connecting to '[^']*\/api\/private' violates the following Content Security Policy directive: "connect-src 'none'"\./,
+      /Fetch API cannot load [^ ]*\/api\/private\. Refused to connect because it violates the document's Content Security Policy\./,
+    ],
+  });
 }

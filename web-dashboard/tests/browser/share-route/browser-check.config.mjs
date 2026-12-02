@@ -56,7 +56,8 @@ export default (ctx) => {
     teardown(_, s) {
       if (s) fs.rmSync(s.home, { recursive: true, force: true });
     },
-    consoleErrors: { fail: false }, // hostile content is expected to generate CSP refusals
+    // The hostile concept page's own refusals are allowed by the test that opens it; anything else fails.
+    consoleErrors: { fail: true },
     failedRequests: { fail: true },
     beforeEach: checkRequestFailures('csp', ['/api/private']),
   };

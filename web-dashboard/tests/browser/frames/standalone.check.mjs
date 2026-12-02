@@ -269,4 +269,6 @@ tests['standalone status: bootstrap failure keeps its message below the strip'] 
   });
   await t.check('bootstrap error text clears the status strip', y >= 62, `${y} >= 62`);
   await darkPixels(t, p, 'bootstrap failure');
+  // The rejected runtime is this test's own fixture: only its message may reach the console.
+  await t.noConsoleErrors('only the injected runtime failure reached the console', { allow: [/fixture start failure/] });
 };
