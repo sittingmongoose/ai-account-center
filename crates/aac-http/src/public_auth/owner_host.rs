@@ -74,7 +74,7 @@ struct PublicOwners {
 #[cfg(unix)]
 struct Embedded {
     stop: tokio::sync::oneshot::Sender<()>,
-    task: tokio_util::task::AbortOnDropHandle<()>,
+    task: tokio_util::task::AbortOnDropHandle<std::io::Result<()>>,
     descriptor: aac_files::OwnedStore,
     boot_id: String,
     link: ServiceLink,
@@ -144,9 +144,7 @@ impl OwnerHost {
         let link = if let Some(link) = adopted {
             link
         } else {
-            let boot = self.start_embedded(renewal, agents).await.ok_or_else(|| {
-                std::io::Error::other("could not start the private dashboard owner")
-            })?;
+            let boot = self.start_embedded(renewal, agents).await?;
             let link = boot.link.clone();
             *embedded = Some(boot);
             link
@@ -794,34 +792,46 @@ impl OwnerHost {
         &self,
         renewal: bool,
         agents: std::sync::Arc<crate::agent_transport::Agents>,
-    ) -> Option<Embedded> {
+    ) -> std::io::Result<Embedded> {
+        use std::io::{Error, ErrorKind};
         use std::os::unix::fs::{FileTypeExt, MetadataExt};
-        let mut config = self.boot_config()?;
+        let mut config = self.boot_config().ok_or_else(|| {
+            Error::other("could not build private dashboard boot settings from the CCS root")
+        })?;
         if renewal && let Some(home) = renewal_home() {
             config["renewal"] = json!({"codexHome": home.join(".codex"), "homeDir": home});
         }
-        let socket = PathBuf::from(config.get("socketPath")?.as_str()?);
-        let ccs = PathBuf::from(config.get("ccsDir")?.as_str()?);
-        let uid = std::fs::metadata(&ccs).ok()?.uid();
-        let secret = config.get("secret")?.as_str()?.to_owned();
-        let boot_id = config.get("bootId")?.as_str()?.to_owned();
-        let boot = crate::unix::Boot::from_json(config.to_string().as_bytes()).ok()?;
+        let boot = crate::unix::Boot::from_json(config.to_string().as_bytes())
+            .map_err(|_| Error::other("could not parse the private dashboard boot settings"))?;
+        let socket = boot.socket_path.clone();
+        let ccs = boot.ccs_dir.clone();
+        let uid = std::fs::metadata(&ccs)
+            .map_err(|error| Error::other(format!("could not inspect the CCS root: {error}")))?
+            .uid();
+        let secret = boot.secret.clone();
+        let boot_id = boot.boot_id.clone();
+        let socket_dir = socket
+            .parent()
+            .ok_or_else(|| Error::other("the private dashboard socket has no parent directory"))?;
         // Prepare this boot's socket directory exactly once, with exclusive leaf creation.
         if !prepare_run_dir(&ccs, &socket) {
-            return None;
+            return Err(Error::other(
+                "could not prepare the private dashboard socket directories",
+            ));
         }
         let descriptor = match aac_files::OwnedStore::claim_dashboard_service(&ccs) {
             Ok(descriptor) => descriptor,
             Err(error) => {
-                tracing::warn!(%error, "could not claim the private owner descriptor");
-                let _ = std::fs::remove_dir(socket.parent()?);
-                return None;
+                let _ = std::fs::remove_dir(socket_dir);
+                return Err(Error::other(format!(
+                    "could not claim the private dashboard owner descriptor: {error}"
+                )));
             }
         };
         let (stop, stopped) = tokio::sync::oneshot::channel();
         let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
         let task = tokio_util::task::AbortOnDropHandle::new(tokio::spawn(async move {
-            if let Err(error) = crate::unix::serve_embedded(
+            let result = crate::unix::serve_embedded(
                 boot,
                 async {
                     let _ = stopped.await;
@@ -829,35 +839,61 @@ impl OwnerHost {
                 ready_tx,
                 agents,
             )
-            .await
-            {
+            .await;
+            if let Err(error) = &result {
                 tracing::warn!(%error, "the in-process private service stopped");
             }
+            result
         }));
         // The embedded service binds its private socket and delivers its in-process router handle
         // before running optional share scans, so public startup stays prompt and requests cross
         // in process without a Unix socket hop.
-        let local = tokio::time::timeout(Duration::from_secs(10), ready_rx)
-            .await
-            .ok()
-            .and_then(Result::ok);
+        let local = match tokio::time::timeout(Duration::from_secs(10), ready_rx).await {
+            Ok(Ok(local)) => local,
+            Ok(Err(_)) => {
+                let result = task.await;
+                let _ = std::fs::remove_dir(socket_dir);
+                return Err(match result {
+                    Ok(Err(error)) => error,
+                    Ok(Ok(())) => {
+                        Error::other("the private dashboard service exited before readiness")
+                    }
+                    Err(error) => Error::other(format!(
+                        "the private dashboard service task stopped: {error}"
+                    )),
+                });
+            }
+            Err(_) => {
+                task.abort();
+                let _ = task.await;
+                let _ = std::fs::remove_dir(socket_dir);
+                return Err(Error::new(
+                    ErrorKind::TimedOut,
+                    "the private dashboard service did not become ready within 10 seconds",
+                ));
+            }
+        };
         let socket_ok = std::fs::symlink_metadata(&socket).is_ok_and(|meta| {
             meta.file_type().is_socket() && meta.uid() == uid && meta.mode() & 0o777 == 0o600
         });
-        let Some(local) = local.filter(|_| socket_ok) else {
+        if !socket_ok {
             task.abort();
             let _ = task.await;
-            let _ = std::fs::remove_dir(socket.parent()?);
-            return None;
-        };
+            let _ = std::fs::remove_dir(socket_dir);
+            return Err(Error::other(
+                "the private dashboard service did not publish its owner-only socket",
+            ));
+        }
         let link = ServiceLink::embedded(socket.clone(), secret.clone(), boot_id.clone(), local);
-        if write_descriptor(&descriptor, &ccs, &socket, &secret, &boot_id).is_err() {
+        if let Err(error) = write_descriptor(&descriptor, &ccs, &socket, &secret, &boot_id) {
             let _ = stop.send(());
             let _ = task.await;
             remove_descriptor(&descriptor, &boot_id);
-            return None;
+            return Err(Error::other(format!(
+                "could not write the private dashboard owner descriptor: {error}"
+            )));
         }
-        Some(Embedded {
+        Ok(Embedded {
             stop,
             task,
             descriptor,
@@ -1294,17 +1330,19 @@ mod tests {
         std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755)).unwrap();
         std::os::unix::fs::symlink(&target, ccs.join("run")).unwrap();
         let host = OwnerHost::new(ccs.clone(), true);
-        assert!(
-            host.start_embedded(
+        let result = host
+            .start_cut(
+                None,
                 false,
                 std::sync::Arc::new(crate::agent_transport::Agents::with_default(
                     ccs.clone(),
                     true,
                 )),
             )
-            .await
-            .is_none(),
-            "a symlinked run refuses the boot"
+            .await;
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            "could not prepare the private dashboard socket directories"
         );
         let meta = std::fs::symlink_metadata(&target).unwrap();
         assert_eq!(meta.permissions().mode() & 0o777, 0o755);

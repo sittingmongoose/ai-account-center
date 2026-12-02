@@ -324,9 +324,18 @@ impl Boot {
         self.owners()?;
         // R3: the hosted store is this root's store folder, never a path from anywhere
         // else; its job folders are absolute when named.
+        if self
+            .store
+            .as_ref()
+            .is_some_and(|store| store.binding_identity["commit"] == "unknown")
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "the private Store has no build commit; build in a Git checkout or set AAC_BUILD_COMMIT",
+            ));
+        }
         if let Some(store) = &self.store
             && (store.binding_identity != aac_store::build_identity()
-                || store.binding_identity["commit"] == "unknown"
                 || store.dir != self.ccs_dir.join("store")
                 || store
                     .snapshot_directory
@@ -2025,7 +2034,12 @@ async fn serve_inner(
         .map(|_| aac_files::OwnedStore::claim_collection(&boot.ccs_dir).map_err(io::Error::other))
         .transpose()?;
     let identity = Identity::current()?;
-    let listener = StdListener::bind(&boot.socket_path)?;
+    let listener = StdListener::bind(&boot.socket_path).map_err(|error| {
+        io::Error::new(
+            error.kind(),
+            format!("could not bind the private dashboard socket: {error}"),
+        )
+    })?;
     let mut folders = Vec::new();
     if let Some(folder) = boot.socket_path.parent() {
         folders.push(folder.to_path_buf());
@@ -2422,16 +2436,23 @@ mod dto_tests {
         fs::create_dir(&folder)?;
         fs::set_permissions(&folder, fs::Permissions::from_mode(0o700))?;
         let identity = aac_store::build_identity();
-        if identity["commit"] == "unknown" {
-            eprintln!("skipped: build commit unknown (no .git); set AAC_BUILD_COMMIT to run");
-            return Ok(());
-        }
         let mut raw = serde_json::json!({
             "ccsDir": root, "socketPath": folder.join("http.sock"),
             "secret": "c".repeat(64), "bootId": "abcdefabcdefabcdefabcdef",
             "store": {"dir": root.join("store"), "retentionDays": 0,
                       "bindingIdentity": identity},
         });
+        raw["store"]["bindingIdentity"]["commit"] = json!("unknown");
+        let unstamped = Boot::from_json(&serde_json::to_vec(&raw)?)?.validate();
+        assert!(
+            unstamped.is_err_and(|error| error.to_string().contains("set AAC_BUILD_COMMIT")),
+            "the store must refuse an unstamped build and explain how to stamp it"
+        );
+        assert!(!root.join("store").exists());
+        if identity["commit"] == "unknown" {
+            return Ok(());
+        }
+        raw["store"]["bindingIdentity"] = identity;
         assert!(
             Boot::from_json(&serde_json::to_vec(&raw)?)?
                 .validate()
