@@ -380,6 +380,7 @@ fn read_worker(
     last: bool,
     read: &mut Vec<Value>,
     sessions: &mut SessionsOf,
+    messages: &mut Vec<Value>,
     derived: &mut bool,
 ) -> u64 {
     if let Some(cells) = entry.get_mut("cells").and_then(Value::as_array_mut) {
@@ -415,6 +416,14 @@ fn read_worker(
             if let Some(key) = session["sessionKey"].as_str().map(str::to_owned) {
                 sessions.push_session(key, session);
             }
+        }
+    }
+    // Per-message records already in the contract's form (`collect::report_messages`).
+    if let Some(list) = entry.get_mut("reportMessages").and_then(Value::as_array_mut) {
+        if last {
+            messages.append(list);
+        } else {
+            messages.extend(list.iter().cloned());
         }
     }
     count(&entry["futureDated"])
@@ -467,6 +476,7 @@ pub fn build_activity_reports_owned(args: OwnedReportArgs<'_>) -> Vec<Value> {
         let mut derived = false;
         let mut read: Vec<Value> = Vec::new();
         let mut sessions = SessionsOf::new(limit);
+        let mut messages: Vec<Value> = Vec::new();
         let mut future_dated = 0u64;
         match plan {
             ReportData::Remote(indexes) => {
@@ -475,7 +485,7 @@ pub fn build_activity_reports_owned(args: OwnedReportArgs<'_>) -> Vec<Value> {
                     let last = remote_reads[index] == 0;
                     let mut missing = Value::Null;
                     let entry = remote[index].get_mut("data").unwrap_or(&mut missing);
-                    future_dated += read_worker(entry, last, &mut read, &mut sessions, &mut derived);
+                    future_dated += read_worker(entry, last, &mut read, &mut sessions, &mut messages, &mut derived);
                 }
             }
             ReportData::Local => {
@@ -484,7 +494,7 @@ pub fn build_activity_reports_owned(args: OwnedReportArgs<'_>) -> Vec<Value> {
                 let last = *reads == 0;
                 if let Some(entries) = local.get_mut(tool) {
                     for entry in entries.iter_mut() {
-                        future_dated += read_worker(entry, last, &mut read, &mut sessions, &mut derived);
+                        future_dated += read_worker(entry, last, &mut read, &mut sessions, &mut messages, &mut derived);
                     }
                 }
             }
@@ -554,6 +564,19 @@ pub fn build_activity_reports_owned(args: OwnedReportArgs<'_>) -> Vec<Value> {
             },
         );
         report.insert("sessions".into(), Value::Array(sessions.finish()));
+        if !messages.is_empty() {
+            // A report past the contract's bound is refused whole; keep the bound here so a
+            // flood of messages can never take the cells down with it.
+            messages.truncate(crate::contract::MAX_MESSAGES);
+            report.insert(
+                "messages".into(),
+                if state == "ok" || state == "partial" {
+                    Value::Array(messages)
+                } else {
+                    json!([])
+                },
+            );
+        }
         reports.push(Value::Object(report));
     }
     reports
@@ -587,6 +610,7 @@ pub fn rows_report(args: &RowsReportArgs<'_>) -> Value {
     let limit = args.now + FUTURE_SLACK_MS;
     let mut read: Vec<Value> = Vec::new();
     let mut sessions: Vec<Value> = Vec::new();
+    let mut messages: Vec<Value> = Vec::new();
     let mut future_dated = 0u64;
     for entry in args.data {
         if let Some(cells) = entry["cells"].as_array() {
@@ -596,6 +620,9 @@ pub fn rows_report(args: &RowsReportArgs<'_>) -> Value {
         }
         if let Some(session) = entry["session"].as_array() {
             sessions.extend(session.iter().cloned());
+        }
+        if let Some(list) = entry["reportMessages"].as_array() {
+            messages.extend(list.iter().cloned());
         }
         future_dated += count(&entry["futureDated"]);
     }
@@ -646,6 +673,10 @@ pub fn rows_report(args: &RowsReportArgs<'_>) -> Value {
     }
     report.insert("cells".into(), Value::Array(cells));
     report.insert("sessions".into(), Value::Array(sessions_of(&sessions, limit)));
+    if !messages.is_empty() && (state == "ok" || state == "partial") {
+        messages.truncate(crate::contract::MAX_MESSAGES);
+        report.insert("messages".into(), Value::Array(messages));
+    }
     report.insert("kind".into(), json!(args.kind));
     Value::Object(report)
 }

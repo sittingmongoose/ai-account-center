@@ -232,10 +232,147 @@ impl<'de> Deserialize<'de> for ScanRow {
     }
 }
 
+/// One per-message record of the scanner's answer (`messages[]`, history contract 1.4a):
+/// one usage event behind the compact rows, with its dedupe key and exact time. Only an
+/// answer to a request that asked for messages carries them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ScanMessage {
+    /// `k`: the scanner kind (tool).
+    pub kind: Arc<str>,
+    /// `f`: the file key.
+    pub file: Arc<str>,
+    /// `key`: the dedupe key (first 16 hex of the message digest).
+    pub key: Arc<str>,
+    /// `at`: when the event happened (epoch ms).
+    pub at: Option<i64>,
+    /// `s`: the published session key, when the log ties the event to a session.
+    pub session: Option<Arc<str>>,
+    /// `m`: the model.
+    pub model: Arc<str>,
+    /// `p`: the routing provider, when the log named one.
+    pub provider: Option<Arc<str>>,
+    /// `i`, `o`, `cr`, `cw`: input, output, cache read and cache write tokens.
+    pub tokens: [u64; 4],
+    /// `c`: the logged cost (0 when the log records none).
+    pub cost: f64,
+}
+
+impl ScanMessage {
+    fn set(&mut self, key: &str, value: &Value, intern: &mut dyn FnMut(&str) -> Arc<str>) {
+        let text = |value: &Value, intern: &mut dyn FnMut(&str) -> Arc<str>| value.as_str().map(&mut *intern);
+        match key {
+            "k" => self.kind = text(value, intern).unwrap_or_default(),
+            "f" => self.file = text(value, intern).unwrap_or_default(),
+            "key" => self.key = text(value, intern).unwrap_or_default(),
+            "at" => self.at = instant(value),
+            "s" => self.session = text(value, intern),
+            "m" => self.model = text(value, intern).unwrap_or_default(),
+            "p" => self.provider = text(value, intern),
+            "c" => self.cost = value.as_f64().unwrap_or(0.0),
+            _ => {
+                if let Some(index) = TOKEN_KEYS.iter().position(|token| *token == key) {
+                    self.tokens[index] = count(value);
+                }
+            }
+        }
+    }
+
+    /// A message of a scanner answer held as JSON, its strings shared through `interner`.
+    pub fn from_value(row: &Value, interner: &mut Interner) -> Self {
+        let mut out = ScanMessage::default();
+        if let Some(fields) = row.as_object() {
+            let mut intern = |text: &str| interner.intern(text);
+            for (key, value) in fields {
+                out.set(key, value, &mut intern);
+            }
+        }
+        out
+    }
+}
+
+impl Serialize for ScanMessage {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(None)?;
+        map.serialize_entry("k", &*self.kind)?;
+        map.serialize_entry("f", &*self.file)?;
+        map.serialize_entry("key", &*self.key)?;
+        map.serialize_entry("at", &self.at)?;
+        map.serialize_entry("s", &self.session.as_deref())?;
+        map.serialize_entry("m", &*self.model)?;
+        map.serialize_entry("p", &self.provider.as_deref())?;
+        for (key, value) in TOKEN_KEYS.iter().zip(self.tokens) {
+            map.serialize_entry(key, &value)?;
+        }
+        map.serialize_entry("c", &self.cost)?;
+        map.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for ScanMessage {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct MsgVisitor;
+        impl<'de> Visitor<'de> for MsgVisitor {
+            type Value = ScanMessage;
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("a scanner message object")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<ScanMessage, A::Error> {
+                let mut msg = ScanMessage::default();
+                let mut intern = |text: &str| shared(text);
+                while let Some(key) = map.next_key::<std::borrow::Cow<'de, str>>()? {
+                    let value: Value = map.next_value()?;
+                    msg.set(&key, &value, &mut intern);
+                }
+                Ok(msg)
+            }
+            // Anything but an object reads as a message of no tool, which no report counts.
+            fn visit_seq<A: de::SeqAccess<'de>>(self, mut seq: A) -> Result<ScanMessage, A::Error> {
+                while seq.next_element::<de::IgnoredAny>()?.is_some() {}
+                Ok(ScanMessage::default())
+            }
+            fn visit_bool<E: de::Error>(self, _: bool) -> Result<ScanMessage, E> {
+                Ok(ScanMessage::default())
+            }
+            fn visit_i64<E: de::Error>(self, _: i64) -> Result<ScanMessage, E> {
+                Ok(ScanMessage::default())
+            }
+            fn visit_u64<E: de::Error>(self, _: u64) -> Result<ScanMessage, E> {
+                Ok(ScanMessage::default())
+            }
+            fn visit_f64<E: de::Error>(self, _: f64) -> Result<ScanMessage, E> {
+                Ok(ScanMessage::default())
+            }
+            fn visit_str<E: de::Error>(self, _: &str) -> Result<ScanMessage, E> {
+                Ok(ScanMessage::default())
+            }
+            fn visit_unit<E: de::Error>(self) -> Result<ScanMessage, E> {
+                Ok(ScanMessage::default())
+            }
+        }
+        deserializer.deserialize_any(MsgVisitor)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn messages_round_trip_the_scanner_keys() {
+        let wire = json!({"k":"codex","f":"a","key":"0123456789abcdef","at":1794578400500i64,
+                          "s":"fedcba9876543210","m":"gpt-6","p":null,
+                          "i":10,"o":5,"cr":3,"cw":0,"c":0.0});
+        let typed: ScanMessage = serde_json::from_value(wire.clone()).expect("typed message");
+        assert_eq!(&*typed.key, "0123456789abcdef");
+        assert_eq!(typed.at, Some(1_794_578_400_500));
+        assert_eq!(typed.tokens, [10, 5, 3, 0]);
+        assert_eq!(serde_json::to_value(&typed).unwrap(), wire);
+        assert_eq!(ScanMessage::from_value(&wire, &mut Interner::default()), typed);
+        let damaged: Vec<ScanMessage> = serde_json::from_str(r#"[1, null, {"k":"claude"}]"#).expect("messages");
+        assert_eq!(damaged.len(), 3);
+        assert!(damaged[..2].iter().all(|m| m.kind.is_empty() && m.at.is_none()));
+    }
 
     #[test]
     fn rows_round_trip_the_scanner_keys() {

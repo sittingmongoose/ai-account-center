@@ -51,6 +51,7 @@ pub const MAX_CWD_PATH: usize = 1024;
 const MAX_MTIME_MS: u64 = 32_503_680_000_000;
 pub const KINDS: [&str; 3] = ["live", "backfill", "import"];
 pub const MAX_CELLS: usize = 200_000;
+pub const MAX_MESSAGES: usize = 200_000;
 pub const MAX_SESSIONS: usize = 20_000;
 pub const MAX_ROOTS: usize = 64;
 pub const MAX_PARTS: usize = 32;
@@ -297,22 +298,47 @@ impl Session {
     }
 }
 
-/// Reserved (section 1.4a of the design): per-message records. Refused until the store keeps them.
+/// One usage event (section 1.4a of the design): the per-message record behind a cell. The
+/// report's computer and tool plus `key` are its identity: `key` is the first 16 hex of
+/// `sha256("aac-msg-v1:" + tool + ":" + message id)`, or of the source unit and byte offset
+/// when the log has no message id, so the same event re-read is the same record and never
+/// counts twice. A field the log does not carry is null, never invented.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Message {
+    /// When the event happened, ISO UTC with milliseconds.
     pub at: String,
     pub key: String,
     #[serde(default)]
     pub session_key: Option<String>,
+    /// The T3 thread the event belongs to, when the reader knows it.
+    #[serde(default)]
+    pub thread: Option<String>,
     #[serde(default)]
     pub route: String,
     pub model_raw: String,
+    #[serde(default)]
+    pub effort: Option<String>,
+    #[serde(default)]
+    pub effort_source: Option<String>,
+    #[serde(default)]
+    pub account_key: Option<String>,
+    #[serde(default)]
+    pub account_source: Option<String>,
     pub input_tokens: u64,
     pub output_tokens: u64,
     pub cache_creation_tokens: u64,
     pub cache_read_tokens: u64,
-    pub cost_usd: f64,
+    #[serde(default)]
+    pub reasoning_output_tokens: Option<u64>,
+    /// The cost the tool itself logged for this event; null when the log records none.
+    #[serde(default)]
+    pub logged_cost_usd: Option<f64>,
+    /// The API-equivalent estimate, computed by the collector; null when not computed.
+    #[serde(default)]
+    pub cost_usd: Option<f64>,
+    #[serde(default)]
+    pub fallback_cost_usd: Option<f64>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -504,6 +530,9 @@ pub struct Checked<'a> {
     /// Each session's first and last ms, the last no later than the clock plus the slack; None
     /// for a session that starts after that.
     pub session_spans: Vec<Option<(u64, u64)>>,
+    /// Each message's time in ms, in the order of `report.messages`; None for a message dated
+    /// more than `FUTURE_SLACK_MS` after the store's clock, which is not written.
+    pub message_ats: Vec<Option<u64>>,
     /// The reader's future-dated count plus the records of the cells left out here.
     pub future_dated: u64,
 }
@@ -562,19 +591,16 @@ impl Report {
                 fail!("invalid", "a root entry is malformed");
             }
         }
-        if !self.messages.is_empty() {
-            fail!(
-                "not_supported",
-                "per-message records are reserved; the store does not keep them yet"
-            );
-        }
         if !self.cells.is_empty() && !STATES_WITH_CELLS.contains(&self.state.as_str()) {
             fail!("invalid", "a {} read carries no cells", self.state);
         }
-        if self.cells.len() > MAX_CELLS || self.sessions.len() > MAX_SESSIONS {
+        if !self.messages.is_empty() && !STATES_WITH_CELLS.contains(&self.state.as_str()) {
+            fail!("invalid", "a {} read carries no messages", self.state);
+        }
+        if self.cells.len() > MAX_CELLS || self.messages.len() > MAX_MESSAGES || self.sessions.len() > MAX_SESSIONS {
             fail!(
                 "too_large",
-                "a report holds at most {MAX_CELLS} cells and {MAX_SESSIONS} sessions"
+                "a report holds at most {MAX_CELLS} cells, {MAX_MESSAGES} messages and {MAX_SESSIONS} sessions"
             );
         }
         let cover_from_ms = match &self.cover_from {
@@ -697,6 +723,54 @@ impl Report {
                 Some((first, last.min(limit)))
             });
         }
+        let mut message_ats = Vec::with_capacity(self.messages.len());
+        for m in &self.messages {
+            let Some(at) = parse_iso(&m.at) else {
+                fail!("invalid", "a message time is not an ISO UTC time");
+            };
+            // a message after the store's clock is left out below; one after its own read
+            // (past the hour its read started in) is refused, as a cell's hour is
+            if at < EARLIEST_MS || (at <= limit && at > sent_at_ms + HOUR_MS) {
+                fail!("invalid", "a message time is outside the read");
+            }
+            if !hex16_ok(&m.key)
+                || m.session_key.as_deref().map(|s| !hex16_ok(s)).unwrap_or(false)
+                || m.thread.as_deref().map(|t| !label_ok(t, 128)).unwrap_or(false)
+                || !route_ok(&m.route)
+                || !label_ok(&m.model_raw, 200)
+                || m.effort.as_deref().map(|e| !ident_ok(e)).unwrap_or(false)
+                || m.effort_source.as_deref().map(|e| !ident_ok(e)).unwrap_or(false)
+                || m.account_key.as_deref().map(|a| !label_ok(a, 128)).unwrap_or(false)
+                || m.account_source.as_deref().map(|e| !ident_ok(e)).unwrap_or(false)
+            {
+                fail!(
+                    "invalid",
+                    "a message names a malformed key, session, thread, route, model, effort or account"
+                );
+            }
+            if [
+                m.input_tokens,
+                m.output_tokens,
+                m.cache_creation_tokens,
+                m.cache_read_tokens,
+            ]
+            .iter()
+            .any(|t| *t > MAX_TOKENS)
+                || !opt_usd_ok(m.cost_usd)
+                || !opt_usd_ok(m.fallback_cost_usd)
+                || !opt_usd_ok(m.logged_cost_usd)
+                || m.fallback_cost_usd.unwrap_or(0.0) > m.cost_usd.unwrap_or(f64::MAX) + 1e-9
+                || m.reasoning_output_tokens.map(|r| r > m.output_tokens).unwrap_or(false)
+            {
+                fail!("invalid", "a message's counts or costs are out of range");
+            }
+            if at > limit {
+                future_dated = future_dated.saturating_add(1);
+                message_ats.push(None);
+            } else {
+                message_ats.push(Some(at));
+            }
+        }
         if self.same_days.len() > 4000 {
             fail!("invalid", "too many unchanged days");
         }
@@ -708,6 +782,7 @@ impl Report {
             cell_hours,
             cell_quality,
             session_spans,
+            message_ats,
             future_dated,
         })
     }
@@ -809,6 +884,36 @@ mod tests {
             assert!(crate::secret_policy::find_secret(bad).is_some(), "{bad}");
         }
         assert!(!label_ok("", 10) && !label_ok("a\nb", 10) && !label_ok("abcdef", 5));
+    }
+
+    #[test]
+    fn a_report_may_carry_messages_with_their_correlation_keys() {
+        let with = |edit: &dyn Fn(&mut serde_json::Value)| {
+            scanner_report(|v| {
+                v["messages"] = serde_json::json!([{
+                    "at": "2026-11-13T13:00:00.500Z", "key": "0123456789abcdef",
+                    "sessionKey": "0123456789abcdef", "thread": "8a4a1848-6fd0-46c4-b738-1179bd002b58",
+                    "route": "", "modelRaw": "gpt-6",
+                    "inputTokens": 10, "outputTokens": 5, "cacheCreationTokens": 0, "cacheReadTokens": 3,
+                    "costUsd": 0.001,
+                }]);
+                edit(v);
+            })
+        };
+        with(&|_| ()).unwrap();
+        // a field the log does not carry stays out entirely (null), never invented
+        with(&|v| {
+            v["messages"][0].as_object_mut().unwrap().remove("thread");
+            v["messages"][0].as_object_mut().unwrap().remove("costUsd");
+        })
+        .unwrap();
+        assert!(with(&|v| v["messages"][0]["key"] = "xyz".into()).is_err());
+        assert!(with(&|v| v["messages"][0]["at"] = "soon".into()).is_err());
+        assert!(with(&|v| v["messages"][0]["modelRaw"] = "someone@example.com".into()).is_err());
+        assert!(
+            with(&|v| v["state"] = "unreadable".into()).is_err(),
+            "a failed read carries no messages"
+        );
     }
 
     #[test]

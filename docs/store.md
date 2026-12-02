@@ -952,7 +952,17 @@ read (a state and no cells, never zero rows). A **cell** is the absolute totals 
 computer, tool, session, route, model, effort and account; that tuple is its dedupe key. A **session**
 row is keyed by tool and session key; a mirrored log is one session. `loggedCostUsd` (what the tool
 logged) is kept apart from `costUsd` and `fallbackCostUsd` (computed by the server). Per-message
-records (`messages[]`) are reserved and refused with `not_supported` until their table is built.
+records (`messages[]`, design 1.4a) are kept beside their cells: one usage event with its exact
+time, session, thread (when known), route, model, effort, account, tokens and costs, deduped by
+`(computer, tool, key)` in its hour (`key` = first 16 hex of `sha256("aac-msg-v1:" + tool + ":" +
+message id)`, or of the source unit and byte offset where the log has no message id). A field the
+log does not carry is null. Hours stay authoritative for the dashboard: messages never feed a
+total, and the same cells with or without messages answer identically. The usage scanner emits
+them when the request asks (`messages: true`, live passes only; each file's past its sent
+cursor, so a re-read sends each once): per logged event for Claude, Codex, Cursor, Devin, Muse,
+OMP and Vibe, per usage row for ZCode, and per counted merged step for Antigravity (whose
+file-time-stamped steps emit with that stamp, exactly as its cells count them). Kimi rides OMP.
+Only OMP logs a cost.
 On the dashboard's computer the usage scanner (`aac-usage-scan`) owns some tools, and their reports
 are built from its rows alone, never the collector's as well: Cursor and Devin always (the collector has
 no reader for them, so an empty scanner answer is their measured state), and Codex and the others once
@@ -989,10 +999,14 @@ model share, the model detail and the cost anomalies, and says so in one line fo
 Tables `act_dict`, `act_dict_rev`, `act_hour` (one packed value per UTC day, computer and tool),
 `act_session`, `act_session_by_last` (a covering index: first and last time and an interned
 signature, so a range's sessions are counted without reading a row), `act_cover`, `act_source`,
-`act_day_closed`, `act_scan`, `act_backfill`, and the volatile `act_live` (minute-precision last read,
-written without a log event). Events `activity.cells` (readings, or ledger for a closed day),
-`activity.read` (ledger, scan history), `activity.day_closed` (ledger, the whole truth of a UTC day,
-74 hours after it ends) and `activity.backfill` (ledger). `registry.json` has every key and value.
+`act_day_closed`, `act_scan`, `act_backfill`, `act_msg` (one zstd-compressed packed block per UTC
+hour, computer and tool: its per-message records in time order, design 3.3a), and the volatile
+`act_live` (minute-precision last read, written without a log event). Events `activity.cells`
+(readings, or ledger for a closed day), `activity.messages` (same split; a re-import may first
+clear whole hours), `activity.read` (ledger, scan history), `activity.day_closed` (ledger, the
+whole truth of a UTC day — cells and messages — 74 hours after it ends) and `activity.backfill`
+(ledger). `registry.json` has every key and value. Queries add `activityMessages` (one source's
+records in a range, hour blocks read in order up to a limit) and `activityCounts.messages`.
 
 ### 12.3 Ingest rules
 
@@ -1009,6 +1023,15 @@ Only changed cells are written. The same report twice writes nothing. The TypeSc
 leaves out days and sessions it already sent unchanged (`sameDays`). A complete read adds
 `[coverFrom, readAt]` to `act_cover`; hours no complete read covered are gaps, shown as such.
 
+Messages carry no settle or raise rule: a record is kept under its key whatever its hour's age (it
+never removes anything and never feeds a total), a later record of the same key replaces it (a
+streamed reply read again with its final counts), and only records that differ are written — one
+hour block compared at a time, so a whole history is never held to decide a report. An old hour
+can still be corrected wholesale by re-import: `aac-xtask reimport-hours` re-reads the source logs
+for a chosen hour range and replaces those hours' cells and messages with the re-read (each log
+pass one batch, as an ingest), with a `--dry-run` that prints the before/after totals; a range
+whose logs are gone is refused instead of replaced with nothing.
+
 ### 12.4 Replay
 
 Before a day closes only readings events touch it; its close replaces the whole day; later changes
@@ -1021,7 +1044,8 @@ readings checkpoint and for the oldest open activity day.
 Kept for good by default (DATA-ARCHITECTURE section 4, and the store's raw policy above: with
 `retentionDays: 0` readings segments never retire, so the raw `activity.cells` changes stay too).
 `AAC_ANALYTICS_RETENTION_DAYS` (90 to 36,500) is an explicit, opt-in retention: maintenance then deletes
-day values, sessions (with their index rows), cover spans and scan rows before the cutoff. The ledger
+day values, message blocks, sessions (with their index rows), cover spans and scan rows before the
+cutoff. The ledger
 keeps the closed days either way. The `activity` projector owns only `act_*` tables and its own
 dictionaries; it shares nothing with `usage` or `capture`.
 
@@ -1030,7 +1054,8 @@ dictionaries; it shares nothing with `usage` or `capture`.
 `activityRange` (cells summed per bucket, tool, route and model: hourly up to 92 days, else in the
 caller's local days; session counts by signature and the newest sessions), `activitySources` (per
 computer and tool: stored span, last read, state, backfill, covered spans; per computer the gaps in
-the range), `activityOldest`, `activityCounts`, `activityIngest`, `activityBackfill`. The page's
+the range), `activityOldest`, `activityCounts`, `activityIngest`, `activityBackfill`,
+`activityMessages`. The page's
 numbers come from the existing projection fed with these rows, so they equal the in-memory answer
 on the same data (`tests/unit/store/store-activity.test.ts`).
 

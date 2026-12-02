@@ -30,6 +30,7 @@ pub const SETTLE_HOURS: u32 = 72;
 /// A UTC day closes this long after it ends (the settle line plus two hours).
 pub const CLOSE_AFTER_MS: u64 = 74 * HOUR_MS;
 const CELLS_PER_EVENT: usize = 2000;
+const MSGS_PER_EVENT: usize = 2000;
 const SESSIONS_PER_EVENT: usize = 1000;
 const READ_LOG_EVERY_MS: u64 = HOUR_MS;
 const PRUNE_BATCH: usize = 10_000;
@@ -62,6 +63,9 @@ pub const ACT_SCAN: Bytes = TableDefinition::new("act_scan");
 pub const ACT_LIVE: Bytes = TableDefinition::new("act_live");
 /// `computer u32 | tool u32` to a MessagePack `BackfillRow`.
 pub const ACT_BACKFILL: Bytes = TableDefinition::new("act_backfill");
+/// `day u32 | computer u32 | tool u32 | hour u8` to one hour's per-message records: format
+/// byte 1, then a zstd frame of the packed records (`encode_msgs`, DESIGN 3.3a).
+pub const ACT_MSG: Bytes = TableDefinition::new("act_msg");
 
 const K_COMPUTER: u8 = 1;
 const K_TOOL: u8 = 2;
@@ -71,7 +75,18 @@ const K_ACCOUNT: u8 = 5;
 const K_EFFORT: u8 = 6;
 /// A session's tool and its distinct (route, model) pairs, as ids: `t|r:m;r:m`.
 const K_SIGNATURE: u8 = 7;
-const KINDS: [u8; 7] = [K_COMPUTER, K_TOOL, K_ROUTE, K_MODEL, K_ACCOUNT, K_EFFORT, K_SIGNATURE];
+/// A message's T3 thread id.
+const K_THREAD: u8 = 8;
+const KINDS: [u8; 8] = [
+    K_COMPUTER,
+    K_TOOL,
+    K_ROUTE,
+    K_MODEL,
+    K_ACCOUNT,
+    K_EFFORT,
+    K_SIGNATURE,
+    K_THREAD,
+];
 
 /// States that mean the computer or its logs could not be read.
 const BAD_STATES: [&str; 2] = ["unreadable", "scan_failed"];
@@ -86,6 +101,7 @@ pub fn create_tables(txn: &WriteTransaction) -> Result<()> {
         ACT_SCAN,
         ACT_LIVE,
         ACT_BACKFILL,
+        ACT_MSG,
     ] {
         txn.open_table(def)?;
     }
@@ -336,6 +352,139 @@ fn store_day(txn: &WriteTransaction, day: u32, c: u32, t: u32, cells: &[Cell]) -
     Ok(())
 }
 
+// ----------------------------------------------------------------------------- messages
+
+/// One stored per-message record. Identity: its `key` inside one (computer, tool, hour)
+/// block; `off` is its millisecond offset inside that hour.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MsgRec {
+    pub off: u32,
+    pub key: [u8; 8],
+    pub session: [u8; 8],
+    pub thread: u32,
+    pub route: u32,
+    pub model: u32,
+    pub effort: u32,
+    pub account: u32,
+    pub i: u64,
+    pub o: u64,
+    pub cw: u64,
+    pub cr: u64,
+    pub reasoning: Option<u64>,
+    /// Nano-dollars.
+    pub logged: Option<u64>,
+    pub cost: Option<u64>,
+    pub fallback: Option<u64>,
+}
+
+const MSGS_VERSION: u8 = 1;
+/// A decompressed hour block past this is corrupt, not a history to hold in memory.
+const MAX_MSG_BLOCK_BYTES: usize = 64 << 20;
+
+/// Packed hour block (DESIGN 3.3a): version byte, then a zstd frame (level 9) of the count
+/// and each record in (time, key) order. One block is one source's one hour: at most a few
+/// thousand records, so rewriting it whole on a change stays bounded.
+pub fn encode_msgs(msgs: &[MsgRec]) -> Result<Vec<u8>> {
+    let mut sorted: Vec<&MsgRec> = msgs.iter().collect();
+    sorted.sort_by_key(|m| (m.off, m.key));
+    let mut payload = Vec::with_capacity(4 + msgs.len() * 32);
+    put_varint(&mut payload, sorted.len() as u64);
+    for m in sorted {
+        put_varint(&mut payload, m.off as u64);
+        payload.extend_from_slice(&m.key);
+        payload.extend_from_slice(&m.session);
+        for v in [m.thread, m.route, m.model, m.effort, m.account] {
+            put_varint(&mut payload, v as u64);
+        }
+        for v in [m.i, m.o, m.cw, m.cr] {
+            put_varint(&mut payload, v);
+        }
+        for v in [m.reasoning, m.logged, m.cost, m.fallback] {
+            put_opt(&mut payload, v);
+        }
+    }
+    let mut out = vec![MSGS_VERSION];
+    out.extend_from_slice(&zstd::bulk::compress(&payload, 9)?);
+    Ok(out)
+}
+
+pub fn decode_msgs(bytes: &[u8]) -> Result<Vec<MsgRec>> {
+    if bytes.first() != Some(&MSGS_VERSION) {
+        fail!("unsupported", "activity message block version");
+    }
+    let payload = zstd::bulk::decompress(&bytes[1..], MAX_MSG_BLOCK_BYTES)
+        .map_err(|_| crate::error::Error::new("corrupt", "activity message block does not decompress"))?;
+    let mut c = Cursor::new(&payload);
+    let n = c.varint()? as usize;
+    if n > 1_000_000 {
+        fail!("corrupt", "activity message block count");
+    }
+    let mut out = Vec::with_capacity(n);
+    for _ in 0..n {
+        let off = c.varint()?;
+        if off >= HOUR_MS {
+            fail!("corrupt", "activity message offset inside its hour");
+        }
+        let key: [u8; 8] = c.take(8)?.try_into().unwrap();
+        let session: [u8; 8] = c.take(8)?.try_into().unwrap();
+        let mut ids = [0u32; 5];
+        for id in ids.iter_mut() {
+            let v = c.varint()?;
+            if v > u32::MAX as u64 {
+                fail!("corrupt", "activity dictionary id");
+            }
+            *id = v as u32;
+        }
+        let (i, o, cw, cr) = (c.varint()?, c.varint()?, c.varint()?, c.varint()?);
+        out.push(MsgRec {
+            off: off as u32,
+            key,
+            session,
+            thread: ids[0],
+            route: ids[1],
+            model: ids[2],
+            effort: ids[3],
+            account: ids[4],
+            i,
+            o,
+            cw,
+            cr,
+            reasoning: read_opt(&mut c)?,
+            logged: read_opt(&mut c)?,
+            cost: read_opt(&mut c)?,
+            fallback: read_opt(&mut c)?,
+        });
+    }
+    c.finish()?;
+    Ok(out)
+}
+
+fn msg_key(day: u32, c: u32, t: u32, hour: u8) -> Key {
+    Key::new().u32(day).u32(c).u32(t).u8(hour)
+}
+
+fn load_msgs(txn: &WriteTransaction, day: u32, c: u32, t: u32, hour: u8) -> Result<Vec<MsgRec>> {
+    let table = txn.open_table(ACT_MSG)?;
+    let value = table
+        .get(msg_key(day, c, t, hour).as_slice())?
+        .map(|v| v.value().to_vec());
+    match value {
+        Some(b) => decode_msgs(&b),
+        None => Ok(Vec::new()),
+    }
+}
+
+fn store_msgs(txn: &WriteTransaction, day: u32, c: u32, t: u32, hour: u8, msgs: &[MsgRec]) -> Result<()> {
+    let mut table = txn.open_table(ACT_MSG)?;
+    let key = msg_key(day, c, t, hour);
+    if msgs.is_empty() {
+        table.remove(key.as_slice())?;
+    } else {
+        table.insert(key.as_slice(), encode_msgs(msgs)?.as_slice())?;
+    }
+    Ok(())
+}
+
 // ----------------------------------------------------------------------------- event payloads
 
 fn is_zero(v: &u64) -> bool {
@@ -438,6 +587,55 @@ pub struct SessEv {
     /// Quality bits of the parts (`contract::QUALITY_FLAGS`).
     #[serde(default, skip_serializing_if = "is_zero32")]
     pub q: u32,
+}
+
+/// One per-message record as it travels in the logs: text, never dictionary ids; the time as
+/// epoch milliseconds, costs as nano-dollars. The effort/account source words of the contract
+/// are not kept, as a cell's are not.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct MsgEv {
+    pub at: u64,
+    /// Dedupe key, 16 hex.
+    pub k: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub s: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub th: Option<String>,
+    #[serde(default)]
+    pub r: String,
+    pub m: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub e: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub a: Option<String>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub i: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub o: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub cw: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub cr: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rs: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ln: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cn: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fb: Option<u64>,
+}
+
+/// Messages of one computer and tool: `clear` names absolute hours emptied before the puts
+/// land (a re-import replacing whole hours); an ordinary ingest never clears.
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+struct MsgsEv {
+    c: String,
+    t: String,
+    #[serde(default)]
+    put: Vec<MsgEv>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    clear: Vec<u32>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -560,6 +758,9 @@ struct DayClosedEv {
     parts: u32,
     #[serde(default)]
     src: Vec<CellsEv>,
+    /// The day's per-message records per source, in their own parts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    msgs: Vec<MsgsEv>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -708,6 +909,10 @@ impl Projector for ActivityProjector {
                 let ev: CellsEv = serde_json::from_value(msgpack::to_json(&event.payload))?;
                 project_cells(txn, &ev)?;
             }
+            "activity.messages" => {
+                let ev: MsgsEv = serde_json::from_value(msgpack::to_json(&event.payload))?;
+                project_messages(txn, &ev)?;
+            }
             "activity.read" => {
                 let ev: ReadEv = serde_json::from_value(msgpack::to_json(&event.payload))?;
                 for entry in &ev.reads {
@@ -747,6 +952,7 @@ impl Projector for ActivityProjector {
             ACT_SCAN,
             ACT_LIVE,
             ACT_BACKFILL,
+            ACT_MSG,
         ] {
             txn.delete_table(def)?;
         }
@@ -1039,6 +1245,62 @@ fn add_cover(txn: &WriteTransaction, c: u32, t: u32, from: u32, to: u32) -> Resu
     Ok(())
 }
 
+fn msg_from_ev(txn: &WriteTransaction, ev: &MsgEv) -> Result<(u32, u8, MsgRec)> {
+    Ok((
+        (ev.at / DAY_MS) as u32,
+        ((ev.at / HOUR_MS) % 24) as u8,
+        MsgRec {
+            off: (ev.at % HOUR_MS) as u32,
+            key: session_bytes(Some(&ev.k)),
+            session: session_bytes(ev.s.as_deref()),
+            thread: intern_opt(txn, K_THREAD, ev.th.as_deref())?,
+            route: intern(txn, K_ROUTE, &ev.r)?,
+            model: intern(txn, K_MODEL, &ev.m)?,
+            effort: intern_opt(txn, K_EFFORT, ev.e.as_deref())?,
+            account: intern_opt(txn, K_ACCOUNT, ev.a.as_deref())?,
+            i: ev.i,
+            o: ev.o,
+            cw: ev.cw,
+            cr: ev.cr,
+            reasoning: ev.rs,
+            logged: ev.ln,
+            cost: ev.cn,
+            fallback: ev.fb,
+        },
+    ))
+}
+
+/// One source's messages: cleared hours first, then each put replaces the record of its key
+/// (a response read again with its final counts; the same put twice changes nothing).
+fn project_messages(txn: &WriteTransaction, ev: &MsgsEv) -> Result<()> {
+    let c = intern(txn, K_COMPUTER, &ev.c)?;
+    let t = intern(txn, K_TOOL, &ev.t)?;
+    let mut hours: BTreeMap<(u32, u8), (bool, Vec<MsgRec>)> = BTreeMap::new();
+    for h in &ev.clear {
+        hours.entry((h / 24, (h % 24) as u8)).or_default().0 = true;
+    }
+    for p in &ev.put {
+        let (day, hour, rec) = msg_from_ev(txn, p)?;
+        hours.entry((day, hour)).or_default().1.push(rec);
+    }
+    for ((day, hour), (clear, puts)) in hours {
+        let mut by_key: BTreeMap<[u8; 8], MsgRec> = if clear {
+            BTreeMap::new()
+        } else {
+            load_msgs(txn, day, c, t, hour)?
+                .into_iter()
+                .map(|m| (m.key, m))
+                .collect()
+        };
+        for rec in puts {
+            by_key.insert(rec.key, rec);
+        }
+        let list: Vec<MsgRec> = by_key.into_values().collect();
+        store_msgs(txn, day, c, t, hour, &list)?;
+    }
+    Ok(())
+}
+
 fn project_day_closed(txn: &WriteTransaction, ev: &DayClosedEv) -> Result<()> {
     if ev.part == 0 {
         // The close is the whole truth of its day: every source's cells are replaced.
@@ -1055,11 +1317,28 @@ fn project_day_closed(txn: &WriteTransaction, ev: &DayClosedEv) -> Result<()> {
         for k in keys {
             table.remove(k.as_slice())?;
         }
+        drop(table);
+        // ... and its per-message records, under their longer keys.
+        let hi = Key::new().u32(ev.day).u32(u32::MAX).u32(u32::MAX).u8(u8::MAX);
+        let mut keys = Vec::new();
+        {
+            let table = txn.open_table(ACT_MSG)?;
+            for item in table.range(lo.as_slice()..=hi.as_slice())? {
+                keys.push(item?.0.value().to_vec());
+            }
+        }
+        let mut table = txn.open_table(ACT_MSG)?;
+        for k in keys {
+            table.remove(k.as_slice())?;
+        }
         txn.open_table(ACT_DAY_CLOSED)?
             .insert(Key::new().u32(ev.day).as_slice(), ())?;
     }
     for src in &ev.src {
         project_cells(txn, src)?;
+    }
+    for msgs in &ev.msgs {
+        project_messages(txn, msgs)?;
     }
     Ok(())
 }
@@ -1074,6 +1353,8 @@ pub struct IngestResult {
     pub put: usize,
     pub deleted: usize,
     pub sessions: usize,
+    /// Per-message records newly kept or replaced by key.
+    pub messages: usize,
     pub events: usize,
     pub reads_logged: usize,
 }
@@ -1082,6 +1363,8 @@ struct Prepared<'a> {
     checked: contract::Checked<'a>,
     /// Cells by absolute hour, summed by identity.
     hours: BTreeMap<u32, Vec<CellEv>>,
+    /// Messages by absolute hour, deduped by key (the last of a key in the report stands).
+    msgs: BTreeMap<u32, Vec<MsgEv>>,
     same: BTreeSet<u32>,
 }
 
@@ -1153,9 +1436,34 @@ fn prepare(report: &Report) -> Result<Prepared<'_>> {
             }
         }
     }
+    let mut msgs: BTreeMap<u32, BTreeMap<String, MsgEv>> = BTreeMap::new();
+    for (m, at) in report.messages.iter().zip(checked.message_ats.iter()) {
+        // dated after the store's clock: left out (counted in `checked.future_dated`)
+        let Some(at) = at else { continue };
+        let ev = MsgEv {
+            at: *at,
+            k: m.key.clone(),
+            s: m.session_key.clone(),
+            th: m.thread.clone(),
+            r: m.route.clone(),
+            m: m.model_raw.clone(),
+            e: m.effort.clone(),
+            a: m.account_key.clone(),
+            i: m.input_tokens,
+            o: m.output_tokens,
+            cw: m.cache_creation_tokens,
+            cr: m.cache_read_tokens,
+            rs: m.reasoning_output_tokens,
+            ln: nano_opt(m.logged_cost_usd),
+            cn: nano_opt(m.cost_usd),
+            fb: nano_opt(m.fallback_cost_usd),
+        };
+        msgs.entry((at / HOUR_MS) as u32).or_default().insert(ev.k.clone(), ev);
+    }
     Ok(Prepared {
         checked,
         hours: hours.into_iter().map(|(h, m)| (h, m.into_values().collect())).collect(),
+        msgs: msgs.into_iter().map(|(h, m)| (h, m.into_values().collect())).collect(),
         same: report.same_days.iter().copied().collect(),
     })
 }
@@ -1214,6 +1522,48 @@ fn ev_from_cell(names: &mut dyn FnMut(u8, u32) -> Result<Option<String>>, day: u
         fb: c.fallback,
         ev: c.events,
         q: c.quality,
+    })
+}
+
+fn hex8(b: &[u8; 8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+fn ev_from_msg(
+    names: &mut dyn FnMut(u8, u32) -> Result<Option<String>>,
+    day: u32,
+    hour: u8,
+    m: &MsgRec,
+) -> Result<MsgEv> {
+    Ok(MsgEv {
+        at: day as u64 * DAY_MS + hour as u64 * HOUR_MS + m.off as u64,
+        k: hex8(&m.key),
+        s: session_hex(&m.session),
+        th: if m.thread == 0 {
+            None
+        } else {
+            names(K_THREAD, m.thread)?
+        },
+        r: names(K_ROUTE, m.route)?.unwrap_or_default(),
+        m: names(K_MODEL, m.model)?.unwrap_or_default(),
+        e: if m.effort == 0 {
+            None
+        } else {
+            names(K_EFFORT, m.effort)?
+        },
+        a: if m.account == 0 {
+            None
+        } else {
+            names(K_ACCOUNT, m.account)?
+        },
+        i: m.i,
+        o: m.o,
+        cw: m.cw,
+        cr: m.cr,
+        rs: m.reasoning,
+        ln: m.logged,
+        cn: m.cost,
+        fb: m.fallback,
     })
 }
 
@@ -1387,6 +1737,63 @@ fn push_cells(
     Ok(events)
 }
 
+/// The report's messages the store does not already hold unchanged, for the days `wanted`
+/// accepts: a re-read of the same logs writes nothing. Messages carry no settle or raise
+/// rule (they never remove anything and never feed an hour total); one hour block at a
+/// time is compared, so a whole history is never held to decide a report.
+fn decide_messages(txn: &WriteTransaction, p: &Prepared<'_>, wanted: &dyn Fn(u32) -> bool) -> Result<Vec<MsgEv>> {
+    let r = p.checked.report;
+    let c = intern(txn, K_COMPUTER, &r.computer)?;
+    let t = intern(txn, K_TOOL, &r.tool)?;
+    let mut puts = Vec::new();
+    for (h, list) in &p.msgs {
+        let (day, hour) = (h / 24, (h % 24) as u8);
+        if !wanted(day) {
+            continue;
+        }
+        let stored: BTreeMap<[u8; 8], MsgRec> = load_msgs(txn, day, c, t, hour)?
+            .into_iter()
+            .map(|m| (m.key, m))
+            .collect();
+        for ev in list {
+            let (_, _, rec) = msg_from_ev(txn, ev)?;
+            if stored.get(&rec.key) != Some(&rec) {
+                puts.push(ev.clone());
+            }
+        }
+    }
+    Ok(puts)
+}
+
+fn push_messages(batch: &mut engine::Batch<'_>, c: &str, t: &str, puts: Vec<MsgEv>, clear: Vec<u32>) -> Result<usize> {
+    let mut events = 0;
+    let mut puts = puts.into_iter().peekable();
+    let mut clear = clear.into_iter().peekable();
+    // Every clear lands before any put: chunked side by side, a late clear chunk could
+    // empty an hour an earlier chunk just filled.
+    while puts.peek().is_some() || clear.peek().is_some() {
+        let ev = MsgsEv {
+            c: c.to_string(),
+            t: t.to_string(),
+            put: if clear.peek().is_some() {
+                Vec::new()
+            } else {
+                puts.by_ref().take(MSGS_PER_EVENT).collect()
+            },
+            clear: clear.by_ref().take(MSGS_PER_EVENT).collect(),
+        };
+        let mut event = Event::new(
+            "activity.messages",
+            now_ms(),
+            msgpack::from_json(&serde_json::to_value(&ev)?)?,
+        );
+        event.source_at_ms = ev.put.iter().map(|x| x.at).min();
+        batch.push(event)?;
+        events += 1;
+    }
+    Ok(events)
+}
+
 fn counts_row(c: &contract::Counts) -> CountsRow {
     CountsRow {
         roots: c.roots,
@@ -1510,7 +1917,7 @@ pub fn ingest(engine: &Engine, reports: &[Report]) -> Result<IngestResult> {
     let mut touched = vec![false; prepared.len()];
     let mut closed: Option<u32> = None;
     for log in [LogId::Readings, LogId::Ledger] {
-        let (put, del, sess, events) = engine.commit(log, |batch| {
+        let (put, del, sess, msgs, events) = engine.commit(log, |batch| {
             if log == LogId::Readings {
                 closed = closed_through(&batch.txn.open_table(ACT_DAY_CLOSED)?)?;
             }
@@ -1521,7 +1928,7 @@ pub fn ingest(engine: &Engine, reports: &[Report]) -> Result<IngestResult> {
                 (LogId::Ledger, Some(c)) => d <= c,
                 (LogId::Ledger, None) => false,
             };
-            let (mut put, mut del, mut sess, mut events) = (0, 0, 0, 0);
+            let (mut put, mut del, mut sess, mut msgs, mut events) = (0, 0, 0, 0, 0);
             for (index, p) in prepared.iter().enumerate() {
                 let (puts, dels, sessions) = decide(batch.txn, p, &wanted)?;
                 if !puts.is_empty() || !dels.is_empty() {
@@ -1540,12 +1947,16 @@ pub fn ingest(engine: &Engine, reports: &[Report]) -> Result<IngestResult> {
                     sessions,
                     SessionCorrections::default(),
                 )?;
+                let new_msgs = decide_messages(batch.txn, p, &wanted)?;
+                msgs += new_msgs.len();
+                events += push_messages(batch, &r.computer, &r.tool, new_msgs, Vec::new())?;
             }
-            Ok((put, del, sess, events))
+            Ok((put, del, sess, msgs, events))
         })?;
         result.put += put;
         result.deleted += del;
         result.sessions += sess;
+        result.messages += msgs;
         result.events += events;
     }
     // Scan history: a read is logged when its state, cause or completeness changed, when its
@@ -1860,8 +2271,9 @@ pub fn backfill_mark(engine: &Engine, computer: &str, tool: &str, row: BackfillR
 
 // ----------------------------------------------------------------------------- maintenance
 
-/// Closes every finished UTC day (74 hours after it ends) that has cells: its whole truth goes to
-/// the ledger, with the sessions that last moved in it or in the empty days before it.
+/// Closes every finished UTC day (74 hours after it ends) that has cells or messages: its
+/// whole truth goes to the ledger, with the sessions that last moved in it or in the empty
+/// days before it.
 pub fn close_days(engine: &Engine, now: u64) -> Result<Json> {
     let mut closed = Vec::new();
     loop {
@@ -1870,12 +2282,24 @@ pub fn close_days(engine: &Engine, now: u64) -> Result<Json> {
             let ct = closed_through(&txn.open_table(ACT_DAY_CLOSED)?)?;
             let start = ct.map(|d| d + 1).unwrap_or(0);
             let next = {
-                let table = txn.open_table(ACT_HOUR)?;
                 let lo = Key::new().u32(start);
-                let found = table.range(lo.as_slice()..)?.next();
-                match found {
-                    Some(item) => db::be_u32(item?.0.value(), 0),
-                    None => return Ok(None),
+                let cell_day = txn
+                    .open_table(ACT_HOUR)?
+                    .range(lo.as_slice()..)?
+                    .next()
+                    .transpose()?
+                    .map(|(k, _)| db::be_u32(k.value(), 0));
+                let msg_day = txn
+                    .open_table(ACT_MSG)?
+                    .range(lo.as_slice()..)?
+                    .next()
+                    .transpose()?
+                    .map(|(k, _)| db::be_u32(k.value(), 0));
+                match (cell_day, msg_day) {
+                    (Some(a), Some(b)) => a.min(b),
+                    (Some(a), None) => a,
+                    (None, Some(b)) => b,
+                    (None, None) => return Ok(None),
                 }
             };
             if now < (next as u64 + 1) * DAY_MS + CLOSE_AFTER_MS {
@@ -1905,6 +2329,41 @@ pub fn close_days(engine: &Engine, now: u64) -> Result<Json> {
                     }
                     sources.push(ev);
                 }
+            }
+            let mut day_msgs: Vec<MsgsEv> = Vec::new();
+            {
+                let table = txn.open_table(ACT_MSG)?;
+                let lo = Key::new().u32(next);
+                let hi = Key::new().u32(next).u32(u32::MAX).u32(u32::MAX).u8(u8::MAX);
+                let rows: Vec<(Vec<u8>, Vec<u8>)> = table
+                    .range(lo.as_slice()..=hi.as_slice())?
+                    .map(|item| item.map(|(k, v)| (k.value().to_vec(), v.value().to_vec())))
+                    .collect::<std::result::Result<_, _>>()?;
+                drop(table);
+                let mut text = |kind: u8, id: u32| dict_text(txn, kind, id);
+                let mut by_source: BTreeMap<(String, String), Vec<MsgEv>> = BTreeMap::new();
+                for (k, v) in rows {
+                    let (c, t, hour) = (db::be_u32(&k, 4), db::be_u32(&k, 8), k[12]);
+                    let name = (
+                        text(K_COMPUTER, c)?.unwrap_or_default(),
+                        text(K_TOOL, t)?.unwrap_or_default(),
+                    );
+                    for rec in &decode_msgs(&v)? {
+                        by_source
+                            .entry(name.clone())
+                            .or_default()
+                            .push(ev_from_msg(&mut text, next, hour, rec)?);
+                    }
+                }
+                day_msgs = by_source
+                    .into_iter()
+                    .map(|((c, t), put)| MsgsEv {
+                        c,
+                        t,
+                        put,
+                        clear: Vec::new(),
+                    })
+                    .collect();
             }
             let mut sessions: Vec<(String, SessEv)> = Vec::new();
             {
@@ -1968,7 +2427,20 @@ pub fn close_days(engine: &Engine, now: u64) -> Result<Json> {
                     current.day = next;
                 }
             }
-            if !current.src.is_empty() || parts.is_empty() {
+            // Messages ride in their own parts, at most MSGS_PER_EVENT each.
+            for src in day_msgs {
+                for chunk in src.put.chunks(MSGS_PER_EVENT) {
+                    current.msgs.push(MsgsEv {
+                        c: src.c.clone(),
+                        t: src.t.clone(),
+                        put: chunk.to_vec(),
+                        clear: Vec::new(),
+                    });
+                    parts.push(std::mem::take(&mut current));
+                    current.day = next;
+                }
+            }
+            if !current.src.is_empty() || !current.msgs.is_empty() || parts.is_empty() {
                 parts.push(current);
             }
             let total = parts.len() as u32;
@@ -2043,10 +2515,13 @@ pub fn oldest_open_day(engine: &Engine) -> Result<Option<u32>> {
             .next()
             .transpose()?
             .map(|(k, _)| db::be_u32(k.value(), 0) / 24);
-        Ok(match (cell_day, session_day) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        })
+        let msg_day = read
+            .open_table(ACT_MSG)?
+            .range(Key::new().u32(start).as_slice()..)?
+            .next()
+            .transpose()?
+            .map(|(k, _)| db::be_u32(k.value(), 0));
+        Ok([cell_day, session_day, msg_day].into_iter().flatten().min())
     })
 }
 
@@ -2131,12 +2606,32 @@ pub fn prune(engine: &Engine, now: u64, retention_days: Option<u64>) -> Result<J
                 }
             }
             n += covers.len() + scans.len();
+            let msg_keys: Vec<Vec<u8>> = {
+                let t = txn.open_table(ACT_MSG)?;
+                t.range(..Key::new().u32(cutoff_day).as_slice())?
+                    .take(PRUNE_BATCH)
+                    .map(|i| i.map(|(k, _)| k.value().to_vec()))
+                    .collect::<std::result::Result<_, _>>()?
+            };
+            {
+                let mut t = txn.open_table(ACT_MSG)?;
+                for k in &msg_keys {
+                    t.remove(k.as_slice())?;
+                }
+            }
+            n += msg_keys.len();
             txn.commit()?;
             Ok((
                 n,
-                [hour_keys.len(), session_keys.len(), covers.len(), scans.len()]
-                    .iter()
-                    .any(|x| *x >= PRUNE_BATCH),
+                [
+                    hour_keys.len(),
+                    session_keys.len(),
+                    covers.len(),
+                    scans.len(),
+                    msg_keys.len(),
+                ]
+                .iter()
+                .any(|x| *x >= PRUNE_BATCH),
             ))
         })?;
         removed += n.0;
@@ -2661,10 +3156,16 @@ pub fn counts(engine: &Engine) -> Result<Json> {
             bytes += v.value().len() as u64;
             cells += decode_cells(v.value())?.len() as u64;
         }
+        let mut messages = 0u64;
+        for item in read.open_table(ACT_MSG)?.iter()? {
+            let (_, v) = item?;
+            messages += decode_msgs(v.value())?.len() as u64;
+        }
         Ok(json!({
             "dayValues": read.open_table(ACT_HOUR)?.len()?,
             "cells": cells,
             "cellBytes": bytes,
+            "messages": messages,
             "sessions": read.open_table(ACT_SESSION)?.len()?,
             "covers": read.open_table(ACT_COVER)?.len()?,
             "scans": read.open_table(ACT_SCAN)?.len()?,
@@ -2719,9 +3220,405 @@ pub fn dump_cells(engine: &Engine) -> Result<Vec<(String, String, CellEv)>> {
     })
 }
 
+/// Every stored message, as event text, for tests and exports.
+pub fn dump_messages(engine: &Engine) -> Result<Vec<(String, String, MsgEv)>> {
+    engine.with_db(|db| {
+        let read = db.begin_read()?;
+        let dict = read.open_table(ACT_DICT)?;
+        let mut names = Names::new(&dict);
+        let mut out = Vec::new();
+        for item in read.open_table(ACT_MSG)?.iter()? {
+            let (k, v) = item?;
+            let day = db::be_u32(k.value(), 0);
+            let (c, t, hour) = (db::be_u32(k.value(), 4), db::be_u32(k.value(), 8), k.value()[12]);
+            let (cn, tn) = (names.get(K_COMPUTER, c)?, names.get(K_TOOL, t)?);
+            for rec in decode_msgs(v.value())? {
+                let mut text = |kind: u8, id: u32| -> Result<Option<String>> {
+                    if id == 0 && kind != K_ROUTE {
+                        Ok(None)
+                    } else {
+                        names.get(kind, id).map(Some)
+                    }
+                };
+                out.push((cn.clone(), tn.clone(), ev_from_msg(&mut text, day, hour, &rec)?));
+            }
+        }
+        out.sort_by(|a, b| {
+            (a.0.clone(), a.1.clone(), a.2.at, a.2.k.clone()).cmp(&(b.0.clone(), b.1.clone(), b.2.at, b.2.k.clone()))
+        });
+        Ok(out)
+    })
+}
+
+/// One source's messages in `[fromMs, toMs]`, in time order.
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct MessagesQuery {
+    pub computer: String,
+    pub tool: String,
+    pub from_ms: u64,
+    pub to_ms: u64,
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
+
+const MAX_MSG_QUERY: usize = 20_000;
+
+/// A nano-dollar cost as USD, or null when never recorded.
+fn usd_json(v: Option<u64>) -> Json {
+    v.map(|n| json!(n as f64 / 1e9)).unwrap_or(Json::Null)
+}
+
+/// The kept per-message records of one source in a range, in the contract's form (the
+/// effort/account source words are not kept, as a cell's are not). Hour blocks are read
+/// one at a time until the limit, so a long history is never held whole.
+pub fn messages(engine: &Engine, q: &MessagesQuery) -> Result<Json> {
+    if !contract::ident_ok(&q.computer) || !contract::ident_ok(&q.tool) {
+        fail!("invalid", "computer and tool are lower-case identifiers");
+    }
+    let limit = q.limit.unwrap_or(1000).clamp(1, MAX_MSG_QUERY);
+    engine.with_db(|db| {
+        let read = db.begin_read()?;
+        let rev = read.open_table(ACT_DICT_REV)?;
+        let (Some(c), Some(t)) = (
+            db::lookup_id(&rev, K_COMPUTER, &q.computer)?,
+            db::lookup_id(&rev, K_TOOL, &q.tool)?,
+        ) else {
+            return Ok(json!({ "messages": [], "truncated": false }));
+        };
+        drop(rev);
+        let dict = read.open_table(ACT_DICT)?;
+        let mut names = Names::new(&dict);
+        let table = read.open_table(ACT_MSG)?;
+        let first_day = (q.from_ms / DAY_MS) as u32;
+        let last_day = (q.to_ms / DAY_MS) as u32;
+        let lo = Key::new().u32(first_day).u32(c).u32(t);
+        let hi = Key::new().u32(last_day).u32(c).u32(t).u8(u8::MAX);
+        let mut out: Vec<Json> = Vec::new();
+        let mut truncated = false;
+        'blocks: for item in table.range(lo.as_slice()..=hi.as_slice())? {
+            let (k, v) = item?;
+            let day = db::be_u32(k.value(), 0);
+            let hour = k.value()[12];
+            for rec in decode_msgs(v.value())? {
+                let at = day as u64 * DAY_MS + hour as u64 * HOUR_MS + rec.off as u64;
+                if at < q.from_ms || at > q.to_ms {
+                    continue;
+                }
+                if out.len() >= limit {
+                    truncated = true;
+                    break 'blocks;
+                }
+                out.push(json!({
+                    "at": crate::usage::iso(at as i64),
+                    "key": hex8(&rec.key),
+                    "sessionKey": session_hex(&rec.session),
+                    "thread": names.opt(K_THREAD, rec.thread)?,
+                    "route": names.get(K_ROUTE, rec.route)?,
+                    "modelRaw": names.get(K_MODEL, rec.model)?,
+                    "effort": names.opt(K_EFFORT, rec.effort)?,
+                    "accountKey": names.opt(K_ACCOUNT, rec.account)?,
+                    "inputTokens": rec.i,
+                    "outputTokens": rec.o,
+                    "cacheCreationTokens": rec.cw,
+                    "cacheReadTokens": rec.cr,
+                    "reasoningOutputTokens": rec.reasoning,
+                    "loggedCostUsd": usd_json(rec.logged),
+                    "costUsd": usd_json(rec.cost),
+                    "fallbackCostUsd": usd_json(rec.fallback),
+                }));
+            }
+        }
+        Ok(json!({ "messages": out, "truncated": truncated }))
+    })
+}
+
+// ----------------------------------------------------------------------------- re-import
+
+/// One source's stored size over absolute hours `[fromH, toH]`.
+#[derive(Default, Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct HourTotals {
+    pub cells: usize,
+    pub tokens: u64,
+    pub messages: usize,
+}
+
+/// The outcome of [`reimport_hours`].
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReimportResult {
+    pub before: HourTotals,
+    pub after: HourTotals,
+    pub put: usize,
+    pub deleted: usize,
+    pub messages: usize,
+    pub cleared_hours: usize,
+    pub events: usize,
+    pub dry_run: bool,
+}
+
+/// Stored totals of one source over `[from_h, to_h]` (zeroes for an unknown source).
+pub fn hour_totals(engine: &Engine, computer: &str, tool: &str, from_h: u32, to_h: u32) -> Result<HourTotals> {
+    engine.with_db(|db| {
+        let read = db.begin_read()?;
+        let rev = read.open_table(ACT_DICT_REV)?;
+        let (Some(c), Some(t)) = (
+            db::lookup_id(&rev, K_COMPUTER, computer)?,
+            db::lookup_id(&rev, K_TOOL, tool)?,
+        ) else {
+            return Ok(HourTotals::default());
+        };
+        drop(rev);
+        let mut totals = HourTotals::default();
+        let hours = read.open_table(ACT_HOUR)?;
+        let lo = Key::new().u32(from_h / 24).u32(c).u32(t);
+        let hi = Key::new().u32(to_h / 24).u32(c).u32(t);
+        for item in hours.range(lo.as_slice()..=hi.as_slice())? {
+            let (k, v) = item?;
+            let day = db::be_u32(k.value(), 0);
+            for cell in decode_cells(v.value())? {
+                let h = day * 24 + cell.hour as u32;
+                if (from_h..=to_h).contains(&h) {
+                    totals.cells += 1;
+                    totals.tokens += cell.tokens();
+                }
+            }
+        }
+        let blocks = read.open_table(ACT_MSG)?;
+        let lo = Key::new().u32(from_h / 24).u32(c).u32(t).u8((from_h % 24) as u8);
+        let hi = Key::new().u32(to_h / 24).u32(c).u32(t).u8((to_h % 24) as u8);
+        for item in blocks.range(lo.as_slice()..=hi.as_slice())? {
+            let (_, v) = item?;
+            totals.messages += decode_msgs(v.value())?.len();
+        }
+        Ok(totals)
+    })
+}
+
+/// Whole-hour replacement for a re-read of the source logs: the hours `[fromH, toH]` of the
+/// report's source become exactly the report's cells and messages there (corrections a
+/// collector fix makes, which the live settle/raise rules would refuse). Sessions merge as
+/// in an ingest. With `dry_run` nothing is written and `after` is what the report holds.
+/// Each log pass commits its days as one batch, as an ingest does.
+pub fn reimport_hours(
+    engine: &Engine,
+    report: &Report,
+    from_h: u32,
+    to_h: u32,
+    dry_run: bool,
+) -> Result<ReimportResult> {
+    if from_h > to_h || to_h - from_h > 24 * 366 * 10 {
+        fail!("invalid", "the re-import range is inverted or over ten years");
+    }
+    let p = prepare(report)?;
+    let before = hour_totals(engine, &report.computer, &report.tool, from_h, to_h)?;
+    if dry_run {
+        let mut after = HourTotals::default();
+        for (h, cells) in p.hours.range(from_h..=to_h) {
+            let _ = h;
+            after.cells += cells.len();
+            after.tokens += cells.iter().map(|e| e.i + e.o + e.cw + e.cr).sum::<u64>();
+        }
+        for (_, list) in p.msgs.range(from_h..=to_h) {
+            after.messages += list.len();
+        }
+        return Ok(ReimportResult {
+            before,
+            after,
+            dry_run: true,
+            ..ReimportResult::default()
+        });
+    }
+    let mut result = ReimportResult {
+        before,
+        ..ReimportResult::default()
+    };
+    let mut closed: Option<u32> = None;
+    for log in [LogId::Readings, LogId::Ledger] {
+        let (put, del, msgs, cleared, events) = engine.commit(log, |batch| {
+            if log == LogId::Readings {
+                closed = closed_through(&batch.txn.open_table(ACT_DAY_CLOSED)?)?;
+            }
+            let ct = closed;
+            let wanted = move |d: u32| match (log, ct) {
+                (LogId::Readings, Some(c)) => d > c,
+                (LogId::Readings, None) => true,
+                (LogId::Ledger, Some(c)) => d <= c,
+                (LogId::Ledger, None) => false,
+            };
+            let (puts, dels, sessions, msg_puts, msg_clear) = decide_replace(batch.txn, &p, from_h, to_h, &wanted)?;
+            let counts = (puts.len(), dels.len(), msg_puts.len(), msg_clear.len());
+            let mut events = push_cells(
+                batch,
+                &report.computer,
+                &report.tool,
+                puts,
+                dels,
+                sessions,
+                SessionCorrections::default(),
+            )?;
+            events += push_messages(batch, &report.computer, &report.tool, msg_puts, msg_clear)?;
+            Ok((counts.0, counts.1, counts.2, counts.3, events))
+        })?;
+        result.put += put;
+        result.deleted += del;
+        result.messages += msgs;
+        result.cleared_hours += cleared;
+        result.events += events;
+    }
+    result.after = hour_totals(engine, &report.computer, &report.tool, from_h, to_h)?;
+    Ok(result)
+}
+
+/// The replace decision of [`reimport_hours`]: every hour in range becomes the report's,
+/// with only the differences emitted. An hour whose messages already match is not cleared.
+fn decide_replace(
+    txn: &WriteTransaction,
+    p: &Prepared<'_>,
+    from_h: u32,
+    to_h: u32,
+    wanted: &dyn Fn(u32) -> bool,
+) -> Result<(Vec<CellEv>, Vec<DelEv>, Vec<SessEv>, Vec<MsgEv>, Vec<u32>)> {
+    let r = p.checked.report;
+    let c = intern(txn, K_COMPUTER, &r.computer)?;
+    let t = intern(txn, K_TOOL, &r.tool)?;
+    let mut puts = Vec::new();
+    let mut dels = Vec::new();
+    let mut msg_puts: Vec<MsgEv> = Vec::new();
+    let mut msg_clear: Vec<u32> = Vec::new();
+    for day in from_h / 24..=to_h / 24 {
+        if !wanted(day) {
+            continue;
+        }
+        let stored = load_day(txn, day, c, t)?;
+        let mut by_hour: BTreeMap<u8, Vec<Cell>> = BTreeMap::new();
+        for cell in stored {
+            by_hour.entry(cell.hour).or_default().push(cell);
+        }
+        for hour in 0..24u8 {
+            let h = day * 24 + hour as u32;
+            if !(from_h..=to_h).contains(&h) {
+                continue;
+            }
+            let incoming: Vec<Cell> = match p.hours.get(&h) {
+                Some(list) => list
+                    .iter()
+                    .map(|e| cell_from_ev(txn, e).map(|x| x.1))
+                    .collect::<Result<_>>()?,
+                None => Vec::new(),
+            };
+            let current = by_hour.remove(&hour).unwrap_or_default();
+            let now: BTreeMap<CellId, &Cell> = incoming.iter().map(|x| (x.id(), x)).collect();
+            let was: BTreeMap<CellId, &Cell> = current.iter().map(|x| (x.id(), x)).collect();
+            let mut text = |kind: u8, id: u32| dict_text(txn, kind, id);
+            for (id, cell) in &was {
+                if !now.contains_key(id) {
+                    let ev = ev_from_cell(&mut text, day, cell)?;
+                    dels.push(DelEv {
+                        h: ev.h,
+                        s: ev.s,
+                        r: ev.r,
+                        m: ev.m,
+                        e: ev.e,
+                        a: ev.a,
+                    });
+                }
+            }
+            for (id, cell) in &now {
+                if was.get(id) != Some(cell) {
+                    puts.push(ev_from_cell(&mut text, day, cell)?);
+                }
+            }
+            // Messages: the hour becomes the report's set, cleared first; an equal set is left.
+            let want: BTreeMap<[u8; 8], MsgRec> = match p.msgs.get(&h) {
+                Some(list) => list
+                    .iter()
+                    .map(|e| msg_from_ev(txn, e).map(|x| (x.2.key, x.2)))
+                    .collect::<Result<_>>()?,
+                None => BTreeMap::new(),
+            };
+            let have: BTreeMap<[u8; 8], MsgRec> = load_msgs(txn, day, c, t, hour)?
+                .into_iter()
+                .map(|m| (m.key, m))
+                .collect();
+            if want != have {
+                msg_clear.push(h);
+                if let Some(list) = p.msgs.get(&h) {
+                    msg_puts.extend(list.iter().cloned());
+                }
+            }
+        }
+    }
+    let mut sessions = Vec::new();
+    for (s, span) in r.sessions.iter().zip(p.checked.session_spans.iter()) {
+        let Some(span) = span else { continue };
+        let ev = sess_ev(s, &r.computer, *span);
+        if !wanted((ev.l / DAY_MS) as u32) {
+            continue;
+        }
+        let key = session_bytes(Some(&ev.k));
+        let stored = load_session(txn, t, &key)?;
+        let incoming = session_row(txn, &ev)?;
+        if stored.as_ref() != Some(&merged_session(stored.as_ref(), &incoming)) {
+            sessions.push(ev);
+        }
+    }
+    Ok((puts, dels, sessions, msg_puts, msg_clear))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn msgs_round_trip() {
+        let msgs = vec![
+            MsgRec {
+                off: 61_500,
+                key: [1, 2, 3, 4, 5, 6, 7, 8],
+                session: [8, 7, 6, 5, 4, 3, 2, 1],
+                thread: 3,
+                route: 1,
+                model: 2,
+                effort: 0,
+                account: 7,
+                i: 10,
+                o: 5,
+                cw: 0,
+                cr: 900,
+                reasoning: Some(4),
+                logged: None,
+                cost: Some(1234),
+                fallback: Some(0),
+            },
+            MsgRec {
+                off: 0,
+                key: [9; 8],
+                session: NO_SESSION,
+                thread: 0,
+                route: 1,
+                model: 2,
+                effort: 2,
+                account: 0,
+                i: 0,
+                o: 1,
+                cw: 2,
+                cr: 3,
+                reasoning: None,
+                logged: Some(55),
+                cost: None,
+                fallback: None,
+            },
+        ];
+        let mut sorted = msgs.clone();
+        sorted.sort_by_key(|m| (m.off, m.key));
+        assert_eq!(decode_msgs(&encode_msgs(&msgs).unwrap()).unwrap(), sorted);
+        // a truncated or foreign block is refused, never read as empty
+        assert!(decode_msgs(&[]).is_err());
+        assert!(decode_msgs(&[1, 2, 3]).is_err());
+        assert!(decode_msgs(&[9, 2, 3]).is_err());
+    }
 
     #[test]
     fn cells_round_trip() {

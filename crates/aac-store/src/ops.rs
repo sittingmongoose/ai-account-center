@@ -247,6 +247,7 @@ pub fn call(engine: &Engine, method: &str, args: &str) -> Result<Json> {
             result
         }
         "activityRange" => activity::range(engine, &parse(args)?)?,
+        "activityMessages" => activity::messages(engine, &parse(args)?)?,
         "activityImportCodexV1" => {
             #[derive(Deserialize)]
             struct ImportArgs {

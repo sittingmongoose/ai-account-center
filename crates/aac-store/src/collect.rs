@@ -8,7 +8,7 @@
 //! and policy overrides it owns); this module applies the resolved facts with the collector's exact
 //! arithmetic — a logged cost wins, the rest prices at list rates, and the fallback part is kept
 //! apart. [`Pricing`] is the fed-facts seam the host supplies and the parity vectors pin.
-use crate::scan_row::{Interner, ScanRow};
+use crate::scan_row::{Interner, ScanMessage, ScanRow};
 use aac_num::ecma::{parse_instant, to_iso_string};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -509,6 +509,85 @@ pub fn cells_of_rows(rows: &[&ScanRow], srows: &[&ScanRow], now: i64, pricing: &
         }
     }
     cells_from_rows(rows, &session_of, now, pricing).0
+}
+
+/// The scanner's per-message records of one tool in the report contract's form, priced with
+/// the fed facts exactly as its cells are (a logged cost wins, the rest at list rates): a
+/// report builder moves them into its report's `messages` (`reportMessages` on a worker).
+/// A message the contract would refuse (no time, no dedupe key), one with no usage at all
+/// and one dated past the future slack are left out; the last are counted like a cell's.
+/// Returns the messages and the future-dated count.
+pub fn report_messages(msgs: &[&ScanMessage], now: i64, pricing: &dyn Pricing) -> (Vec<Value>, u64) {
+    let limit = now + FUTURE_SLACK_MS;
+    let mut resolved: HashMap<(String, String), PricingResolution> = HashMap::new();
+    let mut out = Vec::new();
+    let mut future = 0u64;
+    for msg in msgs {
+        let Some(at) = msg.at else { continue };
+        if at < crate::contract::EARLIEST_MS as i64 {
+            continue;
+        }
+        if at > limit {
+            future += 1;
+            continue;
+        }
+        if !is_hex16(&msg.key) {
+            continue;
+        }
+        let tokens = entry_message_tokens(msg);
+        if tokens.iter().sum::<u64>() == 0 && msg.cost <= 0.0 {
+            continue;
+        }
+        let provider = scan_provider(&msg.kind, Some(&msg.model), msg.provider.as_deref());
+        let provider_word = provider.as_deref().unwrap_or(&msg.kind);
+        let model_raw = {
+            let raw = label(&msg.model, MAX_MODEL);
+            if raw.is_empty() { "unknown".to_string() } else { raw }
+        };
+        let route = if is_kimi_code_usage(Some(&model_raw), Some(provider_word)) {
+            "kimi-code".to_string()
+        } else {
+            label(&normalize_provider(Some(provider_word)).unwrap_or_default(), MAX_ROUTE).to_lowercase()
+        };
+        let resolution = resolved
+            .entry((route.clone(), model_raw.clone()))
+            .or_insert_with(|| pricing.resolve(&model_raw, if route.is_empty() { None } else { Some(route.as_str()) }));
+        let logged = if msg.cost > 0.0 { msg.cost } else { 0.0 };
+        let listed = if logged > 0.0 {
+            0.0
+        } else {
+            listed(tokens.map(|v| v as f64), resolution.rates)
+        };
+        let mut message = Map::new();
+        message.insert("at".into(), json!(iso(at)));
+        message.insert("key".into(), json!(&*msg.key));
+        message.insert(
+            "sessionKey".into(),
+            json!(msg.session.as_deref().filter(|key| is_hex16(key))),
+        );
+        message.insert("route".into(), json!(route));
+        message.insert("modelRaw".into(), json!(model_raw));
+        for (field, value) in TOKEN_FIELDS.iter().zip(tokens) {
+            message.insert((*field).into(), json!(value));
+        }
+        message.insert(
+            "loggedCostUsd".into(),
+            if logged > 0.0 { json!(logged) } else { Value::Null },
+        );
+        message.insert("costUsd".into(), json!(logged + listed));
+        message.insert(
+            "fallbackCostUsd".into(),
+            json!(if resolution.source == "fallback" { listed } else { 0.0 }),
+        );
+        out.push(Value::Object(message));
+    }
+    (out, future)
+}
+
+/// A message's tokens in the collector's order: input, output, cache creation, cache read.
+fn entry_message_tokens(msg: &ScanMessage) -> [u64; 4] {
+    let [input, output, read, write] = msg.tokens;
+    [input, output, write, read]
 }
 
 /// [`worker_from_rows`] for rows held as the scanner's JSON objects.

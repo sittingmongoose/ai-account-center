@@ -586,8 +586,11 @@ fn bad_reports_are_refused_whole() {
         .iter()
         .map(|r| (r["index"].as_u64().unwrap(), r["code"].as_str().unwrap().to_string()))
         .collect();
-    assert_eq!(codes.len(), 5, "{answer}");
-    assert!(codes.contains(&(2, "not_supported".to_string())));
+    // The messages report (index 2) is accepted now: per-message records are kept
+    // (tests/store_messages.rs). The other four stay refused whole.
+    assert_eq!(codes.len(), 4, "{answer}");
+    assert!(codes.iter().all(|(index, _)| *index != 2), "{codes:?}");
+    assert_eq!(answer["messages"], 1, "{answer}");
     assert_eq!(
         tokens_in(&engine, read - D, read),
         0,
