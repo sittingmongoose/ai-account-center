@@ -344,25 +344,8 @@ impl DashboardAuth {
             if let Some(root) = cut_root.as_deref()
                 && analytics_routes::owns(request.method(), request.uri().path())
             {
-                if request.uri().path().trim_end_matches('/') == "/api/views/analytics" {
-                    let access = request.extensions().get::<DashboardAccess>().cloned();
-                    let context = header(request.headers(), analytics_routes::CONTEXT_HEADER)
-                        .map(str::to_owned);
-                    let head = request.method() == Method::HEAD;
-                    let cross_site = request
-                        .headers()
-                        .get("sec-fetch-site")
-                        .and_then(|value| value.to_str().ok())
-                        == Some("cross-site");
-                    return analytics_routes::analytics_view(
-                        access,
-                        request.uri().query().map(str::to_owned),
-                        head,
-                        cross_site,
-                        context,
-                        analytics_hop.clone(),
-                    )
-                    .await;
+                if analytics_routes::is_view(request.uri().path()) {
+                    return analytics_routes::analytics_view(request, analytics_hop.clone()).await;
                 }
                 if analytics_routes::is_capture(request.uri().path()) {
                     return analytics_routes::capture(
@@ -421,6 +404,7 @@ impl DashboardAuth {
             if !cut
                 && let Some(backend) = backend
                 && api_path(&request.uri().path().to_ascii_lowercase())
+                && !analytics_routes::view_post(request.method(), request.uri().path())
             {
                 return backend.forward(request).await;
             }
@@ -1428,6 +1412,7 @@ fn authorize(state: &mut AuthRuntime, facts: Facts, ws: bool) -> Decision {
             }
         } else if !config.enabled
             && !local
+            && !analytics_routes::view_post(&req.method, &req.raw_path)
             && matches!(
                 req.method,
                 Method::POST | Method::PUT | Method::PATCH | Method::DELETE
@@ -1547,7 +1532,8 @@ async fn front_door(State(dashboard): State<Dashboard>, request: Request, next: 
     let json_content = content_type
         .next()
         .is_some_and(|media| media.trim().eq_ignore_ascii_case("application/json"))
-        && !reset_routes::bodyless(&parts.method, parts.uri.path());
+        && !reset_routes::bodyless(&parts.method, parts.uri.path())
+        && !analytics_routes::view_post(&parts.method, parts.uri.path());
     let (parsed, bytes, length) = if json_content && !upgrade {
         if content_type
             .filter_map(|parameter| parameter.split_once('='))

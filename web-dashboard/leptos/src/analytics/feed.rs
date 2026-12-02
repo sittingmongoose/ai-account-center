@@ -1,4 +1,4 @@
-//! Analytics' own data: the frame reads the served view (`GET /api/views/analytics`) through the Rust controller
+//! Analytics' own data: the frame reads the served view (`POST /api/views/analytics`) through the Rust controller
 //! (`controller.rs`, once `public/frame-analytics.mjs`), as Status reads `/api/status`, and the server composes it
 //! (`ANALYTICS_VIEW_VERSION` 7). No block is built here.
 //!
@@ -200,13 +200,10 @@ impl Host for Browser {
     fn get(&self, path: &str, context: Option<String>) -> LocalFuture<Option<Reply>> {
         let path = path.to_string();
         let signal = self.lifetime.as_ref().map(web_sys::AbortController::signal);
-        let context = context.map(|c| String::from(js_sys::encode_uri_component(&c)));
         Box::pin(async move {
-            let headers: Vec<(&str, &str)> = context
-                .as_deref()
-                .map(|c| vec![("x-aac-analytics-context", c)])
-                .unwrap_or_default();
-            let reply = crate::api::send_dashboard("GET", &path, None, &headers, signal.as_ref())
+            // The context includes the account dashboard and can exceed an HTTP header's size limit.
+            let method = if context.is_some() { "POST" } else { "GET" };
+            let reply = crate::api::send_dashboard(method, &path, context, &[], signal.as_ref())
                 .await
                 .ok()?;
             let retry_after = reply

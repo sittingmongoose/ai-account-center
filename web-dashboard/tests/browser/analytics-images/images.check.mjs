@@ -2,6 +2,7 @@
 // (../device/analytics-fixture.mjs), at 1024, 1440 and 2560 wide and in the phone and Duo formats, light and dark.
 // Writes leptos-*.png into `--set out=<folder>`. (Until the classic Slint app was retired, its page was shot and set
 // beside each one.) Test data only: invented names.
+import { analyticsRequestContext } from '../rust-home-builder.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { analyticsFixture } from '../device/analytics-fixture.mjs';
@@ -47,7 +48,7 @@ async function prepare(t, f, theme) {
 		const range = new URL(r.request().url()).searchParams.get('range') || '7d';
 		const answer = await t.app.rustAnalytics(
 			analyticsFixture({ range, accounts: ACCOUNTS }),
-			r.request().headers()['x-aac-analytics-context']
+			analyticsRequestContext(r.request())
 		);
 		await r.fulfill(answer ? { json: answer } : { status: 503, headers: { 'retry-after': '1' }, json: { error: 'refused', code: 'analytics_view_unavailable' } });
 	});

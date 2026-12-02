@@ -982,8 +982,10 @@ async fn scoreboard(
 }
 
 fn valid_fed_meta(view: &str, etag: &str) -> bool {
-    matches!(view, "status@1" | "scoreboard@1" | "home@3" | "dashboard@1")
-        && etag.starts_with("W/\"")
+    matches!(
+        view,
+        "status@1" | "scoreboard@1" | "home@3" | "dashboard@1" | "details@1"
+    ) && etag.starts_with("W/\"")
         && etag.ends_with('"')
         && etag.len() >= 40
         && etag[3..etag.len() - 1]

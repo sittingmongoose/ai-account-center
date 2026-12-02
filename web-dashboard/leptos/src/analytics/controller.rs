@@ -1,5 +1,5 @@
 //! The frame's Analytics controller, ported from `public/frame-analytics.mjs` (J-02a): the frame asks the dashboard
-//! for the served view (GET /api/views/analytics, composed by aac-views from the answer and the page's own facts) and
+//! for the served view (composed by aac-views from the answer and the page's own facts) and
 //! pushes it to the page, which draws it and sends its action kinds here. What stays here is the page state the page
 //! owns (`page.rs`), the read scheduling, the saved answers and the freshness strip. Everything the browser does
 //! (fetch, timers, storage, `Intl`) comes through [`Host`], so host tests drive the same code with a fake server.
@@ -270,7 +270,7 @@ impl Analytics {
         true
     }
 
-    /// One GET: the payload, or the failure (`network` offline). Its own 401 ends the session.
+    /// One read: the payload, or the failure (`network` offline). Its own 401 ends the session.
     async fn read(&self, path: &str, context: Option<String>) -> Result<Value, Box<Fail>> {
         if self.gone() {
             return Err(Box::new(Fail::dropped()));

@@ -3,6 +3,7 @@
 // builders (ANALYTICS_VIEW_VERSION 7); the page draws it and sends its action kinds back. These check every block is drawn from made-up data
 // (../device/analytics-fixture.mjs), that the controls reach bridge.js and come back drawn, that the charts' labels
 // never overlap (DOM measurement), and the layout in each format with no sideways scroll.
+import { analyticsRequestContext } from '../rust-home-builder.mjs';
 import { analyticsFixture } from '../device/analytics-fixture.mjs';
 import { dashboard as richDashboard } from '../accounts-fixture.mjs';
 
@@ -51,7 +52,7 @@ export async function serveView(t, payloadFor) {
 	await t.page.route((u) => new URL(u).pathname === '/api/views/analytics', async (r) => {
 		const request = r.request();
 		const payload = await payloadFor(new URL(request.url()), request);
-		const answer = await t.app.rustAnalytics(payload, request.headers()['x-aac-analytics-context']);
+		const answer = await t.app.rustAnalytics(payload, analyticsRequestContext(request));
 		if (!answer) {
 			await r.fulfill({ status: 503, headers: { 'retry-after': '1' }, json: { error: 'the kit\'s composer refused this answer', code: 'analytics_view_unavailable' } });
 			return;
@@ -154,7 +155,7 @@ async function holdData(t, answer = settled) {
 		held.answered++;
 		const url = new URL(r.request().url());
 		if (url.pathname === '/api/views/analytics') {
-			const view = await t.app.rustAnalytics(answer(url.searchParams.get('range') || '7d'), r.request().headers()['x-aac-analytics-context']);
+			const view = await t.app.rustAnalytics(answer(url.searchParams.get('range') || '7d'), analyticsRequestContext(r.request()));
 			return view
 				? r.fulfill({ json: view })
 				: r.fulfill({ status: 503, headers: { 'retry-after': '1' }, json: { error: 'the kit\'s composer refused this answer', code: 'analytics_view_unavailable' } });

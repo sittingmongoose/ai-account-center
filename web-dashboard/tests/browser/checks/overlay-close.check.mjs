@@ -3,6 +3,7 @@
 // both landscapes, and the Duo folded, folded turned both ways, open upright and open landscape.
 // NOT YET RUN: browsers were reserved for PM until 12:30Z on 2026-11-11; the device pass after
 // runs this first. Screen option as frames/checks/frame.check.mjs: Duo poses report 466x678.
+import { analyticsRequestContext } from '../rust-home-builder.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -122,7 +123,7 @@ async function openAnalytics(t, safe) {
 	await t.page.route((u) => new URL(u).pathname === '/api/views/analytics', async (r) => {
 		const answer = await t.app.rustAnalytics(
 			analyticsFixture({ range: new URL(r.request().url()).searchParams.get('range') || '7d', accounts: ACCOUNTS }),
-			r.request().headers()['x-aac-analytics-context']
+			analyticsRequestContext(r.request())
 		);
 		await r.fulfill(answer ? { json: answer } : { status: 503, headers: { 'retry-after': '1' }, json: { error: 'refused', code: 'analytics_view_unavailable' } });
 	});

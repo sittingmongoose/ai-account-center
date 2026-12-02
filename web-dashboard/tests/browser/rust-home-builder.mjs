@@ -19,6 +19,12 @@ const FRONT_DOOR = { kind: 'session', id: 'front-door', role: 'service' };
 /** This harness's own admin session, for the view reads. */
 const ADMIN = { kind: 'session', id: 'harness-home-builder', role: 'admin' };
 
+/** The raw JSON context from a Playwright request, including retained GET builds. */
+export function analyticsRequestContext(request) {
+	if (request.method() === 'POST') return request.postData() ?? '';
+	return decodeURIComponent(request.headers()['x-aac-analytics-context'] ?? '');
+}
+
 /** Starts `binary` (aac-http) on a private socket. */
 export async function startRustBuilder(binary, _repo) {
 	const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'aacr-')));
@@ -80,12 +86,12 @@ export async function startRustBuilder(binary, _repo) {
 	};
 	/**
 	 * The served Analytics view for a page's answer and context (the same body the public route composes from), or
-	 * null when the composer refused it. The context is the page's own `x-aac-analytics-context` text.
+	 * null when the composer refused it. The context is the raw JSON the page sent.
 	 */
 	const analytics = async (payload, context) => {
 		const answer = await call('/api/views/analytics', {
 			headers: { 'content-type': 'application/json' },
-			body: JSON.stringify({ payload, context: decodeURIComponent(context || '') }),
+			body: JSON.stringify({ payload, context }),
 		});
 		if (answer.status === 200 && answer.json && answer.json.view && answer.json.view.version === 7) {
 			stats.views++;

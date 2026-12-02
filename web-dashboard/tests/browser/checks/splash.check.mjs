@@ -8,6 +8,7 @@
 //   - Status, Analytics and the Scoreboard opened for the first time: the page's own splash in its content area, then
 //     its content, and no "Reading..." words in the header's corner.
 // `--set shots=1` also takes the splash screenshots for review (light and dark, desktop and phone, and a page splash).
+import { analyticsRequestContext } from '../rust-home-builder.mjs';
 import { homeAccounts, homeProfiles } from '../home-fixture.mjs';
 import { analyticsFixture } from '../device/analytics-fixture.mjs';
 
@@ -116,7 +117,7 @@ async function pageFirstLoad(t, { tab, api, ready, label, shot, fail = null }) {
 		else if (api === '/api/views/analytics') {
 			const answer = await t.app.rustAnalytics(
 				analyticsFixture({ range: new URL(route.request().url()).searchParams.get('range') || '7d' }),
-				route.request().headers()['x-aac-analytics-context']
+				analyticsRequestContext(route.request())
 			);
 			await route.fulfill(answer ? { json: answer } : { status: 503, headers: { 'retry-after': '1' }, json: { error: 'refused', code: 'analytics_view_unavailable' } });
 		}

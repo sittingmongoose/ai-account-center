@@ -802,6 +802,105 @@ else:
 }
 
 #[tokio::test]
+async fn home_details_serves_the_dashboard_generation_without_inventing_usage() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().canonicalize().unwrap();
+    file(
+        &root,
+        "account-usage-accounts.json",
+        json!({"version":2,"accounts":[
+            {"id":"cursor:usage","provider":"cursor","platform":"ubuntu","label":"Fixture",
+             "credential":{"kind":"discover"}}
+        ]}),
+    );
+    let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = socket.local_addr().unwrap();
+    drop(socket);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ai-account-center"))
+        .args(["dashboard", "--no-open", "--host", "127.0.0.1", "--port"])
+        .arg(address.port().to_string())
+        .envs(
+            [
+                "CCS_HOME",
+                "CCS_DIR",
+                "HOME",
+                "CODEX_HOME",
+                "CLAUDE_CONFIG_DIR",
+            ]
+            .map(|key| (key, &root)),
+        )
+        .env("AAC_RUST_GROUP_HOME", "on")
+        .env("AAC_RUST_GROUP_COLLECTION", "on")
+        .env("AAC_RUST_GROUP_RENEWAL", "off")
+        .env("AAC_AGENT_TRANSPORT", "off")
+        .env("AAC_CURSOR_BILLING_ENABLED", "0")
+        .env("AAC_STORE_SHARE_BACKUP_DIR", "off")
+        .env("AAC_STATUS_DOORBELL", "off")
+        .env("AAC_AGENT_REPORTS_DIR", root.join("reports"))
+        .env("AAC_PM_MAIL_REGISTRY_DIR", root.join("mail"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap()).lines();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while let Some(line) = output.next_line().await.unwrap() {
+            if line == format!("aac-http public listening on {address}") {
+                return;
+            }
+        }
+        panic!("public fixture exited before listening");
+    })
+    .await
+    .unwrap();
+    let base = format!("http://{address}");
+    let client = Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .unwrap();
+    let cases: Value =
+        serde_json::from_str(include_str!("../../../tests/spec/views/home/cases.json")).unwrap();
+    let context = &cases["cases"][0]["ctx"];
+    let context = url::form_urlencoded::byte_serialize(context.to_string().as_bytes())
+        .collect::<String>()
+        .replace('+', "%20");
+    let home = client
+        .get(format!("{base}/api/views/home?platform=mac&refresh=true"))
+        .header("x-aac-home-context", &context)
+        .send()
+        .await
+        .unwrap();
+    let home = json_reply(home, StatusCode::OK, true).await;
+    let at = home["dashboard"]["updatedAt"].as_str().unwrap();
+    assert_eq!(home["view"]["version"], 3);
+    let details = |id: &str, at: &str| {
+        let query = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("platform", "mac")
+            .append_pair("id", id)
+            .append_pair("at", at)
+            .finish();
+        client
+            .get(format!("{base}/api/views/details?{query}"))
+            .header("x-aac-home-context", &context)
+    };
+    let reply = details("cursor:usage", at).send().await.unwrap();
+    assert_eq!(reply.status(), StatusCode::OK);
+    assert_eq!(reply.headers()["x-aac-view"], "details@1");
+    let view = json_reply(reply, StatusCode::OK, true).await;
+    assert_eq!(view["id"], "cursor:usage");
+    assert_eq!(view["state"], "Unavailable");
+    assert_eq!(view["meters"], json!([]));
+    for (id, at) in [("missing:fixture", at), ("cursor:usage", "stale")] {
+        let reply = details(id, at).send().await.unwrap();
+        assert_eq!(reply.status(), StatusCode::NOT_FOUND);
+        assert_eq!(reply.headers()[header::CACHE_CONTROL], "no-store");
+    }
+    child.kill().await.unwrap();
+}
+
+#[tokio::test]
 async fn collection_off_answers_accounts_and_recheck_without_the_worker() {
     for env_override in [false, true] {
         rust_answers_disabled_collection(env_override, false, false).await;
@@ -1054,4 +1153,47 @@ async fn check_saved_quota_history(client: &Client, base: &str, cookie: &str) {
         let view = json_reply(view, StatusCode::OK, true).await;
         assert_eq!(view["view"]["version"], 7);
     }
+
+    // A realistic dashboard can exceed a proxy's header buffer and the ordinary 100 KiB JSON
+    // parser's limit. The view's bounded POST body preserves the same quota data and Unicode.
+    context["dashboard"] = json!({"notes":"x".repeat(110 * 1024)});
+    let url = format!(
+        "{base}/api/views/analytics?platform=windows&range=7d&provider=zai&account=fixture-account&tz=UTC"
+    );
+    let request = || {
+        client
+            .post(&url)
+            .header(header::COOKIE, cookie)
+            .header(header::CONTENT_TYPE, "application/json")
+    };
+    let view = request()
+        .header(header::ORIGIN, base)
+        .body(context.to_string())
+        .send()
+        .await
+        .unwrap();
+    let view = json_reply(view, StatusCode::OK, true).await;
+    assert_eq!(view["view"]["version"], 7);
+    assert_eq!(view["facts"]["key"], "7d");
+    for origin in [None, Some("https://other.example.invalid")] {
+        let mut denied = request();
+        if let Some(origin) = origin {
+            denied = denied.header(header::ORIGIN, origin);
+        }
+        let denied = denied.body("{}").send().await.unwrap();
+        assert_eq!(
+            json_reply(denied, StatusCode::FORBIDDEN, true).await["code"],
+            "origin_required"
+        );
+    }
+    let oversized = request()
+        .header(header::ORIGIN, base)
+        .body(" ".repeat(4 * 1024 * 1024 + 1))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        json_reply(oversized, StatusCode::PAYLOAD_TOO_LARGE, true).await["code"],
+        "analytics_context_too_large"
+    );
 }

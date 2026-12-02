@@ -2,6 +2,7 @@
 // Every tab is a whole page (the chrome unpinned so it sits once at its place, like the mockups' "Whole page" view):
 // the dashboard only feeds Home, Analytics and Accounts from its hidden iframe.
 // Synthetic data only: the Leptos design fixtures for Status and Scoreboard, and made-up accounts below.
+import { analyticsRequestContext } from '../rust-home-builder.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -69,7 +70,7 @@ export const tests = Object.fromEntries(
 					await t.page.route((u) => new URL(u).pathname === '/api/views/analytics', async (r) => {
 						const answer = await t.app.rustAnalytics(
 							analyticsFixture({ range: new URL(r.request().url()).searchParams.get('range') || '7d', accounts: ACCOUNTS.accounts }),
-							r.request().headers()['x-aac-analytics-context']
+							analyticsRequestContext(r.request())
 						);
 						await r.fulfill(answer ? { json: answer } : { status: 503, headers: { 'retry-after': '1' }, json: { error: 'refused', code: 'analytics_view_unavailable' } });
 					});

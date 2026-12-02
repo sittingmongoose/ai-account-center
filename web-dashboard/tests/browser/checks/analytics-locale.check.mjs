@@ -1,9 +1,10 @@
 // A browser whose locale is not en-US still gets the served Analytics view (REVIEW-r15b M7). The cutover sends a
-// format probe to GET /api/views/analytics, and aac-num admits only the en-US words the view writes; a de-DE
+// format probe to /api/views/analytics, and aac-num admits only the en-US words the view writes; a de-DE
 // browser's own formatters write "-1.234,57" and every request was a retryable 503 once the JS composer was gone.
 // The frame now proves the en-US words and the en-US zone name whatever the page's locale is, so the page draws and
 // its view is the en-US one, byte for byte (bar the header's relative read word, which follows the clock).
 import { analyticsFixture } from '../device/analytics-fixture.mjs';
+import { analyticsRequestContext } from '../rust-home-builder.mjs';
 import { ACCOUNTS as ANALYTICS_ACCOUNTS, DASHBOARD as ANALYTICS_DASHBOARD } from './analytics-page.check.mjs';
 
 const LOCALES = ['en-US', 'de-DE', 'fr-FR'];
@@ -27,7 +28,7 @@ const PINNED_SIZES = {
 /** The context with the page's clock and measured boxes replaced by `FIXED_NOW`/`PINNED_SIZES`. */
 function pinned(context) {
 	if (!context || typeof context !== 'object') return null;
-	return encodeURIComponent(JSON.stringify({ ...context, now: FIXED_NOW, sizes: structuredClone(PINNED_SIZES) }));
+	return JSON.stringify({ ...context, now: FIXED_NOW, sizes: structuredClone(PINNED_SIZES) });
 }
 
 /** The composer's answers this context received, with the page context the frame sent. */
@@ -35,9 +36,9 @@ async function serveRecording(t, seen) {
 	await t.page.route((u) => new URL(u).pathname === '/api/views/analytics', async (r) => {
 		const request = r.request();
 		const url = new URL(request.url());
-		const sent = request.headers()['x-aac-analytics-context'] || '';
+		const sent = analyticsRequestContext(request);
 		let context = null;
-		try { context = JSON.parse(decodeURIComponent(sent)); } catch {}
+		try { context = JSON.parse(sent); } catch {}
 		const payload = analyticsFixture({ range: url.searchParams.get('range') || '7d', accounts: ANALYTICS_ACCOUNTS, now: FIXED_NOW });
 		const answer = await t.app.rustAnalytics(payload, pinned(context) ?? sent);
 		seen.push({ context, answer });
@@ -72,15 +73,54 @@ export const tests = {
 				t.page.waitForResponse((r) => new URL(r.url()).pathname === '/api/views/analytics', { timeout: 30000 }),
 				t.goto('/app/analytics?e2e', { settleMs: 300 }),
 			]);
-			const encoded = (await response.request().allHeaders())['x-aac-analytics-context'];
-			const context = JSON.parse(decodeURIComponent(encoded));
-			await t.check(`${viewport.width}px: Unicode words crossed the public header`,
-				context.dashboard.accounts[0].label === label && encoded.includes('%E2%80%AF') && encoded.includes('%C2%A0'));
+			const context = JSON.parse(analyticsRequestContext(response.request()));
+			await t.check(`${viewport.width}px: Unicode words crossed the public route`, context.dashboard.accounts[0].label === label);
 			await t.check(`${viewport.width}px: the public route served Analytics`, response.status() === 200,
 				`HTTP ${response.status()}`, { hard: true });
 			const envelope = await response.json();
 			await t.check(`${viewport.width}px: the public view has the expected version`, envelope.view.version === 7);
 		}
+	},
+	async 'analytics: a large account dashboard crosses the public route on a phone'(t) {
+		await t.newContext({
+			viewport: { width: 402, height: 874 }, isMobile: true, hasTouch: true, serviceWorkers: 'block',
+		});
+		await t.app.signIn();
+		const accounts = Array.from({ length: 48 }, (_, index) => ({
+			...ANALYTICS_ACCOUNTS[index % ANALYTICS_ACCOUNTS.length],
+			id: `fixture-${index}`,
+			email: `fixture-${index}@example.invalid`,
+		}));
+		await t.app.stub('/api/accounts/dashboard', { ...ANALYTICS_DASHBOARD, accounts });
+		const isView = (url) => new URL(url).pathname === '/api/views/analytics';
+		// The public edge rejects a 16 KiB context header before auth. Reproduce a transport-level rejection,
+		// and let the surviving request go through the real public route and its private Analytics owner.
+		let rejectedBytes = 0;
+		await t.page.route(isView, async (route) => {
+			const header = route.request().headers()['x-aac-analytics-context'] ?? '';
+			if (header.length >= 16 * 1024) {
+				rejectedBytes = header.length;
+				await route.abort('connectionclosed');
+			} else {
+				await route.continue();
+			}
+		});
+		const exchange = Promise.race([
+			t.page.waitForResponse((response) => isView(response.url()), { timeout: 30000 }),
+			t.page.waitForEvent('requestfailed', { predicate: (request) => isView(request.url()), timeout: 30000 }).then(() => null),
+		]);
+		await t.goto('/app/analytics?e2e');
+		const response = await exchange;
+		if (!response) await t.page.getByText('The dashboard did not answer.', { exact: true }).waitFor({ timeout: 5000 });
+		await t.check('the first 7D Analytics read answers through the capped transport',
+			response?.status() === 200, response ? `HTTP ${response.status()}` : `Network error at ${rejectedBytes} header bytes`, { hard: true });
+		const request = response.request();
+		const context = analyticsRequestContext(request);
+		await t.check('the body carries all 48 accounts and would have exceeded the header cap',
+			request.method() === 'POST' && !request.headers()['x-aac-analytics-context']
+				&& encodeURIComponent(context).length >= 16 * 1024 && JSON.parse(context).dashboard.accounts.length === 48);
+		const envelope = await response.json();
+		await t.check('the Rust owner composed the 7D view', envelope.view.version === 7 && envelope.facts.key === '7d');
 	},
 	async 'analytics: a de-DE and fr-FR browser get the same served view as en-US'(t) {
 		const views = new Map();

@@ -41,6 +41,14 @@ export default (ctx) => {
 				if (inside(src, os.homedir()) && !inside(src, os.tmpdir())) throw new Error('home= must be a fixture folder outside your real home (temp folders are fine)');
 				fs.cpSync(src, home, { recursive: true });
 			} else fs.mkdirSync(home, { recursive: true });
+			if (ctx.args.homeDetails === '1') {
+				const root = path.join(home, '.ccs');
+				fs.mkdirSync(root, { recursive: true, mode: 0o700 });
+				fs.writeFileSync(path.join(root, 'account-usage-accounts.json'), JSON.stringify({
+					version: 2,
+					accounts: [{ id: 'cursor:usage', provider: 'cursor', platform: 'ubuntu', label: 'Fixture Cursor', credential: { kind: 'discover' } }],
+				}), { mode: 0o600, flag: 'wx' });
+			}
 			// The Status tab reads agent reports from the share by default. Here it reads a fixture in the temporary home
 			// (scripts/status-fixture.mjs: 9 open cards, 2 answered, threads, streams and option media), its answers go to
 			// that home's store, and the doorbell is off, so a test answer never reaches a real thread.

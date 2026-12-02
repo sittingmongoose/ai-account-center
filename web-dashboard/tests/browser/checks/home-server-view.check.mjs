@@ -41,6 +41,31 @@ async function homeIn(t, { width, height, mobile }) {
 }
 
 export const tests = {
+	async 'home server view: real account Details opens on a phone'(t) {
+		if (t.args.homeDetails !== '1') return;
+		await t.newContext({
+			viewport: { width: 402, height: 874 }, isMobile: true, hasTouch: true, serviceWorkers: 'block',
+		});
+		await t.app.open({ page: 'home' });
+		const trigger = t.page.getByRole('button', { name: /Cursor.*details/i });
+		await trigger.waitFor({ timeout: 30000 });
+		const [reply] = await Promise.all([
+			t.page.waitForResponse((r) => new URL(r.url()).pathname === '/api/views/details', { timeout: 15000 }),
+			trigger.tap(),
+		]);
+		await t.check('the native Details route serves the selected account',
+			reply.status() === 200 && reply.headers()['x-aac-view'] === 'details@1',
+			`HTTP ${reply.status()}`, { hard: true });
+		const body = await reply.json();
+		await t.check('the unavailable provider has no invented readings',
+			body.id === 'cursor:usage' && body.state === 'Unavailable' && body.meters.length === 0);
+		const panel = t.page.getByRole('dialog').filter({ has: t.page.getByRole('button', { name: 'Close details' }) });
+		await panel.waitFor({ timeout: 10000 });
+		await t.check('Home Details is visible', (await panel.textContent()).includes('Unavailable'));
+		await panel.getByRole('button', { name: 'Close details' }).tap();
+		await panel.waitFor({ state: 'hidden', timeout: 10000 });
+	},
+
 	async 'home server view: switch'(t) {
 		await t.app.open({ page: 'home' });
 		// asked from here with the page's session, not from the page: a 404 there is a console error by design

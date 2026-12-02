@@ -7,6 +7,7 @@
 use super::{DashboardAccess, DashboardPrincipal, Reply};
 use aac_core::Cause;
 use axum::{
+    body::to_bytes,
     extract::Request,
     http::{Method, header},
 };
@@ -33,6 +34,7 @@ const QUERY_KEYS: [&str; 8] = [
 ];
 const PRESETS: [&str; 7] = ["24h", "7d", "30d", "90d", "month", "all", "custom"];
 const MAX_CUSTOM_DAYS: i64 = 36_525;
+const MAX_VIEW_CONTEXT_BYTES: usize = 4 * 1024 * 1024;
 
 const INVALID_QUERY: &str =
     "Select a valid platform, time range, provider, account, and refresh flag.";
@@ -42,13 +44,8 @@ const INVALID_PROVIDER: &str = "Select a provider that this server reports.";
 
 /// The paths this owner answers (GET also covers HEAD).
 pub(super) fn owns(method: &Method, path: &str) -> bool {
-    if path.trim_end_matches('/') == "/api/views/analytics" {
-        let method = if *method == Method::HEAD {
-            Method::GET
-        } else {
-            method.clone()
-        };
-        return method == Method::GET;
+    if is_view(path) {
+        return matches!(*method, Method::GET | Method::HEAD | Method::POST);
     }
     if path.contains("/api/accounts/analytics") {
         let path = path.strip_suffix('/').unwrap_or(path);
@@ -66,6 +63,15 @@ pub(super) fn owns(method: &Method, path: &str) -> bool {
         };
     }
     false
+}
+
+pub(super) fn is_view(path: &str) -> bool {
+    path.trim_end_matches('/') == "/api/views/analytics"
+}
+
+/// A read with a JSON body. The front door authenticates it before the view handler reads the body.
+pub(super) fn view_post(method: &Method, path: &str) -> bool {
+    *method == Method::POST && is_view(path)
 }
 
 fn no_store(mut reply: Reply) -> Reply {
@@ -684,24 +690,18 @@ fn view_unavailable() -> Reply {
     )
 }
 
-/// `GET /api/views/analytics`: the whole version-7 Analytics view, composed in Rust from the same answer the page
-/// reads and the page's own facts (its proven style and zone, its chart boxes, its dashboard and visual state). The
-/// request is the analytics read's query plus the context header; the session and origin rules are the read's.
-pub(super) async fn analytics_view(
-    access: Option<DashboardAccess>,
-    raw_query: Option<String>,
-    head: bool,
-    cross_site: bool,
-    context: Option<String>,
-    hop: Option<Hop>,
-) -> Reply {
-    let Some(access) = access else {
+/// The version-7 Analytics view. POST carries the context as JSON so account data fits through proxies.
+/// GET and HEAD keep accepting the old context header for already open dashboards.
+pub(super) async fn analytics_view(request: Request, hop: Option<Hop>) -> Reply {
+    let Some(access) = request.extensions().get::<DashboardAccess>() else {
         return super::service_error();
     };
-    if let Err(reply) = session(&access, &Method::GET) {
+    if let Err(reply) = session(access, &Method::GET) {
         return reply;
     }
-    if !access.same_origin || cross_site {
+    let post = request.method() == Method::POST;
+    let cross_site = super::header(request.headers(), "sec-fetch-site") == Some("cross-site");
+    if !access.same_origin || cross_site || (post && !access.origin_present) {
         return refused(
             403,
             "origin_required",
@@ -712,40 +712,9 @@ pub(super) async fn analytics_view(
         .into_iter()
         .map(|(id, _, _)| id)
         .collect();
-    let query = match admitted_analytics(raw_query.as_deref(), &providers) {
+    let query = match admitted_analytics(request.uri().query(), &providers) {
         Ok(query) => query,
         Err(reply) => return reply,
-    };
-    let Some(context) = context else {
-        return refused(
-            400,
-            "analytics_context_required",
-            "The Analytics view needs the page's context.",
-        );
-    };
-    if context.len() > 4 * 1024 * 1024 {
-        return refused(
-            413,
-            "analytics_context_too_large",
-            "The page context is too large.",
-        );
-    }
-    // An open dashboard from before the upgrade may still send plain ASCII JSON.
-    let context_json = if context.trim_start().starts_with('{') {
-        Some(context)
-    } else {
-        crate::home_fed::uri_decode(&context)
-    };
-    let context: ViewContext = match context_json.and_then(|json| serde_json::from_str(&json).ok())
-    {
-        Some(context) => context,
-        None => {
-            return refused(
-                400,
-                "analytics_context_invalid",
-                "The page context is not the shape this view needs.",
-            );
-        }
     };
     let principal = json!({
         "kind":"session",
@@ -753,6 +722,54 @@ pub(super) async fn analytics_view(
         "role":"admin",
     })
     .to_string();
+    let head = request.method() == Method::HEAD;
+    let context = if post {
+        let json = super::header(request.headers(), "content-type")
+            .and_then(|value| value.split(';').next())
+            .is_some_and(|media| media.trim().eq_ignore_ascii_case("application/json"));
+        if !json {
+            return refused(
+                415,
+                "analytics_context_content_type",
+                "Send the Analytics view context as JSON.",
+            );
+        }
+        match tokio::time::timeout(
+            Duration::from_secs(10),
+            to_bytes(request.into_body(), MAX_VIEW_CONTEXT_BYTES),
+        )
+        .await
+        {
+            Ok(Ok(bytes)) => serde_json::from_slice(&bytes),
+            _ => return context_too_large(),
+        }
+    } else {
+        let Some(context) = super::header(request.headers(), CONTEXT_HEADER) else {
+            return refused(
+                400,
+                "analytics_context_required",
+                "The Analytics view needs the page's context.",
+            );
+        };
+        if context.len() > MAX_VIEW_CONTEXT_BYTES {
+            return context_too_large();
+        }
+        // An open dashboard from before the upgrade may still send plain ASCII JSON.
+        let decoded;
+        let context = if context.trim_start().starts_with('{') {
+            context
+        } else if let Some(text) = crate::home_fed::uri_decode(context) {
+            decoded = text;
+            &decoded
+        } else {
+            return invalid_context();
+        };
+        serde_json::from_str(context)
+    };
+    let context: ViewContext = match context {
+        Ok(context) => context,
+        Err(_) => return invalid_context(),
+    };
     let uri = match query.as_deref() {
         Some(query) => format!("/api/accounts/analytics?{query}"),
         None => "/api/accounts/analytics".to_owned(),
@@ -782,6 +799,22 @@ pub(super) async fn analytics_view(
         *out.body_mut() = axum::body::Body::empty();
     }
     out
+}
+
+fn context_too_large() -> Reply {
+    refused(
+        413,
+        "analytics_context_too_large",
+        "The page context is too large.",
+    )
+}
+
+fn invalid_context() -> Reply {
+    refused(
+        400,
+        "analytics_context_invalid",
+        "The page context is not the shape this view needs.",
+    )
 }
 
 /// The page state the composition runs on.
@@ -1083,15 +1116,13 @@ mod tests {
                 })
             })
         });
-        let reply = analytics_view(
-            Some(access()),
-            Some("range=7d&platform=mac&provider=all&account=all".into()),
-            false,
-            false,
-            Some(context.to_string()),
-            Some(hop),
-        )
-        .await;
+        let mut request = Request::builder()
+            .uri("/api/views/analytics?range=7d&platform=mac&provider=all&account=all")
+            .header(CONTEXT_HEADER, context.to_string())
+            .body(axum::body::Body::empty())
+            .unwrap();
+        request.extensions_mut().insert(access());
+        let reply = analytics_view(request, Some(hop)).await;
         assert_eq!(reply.status(), axum::http::StatusCode::OK);
         assert_eq!(reply.headers()["cache-control"], "no-store");
         let bytes = axum::body::to_bytes(reply.into_body(), 4 * 1024 * 1024)
@@ -1250,26 +1281,15 @@ mod tests {
 
     #[tokio::test]
     async fn the_view_route_requires_the_page_context_and_the_origin() {
-        let missing = analytics_view(
-            Some(access()),
-            Some("range=7d".into()),
-            false,
-            false,
-            None,
-            None,
-        )
-        .await;
-        assert_eq!(missing.status(), axum::http::StatusCode::BAD_REQUEST);
-        let cross = analytics_view(
-            Some(access()),
-            Some("range=7d".into()),
-            false,
-            true,
-            Some("{}".into()),
-            None,
-        )
-        .await;
-        assert_eq!(cross.status(), axum::http::StatusCode::FORBIDDEN);
+        for (site, status) in [("same-origin", 400), ("cross-site", 403)] {
+            let mut request = Request::builder()
+                .uri("/api/views/analytics?range=7d")
+                .header("sec-fetch-site", site)
+                .body(axum::body::Body::empty())
+                .unwrap();
+            request.extensions_mut().insert(access());
+            assert_eq!(analytics_view(request, None).await.status(), status);
+        }
     }
 
     #[tokio::test]

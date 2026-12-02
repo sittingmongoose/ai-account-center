@@ -6,6 +6,7 @@
 // poses (the Duo open on its side, 951x669, and the phone turned, 874x402), every mark holder shows exactly one visible
 // layer, and that layer sits inside its box (the box is its declared size, nothing hangs below).
 // Real test server and sign-in (the kit's temporary home); every reading is made-up data answered in the page.
+import { analyticsRequestContext } from '../rust-home-builder.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -56,7 +57,7 @@ const PAGES = {
 			const range = new URL(r.request().url()).searchParams.get('range') || '7d';
 			const answer = await t.app.rustAnalytics(
 				analyticsFixture({ range, days: null, accounts: AX_ACCOUNTS, keptDays: 120, gapAll: false }),
-				r.request().headers()['x-aac-analytics-context']
+				analyticsRequestContext(r.request())
 			);
 			await r.fulfill(answer ? { json: answer } : { status: 503, headers: { 'retry-after': '1' }, json: { error: 'refused', code: 'analytics_view_unavailable' } });
 		});

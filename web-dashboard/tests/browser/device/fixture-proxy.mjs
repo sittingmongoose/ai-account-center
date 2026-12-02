@@ -191,11 +191,30 @@ const server = http.createServer((req, res) => {
 	const url = new URL(req.url, 'http://x');
 	const pathname = url.pathname;
 	if (DEEP && req.method === 'GET' && DEEP_PATHS.has(pathname)) { serveDeep(req, res, pathname, url); return; }
-	if (rustHome && req.method === 'GET' && pathname === '/api/views/analytics') {
+	if (rustHome && ['GET', 'POST'].includes(req.method) && pathname === '/api/views/analytics') {
 		// The served view from the same made-up answer the read route answers (the page asks this now): the proxy's
 		// own Rust composer, exactly as the product's route composes it. Without a builder the real server answers.
 		void (async () => {
-			const answer = await rustHome.analytics(analytics(url), req.headers['x-aac-analytics-context']);
+			let context;
+			try {
+				if (req.method === 'POST') {
+					const chunks = [];
+					let length = 0;
+					for await (const chunk of req) {
+						length += chunk.length;
+						if (length > 4 * 1024 * 1024) throw new Error('Context too large');
+						chunks.push(chunk);
+					}
+					context = Buffer.concat(chunks).toString('utf8');
+				} else {
+					context = decodeURIComponent(req.headers['x-aac-analytics-context'] ?? '');
+				}
+			} catch {
+				res.writeHead(400);
+				res.end();
+				return;
+			}
+			const answer = await rustHome.analytics(analytics(url), context);
 			res.writeHead(answer ? 200 : 503, { 'content-type': 'application/json', 'cache-control': 'no-store', ...(answer ? {} : { 'retry-after': '1' }) });
 			res.end(answer ? JSON.stringify(answer) : '{"error":"the fixture composer refused this answer","code":"analytics_view_unavailable"}');
 		})();

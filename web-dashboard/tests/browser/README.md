@@ -105,10 +105,14 @@ serves `/__d7/home-spec`, which runs the committed Home cases with the device's 
 `--set rustHomeFed=1` is a deprecated alias (the switch is on by default). Use `--set cut=1` for the native shipping
 launcher and the default Home fixtures.
 
-**Analytics served by Rust.** The page draws `GET /api/views/analytics` (the server composes it); the kit's Rust
+**Native Home Details.** Run `browser-check run web-dashboard/tests/browser/checks --grep 'real account Details' --set homeDetails=1`.
+The kit seeds an unavailable Cursor account in its isolated home and opens Details through the public Rust route.
+
+**Analytics served by Rust.** The page reads `POST /api/views/analytics` with a JSON body; the kit's Rust
 service answers that route for made-up data through its private fixture read, `t.app.rustAnalytics(payload, context)`
 (the same process that serves Home; `t.app.rustAnalyticsStats()` counts it). Without the binary those checks cannot compose a view; the page falls back to the server's own
 (empty) answer.
+The large-account check forwards the request to the real public Rust route with a header limit matching the observed public failure.
 
 **Native Status and Scoreboard.** Run `browser-check run web-dashboard/tests/browser/checks --grep status --set rustOwned=1`
 and then the same command with `--grep scoreboard`. The kit starts `dist/native/ai-account-center` with a temporary

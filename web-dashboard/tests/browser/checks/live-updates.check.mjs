@@ -8,6 +8,7 @@
 // `--set idleSeconds=N` changes the 300 s idle period of the Home test (the Status and Analytics tests idle 90 s).
 // `film desktop home` is the same Home check on the run's own page, so it can be recorded (`--grep film --record`):
 //   browser-check run web-dashboard/tests/browser/checks/live-updates.check.mjs --grep film --record /abs/home-idle.mp4
+import { analyticsRequestContext } from '../rust-home-builder.mjs';
 import { homeAccounts, homeProfiles } from '../home-fixture.mjs';
 import { analyticsFixture } from '../device/analytics-fixture.mjs';
 
@@ -274,7 +275,7 @@ export const tests = {
 			analytics++;
 			const answer = await t.app.rustAnalytics(
 				analyticsFixture({ range: new URL(r.request().url()).searchParams.get('range') || '7d' }),
-				r.request().headers()['x-aac-analytics-context']
+				analyticsRequestContext(r.request())
 			);
 			await r.fulfill(answer ? { json: answer } : { status: 503, headers: { 'retry-after': '1' }, json: { error: 'refused', code: 'analytics_view_unavailable' } });
 		});
