@@ -6,17 +6,17 @@ use super::super::model::{
     Cleanup, Device, Fact, Lifetime, LogSource, LogSources, Network, Signin, Strength, TimeZone,
     Tool,
 };
-use super::{Clock, Ctx, TRUSTED_NOTE, boolean, date_time, day_word, number, object, text};
+use super::{Clock, Ctx, boolean, date_time, day_word, number, object, text};
 use crate::words;
 use serde_json::Value;
 use std::collections::BTreeMap;
 
-/// `transport.mjs` `TRANSPORT_TEXT`.
+/// The connection line's address label, in `config/words/transport.json`'s words (`crate::transport::label`); any
+/// transport other than https or loopback is plain HTTP.
 fn transport_text(transport: &str, host: &str) -> String {
     match transport {
-        "https" => format!("HTTPS to {host}"),
-        "loopback" => format!("This computer, {host}"),
-        _ => format!("Plain HTTP to {host}"),
+        "https" | "loopback" => crate::transport::label(transport, host),
+        _ => crate::transport::label("http", host),
     }
 }
 
@@ -87,7 +87,7 @@ fn network_from(source: Option<&Value>, transport: &str, busy_act: &str) -> Netw
         format!("This connection: {peer}, not trusted")
     };
     let note = if on {
-        TRUSTED_NOTE.to_string()
+        crate::transport::trusted().to_string()
     } else {
         "Local network trust is off. Password changes, keys, sign-in codes and tray pairing work only on the dashboard computer itself.".into()
     };
@@ -786,7 +786,7 @@ mod tests {
             network.line,
             "This connection: 192.168.10.20, trusted local network"
         );
-        assert_eq!(network.note, TRUSTED_NOTE);
+        assert_eq!(network.note, crate::transport::trusted());
         assert_eq!(network.act, "network-off");
         // A loopback visitor can turn trust on; a LAN visitor cannot, and is told where.
         let check = json!({ "trustedLocalNetwork": false, "connection": { "peer": "10.0.0.5" } });

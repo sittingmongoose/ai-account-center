@@ -31,7 +31,8 @@ public/time-format.mjs      the display zone and the browser's own Intl facts: t
 leptos/src/accounts/view/   DTO -> Accounts & Settings view model v4, and the action words, in Rust (wave 3)
 leptos/src/accounts/controller/  the Accounts & Settings state machine, in Rust: the frame runs its effects
                             (requests, toasts, redraws, timers) and hands the answers back (wave 3)
-public/auth-view.mjs, transport.mjs   the sign-in page's words and rules: strength, setup checks, limiter headers
+leptos/src/transport.rs     the address labels and network notes, from config/words/transport.json
+public/auth-view.mjs        the session marks the Analytics controller keeps (the words and rules are session/words.rs)
 public/sw.js, sw-route.js   the service worker (offline copy) and its pure routing rules
 public/bridge.js            the classic page's upgrade module: forgets aac-frame=classic, opens /app/<tab>#fragment
 ```

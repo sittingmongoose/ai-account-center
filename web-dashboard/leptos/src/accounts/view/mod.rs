@@ -59,9 +59,6 @@ pub fn provider_long_label(id: &str) -> String {
         .unwrap_or_else(|| gates::provider_name(id))
 }
 
-/// The note a trusted local network shows, from `transport.mjs` `TRUSTED_NOTE`.
-pub const TRUSTED_NOTE: &str = "Local network trusted. Passwords, keys and sign-in codes cross your home network without encryption.";
-
 /// One `Intl.DateTimeFormat` call in the display zone: the words for an instant and an option shape.
 pub type FormatFn = fn(f64, &[(&'static str, &'static str)], &str) -> String;
 /// `Date.parse` as the browser answers it: `None` where JavaScript gives `NaN`.
@@ -328,7 +325,7 @@ pub(crate) fn trust_note(ctx: &Ctx) -> String {
         }
     };
     if trusted {
-        TRUSTED_NOTE.to_string()
+        crate::transport::trusted().to_string()
     } else {
         String::new()
     }

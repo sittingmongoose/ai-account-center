@@ -1,6 +1,6 @@
-//! The sign-in page's words and rules, ported from `public/auth-view.mjs` and `public/transport.mjs`. Pure: no web API
-//! is reached (the clock and `Date.parse` are injected), so every test here runs on the host. The tests are those two
-//! files' own assertions, by name.
+//! The sign-in page's words and rules, ported from the retired `public/auth-view.mjs` and `public/transport.mjs`.
+//! Pure: no web API is reached (the clock and `Date.parse` are injected), so every test here runs on the host. The
+//! tests are those two files' own assertions, by name (their Node tests were retired with them).
 
 use serde_json::Value;
 
@@ -34,36 +34,27 @@ pub fn transport_of(protocol: &str, hostname: &str) -> Transport {
     }
 }
 
-/// The sign-in card's network note; `check` is GET /api/auth/check.
+/// The sign-in card's network note; `check` is GET /api/auth/check. The words are `config/words/transport.json`'s
+/// (`crate::transport`); which one wins is this branch.
 pub fn transport_note(transport: Transport, check: Option<&Value>) -> &'static str {
     match transport {
-        Transport::Https => {
-            "This address uses HTTPS, so the password is encrypted on its way to the dashboard."
-        }
-        Transport::Loopback => {
-            "You are on the dashboard computer itself, so the password never crosses the network."
-        }
+        Transport::Https => crate::transport::note("https"),
+        Transport::Loopback => crate::transport::note("loopback"),
         Transport::Http => {
             let trusted = check
                 .and_then(|c| c.get("connection"))
                 .and_then(|c| c.get("trusted"))
                 .and_then(Value::as_bool);
             if trusted == Some(true) {
-                return "Local network trusted. Passwords, keys and sign-in codes cross your home network without encryption.";
+                return crate::transport::trusted();
             }
             match check
                 .and_then(|c| c.get("trustedLocalNetwork"))
                 .and_then(Value::as_bool)
             {
-                Some(true) => {
-                    "This address is not on your trusted local network. Sign-in works, but password changes, keys and tray pairing stay off here."
-                }
-                Some(false) => {
-                    "This address is plain HTTP and local network trust is off, so the password crosses your network unencrypted. Password changes, keys and tray pairing work once trust is turned on from the dashboard computer (Accounts & Settings, Sign-in & connection)."
-                }
-                None => {
-                    "This address is plain HTTP, so the password crosses your network unencrypted."
-                }
+                Some(true) => crate::transport::note("untrusted"),
+                Some(false) => crate::transport::note("plainTrustOff"),
+                None => crate::transport::note("plain"),
             }
         }
     }
@@ -754,6 +745,74 @@ mod tests {
             transport_note(Transport::Http, Some(&elsewhere))
                 .contains("not on your trusted local network")
         );
+    }
+
+    /// transport-words.test.mjs "the note follows the address, then the check, and comes from the runtime": every case
+    /// is the file's word (`config/words/transport.json`), picked by the address first and then the check.
+    #[test]
+    fn the_note_follows_the_address_then_the_check_and_is_the_files_word() {
+        use crate::transport::{note, trusted};
+        use serde_json::json;
+        assert_eq!(transport_note(Transport::Https, None), note("https"));
+        assert_eq!(transport_note(Transport::Loopback, None), note("loopback"));
+        // The address wins over any check: an https or loopback address never shows the network's note.
+        let trusted_check = json!({"connection": {"trusted": true}, "trustedLocalNetwork": true});
+        assert_eq!(
+            transport_note(Transport::Https, Some(&trusted_check)),
+            note("https")
+        );
+        assert_eq!(
+            transport_note(Transport::Loopback, Some(&trusted_check)),
+            note("loopback")
+        );
+        // A trusted network wins over the plain-HTTP warning; an explicitly untrusted one does not.
+        assert_eq!(
+            transport_note(
+                Transport::Http,
+                Some(&json!({"connection": {"trusted": true}}))
+            ),
+            trusted()
+        );
+        assert_eq!(
+            transport_note(Transport::Http, Some(&json!({"trustedLocalNetwork": true}))),
+            note("untrusted")
+        );
+        assert_eq!(
+            transport_note(
+                Transport::Http,
+                Some(&json!({"trustedLocalNetwork": false}))
+            ),
+            note("plainTrustOff")
+        );
+        assert_eq!(transport_note(Transport::Http, None), note("plain"));
+        // A check that says nothing about trust is the plain-HTTP case, not a guess about the network.
+        assert_eq!(
+            transport_note(Transport::Http, Some(&json!({}))),
+            note("plain")
+        );
+        // A connection that is not trusted falls through to what the network setting says.
+        assert_eq!(
+            transport_note(
+                Transport::Http,
+                Some(&json!({"connection": {"trusted": false}, "trustedLocalNetwork": true}))
+            ),
+            note("untrusted")
+        );
+    }
+
+    /// transport-words.test.mjs "the transport itself is still the address's, not the network's".
+    #[test]
+    fn the_transport_is_the_addresss_not_the_networks() {
+        assert_eq!(transport_of("https:", "nas1"), Transport::Https);
+        assert_eq!(transport_of("http:", "localhost"), Transport::Loopback);
+        assert_eq!(transport_of("http:", "127.0.0.1"), Transport::Loopback);
+        assert_eq!(transport_of("http:", "::1"), Transport::Loopback);
+        assert_eq!(transport_of("http:", "[::1]"), Transport::Loopback);
+        // Any 127.x is this computer, and the rule has always read the prefix rather than the whole address.
+        assert_eq!(transport_of("http:", "127.0.0.53"), Transport::Loopback);
+        assert_eq!(transport_of("http:", "192.0.2.10"), Transport::Http);
+        assert_eq!(transport_of("http:", "NAS1.LAN"), Transport::Http);
+        assert_eq!(transport_of("http:", "LOCALHOST"), Transport::Loopback);
     }
 
     #[test]

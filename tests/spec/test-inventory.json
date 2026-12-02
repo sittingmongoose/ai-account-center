@@ -4125,12 +4125,6 @@
       "behaviourTest": "uncovered"
     },
     {
-      "file": "web-dashboard/tests/transport-words.test.mjs",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
-    },
-    {
       "file": "web-dashboard/tests/typing-busy.test.mjs",
       "kind": "internal",
       "evidence": [],
