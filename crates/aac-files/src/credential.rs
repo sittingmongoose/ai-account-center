@@ -1096,9 +1096,14 @@ mod tests {
         std::fs::hard_link(&settings, profile.join("extra-link")).unwrap();
         assert_eq!(
             claude_settings::inspect(&home, &profile),
-            Inspection::Unsafe(Problem::HardLinked)
+            Inspection::NoToken
         );
         assert!(claude_settings::write_token(&home, &profile, TOKEN, |_| Ok(())).is_err());
+        std::fs::write(&settings, serde_json::to_vec(&existing).unwrap()).unwrap();
+        assert_eq!(
+            claude_settings::inspect(&home, &profile),
+            Inspection::Unsafe(Problem::HardLinked)
+        );
         std::fs::remove_file(profile.join("extra-link")).unwrap();
 
         let target = home.join("outside-settings.json");
@@ -1114,5 +1119,48 @@ mod tests {
         let untouched: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&target).unwrap()).unwrap();
         assert_eq!(untouched["env"]["CLAUDE_CODE_OAUTH_TOKEN"], TOKEN);
+
+        let clean_target = home.join("dotfiles-settings.json");
+        std::fs::write(
+            &clean_target,
+            serde_json::to_vec(&serde_json::json!({"model": "opus"})).unwrap(),
+        )
+        .unwrap();
+        std::fs::remove_file(&settings).unwrap();
+        std::os::unix::fs::symlink(&clean_target, &settings).unwrap();
+        assert_eq!(
+            claude_settings::inspect(&home, &profile),
+            Inspection::NoToken
+        );
+
+        let dotfiles_dir = home.join("dotfiles/claude");
+        std::fs::create_dir_all(&dotfiles_dir).unwrap();
+        std::fs::write(
+            dotfiles_dir.join("settings.json"),
+            serde_json::to_vec(&serde_json::json!({"model": "opus"})).unwrap(),
+        )
+        .unwrap();
+        let linked_profile = home.join(".claude");
+        std::os::unix::fs::symlink(&dotfiles_dir, &linked_profile).unwrap();
+        assert_eq!(
+            claude_settings::inspect(&home, &linked_profile),
+            Inspection::NoToken
+        );
+
+        let huge_profile = home.join(".claude-t3/huge");
+        std::fs::create_dir_all(&huge_profile).unwrap();
+        let huge = serde_json::json!({
+            "model": "opus",
+            "pad": "x".repeat(claude_settings::MAX_BYTES + 128)
+        });
+        std::fs::write(
+            huge_profile.join("settings.json"),
+            serde_json::to_vec(&huge).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            claude_settings::inspect(&home, &huge_profile),
+            Inspection::NoToken
+        );
     }
 }

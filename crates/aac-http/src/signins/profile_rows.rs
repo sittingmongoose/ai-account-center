@@ -13,7 +13,6 @@ const ERRORS: &[&str] = &[
     "auth file missing or unreadable",
     "profile discovery was incomplete; this machine's list may be missing homes",
     "sign-in state changed during collection; recheck pending",
-    aac_files::claude_settings::UNSAFE_ERROR,
 ];
 const CODEX_FIELDS: &[&str] = &[
     "OPENAI_API_KEY",
@@ -147,6 +146,12 @@ fn row(value: &Value, machine: &str) -> Option<Map<String, Value>> {
         .filter(|token| aac_files::credential::valid_fingerprint(token))
     {
         row.insert("staticToken".into(), json!(token));
+    }
+    if value["settingsWarning"].as_str() == Some(aac_files::claude_settings::UNSAFE_ERROR) {
+        row.insert(
+            "settingsWarning".into(),
+            json!(aac_files::claude_settings::UNSAFE_ERROR),
+        );
     }
     if state == "unavailable"
         && let Some(error) = value["error"].as_str().filter(|s| !s.is_empty())

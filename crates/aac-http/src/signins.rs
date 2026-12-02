@@ -124,24 +124,18 @@ fn renewed(row: &Value, host: &str, now: i64, collector: Option<&Value>) -> Resu
     // reason, and the delivered token's fingerprint — so the row never claims an unknown reason, and
     // [`step3_static::project`] can read it as the token it runs on.
     if let Some(collector) = collector {
-        if collector["error"].as_str() == Some(aac_files::claude_settings::UNSAFE_ERROR) {
-            profile["state"] = json!("unavailable");
-            profile["error"] = json!(aac_files::claude_settings::UNSAFE_ERROR);
-            for stamp in STAMPS {
-                profile[stamp] = Value::Null;
-            }
-        } else {
-            if state == "unavailable"
-                && let Some(error) = collector["error"].as_str().filter(|text| !text.is_empty())
-            {
-                profile["error"] = json!(error);
-            }
-            if let Some(token) = collector["staticToken"]
-                .as_str()
-                .filter(|text| !text.is_empty())
-            {
-                profile["staticToken"] = json!(token);
-            }
+        if state == "unavailable"
+            && let Some(error) = collector["error"].as_str().filter(|text| !text.is_empty())
+        {
+            profile["error"] = json!(error);
+        }
+        if collector["settingsWarning"].as_str() == Some(aac_files::claude_settings::UNSAFE_ERROR) {
+            profile["settingsWarning"] = json!(aac_files::claude_settings::UNSAFE_ERROR);
+        } else if let Some(token) = collector["staticToken"]
+            .as_str()
+            .filter(|text| !text.is_empty())
+        {
+            profile["staticToken"] = json!(token);
         }
     }
     Ok(profile)
@@ -377,17 +371,19 @@ mod tests {
                 "name": "work",
                 "provider": "claude",
                 "configDir": "~/.claude-t3/work",
-                "accessExpiresAt": null,
-                "refreshExpiresAt": null,
+                "accessExpiresAt": "2026-12-01T00:00:00Z",
+                "refreshExpiresAt": "2026-12-02T00:00:00Z",
                 "loggedOutAt": null,
-                "state": "unavailable",
+                "state": "ok",
                 "fixCommand": "",
-                "error": "settings file is not private"
+                "settingsWarning": "settings file is not private"
             }]
         });
         let rows = profile_rows::profiles(&raw, "mac").expect("profiles");
-        assert_eq!(rows[0]["state"], "unavailable");
-        assert_eq!(rows[0]["error"], "settings file is not private");
+        assert_eq!(rows[0]["state"], "ok");
+        assert_eq!(rows[0]["accessExpiresAt"], "2026-12-01T00:00:00Z");
+        assert_eq!(rows[0]["settingsWarning"], "settings file is not private");
+        assert!(rows[0].get("error").is_none());
 
         let input = json!({
             "machines": {"mac": rows},
@@ -399,7 +395,7 @@ mod tests {
                     "host": "mac",
                     "state": "ok",
                     "logoutAt": "2026-12-01T00:00:00Z",
-                    "signInEndsAt": "2026-12-01T00:00:00Z",
+                    "signInEndsAt": "2026-12-02T00:00:00Z",
                     "autoRenew": true
                 }]
             },
@@ -407,8 +403,10 @@ mod tests {
         });
         let merged = answer(input.to_string().as_bytes()).expect("merge");
         let row = &merged["machines"]["mac"][0];
-        assert_eq!(row["state"], "unavailable");
-        assert_eq!(row["error"], "settings file is not private");
+        assert_eq!(row["state"], "ok");
+        assert_eq!(row["loggedOutAt"], "2026-12-01T00:00:00Z");
+        assert_eq!(row["refreshExpiresAt"], "2026-12-02T00:00:00Z");
+        assert_eq!(row["settingsWarning"], "settings file is not private");
         assert!(row.get("staticToken").is_none());
 
         let projected = project_static(
@@ -417,9 +415,9 @@ mod tests {
                 "provider": "claude",
                 "platform": "mac",
                 "machine": "mac",
-                "state": "unavailable",
+                "state": "ok",
                 "fixCommand": "",
-                "error": "settings file is not private",
+                "settingsWarning": "settings file is not private",
                 "staticToken": "sha256:b5d781900a1859d1"
             })],
             &Static::new(
@@ -428,7 +426,12 @@ mod tests {
             ),
             AT,
         );
-        assert_eq!(projected[0]["state"], "unavailable");
-        assert_eq!(projected[0]["error"], "settings file is not private");
+        assert_eq!(projected[0]["state"], "ok");
+        assert_eq!(
+            projected[0]["settingsWarning"],
+            "settings file is not private"
+        );
+        assert!(projected[0].get("renewedBy").is_none());
+        assert!(projected[0].get("account").is_none());
     }
 }

@@ -71,11 +71,34 @@ fn existing_fingerprint(object: &Map<String, Value>) -> Option<String> {
     Some(credential::fingerprint(token))
 }
 
+fn check_non_strict_token(root: &Path, file: &Path, problem: Problem) -> Inspection {
+    let Ok(canon_root) = fs::canonicalize(root) else {
+        return Inspection::NoToken;
+    };
+    let Ok(canon_file) = fs::canonicalize(file) else {
+        return Inspection::NoToken;
+    };
+    if !canon_file.starts_with(&canon_root) {
+        return Inspection::NoToken;
+    }
+    let policy = ReadPolicy::capped(MAX_BYTES as u64)
+        .mode(Mode::Any)
+        .owner(Owner::Any)
+        .ancestors(Ancestors::Any);
+    match read::read(&canon_file, &policy) {
+        Read::Bytes(bytes, _) if has_any_token(&bytes) => Inspection::Unsafe(problem),
+        _ => Inspection::NoToken,
+    }
+}
+
 pub fn inspect(root: &Path, dir: &Path) -> Inspection {
     let file = dir.join(FILE_NAME);
     match read::read(&file, &strict_policy(root)) {
         Read::Absent | Read::Unreadable(io::ErrorKind::NotADirectory) => Inspection::Absent,
         Read::Bytes(bytes, _) => {
+            if !has_any_token(&bytes) {
+                return Inspection::NoToken;
+            }
             if !single_link(&file) {
                 return Inspection::Unsafe(Problem::HardLinked);
             }
@@ -84,9 +107,6 @@ pub fn inspect(root: &Path, dir: &Path) -> Inspection {
                 None => Inspection::NoToken,
             }
         }
-        Read::Link => Inspection::Unsafe(Problem::Symlink),
-        Read::Foreign => Inspection::Unsafe(Problem::Foreign),
-        Read::Directory | Read::NotRegular => Inspection::Unsafe(Problem::NotRegular),
         Read::BadMode => {
             let mode_any = ReadPolicy::capped(MAX_BYTES as u64)
                 .mode(Mode::Any)
@@ -94,24 +114,28 @@ pub fn inspect(root: &Path, dir: &Path) -> Inspection {
                 .ancestors(Ancestors::NoLinkBelow(root));
             match read::read(&file, &mode_any) {
                 Read::Bytes(bytes, _) => {
-                    if !single_link(&file) {
-                        Inspection::Unsafe(Problem::HardLinked)
-                    } else if has_any_token(&bytes) {
-                        Inspection::Unsafe(Problem::NotPrivate)
-                    } else {
+                    if !has_any_token(&bytes) {
                         Inspection::NoToken
+                    } else if !single_link(&file) {
+                        Inspection::Unsafe(Problem::HardLinked)
+                    } else {
+                        Inspection::Unsafe(Problem::NotPrivate)
                     }
                 }
-                Read::Link => Inspection::Unsafe(Problem::Symlink),
-                Read::Foreign => Inspection::Unsafe(Problem::Foreign),
-                Read::Directory | Read::NotRegular => Inspection::Unsafe(Problem::NotRegular),
                 Read::Absent | Read::Unreadable(io::ErrorKind::NotADirectory) => Inspection::Absent,
-                _ => Inspection::Unsafe(Problem::Unreadable),
+                Read::Link => check_non_strict_token(root, &file, Problem::Symlink),
+                Read::Foreign => check_non_strict_token(root, &file, Problem::Foreign),
+                _ => Inspection::NoToken,
             }
         }
-        Read::TooLarge | Read::Unreadable(_) | Read::ChainUnreadable(_) | Read::Unproved => {
-            Inspection::Unsafe(Problem::Unreadable)
-        }
+        Read::Link => check_non_strict_token(root, &file, Problem::Symlink),
+        Read::Foreign => check_non_strict_token(root, &file, Problem::Foreign),
+        Read::Directory
+        | Read::NotRegular
+        | Read::TooLarge
+        | Read::Unreadable(_)
+        | Read::ChainUnreadable(_)
+        | Read::Unproved => Inspection::NoToken,
     }
 }
 

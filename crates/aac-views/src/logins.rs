@@ -238,7 +238,7 @@ fn unsafe_settings(sign_in: &[Value]) -> std::collections::BTreeSet<(String, Str
             if row.get("provider")?.as_str()? != "claude" {
                 return None;
             }
-            if row.get("error")?.as_str()? != UNSAFE_SETTINGS_ERROR {
+            if row.get("settingsWarning")?.as_str()? != UNSAFE_SETTINGS_ERROR {
                 return None;
             }
             let host = scan_host(row)?;
@@ -264,49 +264,33 @@ fn renewal_row(
     let auto = row.get("autoRenew") != Some(&Value::Bool(false));
     let ends = instant(row.get("signInEndsAt"));
     let last = instant(row.get("lastRenewAt"));
-    if unsafe_set.contains(&(host.clone(), profile.clone())) {
-        return Some(LoginRow {
-            id: format!("claude:{host}:{profile}"),
-            provider: "claude".into(),
-            provider_label: "Claude".into(),
-            account: email.unwrap_or_else(|| profile.clone()),
-            computer: computer_label(&host),
-            tool: format!("Claude Code · {profile}"),
-            location: "Claude settings".into(),
-            kind: "tool".into(),
-            kind_label: "Tool sign-in".into(),
-            ends_text: "Not known".into(),
-            ends_at: None,
-            renewer: "You".into(),
-            health: "needs_you".into(),
-            health_text: "Settings file not private".into(),
-            last_renewal: last.map(|(_, at)| ago(at, now)).unwrap_or_default(),
-            read_at: None,
-            last_changed_at: None,
-        });
-    }
+    let settings_unsafe = unsafe_set.contains(&(host.clone(), profile.clone()));
     // Central Logins step 3: this profile runs on a delivered static token, so its retired sign-in
     // file is no sign-out. Nothing renews it and nothing is asked of the owner.
-    if let Some(token) = tokens.get(&(host.clone(), profile.clone())) {
+    if !settings_unsafe && let Some(token) = tokens.get(&(host.clone(), profile.clone())) {
         return Some(static_row(&host, &profile, token, now));
     }
     let need = email
         .as_ref()
         .and_then(|e| needs.iter().find(|(who, _)| who == e).map(|(_, r)| r));
-    let (health, health_text): (&str, String) = match state {
-        "logged_out" => ("needs_you", "Signed out".into()),
-        "no_refresh_token" => ("needs_you", "Needs sign-in".into()),
-        "not_signed_in" => ("needs_you", "Not signed in".into()),
-        "unreadable" => ("unknown", "Unreadable".into()),
-        "no_end_date" => ("unknown", "No end date".into()),
-        _ => match &ends {
-            Some((_, at)) if *at <= now => ("ended", "Ended".into()),
-            Some((_, at)) if !auto && *at - now <= EXPIRING_DAYS * DAY_MS => {
-                ("expiring", "Ends soon".into())
-            }
-            _ if auto => ("ok", "Renews itself".into()),
-            _ => ("ok", "Working".into()),
-        },
+    let (health, health_text): (&str, String) = if settings_unsafe {
+        ("needs_you", "Settings file not private".into())
+    } else {
+        match state {
+            "logged_out" => ("needs_you", "Signed out".into()),
+            "no_refresh_token" => ("needs_you", "Needs sign-in".into()),
+            "not_signed_in" => ("needs_you", "Not signed in".into()),
+            "unreadable" => ("unknown", "Unreadable".into()),
+            "no_end_date" => ("unknown", "No end date".into()),
+            _ => match &ends {
+                Some((_, at)) if *at <= now => ("ended", "Ended".into()),
+                Some((_, at)) if !auto && *at - now <= EXPIRING_DAYS * DAY_MS => {
+                    ("expiring", "Ends soon".into())
+                }
+                _ if auto => ("ok", "Renews itself".into()),
+                _ => ("ok", "Working".into()),
+            },
+        }
     };
     let (health, health_text) = match need {
         Some(reason) if health != "needs_you" => (
@@ -327,7 +311,12 @@ fn renewal_row(
         account,
         computer: computer_label(&host),
         tool: format!("Claude Code · {profile}"),
-        location: claude_location(Some(&host)).into(),
+        location: if settings_unsafe {
+            "Claude settings"
+        } else {
+            claude_location(Some(&host))
+        }
+        .into(),
         kind: if auto { "renewed" } else { "tool" }.into(),
         kind_label: if auto { "Auto-renewed" } else { "Tool sign-in" }.into(),
         ends_text: ends
@@ -396,7 +385,7 @@ fn scan_row(
     let host = scan_host(row)?;
     let profile = name(row.get("name"))?;
     let settings_unsafe = row
-        .get("error")
+        .get("settingsWarning")
         .and_then(Value::as_str)
         .is_some_and(|error| error == UNSAFE_SETTINGS_ERROR);
     if !settings_unsafe && let Some(token) = tokens.get(&(host.clone(), profile.clone())) {
@@ -407,16 +396,19 @@ fn scan_row(
         .and_then(Value::as_str)
         .is_some_and(|error| error.contains("keychain"));
     let ends = instant(row.get("loggedOutAt")).or_else(|| instant(row.get("refreshExpiresAt")));
-    let (health, health_text) = match row.get("state")?.as_str()? {
-        "logged_out" => ("needs_you", "Signed out"),
-        "ok" | "warn" | "critical" => match &ends {
-            Some((_, at)) if *at <= now => ("ended", "Ended"),
-            Some((_, at)) if *at - now <= EXPIRING_DAYS * DAY_MS => ("expiring", "Ends soon"),
-            _ => ("ok", "Working"),
-        },
-        "unavailable" if settings_unsafe => ("needs_you", "Settings file not private"),
-        "unavailable" if keychain => ("unknown", "Keychain not readable"),
-        _ => return None,
+    let (health, health_text) = if settings_unsafe {
+        ("needs_you", "Settings file not private")
+    } else {
+        match row.get("state")?.as_str()? {
+            "logged_out" => ("needs_you", "Signed out"),
+            "ok" | "warn" | "critical" => match &ends {
+                Some((_, at)) if *at <= now => ("ended", "Ended"),
+                Some((_, at)) if *at - now <= EXPIRING_DAYS * DAY_MS => ("expiring", "Ends soon"),
+                _ => ("ok", "Working"),
+            },
+            "unavailable" if keychain => ("unknown", "Keychain not readable"),
+            _ => return None,
+        }
     };
     Some(LoginRow {
         id: format!("claude:{host}:{profile}"),
@@ -1428,7 +1420,8 @@ mod tests {
             "machine": "mac",
             "state": "unavailable",
             "fixCommand": "",
-            "error": "settings file is not private"
+            "error": "credentials file missing or unreadable",
+            "settingsWarning": "settings file is not private"
         })];
         let view = compose(&[], None, &sign_in, &[], &empty_inventory(), NOW);
         assert_eq!(view.rows.len(), 1);
@@ -1437,6 +1430,7 @@ mod tests {
         assert_eq!(view.rows[0].location, "Claude settings");
         assert_eq!(view.counts.needs_you, 1);
 
+        let report_end = iso(NOW + 20 * DAY_MS);
         let report = json!({
             "runner": "ubuntu",
             "generatedAt": iso(NOW),
@@ -1447,7 +1441,7 @@ mod tests {
                 "profile": "work",
                 "email": "a@example.com",
                 "state": "ok",
-                "signInEndsAt": iso(NOW + 20 * DAY_MS),
+                "signInEndsAt": report_end,
                 "autoRenew": true
             }]
         });
@@ -1456,6 +1450,10 @@ mod tests {
         assert_eq!(with_report.rows[0].health, "needs_you");
         assert_eq!(with_report.rows[0].health_text, "Settings file not private");
         assert_eq!(with_report.rows[0].location, "Claude settings");
+        assert_eq!(
+            with_report.rows[0].ends_at.as_deref(),
+            Some(report_end.as_str())
+        );
         assert_eq!(with_report.counts.needs_you, 1);
     }
 }

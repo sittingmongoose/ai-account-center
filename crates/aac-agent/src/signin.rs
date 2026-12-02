@@ -821,11 +821,7 @@ fn profile(
             row["staticToken"] = json!(fingerprint);
         }
         aac_files::claude_settings::Inspection::Unsafe(_) => {
-            row["accessExpiresAt"] = Value::Null;
-            row["refreshExpiresAt"] = Value::Null;
-            row["loggedOutAt"] = Value::Null;
-            row["state"] = "unavailable".into();
-            row["error"] = aac_files::claude_settings::UNSAFE_ERROR.into();
+            row["settingsWarning"] = aac_files::claude_settings::UNSAFE_ERROR.into();
         }
         aac_files::claude_settings::Inspection::Absent
         | aac_files::claude_settings::Inspection::NoToken => {}
@@ -1127,10 +1123,8 @@ fn run_inner(args: &Value) -> Result<Value, Failure> {
         let mut row = profile(root, &home, &ccs, now, platform, &env);
         let mut evidence = false;
         let mut unchecked = false;
-        let settings_unsafe = row["error"] == aac_files::claude_settings::UNSAFE_ERROR;
         if ambient
             && platform == "darwin"
-            && !settings_unsafe
             && row["error"] != "profile directory resolves outside the allowed roots"
         {
             if let Some(candidate) = keychain(&service(root, ""), args.get("keychain")) {

@@ -230,7 +230,19 @@ async fn signin_reports_a_static_token_fingerprint_and_never_the_token() {
 async fn f2_signin_refuses_loose_or_linked_settings_json_and_reports_attention() {
     use std::os::unix::fs::PermissionsExt;
     let home = tempfile::tempdir().unwrap();
+    let external = tempfile::tempdir().unwrap();
     let token = "sk-ant-oat01-FIXTUREUNSAFETOKEN000";
+    let creds = r#"{"claudeAiOauth":{"accessToken":"fixture-access","refreshToken":"fixture-refresh","expiresAt":1800007200123,"refreshTokenExpiresAt":1800108000123}}"#;
+
+    let dotfiles_default = home.path().join("dotfiles/claude-default");
+    std::fs::create_dir_all(&dotfiles_default).unwrap();
+    std::fs::write(
+        dotfiles_default.join("settings.json"),
+        json!({"model": "opus"}).to_string(),
+    )
+    .unwrap();
+    std::fs::write(dotfiles_default.join(".credentials.json"), creds).unwrap();
+    std::os::unix::fs::symlink(&dotfiles_default, home.path().join(".claude")).unwrap();
 
     let loose = home.path().join(".claude-t3/loose");
     std::fs::create_dir_all(&loose).unwrap();
@@ -244,6 +256,20 @@ async fn f2_signin_refuses_loose_or_linked_settings_json_and_reports_attention()
         std::fs::Permissions::from_mode(0o644),
     )
     .unwrap();
+
+    let loose_live = home.path().join(".claude-t3/loose-live");
+    std::fs::create_dir_all(&loose_live).unwrap();
+    std::fs::write(
+        loose_live.join("settings.json"),
+        json!({"env": {"CLAUDE_CODE_OAUTH_TOKEN": token}}).to_string(),
+    )
+    .unwrap();
+    std::fs::set_permissions(
+        loose_live.join("settings.json"),
+        std::fs::Permissions::from_mode(0o644),
+    )
+    .unwrap();
+    std::fs::write(loose_live.join(".credentials.json"), creds).unwrap();
 
     let linked = home.path().join(".claude-t3/linked");
     std::fs::create_dir_all(&linked).unwrap();
@@ -279,11 +305,30 @@ async fn f2_signin_refuses_loose_or_linked_settings_json_and_reports_attention()
         std::fs::Permissions::from_mode(0o644),
     )
     .unwrap();
+    std::fs::write(plain.join(".credentials.json"), creds).unwrap();
+
+    let symlink_clean = home.path().join(".claude-t3/symlink-clean");
+    std::fs::create_dir_all(&symlink_clean).unwrap();
+    let clean_target = home.path().join("dotfiles/clean-settings.json");
+    std::fs::write(&clean_target, json!({"model": "opus"}).to_string()).unwrap();
+    std::os::unix::fs::symlink(&clean_target, symlink_clean.join("settings.json")).unwrap();
+    std::fs::write(symlink_clean.join(".credentials.json"), creds).unwrap();
+
+    let symlink_ext = home.path().join(".claude-t3/symlink-ext");
+    std::fs::create_dir_all(&symlink_ext).unwrap();
+    let ext_target = external.path().join("nix-settings.json");
+    std::fs::write(&ext_target, json!({"model": "opus"}).to_string()).unwrap();
+    std::os::unix::fs::symlink(&ext_target, symlink_ext.join("settings.json")).unwrap();
+    std::fs::write(symlink_ext.join(".credentials.json"), creds).unwrap();
+
+    let oversized = home.path().join(".claude-t3/oversized");
+    std::fs::create_dir_all(&oversized).unwrap();
     std::fs::write(
-        plain.join(".credentials.json"),
-        r#"{"claudeAiOauth":{"accessToken":"fixture-access","refreshToken":"fixture-refresh","expiresAt":1800007200123,"refreshTokenExpiresAt":1800108000123}}"#,
+        oversized.join("settings.json"),
+        json!({"model": "opus", "pad": "x".repeat(70_000)}).to_string(),
     )
     .unwrap();
+    std::fs::write(oversized.join(".credentials.json"), creds).unwrap();
 
     let payload = json!({"protocol":1,"verb":"signin-expiry","id":"f2","deadlineMs":1000,
         "args":{"home":home.path(),"nowMs":1800000000123_i64}})
@@ -298,6 +343,7 @@ async fn f2_signin_refuses_loose_or_linked_settings_json_and_reports_attention()
     assert!(!text.contains(token), "{text}");
     let event: serde_json::Value = serde_json::from_str(&text).unwrap();
     let profiles = event["value"]["profiles"].as_array().unwrap();
+
     for name in ["loose", "linked", "hardlinked"] {
         let row = profiles
             .iter()
@@ -305,17 +351,57 @@ async fn f2_signin_refuses_loose_or_linked_settings_json_and_reports_attention()
             .unwrap_or_else(|| panic!("missing {name}"));
         assert_eq!(row["state"], "unavailable", "{name}: {row}");
         assert_eq!(
-            row["error"], "settings file is not private",
+            row["error"], "credentials file missing or unreadable",
+            "{name}: {row}"
+        );
+        assert_eq!(
+            row["settingsWarning"], "settings file is not private",
             "{name}: {row}"
         );
         assert!(row.get("staticToken").is_none(), "{name}: {row}");
     }
-    let plain_row = profiles
+
+    let loose_live_row = profiles
         .iter()
-        .find(|row| row["name"] == "plain")
-        .expect("plain row");
-    assert_eq!(plain_row["state"], "ok", "{plain_row}");
-    assert!(plain_row.get("error").is_none(), "{plain_row}");
+        .find(|row| row["name"] == "loose-live")
+        .expect("loose-live row");
+    assert_eq!(loose_live_row["state"], "ok", "{loose_live_row}");
+    assert!(
+        loose_live_row["accessExpiresAt"].is_string(),
+        "{loose_live_row}"
+    );
+    assert!(
+        loose_live_row["refreshExpiresAt"].is_string(),
+        "{loose_live_row}"
+    );
+    assert!(loose_live_row.get("error").is_none(), "{loose_live_row}");
+    assert_eq!(
+        loose_live_row["settingsWarning"], "settings file is not private",
+        "{loose_live_row}"
+    );
+    assert!(
+        loose_live_row.get("staticToken").is_none(),
+        "{loose_live_row}"
+    );
+
+    for name in [
+        "default",
+        "plain",
+        "symlink-clean",
+        "symlink-ext",
+        "oversized",
+    ] {
+        let row = profiles
+            .iter()
+            .find(|row| row["name"] == name)
+            .unwrap_or_else(|| panic!("missing {name}"));
+        assert_eq!(row["state"], "ok", "{name}: {row}");
+        assert!(row["accessExpiresAt"].is_string(), "{name}: {row}");
+        assert!(row["refreshExpiresAt"].is_string(), "{name}: {row}");
+        assert!(row.get("error").is_none(), "{name}: {row}");
+        assert!(row.get("settingsWarning").is_none(), "{name}: {row}");
+        assert!(row.get("staticToken").is_none(), "{name}: {row}");
+    }
 }
 
 /// AR5b (LIVE r34): T3 Code's settings name instances in non-ASCII and Claude Code's
