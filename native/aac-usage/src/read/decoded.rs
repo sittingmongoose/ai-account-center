@@ -288,9 +288,7 @@ fn check_source_parts(source: &mut File, path: &Path, parts: &SourceParts) -> io
 }
 
 fn fingerprint_parts(parts: &SourceParts, content: &str) -> String {
-    util::sha256_hex(
-        format!("{}:{}:{}:{}:{content}", parts.dev, parts.ino, parts.len, parts.mtime_ns).as_bytes(),
-    )
+    util::sha256_hex(format!("{}:{}:{}:{}:{content}", parts.dev, parts.ino, parts.len, parts.mtime_ns).as_bytes())
 }
 
 /// SHA-256 of every compressed byte of the already-open file, stopping at the deadline
@@ -393,7 +391,11 @@ mod tests {
         restore_mtime(&path, stamp);
         let rebuilt = open_first(&mut cache, &path);
         assert_eq!(rebuilt.0, b'b');
-        assert_ne!(saved_signature(&cache), signature_a, "a changed archive is decoded again");
+        assert_ne!(
+            saved_signature(&cache),
+            signature_a,
+            "a changed archive is decoded again"
+        );
     }
 
     /// One zstd skippable frame holding `fill` bytes: magic, little-endian size, payload.
@@ -447,7 +449,11 @@ mod tests {
         assert_eq!(fs::metadata(&path).unwrap().len(), archive_a.len() as u64);
         let rebuilt = open_first(&mut cache, &path);
         assert_eq!(rebuilt.0, b'b', "the copy must not serve the old decoded bytes");
-        assert_ne!(saved_signature(&cache), signature_a, "a changed archive is decoded again");
+        assert_ne!(
+            saved_signature(&cache),
+            signature_a,
+            "a changed archive is decoded again"
+        );
     }
 
     #[test]
@@ -499,7 +505,11 @@ mod tests {
         let mut source = fsx::open_regular(&path).unwrap();
         let error = hash_whole(&mut source, 1 << 20, Instant::now()).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
-        assert_eq!(source.stream_position().unwrap(), 0, "no chunk is read past the deadline");
+        assert_eq!(
+            source.stream_position().unwrap(),
+            0,
+            "no chunk is read past the deadline"
+        );
     }
 
     /// REVIEW-aac-agent16 Medium 2 witness at the reviewer's scale: a valid 1 GiB
@@ -512,7 +522,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("rollout.jsonl.zst");
         let mut file = fs::File::create(&path).unwrap();
-        file.write_all(&zstd::bulk::compress(&[b'a'; 8192], 1).unwrap()).unwrap();
+        file.write_all(&zstd::bulk::compress(&[b'a'; 8192], 1).unwrap())
+            .unwrap();
         file.write_all(&0x184d_2a50u32.to_le_bytes()).unwrap();
         file.write_all(&(1u32 << 30).to_le_bytes()).unwrap();
         let zeros = [0u8; 1 << 20];
@@ -530,7 +541,10 @@ mod tests {
             elapsed < Duration::from_secs(5),
             "the cache must stop at its allowance, took {elapsed:?}"
         );
-        assert!(spent <= ALLOWANCE + Duration::from_secs(1), "spent is charged to the allowance: {spent:?}");
+        assert!(
+            spent <= ALLOWANCE + Duration::from_secs(1),
+            "spent is charged to the allowance: {spent:?}"
+        );
         if let Some(Copy { mut file, len }) = copy {
             assert_eq!(len, 8192);
             let mut first = [0];

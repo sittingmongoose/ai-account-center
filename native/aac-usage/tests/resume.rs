@@ -403,7 +403,10 @@ fn an_interior_rewrite_resumes_from_current_bytes_not_the_saved_copy() {
     assert!(!step(&mut prints, &mut totals));
     assert!(!step(&mut prints, &mut totals));
     let counted_before = totals.sessions[4];
-    assert!(counted_before > 0 && counted_before < 60, "the rewrite is after the saved offset");
+    assert!(
+        counted_before > 0 && counted_before < 60,
+        "the rewrite is after the saved offset"
+    );
     let cache = ccs.join("analytics-scan-index-v1-decoded");
     assert_eq!(fs::read_dir(&cache).unwrap().count(), 1, "copy prepared");
 
@@ -461,7 +464,11 @@ fn an_interior_rewrite_of_the_model_restarts_with_a_clean_parser_state() {
     let archive_b = sandwiched_log(&joined("gpt-6.2-sol"));
     assert_eq!(archive_a.len(), archive_b.len());
     assert_eq!(&archive_a[..256], &archive_b[..256], "same print head");
-    assert_eq!(&archive_a[archive_a.len() - 256..], &archive_b[archive_b.len() - 256..], "same print tail");
+    assert_eq!(
+        &archive_a[archive_a.len() - 256..],
+        &archive_b[archive_b.len() - 256..],
+        "same print tail"
+    );
 
     let path = home.path().join(".codex/sessions/2026/11/03").join(NAME);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
