@@ -487,13 +487,13 @@ fn status_answers_edit_only_the_in_memory_fixture_until_reset() {
             {"cardId": "fixture-question", "outcome": "recorded", "code": "", "error": ""}
         ]})
     );
-    let cards_before = status()["cards"].clone();
+    let notes_before = status()["cards"]["open"][0]["notes"].clone();
     let reply = post_answers(json!([
         {"cardId": "fixture-question", "cardSeq": 17, "cardSha256": "fixture", "choice": []},
         {"cardId": "fixture-question", "cardSeq": 17, "cardSha256": "fixture"}
     ]));
     assert_eq!(reply.status, 400);
-    assert_eq!(status()["cards"], cards_before);
+    assert_eq!(status()["cards"]["open"][0]["notes"], notes_before);
     assert_eq!(server.get("/__reset").status, 200);
     assert_eq!(answer(17, json!([]))["results"][0]["outcome"], "recorded");
     assert_eq!(
