@@ -7,7 +7,7 @@
 use super::details::{
     antigravity_plan_facts, antigravity_plan_note, antigravity_service_facts, claude_sign_in_facts,
     claude_sign_in_group, claude_sign_in_note, is_reset_window, reading_group, reset_rows_of,
-    resets_mode,
+    resets_mode, sample_words,
 };
 use super::windows::{self, MeterOpts, Win};
 use super::{Acc, Ctx, account_name, cursor_plan_note, is_max_plan, joined, plan_label, registry};
@@ -263,7 +263,12 @@ fn details(
         .filter(|w| !is_reset_window(account, w))
         .map(|w| windows::amount_view(cx, account, w, false))
         .collect::<R<Vec<_>>>()?;
-    let reset_rows = reset_rows_of(account, &amounts.iter().map(|w| **w).collect::<Vec<_>>())?;
+    let mut reset_rows = reset_rows_of(account, &amounts.iter().map(|w| **w).collect::<Vec<_>>())?;
+    for row in &mut reset_rows {
+        if let Some(at) = row.sampled_at_ms {
+            row.sampled = sample_words(cx, at as i64)?;
+        }
+    }
     let missing_fable = is_max_plan(account)? && !meters.iter().any(|w| windows::is_fable(w));
     let mut facts = Vec::new();
     if !email_line.is_empty() {

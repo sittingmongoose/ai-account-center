@@ -203,6 +203,9 @@ pub struct Row {
     pub count: u64,
     pub expires_at_ms: Option<f64>,
     pub claimable: bool,
+    pub recorded: Phase,
+    pub sampled_at_ms: Option<f64>,
+    pub sampled: String,
 }
 
 pub const UNKNOWN_NOTE: &str =
@@ -292,10 +295,12 @@ pub fn why_not(reason: &str, provider: &str) -> String {
         "identity-unconfirmed" | "identity-changed" => {
             "AAC couldn't confirm which account this is, so it won't use this reset.".into()
         }
+        "stale-inventory" => "AAC couldn't verify a fresh reset inventory for this account.".into(),
         "no-matching-code-login" => "AAC found no matching Claude Code login on Windows for this account.".into(),
         "ambiguous-code-login" => "AAC found several matching Claude Code logins on Windows and couldn't select one for this reset.".into(),
         "claim-unproven" => "AAC has yet to verify that this key can use a reset pack.".into(),
         "reset-inventory-unavailable" if provider == "zai" => "Z.ai reset pack inventory is unavailable.".into(),
+        "reset-inventory-unavailable" => INVENTORY_UNREAD.into(),
         "grant-unavailable" => "The provider says this reset can't be used yet.".into(),
         "redeeming" => "OpenAI is using this reset now.".into(),
         "no-fable-usage" => "Fable usage is at 0%. There is no Fable usage to reset.".into(),
@@ -318,9 +323,12 @@ pub fn why_not(reason: &str, provider: &str) -> String {
         "claim-token-outstanding" => "A claim started on another page may still arrive. Check again before using another reset.".into(),
         "already-running" => "A reset read for this account is already running. Try again in a moment.".into(),
         "check-again-required" => "A reset claim on this account is still unconfirmed.".into(),
-        _ => "AAC can't use this reset from here right now.".into(),
+        _ => CANT_USE_NOW.into(),
     }
 }
+
+const CANT_USE_NOW: &str = "AAC can't use this reset from here right now.";
+pub const INVENTORY_UNREAD: &str = "AAC couldn't read this account's reset inventory.";
 
 /// The inventory as table rows, in the order that matters.
 pub fn rows_from_inventory(inv: &Inventory, provider: &str, now_ms: f64) -> Vec<Row> {
@@ -380,6 +388,9 @@ pub fn rows_from_inventory(inv: &Inventory, provider: &str, now_ms: f64) -> Vec<
                 count: u64::from(g.resets_left.max(1)),
                 expires_at_ms: g.expires_at_ms,
                 claimable,
+                recorded: phase,
+                sampled_at_ms: None,
+                sampled: String::new(),
             }
         })
         .collect();
@@ -388,18 +399,28 @@ pub fn rows_from_inventory(inv: &Inventory, provider: &str, now_ms: f64) -> Vec<
 }
 
 /// The reading's rows: never usable from here.
+fn reading_phase(r: &ReadingRow, at_ms: Option<f64>) -> Phase {
+    match r.state.as_str() {
+        "used" => Phase::Used,
+        "expired" => Phase::Expired,
+        _ if r.left == 0 => Phase::Used,
+        _ if r
+            .expires_at_ms
+            .zip(at_ms)
+            .is_some_and(|(expires, at)| expires <= at) =>
+        {
+            Phase::Expired
+        }
+        "saved" => Phase::NotYet,
+        _ => Phase::Ready,
+    }
+}
+
 pub fn rows_from_reading(rows: &[ReadingRow], now_ms: f64) -> Vec<Row> {
     let mut out: Vec<Row> = rows
         .iter()
         .map(|r| {
-            let phase = match r.state.as_str() {
-                "used" => Phase::Used,
-                "expired" => Phase::Expired,
-                _ if r.left == 0 => Phase::Used,
-                _ if r.expires_at_ms.is_some_and(|e| e <= now_ms) => Phase::Expired,
-                "saved" => Phase::NotYet,
-                _ => Phase::Ready,
-            };
+            let phase = reading_phase(r, Some(now_ms));
             Row {
                 key: r.key.clone(),
                 grant_key: None,
@@ -415,6 +436,9 @@ pub fn rows_from_reading(rows: &[ReadingRow], now_ms: f64) -> Vec<Row> {
                 count: r.count.max(r.left).max(1),
                 expires_at_ms: r.expires_at_ms,
                 claimable: false,
+                recorded: reading_phase(r, r.sampled_at_ms),
+                sampled_at_ms: r.sampled_at_ms,
+                sampled: r.sampled.clone(),
             }
         })
         .collect();
@@ -459,9 +483,13 @@ pub struct Counts {
 }
 
 pub fn counts(rows: &[Row]) -> Counts {
+    counts_by(rows, |r| r.phase)
+}
+
+fn counts_by(rows: &[Row], phase_of: impl Fn(&Row) -> Phase) -> Counts {
     let mut c = Counts::default();
     for r in rows {
-        match r.phase {
+        match phase_of(r) {
             Phase::Ready | Phase::NotYet if r.unknown => c.unknown += u128::from(r.left),
             Phase::Ready => c.ready += u128::from(r.left),
             Phase::Redeeming => c.redeeming += u128::from(r.left),
@@ -964,21 +992,106 @@ fn inventory_read_note(load: &Load, provider: &str) -> Option<(String, bool)> {
             format!("{text} Resets can't be used from here until it can."),
             true,
         )),
-        Load::Ready(inv) if inv.status != "ok" => Some((
-            format!(
-                "{} Resets can't be used from here.",
-                why_not(
-                    if inv.reason.is_empty() {
-                        "unavailable"
-                    } else {
-                        &inv.reason
-                    },
-                    provider
-                )
-            ),
-            true,
-        )),
+        Load::Ready(inv) if inv.status != "ok" => {
+            let why = why_not(&inv.reason, provider);
+            let why = if why == CANT_USE_NOW {
+                INVENTORY_UNREAD.to_string()
+            } else {
+                why
+            };
+            Some((format!("{why} Resets can't be used from here."), true))
+        }
         Load::Ready(_) => None,
+    }
+}
+
+fn reading_stands_in_for_inventory(load: &Load, mode: &str) -> bool {
+    match mode {
+        "claim" => true,
+        "zai" => !matches!(load, Load::Ready(i) if i.reason == "provider-read-only"),
+        _ => false,
+    }
+}
+
+fn rows_for_load(
+    load: &Load,
+    provider: &str,
+    mode: &str,
+    reading_rows: &[ReadingRow],
+    now: f64,
+) -> (Vec<Row>, bool) {
+    match load {
+        Load::Ready(inventory) if inventory.status == "ok" || inventory.status == "unsupported" => {
+            (rows_from_inventory(inventory, provider, now), false)
+        }
+        _ => {
+            let rows = rows_from_reading(reading_rows, now);
+            let last_reported = !rows.is_empty() && reading_stands_in_for_inventory(load, mode);
+            (rows, last_reported)
+        }
+    }
+}
+
+pub fn last_reported_words(reported_at: Option<&str>) -> String {
+    match reported_at {
+        Some(at) => format!("Last reported {at}"),
+        None => "Last reported, time unknown".into(),
+    }
+}
+
+pub const REPORTED_APART: &str = "Last reported at different times";
+
+fn sample_of(row: &Row) -> Option<(f64, &str)> {
+    row.sampled_at_ms
+        .zip(Some(row.sampled.trim()))
+        .filter(|(_, words)| !words.is_empty())
+}
+
+pub fn samples_differ(rows: &[Row]) -> bool {
+    rows.windows(2)
+        .any(|pair| sample_of(&pair[0]).map(|(at, _)| at) != sample_of(&pair[1]).map(|(at, _)| at))
+}
+
+pub fn last_reported_head(rows: &[Row]) -> String {
+    if samples_differ(rows) {
+        return REPORTED_APART.into();
+    }
+    last_reported_words(rows.first().and_then(sample_of).map(|(_, words)| words))
+}
+
+pub fn row_reported_words(row: &Row) -> String {
+    match sample_of(row) {
+        Some((_, words)) => format!("Reported {words}"),
+        None => "Reported, time unknown".into(),
+    }
+}
+
+pub fn last_reported_summary(rows: &[Row], mode: &str) -> String {
+    let (one, many) = match mode {
+        "zai-local" => ("reset pack", "reset packs"),
+        _ => ("rate-limit reset", "rate-limit resets"),
+    };
+    let c = counts_by(rows, |r| r.recorded);
+    if c.ready > 0 {
+        format!("{} left when last reported.", plural(c.ready, one, many))
+    } else if c.not_yet > 0 {
+        format!(
+            "{} saved, not usable yet, when last reported.",
+            plural(c.not_yet, one, many)
+        )
+    } else if c.unknown > 0 {
+        format!("No {one} AAC can use when last reported.")
+    } else if !rows.is_empty() {
+        format!("No {many} left when last reported.")
+    } else {
+        format!("No {many} listed.")
+    }
+}
+
+pub fn row_word(phase: Phase, last_reported: bool) -> &'static str {
+    match phase {
+        Phase::Ready if last_reported => "Last reported",
+        phase => phase.word(),
     }
 }
 
@@ -1004,29 +1117,235 @@ mod inventory_read_note_tests {
     }
 
     #[test]
-    fn unconfirmed_web_identity_keeps_public_rows_list_only_and_explains_why() {
-        let load = Load::Ready(Inventory {
-            status: "unavailable".into(),
-            reason: "identity-unconfirmed".into(),
+    fn unconfirmed_or_stale_claude_inventory_keeps_last_reported_rows_list_only() {
+        let reading = [ReadingRow {
+            key: "fixture".into(),
+            state: "ready".into(),
+            left: 2,
+            count: 2,
             ..Default::default()
-        });
-        let (text, bad) = inventory_read_note(&load, "claude").unwrap();
-        assert!(bad && text.contains("AAC couldn't confirm which account this is"));
-        let rows = rows_from_reading(
-            &[ReadingRow {
-                key: "fixture".into(),
+        }];
+        for (reason, expected) in [
+            (
+                "identity-unconfirmed",
+                "AAC couldn't confirm which account this is",
+            ),
+            (
+                "stale-inventory",
+                "AAC couldn't verify a fresh reset inventory",
+            ),
+        ] {
+            let load = Load::Ready(Inventory {
+                status: "unavailable".into(),
+                reason: reason.into(),
+                ..Default::default()
+            });
+            let (text, bad) = inventory_read_note(&load, "claude").unwrap();
+            assert!(bad && text.contains(expected));
+            let (rows, last_reported) = rows_for_load(&load, "claude", "claim", &reading, 0.);
+            assert!(last_reported);
+            assert_eq!(rows.len(), 1);
+            assert!(!rows[0].claimable && rows[0].grant_key.is_none());
+        }
+    }
+
+    #[test]
+    fn every_reset_provider_marks_reading_rows_that_stand_in_for_its_inventory() {
+        let reading = [
+            ReadingRow {
+                key: "ready".into(),
                 state: "ready".into(),
                 left: 2,
                 count: 2,
                 ..Default::default()
-            }],
+            },
+            ReadingRow {
+                key: "used".into(),
+                state: "used".into(),
+                left: 0,
+                count: 1,
+                ..Default::default()
+            },
+        ];
+        let unavailable = |reason: &str| {
+            Load::Ready(Inventory {
+                status: "unavailable".into(),
+                reason: reason.into(),
+                ..Default::default()
+            })
+        };
+        for (provider, mode, load) in [
+            ("claude", "claim", unavailable("stale-inventory")),
+            ("codex", "claim", unavailable("stale-inventory")),
+            ("codex", "claim", Load::Failed("offline".into())),
+            ("codex", "claim", Load::Loading),
+            ("zai", "zai", unavailable("reset-inventory-unavailable")),
+            ("zai", "zai", Load::Failed("offline".into())),
+        ] {
+            let (rows, last_reported) = rows_for_load(&load, provider, mode, &reading, 0.);
+            assert!(last_reported, "{provider} {load:?}");
+            let words: Vec<_> = rows
+                .iter()
+                .map(|row| row_word(row.phase, last_reported))
+                .collect();
+            assert_eq!(words, ["Last reported", "Used"], "{provider} {load:?}");
+            let lead = last_reported_summary(&rows, if mode == "zai" { "zai-local" } else { "" });
+            assert!(!lead.to_lowercase().contains("ready"), "{lead}");
+        }
+        for (provider, mode, load) in [
+            ("zai", "zai", unavailable("provider-read-only")),
+            ("qwen", "qwen", unavailable("x")),
+            ("cursor", "", Load::Idle),
+        ] {
+            let (_, last_reported) = rows_for_load(&load, provider, mode, &reading, 0.);
+            assert!(!last_reported, "{provider} {load:?}");
+        }
+        let ok = Load::Ready(Inventory {
+            status: "ok".into(),
+            ..Default::default()
+        });
+        assert!(!rows_for_load(&ok, "codex", "claim", &reading, 0.).1);
+        assert!(!rows_for_load(&ok, "zai", "zai", &reading, 0.).1);
+        assert!(!rows_for_load(&unavailable("stale-inventory"), "codex", "claim", &[], 0.).1);
+    }
+
+    #[test]
+    fn last_reported_heads_use_each_grants_own_sample() {
+        let grant = |key: &str, sampled_at_ms: Option<f64>, sampled: &str| ReadingRow {
+            key: key.into(),
+            state: "ready".into(),
+            left: 1,
+            count: 1,
+            sampled_at_ms,
+            sampled: sampled.into(),
+            ..Default::default()
+        };
+        let older = "Dec 2, 11:53 AM, 2h ago";
+        let newer = "Dec 2, 1:52 PM, 1m ago";
+        let same = rows_from_reading(
+            &[
+                grant("a", Some(1.0e12), older),
+                grant("b", Some(1.0e12), older),
+            ],
             0.,
         );
-        assert!(!rows.is_empty());
-        assert!(
-            rows.iter()
-                .all(|row| !row.claimable && row.grant_key.is_none())
+        assert_eq!(
+            last_reported_head(&same),
+            "Last reported Dec 2, 11:53 AM, 2h ago"
         );
+        assert!(!samples_differ(&same));
+        let apart = rows_from_reading(
+            &[
+                grant("a", Some(1.0e12), older),
+                grant("b", Some(1.0e12 + 7.2e6), newer),
+                grant("c", None, ""),
+            ],
+            0.,
+        );
+        assert_eq!(last_reported_head(&apart), REPORTED_APART);
+        let words: Vec<_> = apart.iter().map(row_reported_words).collect();
+        assert!(words.contains(&format!("Reported {older}")), "{words:?}");
+        assert!(words.contains(&format!("Reported {newer}")), "{words:?}");
+        assert!(
+            words.contains(&"Reported, time unknown".to_string()),
+            "{words:?}"
+        );
+        let unknown = rows_from_reading(&[grant("a", None, ""), grant("b", None, "")], 0.);
+        assert_eq!(last_reported_head(&unknown), "Last reported, time unknown");
+        assert_eq!(last_reported_words(None), "Last reported, time unknown");
+    }
+
+    #[test]
+    fn a_later_expiry_leaves_the_recorded_count_as_it_was_reported() {
+        let sampled = 1.0e12;
+        let hour = 3.6e6;
+        let grant = |key: &str, expires_at_ms: f64| ReadingRow {
+            key: key.into(),
+            state: "ready".into(),
+            left: 1,
+            count: 1,
+            expires_at_ms: Some(expires_at_ms),
+            sampled_at_ms: Some(sampled),
+            sampled: "Dec 2, 11:53 AM, 2h ago".into(),
+            ..Default::default()
+        };
+        let rows = rows_from_reading(
+            &[
+                grant("soon", sampled + hour),
+                grant("later", sampled + 30. * 24. * hour),
+            ],
+            sampled + 2. * hour,
+        );
+        assert_eq!(
+            rows.iter().map(|r| r.phase).collect::<Vec<_>>(),
+            [Phase::Ready, Phase::Expired]
+        );
+        assert_eq!(
+            last_reported_summary(&rows, ""),
+            "2 rate-limit resets left when last reported."
+        );
+        let expired_before = rows_from_reading(&[grant("gone", sampled - hour)], sampled + hour);
+        assert_eq!(
+            last_reported_summary(&expired_before, ""),
+            "No rate-limit resets left when last reported."
+        );
+    }
+
+    #[test]
+    fn last_reported_summaries_count_without_calling_anything_ready() {
+        let row = |phase, left| Row {
+            key: format!("{phase:?}"),
+            grant_key: None,
+            phase,
+            refills: String::new(),
+            note: String::new(),
+            unknown: false,
+            left,
+            count: left.max(1),
+            expires_at_ms: None,
+            claimable: false,
+            recorded: phase,
+            sampled_at_ms: None,
+            sampled: String::new(),
+        };
+        assert_eq!(
+            last_reported_summary(&[row(Phase::Ready, 2), row(Phase::Used, 0)], ""),
+            "2 rate-limit resets left when last reported."
+        );
+        assert_eq!(
+            last_reported_summary(&[row(Phase::Ready, 1)], "zai-local"),
+            "1 reset pack left when last reported."
+        );
+        assert_eq!(
+            last_reported_summary(&[row(Phase::NotYet, 1)], ""),
+            "1 rate-limit reset saved, not usable yet, when last reported."
+        );
+        assert_eq!(
+            last_reported_summary(&[row(Phase::Used, 0)], "zai-local"),
+            "No reset packs left when last reported."
+        );
+        assert_eq!(row_word(Phase::Ready, false), "Ready");
+        assert_eq!(row_word(Phase::Ready, true), "Last reported");
+        assert_eq!(row_word(Phase::Used, true), "Used");
+    }
+
+    #[test]
+    fn an_unread_claude_inventory_says_why_once() {
+        for reason in ["reset-inventory-unavailable", "", "fixture-unknown"] {
+            let load = Load::Ready(Inventory {
+                status: "unavailable".into(),
+                reason: reason.into(),
+                ..Default::default()
+            });
+            let (text, bad) = inventory_read_note(&load, "claude").unwrap();
+            assert!(bad);
+            assert_eq!(
+                text,
+                format!("{INVENTORY_UNREAD} Resets can't be used from here."),
+                "{reason}"
+            );
+            assert!(!text.to_lowercase().contains("usage"), "{text}");
+        }
     }
 
     #[test]
@@ -1817,18 +2136,15 @@ pub fn ResetsGroup(
     balances: Vec<aac_api::home::AmountView>,
 ) -> impl IntoView {
     let mode_c = mode.clone();
+    let mode_r = mode.clone();
     let no_reading_rows = reading_rows.is_empty();
     let rows = Memo::new(move |_| {
         let now = js_sys::Date::now();
         let provider = rc.provider.get();
-        rc.load.with(|l| match l {
-            Load::Ready(inv) if inv.status == "ok" || inv.status == "unsupported" => {
-                rows_from_inventory(inv, &provider, now)
-            }
-            _ => rows_from_reading(&reading_rows, now),
-        })
+        rc.load
+            .with(|load| rows_for_load(load, &provider, &mode_r, &reading_rows, now))
     });
-    let has_rows = move || rows.with(|r| !r.is_empty());
+    let has_rows = move || rows.with(|(rows, _)| !rows.is_empty());
     let mode_s = StoredValue::new(mode.clone());
     let zai_external = move || {
         mode_s.get_value() == "zai"
@@ -1838,8 +2154,11 @@ pub fn ResetsGroup(
     };
     let summary_v = move || {
         let mode = mode_s.get_value();
-        let (lead, rest) = rows.with(|r| {
+        let (lead, rest) = rows.with(|(r, last_reported)| {
             if mode != "zai" || zai_external() {
+                if *last_reported {
+                    return (last_reported_summary(r, &mode), String::new());
+                }
                 return summary(r, &mode, &day);
             }
             if r.is_empty()
@@ -1849,13 +2168,24 @@ pub fn ResetsGroup(
             {
                 return ("Z.ai reset packs.".into(), String::new());
             }
+            if *last_reported {
+                return (last_reported_summary(r, "zai-local"), String::new());
+            }
             summary(r, "zai-local", &day)
         });
         view! { <p class="fg-sum"><b>{lead}</b>{(!rest.is_empty()).then(|| format!(" {rest}"))}</p> }
     };
     let head = move || {
-        rows.with(|r| head_end(r))
-            .map(|(ready, tail)| view! { <span class="end"><b>{ready}</b>{tail}</span> })
+        rows.with(|(r, last_reported)| {
+            if *last_reported {
+                return (!r.is_empty()).then(|| {
+                    view! { <span class="end tnum">{last_reported_head(r)}</span> }.into_any()
+                });
+            }
+            head_end(r).map(|(ready, tail)| {
+                view! { <span class="end"><b>{ready}</b>{tail}</span> }.into_any()
+            })
+        })
     };
     // Why there are no buttons, when the rows came from the reading.
     let why = move || {
@@ -1908,7 +2238,7 @@ pub fn ResetsGroup(
             }
         })
     };
-    let ready_total = Memo::new(move |_| rows.with(|r| counts(r).ready));
+    let ready_total = Memo::new(move |_| rows.with(|(r, _)| counts(r).ready));
     let n_bal = balances.len();
     // An account with balances but no resets of any kind (Cursor credits, say) gets a plain balances group.
     let resets = !mode.is_empty() || !no_reading_rows;
@@ -1925,7 +2255,16 @@ pub fn ResetsGroup(
                 <table class="ft resets-table">
                     <thead><tr><th class="cap">"State"</th><th class="cap">"Refills"</th><th class="cap r">"Expires"</th></tr></thead>
                     <tbody>
-                        {move || rows.get().into_iter().map(|row| view! { <ResetRow rc=rc row=row ready_total=ready_total/> }).collect_view()}
+                        {move || {
+                            let (rows, last_reported) = rows.get();
+                            let apart = last_reported && samples_differ(&rows);
+                            rows.into_iter().map(|row| {
+                                let reported = apart.then(|| row_reported_words(&row));
+                                view! {
+                                    <ResetRow rc=rc row=row ready_total=ready_total last_reported=last_reported reported=reported/>
+                                }
+                            }).collect_view()
+                        }}
                     </tbody>
                 </table>
             })}
@@ -1947,7 +2286,13 @@ pub fn ResetsGroup(
 }
 
 #[component]
-fn ResetRow(rc: ResetCtx, row: Row, ready_total: Memo<u128>) -> impl IntoView {
+fn ResetRow(
+    rc: ResetCtx,
+    row: Row,
+    ready_total: Memo<u128>,
+    last_reported: bool,
+    reported: Option<String>,
+) -> impl IntoView {
     let spent = row.phase.spent();
     let now = js_sys::Date::now();
     let expires = row.expires_at_ms.map(when).filter(|s| !s.is_empty());
@@ -1968,8 +2313,9 @@ fn ResetRow(rc: ResetCtx, row: Row, ready_total: Memo<u128>) -> impl IntoView {
     let left = (row.left > 1).then(|| format!("{} left", row.left));
     view! {
         <tr class:spent=spent class:unknown=row.unknown data-probe=probe>
-            <td class="w">{row.phase.word()}{left.map(|t| view! { <small>{t}</small> })}</td>
-            <td>{row.refills.clone()}{(!row.note.is_empty()).then(|| view! { <small>{row.note.clone()}</small> })}</td>
+            <td class="w">{row_word(row.phase, last_reported)}{left.map(|t| view! { <small>{t}</small> })}</td>
+            <td>{row.refills.clone()}{(!row.note.is_empty()).then(|| view! { <small>{row.note.clone()}</small> })}
+                {reported.map(|words| view! { <small class="tnum" data-probe="reset-row-reported">{words}</small> })}</td>
             <td class="r nw">
                 {match expires { Some(t) => view! { <span>{t}</span> }.into_any(), None => view! { <span class="q3">"No expiry given"</span> }.into_any() }}
                 {until.map(|t| view! { <small>{t}</small> })}
@@ -2817,6 +3163,30 @@ mod tests {
                 rc.show(row, provider, false);
                 assert_eq!(rc.shows_claim_evidence(), shows, "{provider}");
             }
+        });
+    }
+
+    #[test]
+    fn an_unread_inventory_without_claims_adds_no_usage_sentence() {
+        Owner::new().with(|| {
+            let rc = ResetCtx::new();
+            rc.show("claude:one", "claude", false);
+            let unread = inv(
+                &r#"{"status":"unavailable","reason":"reset-inventory-unavailable","grants":[],
+                "canonicalAccountKey":"KEY","bindingRevision":"1",
+                "evidence":{"canonicalAccountKey":"KEY","revision":"1","latestAttempt":null,
+                "pendingAttempts":[],"claimTokens":{"untilMs":null,"tokenKeys":[]}}}"#
+                    .replace("KEY", &"7".repeat(64)),
+            );
+            rc.take("claude:one", unread, 1.);
+            assert_eq!(rc.said.get_untracked(), None);
+            assert!(rc.unresolved.get_untracked().blocks());
+            let (text, _) = rc
+                .load
+                .with_untracked(|l| inventory_read_note(l, "claude"))
+                .unwrap();
+            assert_eq!(text.matches("Resets can't be used from here.").count(), 1);
+            assert!(!text.contains("Usage is unavailable"));
         });
     }
 

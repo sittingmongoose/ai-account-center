@@ -102,6 +102,12 @@ pub struct ResetRow {
     /// When it expires, when the reading says.
     #[serde(serialize_with = "js_number")]
     pub expires_at_ms: Option<f64>,
+    #[allow(missing_docs)]
+    #[serde(serialize_with = "js_number")]
+    pub sampled_at_ms: Option<f64>,
+    #[allow(missing_docs)]
+    #[serde(deserialize_with = "nullable")]
+    pub sampled: String,
 }
 
 /// `detailsViewModel` in view-model.mjs: one account's Details panel.
@@ -202,9 +208,16 @@ mod tests {
             left: 2,
             count: 3,
             expires_at_ms: Some(1_764_633_600_000.0),
+            sampled_at_ms: Some(1_764_626_400_000.0),
+            sampled: "Dec 1, 10:00 PM, 2h ago".into(),
         };
         let text = serde_json::to_string(&row)?;
         assert!(text.contains("\"left\":2,\"count\":3,\"expiresAtMs\":1764633600000"));
+        assert!(
+            text.contains("\"sampledAtMs\":1764626400000,\"sampled\":\"Dec 1, 10:00 PM, 2h ago\"")
+        );
+        let back: ResetRow = serde_json::from_str(&text)?;
+        assert_eq!(back, row);
         Ok(())
     }
 }

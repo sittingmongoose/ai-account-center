@@ -278,9 +278,13 @@ fn refill_words(w: &Win) -> R<String> {
 pub fn reset_rows_of(account: Acc, windows: &[Win]) -> R<Vec<ResetRow>> {
     let provider = text(account.get("provider"));
     let id = text(account.get("id"));
+    let account_sample = valid_date(account.get("sampledAt"))?;
     let mut rows = Vec::new();
     for w in windows {
         let key = w.key().unwrap_or("");
+        let sampled_at_ms = valid_date(w.get("sampledAt"))?
+            .or(account_sample)
+            .map(|t| t as f64);
         if provider == "claude" {
             let Some(state) = claude_grant(key) else {
                 continue;
@@ -304,6 +308,8 @@ pub fn reset_rows_of(account: Acc, windows: &[Win]) -> R<Vec<ResetRow>> {
                 left,
                 count: 1.max(left).max(limit),
                 expires_at_ms: expires(w.get("expiresAt"))?,
+                sampled_at_ms,
+                sampled: String::new(),
             });
         } else if provider == "codex" && codex_banked(key) {
             let Some(left) = count(w.get("remaining")) else {
@@ -319,6 +325,8 @@ pub fn reset_rows_of(account: Acc, windows: &[Win]) -> R<Vec<ResetRow>> {
                 left,
                 count: left,
                 expires_at_ms: expires(w.get("expiresAt"))?,
+                sampled_at_ms,
+                sampled: String::new(),
             });
         } else if provider == "zai" {
             let Some(kind) = zai_pack(key) else {
@@ -339,6 +347,8 @@ pub fn reset_rows_of(account: Acc, windows: &[Win]) -> R<Vec<ResetRow>> {
                     left,
                     count: left,
                     expires_at_ms: expires(w.get("expiresAt"))?,
+                    sampled_at_ms,
+                    sampled: String::new(),
                 });
             }
             if let Some(used) = used.filter(|u| *u > 0) {
@@ -349,6 +359,8 @@ pub fn reset_rows_of(account: Acc, windows: &[Win]) -> R<Vec<ResetRow>> {
                     left: 0,
                     count: used,
                     expires_at_ms: None,
+                    sampled_at_ms,
+                    sampled: String::new(),
                 });
             }
         }
@@ -367,6 +379,14 @@ const READING_WORDS: [(&str, &str); 5] = [
     ("Refresh failed", "The last refresh failed."),
     ("Unavailable", "AAC has no reading for this account."),
 ];
+
+pub(crate) fn sample_words(cx: &Ctx, sampled: i64) -> R<String> {
+    Ok(format!(
+        "{}, {}",
+        cx.fmt.date_time(sampled)?,
+        cx.relative_ms(sampled)
+    ))
+}
 
 /// view-model.mjs `readingGroup`: when the reading was sampled, the status as the answer, then Read from and
 /// Profile (Fetched only when it differs from Sampled by more than 90 s).
@@ -405,11 +425,7 @@ pub fn reading_group(cx: &Ctx, account: Acc, profile: &str) -> R<FactGroup> {
     Ok(FactGroup {
         head: match sampled {
             None => "Never sampled".into(),
-            Some(sampled) => format!(
-                "{}, {}",
-                cx.fmt.date_time(sampled)?,
-                cx.relative_ms(sampled)
-            ),
+            Some(sampled) => sample_words(cx, sampled)?,
         },
         lead: format!("{status}."),
         rest: {
@@ -1085,6 +1101,29 @@ mod tests {
         assert_eq!(resets_mode("zai"), "zai");
         assert_eq!(resets_mode("qwen"), "qwen");
         assert_eq!(resets_mode("cursor"), "");
+    }
+
+    #[test]
+    fn a_retained_grant_keeps_its_own_sample_time() {
+        let account = json!({"id": "claude:one", "provider": "claude", "sampledAt": "2026-12-02T18:52:58.269Z", "windows": [
+            {"key": "reset_credit_available_grant_1", "kind": "balance", "remaining": 1, "limit": 1, "status": "cached", "sampledAt": "2026-12-02T16:53:58.269Z"},
+            {"key": "reset_credit_available_grant_2", "kind": "balance", "remaining": 1, "limit": 1}
+        ]});
+        let rows = reset_rows_of(acc(&account), &wins(&account)).expect("rows");
+        let at = |text: &str| parse_date(text).expect("date").expect("time") as f64;
+        assert_eq!(
+            rows.iter().map(|r| r.sampled_at_ms).collect::<Vec<_>>(),
+            vec![
+                Some(at("2026-12-02T16:53:58.269Z")),
+                Some(at("2026-12-02T18:52:58.269Z"))
+            ]
+        );
+        let unsampled = json!({"id": "claude:one", "provider": "claude", "windows": [
+            {"key": "reset_credit_available_grant_1", "kind": "balance", "remaining": 1, "limit": 1}
+        ]});
+        let rows = reset_rows_of(acc(&unsampled), &wins(&unsampled)).expect("rows");
+        assert_eq!(rows[0].sampled_at_ms, None);
+        assert!(rows[0].sampled.is_empty());
     }
 
     #[test]

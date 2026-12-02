@@ -5,8 +5,8 @@
 //! checks a second page, a reload, a sibling alias and navigation at the same point.
 use super::*;
 use reset_state::{
-    ACCOUNT_CHANGED_UNAVAILABLE, NEEDS_READ, OWN_SEND_WINDOW, PREPARING, STILL_UNCONFIRMED,
-    TOKENS_OUTSTANDING, UNANSWERED_SEND, USAGE_UNAVAILABLE, unanswered_answer,
+    ACCOUNT_CHANGED_UNAVAILABLE, EARLIER_RESULTS, NEEDS_READ, OWN_SEND_WINDOW, PREPARING,
+    STILL_UNCONFIRMED, TOKENS_OUTSTANDING, UNANSWERED_SEND, unanswered_answer,
 };
 
 const ROUTE: &str = "codex:fixture";
@@ -419,12 +419,16 @@ impl Model {
             return Some(s);
         }
         if let Some(changed) = self.failure {
-            let text = if changed {
-                ACCOUNT_CHANGED_UNAVAILABLE
-            } else {
-                USAGE_UNAVAILABLE
-            };
-            return Some(said(text, true, true));
+            if changed {
+                return Some(said(ACCOUNT_CHANGED_UNAVAILABLE, true, true));
+            }
+            if latest.is_some() {
+                return Some(said(EARLIER_RESULTS, true, true));
+            }
+            if self.tokens() {
+                return Some(said(TOKENS_OUTSTANDING, true, true));
+            }
+            return None;
         }
         if self.refresh {
             return Some(said(NEEDS_READ, true, true));

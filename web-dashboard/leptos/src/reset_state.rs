@@ -151,8 +151,8 @@ pub(super) const STILL_UNCONFIRMED: &str =
     "A reset claim on this account is still unconfirmed. Check it before using another.";
 pub(super) const ACCOUNT_CHANGED_UNAVAILABLE: &str =
     "Account changed; usage unavailable. Check again before using a reset.";
-pub(super) const USAGE_UNAVAILABLE: &str =
-    "Usage is unavailable. Earlier claim results are in history; check again before using a reset.";
+pub(super) const EARLIER_RESULTS: &str =
+    "Earlier claim results are in history; check again before using a reset.";
 pub(super) fn unanswered_answer(reason: Option<&str>) -> String {
     format!(
         "{}AAC could not confirm the answer to your latest reset request. Earlier claim results are in history; check again.",
@@ -563,11 +563,16 @@ impl AccountState {
             })
         };
         if let Some(changed) = self.source_failure {
-            return plain_bad(if changed {
-                ACCOUNT_CHANGED_UNAVAILABLE
-            } else {
-                USAGE_UNAVAILABLE
-            });
+            if changed {
+                return plain_bad(ACCOUNT_CHANGED_UNAVAILABLE);
+            }
+            if self.latest().is_some() {
+                return plain_bad(EARLIER_RESULTS);
+            }
+            if self.token_deadline().is_some() {
+                return plain_bad(TOKENS_OUTSTANDING);
+            }
+            return None;
         }
         if self.refresh_required || self.read_after_ms.is_some() || self.snapshot.is_none() {
             return plain_bad(NEEDS_READ);
