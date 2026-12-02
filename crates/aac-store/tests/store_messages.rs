@@ -168,6 +168,137 @@ fn messages_do_not_change_hour_totals() {
 }
 
 #[test]
+fn cross_day_reads_only_the_requested_computer_and_tool() {
+    let engine = open(&temp_dir("msg-cross-day"));
+    let first = T0 + 40 * D;
+    let last = first + 2 * D;
+    let read = last + H;
+    let middle = first + D;
+    let mut other_computer = complete(read, vec![cell(middle, 100)], vec![message(middle, KEY_1, 100, 0)]);
+    other_computer["computer"] = json!("mac");
+    let mut other_tool = complete(read, vec![cell(middle, 200)], vec![message(middle, KEY_2, 200, 0)]);
+    other_tool["tool"] = json!("claude");
+    let own = complete(
+        read,
+        vec![cell(first, 10), cell(last, 20)],
+        vec![message(first, KEY_1, 10, 0), message(last, KEY_2, 20, 0)],
+    );
+    let result = ingest(&engine, vec![own, other_computer, other_tool]);
+    assert_eq!(result["accepted"], 3, "{result}");
+    let kept = messages(&engine, first, last);
+    let totals = activity::hour_totals(&engine, "ubuntu", "codex", (first / H) as u32, (last / H) as u32).unwrap();
+    assert_eq!(
+        (
+            kept.iter()
+                .map(|m| m["inputTokens"].as_u64().unwrap())
+                .collect::<Vec<_>>(),
+            totals
+        ),
+        (
+            vec![10, 20],
+            activity::HourTotals {
+                cells: 2,
+                tokens: 30,
+                messages: 2
+            }
+        ),
+    );
+}
+
+#[test]
+fn a_message_label_never_reorders_the_hour_rows_or_their_dictionaries() {
+    let plain = open(&temp_dir("msg-order-plain"));
+    let with_messages = open(&temp_dir("msg-order-rich"));
+    let read = T0 + 40 * D;
+    let hour = read - H;
+    let mut early_message = message(hour, KEY_1, 5, 0);
+    early_message["modelRaw"] = json!("model-z");
+    let mut model_a = cell(hour, 100);
+    model_a["modelRaw"] = json!("model-a");
+    let mut model_z = cell(hour, 200);
+    model_z["modelRaw"] = json!("model-z");
+    let read_bytes = |store: &Engine| {
+        serde_json::to_vec(&call(store, "activityRange", json!({ "fromMs": hour, "toMs": read }))).unwrap()
+    };
+    let mut second = complete(read + 60_000, vec![model_a, model_z], vec![]);
+    second["kind"] = json!("backfill");
+    for (engine, messages) in [(&plain, vec![]), (&with_messages, vec![early_message])] {
+        assert_eq!(
+            ingest(engine, vec![complete(read, vec![cell(hour, 7)], messages)])["accepted"],
+            1
+        );
+        assert_eq!(ingest(engine, vec![second.clone()])["accepted"], 1);
+    }
+    assert_eq!(read_bytes(&plain), read_bytes(&with_messages));
+}
+
+#[test]
+fn a_legacy_day_close_and_readings_retirement_preserve_ledgered_messages() {
+    use aac_store::engine::{Config, LogId, Projector};
+    use aac_store::error::Result;
+    use aac_store::event::Event;
+    use aac_store::log::Finding;
+    use redb::WriteTransaction;
+
+    // The rollback projector can read hours and close their day, but does not know the
+    // message event. A version change makes it replay just as an older binary would.
+    struct HoursOnly;
+    impl Projector for HoursOnly {
+        fn name(&self) -> &'static str {
+            "activity"
+        }
+        fn version(&self) -> u32 {
+            0
+        }
+        fn reads(&self, _: LogId) -> bool {
+            true
+        }
+        fn apply(&self, txn: &WriteTransaction, log: LogId, event: &Event) -> Result<Vec<Finding>> {
+            if event.event_type == "activity.messages" {
+                return Ok(Vec::new());
+            }
+            activity::ActivityProjector.apply(txn, log, event)
+        }
+        fn reset(&self, txn: &WriteTransaction) -> Result<()> {
+            activity::ActivityProjector.reset(txn)
+        }
+    }
+
+    // Test both replay with the readings present (the old close used to erase the message)
+    // and replay after their retirement (a message must never depend on those segments).
+    for retire in [false, true] {
+        let dir = temp_dir("msg-rollback");
+        let engine = open(&dir);
+        let read = T0 + 40 * D;
+        let hour = read - H;
+        let report = complete(read, vec![cell(hour, 31)], vec![message(hour, KEY_1, 31, 0)]);
+        assert_eq!(ingest(&engine, vec![report])["messages"], 1);
+        let rows = range_rows(&engine, hour, hour);
+        engine.close().unwrap();
+        drop(engine);
+
+        let old = Engine::open(&dir, Config::default(), vec![Box::new(HoursOnly)]).unwrap();
+        assert!(messages(&old, hour, hour).is_empty());
+        let closed = activity::close_days(&old, read + 80 * H).unwrap();
+        assert_eq!(closed["closed"].as_array().unwrap().len(), 1);
+        if retire {
+            let mut logs = old.lock_logs();
+            logs.readings.seal().unwrap();
+            let start = logs.readings.manifest().segments.last().unwrap().start_seq;
+            assert!(!logs.readings.retire_through(start).unwrap().is_empty());
+        }
+        old.close().unwrap();
+        drop(old);
+
+        let engine = open(&dir);
+        assert_eq!(range_rows(&engine, hour, hour), rows);
+        let kept = messages(&engine, hour, hour);
+        assert_eq!(kept.len(), 1, "readings retired: {retire}");
+        assert_eq!(kept[0]["key"], KEY_1);
+    }
+}
+
+#[test]
 fn malformed_messages_refuse_the_whole_report() {
     let dir = temp_dir("msg-refuse");
     let engine = open(&dir);
