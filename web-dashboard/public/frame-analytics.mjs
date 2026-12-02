@@ -638,14 +638,19 @@ export function createFrameAnalytics({
       fetching = true;
       renderFresh();
     }
+    // Superseded (or gone) while the dashboard read was in flight: this refresh's view request
+    // would only be discarded by the generation check below, so it is never sent (Neon L2).
+    const stale = () => gen !== generation || gone();
     let result;
     if (force) {
       await readSide(true, true);
+      if (stale()) { fetching = false; return; }
       result = await analytics();
     } else if (side) {
       // The view is composed with the dashboard (its hidden accounts and providers), so its read lands
       // first: composing beside it would send the previous dashboard and draw its rows (M4).
       await readSide(false, announce);
+      if (stale()) { fetching = false; return; }
       result = await analytics();
     } else {
       result = await analytics();
@@ -724,9 +729,10 @@ export function createFrameAnalytics({
       void readSide(false).then(() => {
         if (gen !== generation || !shown || stopped) return;
         // the dashboard just read hides or shows accounts the held answer was not composed with:
-        // compose again instead of redrawing its rows (M4)
+        // compose again instead of redrawing its rows (M4), with the dashboard just read beside
+        // it, so it is not read a second time (Neon L2)
         if (dashboardDirty || dashboardViewKey(dashboard) !== answerDashboardKey) {
-          void refresh();
+          void refresh(false, 'static', { side: false });
           return;
         }
         render();
