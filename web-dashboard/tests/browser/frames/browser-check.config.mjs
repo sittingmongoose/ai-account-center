@@ -5,6 +5,7 @@
 import path from 'node:path';
 import fs from 'node:fs';
 import os from 'node:os';
+import { checkRequestFailures } from '../request-failures.mjs';
 
 export default async (ctx) => {
   const leptos = path.resolve(ctx.configDir, '..', '..', '..', 'leptos');
@@ -31,7 +32,11 @@ export default async (ctx) => {
     viewport: { width: 1440, height: 900 },
     isolate: true,
     // The fixture server has no /ws: the page's hint socket retrying is expected.
-    consoleErrors: { fail: true, allow: [/WebSocket.*(?:failed|handshake)/i, /logins/] },
-    failedRequests: { fail: true, allow: [/\/api\/status\/files\/.*\.(mp4|webm)\b/, /\/api\/accounts\/logins(?:\/delivery)?\b/] },
+    consoleErrors: { fail: true, allow: [/WebSocket.*(?:failed|handshake)/i] },
+    failedRequests: { fail: true },
+    beforeEach: checkRequestFailures('net::ERR_ABORTED', [
+      '/api/status/files/keyboard-controls.mp4',
+      '/api/status/files/option-b.mp4',
+    ]),
   };
 };

@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { checkRequestFailures } from '../request-failures.mjs';
 export default (ctx) => {
   const repo = path.resolve(ctx.configDir, '..', '..', '..');
   const nativeName = process.platform === 'win32' ? 'ai-account-center.exe' : 'ai-account-center';
@@ -56,6 +57,7 @@ export default (ctx) => {
       if (s) fs.rmSync(s.home, { recursive: true, force: true });
     },
     consoleErrors: { fail: false }, // hostile content is expected to generate CSP refusals
-    failedRequests: { fail: true, allow: [/\/api\/private\b/] },
+    failedRequests: { fail: true },
+    beforeEach: checkRequestFailures('csp', ['/api/private']),
   };
 };
