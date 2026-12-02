@@ -193,14 +193,47 @@ fn messages_paused_key(host: &str, tool: &str) -> String {
     format!("live/scanner-messages-paused/{host}/{tool}")
 }
 
+/// Count elements in a JSON array without allocating or decoding any element.
+fn json_array_len(bytes: &[u8]) -> serde_json::Result<usize> {
+    struct SeqLen;
+    impl<'de> serde::de::Visitor<'de> for SeqLen {
+        type Value = usize;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a JSON array")
+        }
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(
+            self,
+            mut seq: A,
+        ) -> std::result::Result<usize, A::Error> {
+            let mut count = 0usize;
+            while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {
+                count += 1;
+            }
+            Ok(count)
+        }
+    }
+    let mut de = serde_json::Deserializer::from_slice(bytes);
+    let len = serde::Deserializer::deserialize_seq(&mut de, SeqLen)?;
+    de.end()?;
+    Ok(len)
+}
+
 /// True when `(host, tool)`'s message outbox is under back-pressure (at cap, or paused and still
 /// at or above `MESSAGES_LOW_WATER`).
 pub(super) fn messages_backpressured(store: &Engine, host: &str, tool: &str) -> Result<bool> {
-    let paused = analytics_cache::get(store, &messages_paused_key(host, tool))?.is_some();
-    let count = analytics_cache::get(store, &messages_key(host, tool))?
-        .map(|bytes| serde_json::from_slice::<Vec<StagedMessage>>(&bytes))
-        .transpose()?
-        .map_or(0, |messages| messages.len());
+    let paused_key = messages_paused_key(host, tool);
+    let outbox_key = messages_key(host, tool);
+    let keys = [paused_key.clone(), outbox_key.clone()];
+    let mut paused = false;
+    let mut count = 0usize;
+    analytics_cache::read_each(store, &keys, |key, bytes| {
+        if key == paused_key {
+            paused = true;
+        } else if key == outbox_key {
+            count = json_array_len(bytes)?;
+        }
+        Ok(())
+    })?;
     Ok(count >= MAX_MESSAGES || (paused && count >= MESSAGES_LOW_WATER))
 }
 
@@ -1190,8 +1223,9 @@ struct Plan {
 /// `kind`: hours and file metadata still commit, while message cursors never advance past
 /// un-staged records.
 fn keep_old_message_cursor(kind: &str, saved: Print, old: Option<&Print>) -> Print {
+    let zero = RawValue::from_string("0".into()).expect("zero");
     let Some(old) = old.filter(|print| print.is_object()) else {
-        return saved.without("msgThrough").without("msgHead");
+        return saved.with("msgThrough", &zero).without("msgHead");
     };
     let old_fields = old.fields();
     let Some(old_through) = old_fields.msg_through.filter(|v| v.get() != "null") else {
@@ -1227,7 +1261,7 @@ fn keep_old_message_cursor(kind: &str, saved: Print, old: Option<&Print>) -> Pri
     if grew_same_head {
         saved.with("msgThrough", old_through).without("msgHead")
     } else {
-        saved.without("msgThrough").without("msgHead")
+        saved.with("msgThrough", &zero).without("msgHead")
     }
 }
 
@@ -3604,5 +3638,65 @@ mod tests {
             scan_print::settled(&kept_pre66.fields(), cutoff),
             "real pre-66 print must remain eligible to settle: {pre66_val}"
         );
+    }
+
+    #[test]
+    fn json_array_len_and_messages_backpressured_count_without_decoding_elements() {
+        assert_eq!(json_array_len(b"[]").expect("empty"), 0);
+        assert_eq!(
+            json_array_len(br#"[{"a":1},{"b":[2,3]},{"c":"x"}]"#).expect("3"),
+            3
+        );
+        assert!(json_array_len(b"{}").is_err());
+        assert!(json_array_len(b"[] trailing").is_err());
+
+        let home = tempfile::tempdir().expect("fixture home");
+        let store = fixture_store(home.path());
+        assert!(!messages_backpressured(&store, "fixture", "codex").expect("absent"));
+
+        // Non-StagedMessage JSON elements prove messages_backpressured counts the array without
+        // decoding StagedMessage structs.
+        let make_array = |n: usize| {
+            let mut out = String::with_capacity(n * 2 + 2);
+            out.push('[');
+            for i in 0..n {
+                if i > 0 {
+                    out.push(',');
+                }
+                out.push('0');
+            }
+            out.push(']');
+            out.into_bytes()
+        };
+        analytics_cache::put(
+            &store,
+            &messages_key("fixture", "codex"),
+            &make_array(MESSAGES_LOW_WATER),
+        )
+        .expect("put low-water");
+        assert!(
+            !messages_backpressured(&store, "fixture", "codex").expect("unpaused at low-water")
+        );
+        analytics_cache::put(&store, &messages_paused_key("fixture", "codex"), b"1")
+            .expect("set paused");
+        assert!(messages_backpressured(&store, "fixture", "codex").expect("paused at low-water"));
+
+        analytics_cache::put(
+            &store,
+            &messages_key("fixture", "codex"),
+            &make_array(MESSAGES_LOW_WATER - 1),
+        )
+        .expect("put below low-water");
+        assert!(
+            !messages_backpressured(&store, "fixture", "codex").expect("paused below low-water")
+        );
+
+        analytics_cache::put(
+            &store,
+            &messages_key("fixture", "codex"),
+            &make_array(MAX_MESSAGES),
+        )
+        .expect("put at cap");
+        assert!(messages_backpressured(&store, "fixture", "codex").expect("at cap"));
     }
 }

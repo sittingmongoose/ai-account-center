@@ -832,7 +832,15 @@ impl Collector {
         };
         if self.messages_cut {
             let Some(offset) = self.msg_cursor.remove(&(kind.to_string(), key.to_string())) else {
-                // The cap was reached before this file's first message: it stays unsent.
+                // The cap was reached before this file emitted a message: keep it unsent with a
+                // headless cursor (0 if it had none) so it cannot settle and look like a pre-66
+                // print before its messages are sent.
+                self.set_pending(kind, key, |print| {
+                    if print.msg_through.is_none() {
+                        print.msg_through = Some(0);
+                    }
+                    print.msg_head = None;
+                });
                 return;
             };
             // A capped send's cursor is a decoded offset, which no raw head can confirm; the

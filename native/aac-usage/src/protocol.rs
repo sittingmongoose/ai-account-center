@@ -744,7 +744,7 @@ impl ScanAnswer {
                 if let Some(offset) = omitted.get(&(kind.as_str(), file.as_str())) {
                     // Offset-based readers resume inclusively. A headless cursor also tells
                     // the scanner to revisit this file when its bytes have not changed.
-                    print.msg_through = *offset;
+                    print.msg_through = Some(offset.unwrap_or(0));
                     print.msg_head = None;
                 }
             }
@@ -756,11 +756,12 @@ impl ScanAnswer {
             return bounded;
         }
         // The hour-only body can be right at the limit. If it has no room for even the cut
-        // marker, publish the hours alone and let the next pass re-read the messages.
+        // marker, publish the hours alone and let the next pass re-read the messages. Keep a
+        // headless cursor so freshly read files cannot settle like pre-66 prints.
         self.messages_wanted = false;
         for (_, data) in &mut self.kinds {
             for print in data.fingerprints.fresh.values_mut() {
-                print.msg_through = None;
+                print.msg_through = Some(0);
                 print.msg_head = None;
             }
         }
