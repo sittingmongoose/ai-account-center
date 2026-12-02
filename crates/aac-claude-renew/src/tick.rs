@@ -1169,7 +1169,9 @@ mod tests {
     fn a_renewal_warning_stays_when_the_failing_profile_reads_unreadable() {
         // R24 M1: the failing twin's `claude auth status --json` prints nothing this run, so
         // its row carries no account. The reading overwrites the saved owner, and the profile
-        // must still count as this account's: it was not read ok, so the warning stays.
+        // must still count as this account's: it was not read ok, so the warning stays. R25 M1:
+        // that must still hold on the NEXT run, after the erased address went through
+        // state.json - the account a profile belongs to is sticky across address-less readings.
         let world = Arc::new(Mutex::new(World {
             renewed: true,
             twin: true,
@@ -1218,6 +1220,86 @@ mod tests {
             Some("renewal_failing"),
             "the failing profile was not read ok this run"
         );
+        // The state this run saved, loaded back as the next scheduled run loads it, then the
+        // twin reads unreadable again: the warning must still stand (R25 M1's repro).
+        let saved = serde_json::to_string(&st).expect("the state saves as state.json does");
+        let mut st: State = serde_json::from_str(&saved).expect("the saved state loads");
+        tick(
+            &cfg(),
+            &mut st,
+            &deps,
+            Some(("windows", "party")),
+            false,
+            false,
+        );
+        assert_eq!(world.lock().expect("lock").logins, 0);
+        assert_eq!(
+            st.profiles["windows/aaa"].state.as_deref(),
+            Some("not_signed_in"),
+            "the twin still reads unreadable on the second run"
+        );
+        assert_eq!(
+            st.accounts["p@x.party"].needs.as_deref(),
+            Some("renewal_failing"),
+            "second tick: the twin still reads unreadable"
+        );
+    }
+
+    #[test]
+    fn a_state_file_without_an_owner_loads_and_keeps_its_warning() {
+        // R25 M1 migration: a state.json written before the sticky owner existed names each
+        // profile's account only by its last-read address. It must load, and the account must
+        // survive the twin's unreadable readings from then on.
+        let world = Arc::new(Mutex::new(World {
+            renewed: true,
+            twin: true,
+            twin_unreadable: true,
+            ..World::default()
+        }));
+        let fake = Fake(world.clone());
+        let log = |_: &str| {};
+        let now = || NOW;
+        let deps = Deps {
+            remote: &fake,
+            now: &now,
+            log: &log,
+            waits: fast(),
+            local: None,
+        };
+        let old = format!(
+            r#"{{"version":1,"profiles":{{
+                "windows/party":{{"email":"p@x.party","failures":3}},
+                "windows/aaa":{{"email":"p@x.party","failures":3}}
+            }},"accounts":{{
+                "p@x.party":{{"needs":"renewal_failing","needsHow":"by hand","needsSince":{}}}
+            }}}}"#,
+            NOW - HOUR_MS
+        );
+        let mut st: State =
+            serde_json::from_str(&old).expect("a state file without an owner loads");
+        assert_eq!(
+            st.profiles["windows/aaa"].email.as_deref(),
+            Some("p@x.party"),
+            "the old file's addresses load"
+        );
+        for run in 1..=2 {
+            tick(
+                &cfg(),
+                &mut st,
+                &deps,
+                Some(("windows", "party")),
+                false,
+                false,
+            );
+            assert_eq!(
+                st.accounts["p@x.party"].needs.as_deref(),
+                Some("renewal_failing"),
+                "run {run}: the twin still reads unreadable"
+            );
+            let saved = serde_json::to_string(&st).expect("the state saves");
+            st = serde_json::from_str(&saved).expect("the saved state loads");
+        }
+        assert_eq!(world.lock().expect("lock").logins, 0);
     }
 
     #[test]
