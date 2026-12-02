@@ -6,8 +6,8 @@ server). Each note says what happened, why, and what to do.
 ## Size and build
 - **Download:** the Status page is about 0.8 MB of WebAssembly, 0.18 MB brotli, against 36.7 MB (3.7 MB brotli) for
   the Slint canvas UI. About 90% of a release build is the `name` custom section (function names): strip it after
-  wasm-bindgen (`build/strip-names.cjs`). Don't use `strip = true` in Cargo: it also drops `target_features`, and
-  wasm-bindgen then can't tell which WebAssembly features are on.
+  wasm-bindgen. The Rust build uses `aac_xtask::ui::strip_names` and preserves other custom sections.
+  Keep Cargo's `strip` setting off so wasm-bindgen can read the `target_features` section.
 - **Build time:** about 1.5 min for a clean release build on the VM, 25-75 s incremental. CSS changes need no build.
 - **Cargo config is inherited:** a crate picks up `.cargo/config.toml` rustflags from parent folders (cargo joins the
   arrays). While the Slint crate sat one level up, its `+tail-call,+simd128` reached this crate; ours turns both off
