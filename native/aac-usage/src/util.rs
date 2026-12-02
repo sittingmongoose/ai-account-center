@@ -191,6 +191,9 @@ pub struct Print {
     pub file_identity: Option<String>,
     pub append_state: Option<Value>,
     pub optional_root: Option<bool>,
+    pub msg_ids: Option<Value>,
+    pub msg_copies: Option<bool>,
+    pub msg_future_after: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -262,6 +265,9 @@ impl Print {
             file_identity: None,
             append_state: None,
             optional_root: None,
+            msg_ids: None,
+            msg_copies: None,
+            msg_future_after: None,
         }
     }
 
@@ -323,6 +329,15 @@ impl Print {
             map.insert("msgHead".into(), Value::from(head.clone()));
         } else if let Some(prefix) = &self.codex_message_prefix {
             map.insert("msgHead".into(), json!(prefix));
+        }
+        if let Some(ids) = &self.msg_ids {
+            map.insert("msgIds".into(), ids.clone());
+        }
+        if let Some(copies) = self.msg_copies {
+            map.insert("msgCopies".into(), Value::from(copies));
+        }
+        if let Some(after) = self.msg_future_after {
+            map.insert("msgFutureAfter".into(), Value::from(after));
         }
         if let Some(count) = self.unreadable_records {
             map.insert("unreadableRecords".into(), Value::from(count));
@@ -440,6 +455,15 @@ impl serde::Serialize for Print {
             map.serialize_entry("msgHead", head)?;
         } else if let Some(prefix) = &self.codex_message_prefix {
             map.serialize_entry("msgHead", prefix)?;
+        }
+        if let Some(ids) = &self.msg_ids {
+            map.serialize_entry("msgIds", ids)?;
+        }
+        if let Some(copies) = self.msg_copies {
+            map.serialize_entry("msgCopies", &copies)?;
+        }
+        if let Some(after) = self.msg_future_after {
+            map.serialize_entry("msgFutureAfter", &after)?;
         }
         if let Some(count) = self.unreadable_records {
             map.serialize_entry("unreadableRecords", &count)?;

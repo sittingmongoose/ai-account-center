@@ -826,33 +826,70 @@ struct Group {
     stamp: f64,
     quality: u8,
     tokens: [u64; 4],
-    id: String,
-    id_stamp: f64,
-    id_undated: bool,
+    ids: Vec<String>,
 }
 
-fn identity_order(left: &Group, right: &Group) -> std::cmp::Ordering {
-    left.id
-        .is_empty()
-        .cmp(&right.id.is_empty())
-        .then_with(|| left.id_undated.cmp(&right.id_undated))
-        .then_with(|| {
-            if left.id_undated {
-                std::cmp::Ordering::Equal
-            } else {
-                left.id_stamp.total_cmp(&right.id_stamp)
-            }
-        })
-        .then_with(|| left.id.cmp(&right.id))
+fn message_key(unit: &str) -> String {
+    util::sha256_hex(format!("aac-msg-v1:antigravity:{unit}").as_bytes())[..16].to_string()
 }
 
-fn step_id(keys: &[String]) -> String {
-    for field in ["antigravity:11:", "antigravity:12:", "antigravity:7:"] {
-        if let Some(id) = keys.iter().filter(|key| key.starts_with(field)).min() {
-            return id.clone();
-        }
+#[derive(Default)]
+struct KeyLedger {
+    sent: BTreeMap<String, i64>,
+    pinned: BTreeMap<String, (String, i64)>,
+}
+
+impl KeyLedger {
+    fn from_prior(raw: Option<&serde_json::value::RawValue>) -> KeyLedger {
+        let Some(value) = raw.and_then(|raw| serde_json::from_str::<serde_json::Value>(raw.get()).ok()) else {
+            return KeyLedger::default();
+        };
+        let sent = value["sent"]
+            .as_object()
+            .map(|sent| {
+                sent.iter()
+                    .filter_map(|(key, at)| Some((key.clone(), at.as_i64()?)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let pinned = value["pinned"]
+            .as_object()
+            .map(|pinned| {
+                pinned
+                    .iter()
+                    .filter_map(|(from, entry)| {
+                        Some((from.clone(), (entry[0].as_str()?.to_string(), entry[1].as_i64()?)))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        KeyLedger { sent, pinned }
     }
-    keys.iter().min().cloned().unwrap_or_default()
+
+    fn to_value(&self) -> serde_json::Value {
+        serde_json::json!({
+            "sent": self.sent,
+            "pinned": self
+                .pinned
+                .iter()
+                .map(|(from, (to, at))| (from.clone(), serde_json::json!([to, at])))
+                .collect::<serde_json::Map<String, serde_json::Value>>(),
+        })
+    }
+
+    fn key_for(&self, ids: &[String]) -> String {
+        let keys: Vec<String> = ids.iter().map(|id| message_key(id)).collect();
+        if let Some((to, _)) = keys.iter().find_map(|key| self.pinned.get(key)) {
+            return to.clone();
+        }
+        let smallest = keys[0].clone();
+        if self.sent.contains_key(&smallest) {
+            return smallest;
+        }
+        keys.into_iter()
+            .find(|key| self.sent.contains_key(key))
+            .unwrap_or(smallest)
+    }
 }
 
 /// Python's `_collect_antigravity`.
@@ -888,7 +925,11 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
         return if state.unreadable > 0 { "error" } else { "ok" };
     }
     let storekey = util::filekey("antigravity", home);
-    let current = store_print(&state.files);
+    let mut current = store_print(&state.files);
+    current.msg_ids = collector
+        .prior_print("antigravity", &storekey)
+        .and_then(|prior| prior.extra("msgIds"))
+        .and_then(|raw| serde_json::from_str(raw.get()).ok());
     let unchanged = util::same_prior_print(collector.prior_print("antigravity", &storekey), &current)
         && !collector.store_messages_unsent("antigravity", &storekey);
     collector
@@ -999,22 +1040,14 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
             (groups[a].stamp, groups[a].quality)
         };
         let tokens: [u64; 4] = std::array::from_fn(|i| groups[a].tokens[i].max(groups[b].tokens[i]));
-        let identity = if identity_order(&groups[a], &groups[b]).is_le() {
-            a
-        } else {
-            b
-        };
-        let (id, id_stamp, id_undated) = (
-            groups[identity].id.clone(),
-            groups[identity].id_stamp,
-            groups[identity].id_undated,
-        );
+        let mut ids = std::mem::take(&mut groups[b].ids);
+        ids.append(&mut groups[a].ids);
+        ids.sort();
+        ids.dedup();
         let source_size = groups[b].size;
         let target = &mut groups[a];
         target.tokens = tokens;
-        target.id = id;
-        target.id_stamp = id_stamp;
-        target.id_undated = id_undated;
+        target.ids = ids;
         target.model = model;
         target.session = first_session;
         target.stamp = best_stamp;
@@ -1035,9 +1068,14 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
                 stamp: candidate.stamp,
                 quality: candidate.quality,
                 tokens: candidate.tokens,
-                id: step_id(&candidate.keys),
-                id_stamp: candidate.stamp,
-                id_undated: candidate.quality == 0,
+                ids: candidate
+                    .keys
+                    .iter()
+                    .min()
+                    .filter(|id| !id.is_empty())
+                    .cloned()
+                    .into_iter()
+                    .collect(),
             });
             for key in &candidate.keys {
                 if let Some(existing) = identities.get(key).copied() {
@@ -1048,9 +1086,15 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
         }
     }
     let mut unnamed: HashMap<String, u64> = HashMap::new();
+    let ledger = KeyLedger::from_prior(
+        collector
+            .prior_print("antigravity", &storekey)
+            .and_then(|prior| prior.extra("msgIds")),
+    );
     struct PendingMessage {
         epoch_ms: i64,
         key: String,
+        smallest: Option<String>,
         session: Option<String>,
         model: String,
         tokens: [u64; 4],
@@ -1095,7 +1139,7 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
         }
         collector.note_session("antigravity", &group.session, None);
         if collector.messages_wanted {
-            let unit = if group.id.is_empty() {
+            let (key, smallest) = if group.ids.is_empty() {
                 let base = format!(
                     "a:{}|{epoch_ms}|{model}|[{}, {}, {}, {}]",
                     group.session, tokens[0], tokens[1], tokens[2], tokens[3]
@@ -1103,14 +1147,14 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
                 let ordinal = unnamed.entry(base.clone()).or_default();
                 let unit = format!("{base}|{ordinal}");
                 *ordinal += 1;
-                unit
+                (message_key(&unit), None)
             } else {
-                group.id.clone()
+                (ledger.key_for(&group.ids), Some(message_key(&group.ids[0])))
             };
-            let key = util::sha256_hex(format!("aac-msg-v1:antigravity:{unit}").as_bytes())[..16].to_string();
             pending.push(PendingMessage {
                 epoch_ms,
                 key,
+                smallest,
                 session: session_key,
                 model,
                 tokens,
@@ -1129,7 +1173,8 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
     };
     let mut mark = floor;
     let mut complete = true;
-    if collector.messages_wanted && collector.capture.is_none() {
+    let mut sent: Vec<(String, Option<String>, i64)> = Vec::new();
+    if collector.messages_wanted && collector.capture.is_none() && state.unreadable == 0 {
         for message in pending {
             if message.epoch_ms < floor {
                 continue;
@@ -1138,7 +1183,7 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
             collector.message(
                 "antigravity",
                 &storekey,
-                message.key,
+                message.key.clone(),
                 message.epoch_ms,
                 message.session.as_deref(),
                 &message.model,
@@ -1152,6 +1197,7 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
                 break;
             }
             mark = mark.max(message.epoch_ms);
+            sent.push((message.key, message.smallest, message.epoch_ms));
         }
     }
     collector.agy_unreadable = state.unreadable;
@@ -1160,6 +1206,33 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
     }
     if state.unreadable == 0 {
         let next_mark = if complete { mark.max(prior_mark) } else { mark };
+        if !sent.is_empty() {
+            let keep_from = next_mark.saturating_sub(Collector::STORE_RESUME_LOOKBACK_MS);
+            let mut next = KeyLedger {
+                sent: ledger.sent.into_iter().filter(|(_, at)| *at >= keep_from).collect(),
+                pinned: ledger
+                    .pinned
+                    .into_iter()
+                    .filter(|(_, (_, at))| *at >= collector.min_date_ms)
+                    .collect(),
+            };
+            for (key, smallest, at) in sent {
+                if let Some(smallest) = smallest.filter(|smallest| *smallest != key) {
+                    next.pinned.insert(smallest, (key.clone(), at));
+                }
+                if at >= keep_from {
+                    next.sent.insert(key, at);
+                }
+            }
+            let ids = next.to_value();
+            if let Some(print) = collector
+                .pending
+                .get_mut("antigravity")
+                .and_then(|prints| prints.get_mut(&storekey))
+            {
+                print.msg_ids = Some(ids);
+            }
+        }
         collector.note_store_message_mark("antigravity", &storekey, next_mark.max(0) as u64, complete);
         collector.confirm_file("antigravity", &storekey);
     }

@@ -1274,8 +1274,13 @@ fn keep_old_message_cursor(kind: &str, saved: Print, old: Option<&Print>) -> Pri
     };
     let saved_fields = saved.fields();
     let same = scan_print::same_file(&old_fields, &saved_fields);
-    if same || kind == "cursor" {
-        let with_through = saved.with("msgThrough", old_through);
+    let cursor_head_checked =
+        kind == "cursor" && old_fields.msg_head.is_some_and(|v| v.get() != "null");
+    if same || cursor_head_checked {
+        let mut with_through = saved.with("msgThrough", old_through);
+        if let Some(old_future) = old_fields.msg_future_after.filter(|v| v.get() != "null") {
+            with_through = with_through.with("msgFutureAfter", old_future);
+        }
         return match old_fields.msg_head.filter(|v| v.get() != "null") {
             Some(old_head) => with_through.with("msgHead", old_head),
             None => with_through.without("msgHead"),
@@ -3630,6 +3635,56 @@ mod tests {
             scan_print::settled(&kept_pre66.fields(), cutoff),
             "real pre-66 print must remain eligible to settle: {pre66_val}"
         );
+    }
+
+    #[test]
+    fn refused_cursor_revision_keeps_a_cursor_only_with_a_head_the_reader_checks() {
+        let make_print = |value: Value| Print::from_value(&value);
+        let revised = make_print(json!({
+            "size": 4096,
+            "mtimeMs": 90,
+            "head": "schema",
+            "tail": "tail-revised",
+            "readThrough": 3,
+            "msgThrough": 4,
+            "msgHead": "tail-revised",
+            "msgFutureAfter": 900
+        }));
+        let old_headed = make_print(json!({
+            "size": 4096,
+            "mtimeMs": 80,
+            "head": "schema",
+            "tail": "tail-sent",
+            "readThrough": 3,
+            "msgThrough": 4,
+            "msgHead": "tail-sent",
+            "msgFutureAfter": 500
+        }));
+        let headed =
+            keep_old_message_cursor("cursor", revised.clone(), Some(&old_headed)).to_value();
+        assert_eq!(headed["msgThrough"], json!(4), "{headed}");
+        assert_eq!(headed["msgHead"], json!("tail-sent"), "{headed}");
+        assert_eq!(
+            headed["msgFutureAfter"],
+            json!(500),
+            "runs that matured in the refused pass are sent again: {headed}"
+        );
+
+        let old_headless = make_print(json!({
+            "size": 4096,
+            "mtimeMs": 80,
+            "head": "schema",
+            "tail": "tail-sent",
+            "readThrough": 3,
+            "msgThrough": 3
+        }));
+        let headless = keep_old_message_cursor("cursor", revised, Some(&old_headless)).to_value();
+        assert_eq!(
+            headless["msgThrough"],
+            json!(0),
+            "a revised store with an unchecked cursor is sent again: {headless}"
+        );
+        assert!(headless.get("msgHead").is_none(), "{headless}");
     }
 
     #[test]

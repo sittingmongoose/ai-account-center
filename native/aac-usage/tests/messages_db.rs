@@ -1400,3 +1400,439 @@ fn antigravity_linked_copy_in_an_earlier_sorting_database_keeps_the_published_ke
         "a linked copy found earlier in the walk keeps the published key: {second}"
     );
 }
+
+fn agy_copy(step_at: Option<u64>, record: Option<&[u8]>, call: &[u8]) -> Vec<u8> {
+    let mut usage = [
+        field_number(2, 100),
+        field_number(3, 20),
+        field_number(5, 30),
+        field_bytes(7, call),
+    ]
+    .concat();
+    if let Some(record) = record {
+        usage.extend(field_bytes(11, record));
+    }
+    let mut meta = [
+        field_bytes(24, &field_bytes(12, b"claude-opus-4-6")),
+        field_bytes(9, &usage),
+    ]
+    .concat();
+    if let Some(at) = step_at {
+        meta.extend(field_bytes(8, &field_number(1, at)));
+    }
+    meta
+}
+
+fn agy_conversation(path: &Path, trajectory: Option<u64>) -> Connection {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let conn = Connection::open(path).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE steps (idx INTEGER, metadata BLOB);
+        CREATE TABLE trajectory_metadata_blob (data BLOB);",
+    )
+    .unwrap();
+    if let Some(at) = trajectory {
+        conn.execute(
+            "INSERT INTO trajectory_metadata_blob VALUES (?1)",
+            [field_bytes(2, &field_number(1, at))],
+        )
+        .unwrap();
+    }
+    conn
+}
+
+fn agy_step(conn: &Connection, idx: i64, meta: Vec<u8>) {
+    conn.execute("INSERT INTO steps VALUES (?1, ?2)", rusqlite::params![idx, meta])
+        .unwrap();
+}
+
+fn agy_key(record: &str) -> String {
+    key16(&format!("aac-msg-v1:antigravity:antigravity:{record}"))
+}
+
+fn agy_hour() -> u64 {
+    (UNIX_EPOCH.elapsed().unwrap().as_secs() / 3600 - 3) * 3600
+}
+
+fn agy_dir(home: &Path) -> std::path::PathBuf {
+    home.join(".gemini/antigravity/conversations")
+}
+
+fn sent_keys(answer: &Value) -> Vec<String> {
+    messages(answer)
+        .iter()
+        .map(|m| m["key"].as_str().unwrap_or("").to_string())
+        .collect()
+}
+
+#[test]
+fn antigravity_untimed_copy_with_only_the_call_id_keeps_the_published_key() {
+    let home = tempfile::tempdir().unwrap();
+    let hour = agy_hour();
+    let conn = agy_conversation(&agy_dir(home.path()).join("conv.db"), Some(hour));
+    agy_step(
+        &conn,
+        1,
+        agy_copy(Some(hour + 300), Some(b"step-rec-a"), b"shared-call"),
+    );
+    let first = scan(home.path(), &["antigravity"], None, true);
+    assert_eq!(sent_keys(&first), vec![agy_key("11:step-rec-a")], "{first}");
+
+    agy_step(&conn, 2, agy_copy(None, None, b"shared-call"));
+    let next = scan(home.path(), &["antigravity"], Some(&first), true);
+    assert!(
+        sent_keys(&next).iter().all(|key| *key == agy_key("11:step-rec-a")),
+        "an untimed copy that shares only the call id keeps the published key: {next}"
+    );
+    assert!(messages(&next).iter().all(|m| m["at"] == (hour + 300) * 1000), "{next}");
+}
+
+#[test]
+fn antigravity_later_copy_with_the_same_time_and_a_smaller_id_keeps_the_published_key() {
+    let home = tempfile::tempdir().unwrap();
+    let hour = agy_hour();
+    let conn = agy_conversation(&agy_dir(home.path()).join("conv.db"), None);
+    agy_step(&conn, 1, agy_copy(Some(hour + 110), Some(b"rec-z"), b"shared-call"));
+    let first = scan(home.path(), &["antigravity"], None, true);
+    assert_eq!(sent_keys(&first), vec![agy_key("11:rec-z")], "{first}");
+
+    agy_step(&conn, 2, agy_copy(Some(hour + 110), Some(b"rec-a"), b"shared-call"));
+    let second = scan(home.path(), &["antigravity"], Some(&first), true);
+    assert!(
+        sent_keys(&second).iter().all(|key| *key == agy_key("11:rec-z")),
+        "a same-time copy with a smaller id keeps the published key: {second}"
+    );
+
+    agy_step(&conn, 3, agy_copy(Some(hour + 200), Some(b"rec-other"), b"other-call"));
+    let third = scan(home.path(), &["antigravity"], Some(&second), true);
+    let keys = sent_keys(&third);
+    assert!(keys.contains(&agy_key("11:rec-other")), "{third}");
+    assert!(
+        !keys.contains(&agy_key("11:rec-a")),
+        "the pinned key holds on later scans: {third}"
+    );
+}
+
+#[test]
+fn antigravity_later_copy_dated_earlier_keeps_the_published_key() {
+    let home = tempfile::tempdir().unwrap();
+    let hour = agy_hour();
+    let dir = agy_dir(home.path());
+    let original = agy_conversation(&dir.join("z-original.db"), None);
+    agy_step(&original, 1, agy_copy(Some(hour + 110), Some(b"rec-a"), b"shared-call"));
+    drop(original);
+    let first = scan(home.path(), &["antigravity"], None, true);
+    assert_eq!(sent_keys(&first), vec![agy_key("11:rec-a")], "{first}");
+
+    let copy = agy_conversation(&dir.join("a-copy.db"), None);
+    agy_step(&copy, 1, agy_copy(Some(hour + 80), Some(b"rec-z"), b"shared-call"));
+    drop(copy);
+    let next = scan(home.path(), &["antigravity"], Some(&first), true);
+    assert!(
+        sent_keys(&next).iter().all(|key| *key == agy_key("11:rec-a")),
+        "an earlier-dated copy found later keeps the published key: {next}"
+    );
+}
+
+#[test]
+fn antigravity_dated_copy_after_a_file_time_original_keeps_the_published_key() {
+    let home = tempfile::tempdir().unwrap();
+    let hour = agy_hour();
+    let dir = agy_dir(home.path());
+    let original_path = dir.join("z-original.db");
+    let original = agy_conversation(&original_path, None);
+    agy_step(&original, 1, agy_copy(None, Some(b"rec-a"), b"shared-call"));
+    drop(original);
+    fs::File::options()
+        .write(true)
+        .open(&original_path)
+        .unwrap()
+        .set_modified(UNIX_EPOCH + std::time::Duration::from_secs(hour + 60))
+        .unwrap();
+    let first = scan(home.path(), &["antigravity"], None, true);
+    assert_eq!(sent_keys(&first), vec![agy_key("11:rec-a")], "{first}");
+
+    let copy = agy_conversation(&dir.join("a-copy.db"), None);
+    agy_step(&copy, 1, agy_copy(Some(hour + 90), Some(b"rec-z"), b"shared-call"));
+    drop(copy);
+    let next = scan(home.path(), &["antigravity"], Some(&first), true);
+    assert!(
+        sent_keys(&next).iter().all(|key| *key == agy_key("11:rec-a")),
+        "a dated copy of a file-time record keeps the published key: {next}"
+    );
+}
+
+#[test]
+fn antigravity_keys_match_the_smallest_id_rule_already_published() {
+    let home = tempfile::tempdir().unwrap();
+    let hour = agy_hour();
+    let dir = agy_dir(home.path());
+    let conn = agy_conversation(&dir.join("conv-b.db"), None);
+    agy_step(&conn, 1, agy_copy(Some(hour + 60), Some(b"rec-z"), b"call-b"));
+    agy_step(&conn, 2, agy_copy(Some(hour + 90), Some(b"rec-a"), b"call-b"));
+    drop(conn);
+    let first = scan(home.path(), &["antigravity"], None, true);
+    assert_eq!(
+        sent_keys(&first),
+        vec![agy_key("11:rec-a")],
+        "the released rule's key, so an upgrade sends no second key: {first}"
+    );
+
+    let mut released = first.clone();
+    if let Some(prints) = released["kinds"]["antigravity"]["fingerprints"].as_object_mut() {
+        for print in prints.values_mut() {
+            if let Some(print) = print.as_object_mut() {
+                print.remove("msgIds");
+            }
+        }
+    }
+    let unrelated = agy_conversation(&dir.join("conv-unrelated.db"), None);
+    agy_step(&unrelated, 1, agy_copy(Some(hour + 600), Some(b"rec-c"), b"call-c"));
+    drop(unrelated);
+    let upgraded = scan(home.path(), &["antigravity"], Some(&released), true);
+    let keys = sent_keys(&upgraded);
+    assert!(keys.contains(&agy_key("11:rec-c")), "{upgraded}");
+    assert!(
+        !keys.contains(&agy_key("11:rec-z")),
+        "a merged group keeps the released key after an upgrade: {upgraded}"
+    );
+}
+
+#[test]
+fn antigravity_key_ledger_holds_only_the_resume_window() {
+    let home = tempfile::tempdir().unwrap();
+    let hour = agy_hour();
+    let conn = agy_conversation(&agy_dir(home.path()).join("conv.db"), None);
+    agy_step(&conn, 1, agy_copy(Some(hour + 60), Some(b"rec-old"), b"call-old"));
+    agy_step(&conn, 2, agy_copy(Some(hour + 7200), Some(b"rec-new"), b"call-new"));
+    drop(conn);
+    let first = scan(home.path(), &["antigravity"], None, true);
+    assert_eq!(sent_keys(&first).len(), 2, "{first}");
+    let ledgers: Vec<Vec<String>> = first["kinds"]["antigravity"]["fingerprints"]
+        .as_object()
+        .unwrap()
+        .values()
+        .filter_map(|print| print["msgIds"]["sent"].as_object())
+        .map(|sent| sent.keys().cloned().collect())
+        .collect();
+    assert_eq!(ledgers, vec![vec![agy_key("11:rec-new")]], "{first}");
+}
+
+#[test]
+fn antigravity_better_time_across_an_hour_keeps_the_key() {
+    let home = tempfile::tempdir().unwrap();
+    let boundary = agy_hour() + 3600;
+    let conn = agy_conversation(&agy_dir(home.path()).join("conv.db"), Some(boundary - 10));
+    agy_step(&conn, 1, agy_copy(None, Some(b"rec-a"), b"shared-call"));
+    let first = scan(home.path(), &["antigravity"], None, true);
+    assert_eq!(sent_keys(&first), vec![agy_key("11:rec-a")], "{first}");
+    assert_eq!(messages(&first)[0]["at"], (boundary - 10) * 1000);
+
+    agy_step(&conn, 2, agy_copy(Some(boundary + 10), Some(b"rec-z"), b"shared-call"));
+    let next = scan(home.path(), &["antigravity"], Some(&first), true);
+    assert_eq!(sent_keys(&next), vec![agy_key("11:rec-a")], "{next}");
+    assert_eq!(messages(&next)[0]["at"], (boundary + 10) * 1000, "{next}");
+}
+
+fn cursor_store_at(home: &Path, project: &str, rowid: bool) -> std::path::PathBuf {
+    let db = home.join(format!(".cursor/projects/{project}/sdk-agent-store/store/index.db"));
+    fs::create_dir_all(db.parent().unwrap()).unwrap();
+    let table = if rowid {
+        "CREATE TABLE runs (run_id TEXT, agent_id TEXT, model TEXT, started_at TEXT,
+          finished_at TEXT, usage_json TEXT);"
+    } else {
+        "CREATE TABLE runs (run_id TEXT PRIMARY KEY, agent_id TEXT, model TEXT, started_at TEXT,
+          finished_at TEXT, usage_json TEXT) WITHOUT ROWID;"
+    };
+    Connection::open(&db).unwrap().execute_batch(table).unwrap();
+    db
+}
+
+fn cursor_runs(db: &Path, count: i64, start_ms: i64) {
+    let mut connection = Connection::open(db).unwrap();
+    let tx = connection.transaction().unwrap();
+    {
+        let mut insert = tx
+            .prepare("INSERT INTO runs VALUES (?1, 'agent-one', 'fixture-model', ?2, ?2, ?3)")
+            .unwrap();
+        for i in 0..count {
+            insert
+                .execute(rusqlite::params![
+                    format!("run-{i:05}"),
+                    util::iso_from_ms(start_ms + i * 1000),
+                    cursor_usage(10),
+                ])
+                .unwrap();
+        }
+    }
+    tx.commit().unwrap();
+}
+
+#[test]
+fn cursor_surviving_copy_is_sent_after_the_original_store_drops_the_run() {
+    let home = tempfile::tempdir().unwrap();
+    let original = cursor_store_at(home.path(), "a-original", true);
+    let copy = cursor_store_at(home.path(), "b-copy", true);
+    let now = now_ms();
+    cursor_run(&original, "shared-run", now - 2 * 3_600_000, 100);
+    cursor_run(&original, "keeper-run", now - 2 * 3_600_000 + 1000, 50);
+    cursor_run(&copy, "shared-run", now - 2 * 3_600_000, 160);
+    let first = scan(home.path(), &["cursor"], None, true);
+    assert_eq!(messages(&first).len(), 2, "{first}");
+
+    Connection::open(&original)
+        .unwrap()
+        .execute("DELETE FROM runs WHERE run_id = 'shared-run'", [])
+        .unwrap();
+    cursor_run(&copy, "fresh-run", now - 3_600_000, 30);
+    let second = scan(home.path(), &["cursor"], Some(&first), true);
+    let third = scan(home.path(), &["cursor"], Some(&second), true);
+    let later: Vec<Value> = messages(&second).into_iter().chain(messages(&third)).collect();
+    let shared = key16("aac-msg-v1:cursor:shared-run");
+    assert!(
+        later
+            .iter()
+            .any(|m| m["key"] == shared.as_str() && m["i"].as_u64() == Some(160)),
+        "the surviving copy's run is sent once the original drops it: {later:?}"
+    );
+    assert!(
+        later
+            .iter()
+            .any(|m| m["key"] == key16("aac-msg-v1:cursor:fresh-run").as_str()),
+        "{later:?}"
+    );
+    assert!(messages(&third).is_empty(), "steady state is quiet: {third}");
+}
+
+#[test]
+fn cursor_revised_store_with_an_old_cursor_sends_the_revised_run() {
+    let home = cursor_home();
+    let db = cursor_db(home.path());
+    let now = now_ms();
+    cursor_run(&db, "run-one", now - 3 * 3_600_000, 100);
+    cursor_run(&db, "run-two", now - 3 * 3_600_000 + 1000, 200);
+    cursor_run(&db, "run-three", now - 3 * 3_600_000 + 2000, 300);
+    let first = scan(home.path(), &["cursor"], None, true);
+    assert_eq!(messages(&first).len(), 3, "{first}");
+
+    Connection::open(&db)
+        .unwrap()
+        .execute(
+            "UPDATE runs SET run_id = 'run-two-b', usage_json = ?1 WHERE run_id = 'run-two'",
+            [cursor_usage(800)],
+        )
+        .unwrap();
+    let revised = scan(home.path(), &["cursor"], Some(&first), true);
+    let mut refused = revised.clone();
+    let old = first["kinds"]["cursor"]["fingerprints"].clone();
+    if let Some(prints) = refused["kinds"]["cursor"]["fingerprints"].as_object_mut() {
+        for (key, print) in prints.iter_mut() {
+            print["msgThrough"] = old[key]["msgThrough"].clone();
+            print["msgHead"] = old[key]["msgHead"].clone();
+        }
+    }
+    let after = scan(home.path(), &["cursor"], Some(&refused), true);
+    let revised_key = key16("aac-msg-v1:cursor:run-two-b");
+    assert!(
+        messages(&after).iter().any(|m| m["key"] == revised_key.as_str()),
+        "a cursor saved without proof of its sent rows does not skip the revised run: {after}"
+    );
+}
+
+fn page_through(home: &Path, pages: usize) -> (Vec<usize>, std::collections::BTreeSet<String>) {
+    let mut counts = Vec::new();
+    let mut keys = std::collections::BTreeSet::new();
+    let mut prior: Option<Value> = None;
+    for _ in 0..pages {
+        let answer = scan(home, &["cursor"], prior.as_ref(), true);
+        counts.push(messages(&answer).len());
+        keys.extend(sent_keys(&answer));
+        prior = Some(answer);
+    }
+    (counts, keys)
+}
+
+#[test]
+fn cursor_without_rowid_store_past_the_cap_continues() {
+    let home = tempfile::tempdir().unwrap();
+    let db = cursor_store_at(home.path(), "project", false);
+    cursor_runs(&db, 20_003, now_ms() - 24 * 3_600_000);
+    let (counts, keys) = page_through(home.path(), 3);
+    assert_eq!(counts, vec![20_000, 3, 0], "an unchanged WITHOUT ROWID store pages on");
+    assert_eq!(keys.len(), 20_003);
+}
+
+#[test]
+fn cursor_without_rowid_store_appended_between_pages_continues() {
+    let home = tempfile::tempdir().unwrap();
+    let db = cursor_store_at(home.path(), "project", false);
+    cursor_runs(&db, 20_003, now_ms() - 24 * 3_600_000);
+    let first = scan(home.path(), &["cursor"], None, true);
+    assert_eq!(messages(&first).len(), 20_000);
+    cursor_run(&db, "a-late-1", now_ms() - 3_600_000, 10);
+    cursor_run(&db, "a-late-2", now_ms() - 3_500_000, 10);
+    let second = scan(home.path(), &["cursor"], Some(&first), true);
+    assert_eq!(
+        messages(&second).len(),
+        5,
+        "runs added with ids that sort first still page on: {}",
+        messages(&second).len()
+    );
+    let third = scan(home.path(), &["cursor"], Some(&second), true);
+    assert_eq!(messages(&third).len(), 0);
+}
+
+#[test]
+fn cursor_store_with_a_future_dated_run_past_the_cap_continues() {
+    let home = tempfile::tempdir().unwrap();
+    let db = cursor_store_at(home.path(), "project", true);
+    cursor_run(&db, "run-future", now_ms() + 2 * 24 * 3_600_000, 10);
+    cursor_runs(&db, 20_003, now_ms() - 24 * 3_600_000);
+    let (counts, keys) = page_through(home.path(), 3);
+    assert_eq!(counts, vec![20_000, 3, 0], "a future-dated run does not stop paging");
+    assert_eq!(keys.len(), 20_003);
+}
+
+fn cursor_bounded_scan(home: &Path, prior: Option<&Value>, cap: usize) -> Value {
+    let fingerprints = prior
+        .map(|answer| json!({"cursor": answer["kinds"]["cursor"]["fingerprints"]}))
+        .unwrap_or_else(|| json!({}));
+    let body = json!({
+        "kinds": ["cursor"], "minDateMs": 0, "deadlineMs": 60000, "presence": false,
+        "messages": true, "fingerprints": fingerprints,
+    });
+    let ask = protocol::parse_request(body.to_string().as_bytes()).unwrap();
+    let env = Env::from([
+        ("HOME".into(), home.to_string_lossy().into_owned()),
+        ("PATH".into(), String::new()),
+    ]);
+    serde_json::from_slice(&protocol::scan_persistent_bounded_bytes(ask, home, &env, cap)).unwrap()
+}
+
+#[test]
+fn cursor_copy_of_a_run_dropped_by_the_fallback_is_sent_after_the_original_loses_it() {
+    let home = tempfile::tempdir().unwrap();
+    let original = cursor_store_at(home.path(), "a-original", true);
+    let copy = cursor_store_at(home.path(), "b-copy", true);
+    let now = now_ms();
+    cursor_run(&original, "shared-run", now - 2 * 3_600_000, 100);
+    cursor_run(&original, "keeper-run", now - 2 * 3_600_000 + 1000, 50);
+    cursor_run(&copy, "shared-run", now - 2 * 3_600_000, 100);
+    let fallback = cursor_bounded_scan(home.path(), None, 1);
+    assert!(fallback.get("messages").is_none(), "hours-only fallback: {fallback}");
+
+    Connection::open(&original)
+        .unwrap()
+        .execute("DELETE FROM runs WHERE run_id = 'shared-run'", [])
+        .unwrap();
+    let second = scan(home.path(), &["cursor"], Some(&fallback), true);
+    let third = scan(home.path(), &["cursor"], Some(&second), true);
+    let later: Vec<Value> = messages(&second).into_iter().chain(messages(&third)).collect();
+    assert!(
+        later
+            .iter()
+            .any(|m| m["key"] == key16("aac-msg-v1:cursor:shared-run").as_str()),
+        "the copy is sent once the original no longer holds the run: {later:?}"
+    );
+    assert!(messages(&third).is_empty(), "steady state is quiet: {third}");
+}

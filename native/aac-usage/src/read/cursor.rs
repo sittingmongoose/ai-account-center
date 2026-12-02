@@ -204,6 +204,7 @@ fn run_id(run: &[Sql], cutoff: i64) -> Option<RunId> {
 struct SeenRuns {
     committed: HashSet<RunId>,
     store: Vec<RunId>,
+    lost_proof: bool,
 }
 
 impl SeenRuns {
@@ -301,19 +302,19 @@ fn emit_run(
     run: &[Sql],
     message: MessageTo<'_>,
     offset: Option<u64>,
-) {
+) -> bool {
     let at = run_time(&run[3], &run[4]);
     if run[10] == Sql::Integer(2) && at.is_none_or(|at| at >= collector.min_date_ms) {
         unreadable.record(at);
     }
     let Some(id) = run_id(run, collector.min_date_ms) else {
-        return;
+        return false;
     };
     if !runs_seen.insert(id) {
-        return;
+        return true;
     }
     let (Sql::Text(run_id), Sql::Text(agent_id)) = (&run[0], &run[1]) else {
-        return;
+        return false;
     };
     let numbers: Vec<Option<u64>> = run[5..9].iter().map(sqlite::count).collect();
     let total = match &run[9] {
@@ -322,18 +323,18 @@ fn emit_run(
     };
     let (Some(input), Some(output), Some(read), Some(write)) = (numbers[0], numbers[1], numbers[2], numbers[3]) else {
         unreadable.record(at);
-        return;
+        return false;
     };
     let Some(split) = tokens(input, output, read, write, total) else {
         unreadable.record(at);
-        return;
+        return false;
     };
     let Some(epoch_ms) = at else {
         unreadable.record(at);
-        return;
+        return false;
     };
     let Some(hour) = util::hour_label(epoch_ms, collector.now_ms) else {
-        return;
+        return false;
     };
     let model = util::clean_model(Some(&Value::String(
         sqlite::text(&run[2]).unwrap_or_else(|| "unknown-cursor-model".into()),
@@ -341,7 +342,7 @@ fn emit_run(
     .unwrap_or_else(|| "unknown-cursor-model".into());
     collector.add("cursor", filekey, &model, None, &hour, split, 0.0);
     if collector.row_cap {
-        return;
+        return false;
     }
     let session_key = util::session_key("cursor", Some(agent_id));
     if !collector.sadd_range(
@@ -356,14 +357,14 @@ fn emit_run(
         1,
     ) {
         collector.row_cap = true;
-        return;
+        return false;
     }
     let cwd = agents.entry(agent_id.clone()).or_default();
     if collector.capture_cwd && cwd.is_none() {
         *cwd = sqlite::text(&run[11]);
     }
     if matches!(message, MessageTo::Skip) {
-        return;
+        return false;
     }
     let held = HeldMessage {
         key: util::sha256_hex(format!("aac-msg-v1:cursor:{run_id}").as_bytes())[..16].to_string(),
@@ -378,6 +379,7 @@ fn emit_run(
         MessageTo::Hold(list) => list.push(held),
         MessageTo::Skip => {}
     }
+    false
 }
 
 struct Resume {
@@ -431,6 +433,13 @@ fn read_delta(
     let (join, creation) = store.schema(collector.capture_cwd, collector.messages_wanted).ok()??;
     let creation = creation?;
     if !prior.head_eq(&creation) {
+        return None;
+    }
+    if !store.has_rowid()
+        || prior.msg_future_after().is_some()
+        || (collector.messages_wanted
+            && !(prior.msg_through() == Some(through.saturating_add(1)) && prior.msg_head().is_some()))
+    {
         return None;
     }
     let end = i64::try_from(through).ok()?;
@@ -521,10 +530,19 @@ fn read_full(
     budget: &mut ReadBudget,
     same_store_set: bool,
 ) -> bool {
-    match read_full_attempt(collector, db, key, agents, seen, budget, same_store_set) {
+    let copies_exposed = seen.lost_proof
+        && collector
+            .prior_print("cursor", key)
+            .is_some_and(|prior| prior.msg_copies());
+    let allow_msg_resume = same_store_set && !copies_exposed;
+    match read_full_attempt(collector, db, key, agents, seen, budget, allow_msg_resume) {
         ReadFull::Ok => true,
-        ReadFull::Failed => false,
+        ReadFull::Failed => {
+            seen.lost_proof = true;
+            false
+        }
         ReadFull::RetryFromZero => {
+            seen.lost_proof = true;
             matches!(
                 read_full_attempt(collector, db, key, agents, seen, budget, false),
                 ReadFull::Ok
@@ -597,8 +615,15 @@ fn read_full_attempt(
                 });
             let mut prefix_held = None;
             let mut prefix = Prefix::default();
-            let mut seal = creation.is_some();
-            store.rows(join, seal, Bound::Unbounded, |rowid, row| {
+            let seal = creation.is_some();
+            let has_rowid = store.has_rowid();
+            let future_limit = collector.now_ms.saturating_add(3_600_000);
+            let matured_after = marked
+                .and_then(|_| collector.prior_print("cursor", key))
+                .and_then(|prior| prior.msg_future_after());
+            let mut future_seen = false;
+            let mut copies = false;
+            store.rows(join, has_rowid, Bound::Unbounded, |rowid, row| {
                 budget.note()?;
                 if pending_check.is_some_and(|end| rowid > end || !seal) {
                     pending_check = None;
@@ -612,14 +637,17 @@ fn read_full_attempt(
                     prefix.note(rowid, row)?;
                 }
                 let run = run_of(row)?;
-                seal &= run_time(&run[3], &run[4]).is_none_or(|at| at <= collector.now_ms.saturating_add(3_600_000));
+                let at = run_time(&run[3], &run[4]);
+                future_seen |= at.is_some_and(|at| at > future_limit);
+                let matured = matured_after.is_some_and(|after| at.is_some_and(|at| at > after && at <= future_limit));
                 let msg_offset = (seal && rowid >= 0).then_some(rowid as u64);
                 let message = match withheld.as_mut() {
+                    _ if matured => MessageTo::Send,
                     Some(withheld) => withheld.target(msg_offset),
                     None if msg_from == 0 || msg_offset.is_none_or(|off| off >= msg_from) => MessageTo::Send,
                     None => MessageTo::Skip,
                 };
-                emit_run(
+                copies |= emit_run(
                     collector,
                     key,
                     &mut store_agents,
@@ -634,10 +662,11 @@ fn read_full_attempt(
                 }
                 if pending_check == Some(rowid) {
                     pending_check = None;
+                    let digest = prefix.digest();
                     let held = seal
-                        && collector
-                            .prior_print("cursor", key)
-                            .is_some_and(|prior| prior.tail_eq(&prefix.digest()));
+                        && collector.prior_print("cursor", key).is_some_and(|prior| {
+                            prior.tail_eq(&digest) && prior.msg_head().is_none_or(|head| head.eq_str(&digest))
+                        });
                     prefix_held = Some(held);
                     if !held {
                         msg_from = 0;
@@ -654,6 +683,11 @@ fn read_full_attempt(
                     withheld.release(collector, key, false);
                 }
             }
+            if !(same_msgs || prefix_held == Some(true)) {
+                seen.lost_proof = true;
+            }
+            store.print.msg_copies = copies.then_some(true);
+            store.print.msg_future_after = future_seen.then_some(future_limit);
             if let Some(creation) = creation.filter(|_| seal) {
                 store.print.head = creation;
                 finish_print(&mut store.print, prefix, collector.min_date_ms, None);
@@ -662,6 +696,7 @@ fn read_full_attempt(
                         prior.tail_eq(&store.print.tail)
                             && prior.read_through()
                                 == store.print.progress.as_ref().and_then(|progress| progress.through)
+                            && prior.msg_head().is_none_or(|head| head.eq_str(&store.print.tail))
                     });
                     if !verified {
                         resume_mismatch = true;
@@ -859,10 +894,13 @@ pub fn collect(collector: &mut Collector, home: &Path, extra: &[PathBuf]) -> &'s
         } else {
             "same"
         });
-        for delta in deltas {
+        for mut delta in deltas {
             let mut unreadable = sqlite::unreadable_before(collector, "cursor", &delta.key);
+            let mut copies = collector
+                .prior_print("cursor", &delta.key)
+                .is_some_and(|prior| prior.msg_copies());
             for run in delta.runs {
-                emit_run(
+                copies |= emit_run(
                     collector,
                     &delta.key,
                     &mut agents,
@@ -879,6 +917,7 @@ pub fn collect(collector: &mut Collector, home: &Path, extra: &[PathBuf]) -> &'s
                 }
             }
             seen.finish_store(true);
+            delta.print.msg_copies = copies.then_some(true);
             publish_print(collector, &delta.key, delta.print, &unreadable);
         }
     } else {

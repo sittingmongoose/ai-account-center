@@ -186,8 +186,12 @@ impl Store {
         } else {
             "NULL FROM runs r"
         };
-        if self.connection.prepare("SELECT _rowid_ FROM runs LIMIT 0").is_err() {
-            return Ok(Some((join, None)));
+        if !self.has_rowid() {
+            hash.update(b"without-rowid");
+            return Ok(Some((
+                join,
+                Some(CompactHash::Sha256(hash.finalize().into()).to_hex_string()),
+            )));
         }
         let first: Option<Sql> = self
             .connection
@@ -200,6 +204,10 @@ impl Store {
             join,
             Some(CompactHash::Sha256(hash.finalize().into()).to_hex_string()),
         )))
+    }
+
+    pub(super) fn has_rowid(&self) -> bool {
+        self.connection.prepare("SELECT _rowid_ FROM runs LIMIT 0").is_ok()
     }
 
     pub(super) fn rows(
@@ -217,8 +225,11 @@ impl Store {
         let (rowid, order) = if has_rowid {
             ("r._rowid_", "r._rowid_")
         } else {
-            ("0", "r.run_id")
+            ("0", "r.started_at, r.run_id")
         };
+        if !has_rowid && !matches!(through, Bound::Unbounded) {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
         let mut statement = self
             .connection
             .prepare(&format!("SELECT {rowid}, {RUNS}{join}{condition} ORDER BY {order}"))?;
@@ -226,8 +237,11 @@ impl Store {
             Bound::Included(through) | Bound::Excluded(through) => statement.query([through])?,
             Bound::Unbounded => statement.query([])?,
         };
+        let mut position = 0i64;
         while let Some(row) = rows.next()? {
-            read(row.get(0)?, row)?;
+            position += 1;
+            let rowid = if has_rowid { row.get(0)? } else { position };
+            read(rowid, row)?;
         }
         Ok(())
     }

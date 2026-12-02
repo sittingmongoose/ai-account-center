@@ -1227,6 +1227,21 @@ impl PriorPrint {
         self.rare.as_deref()?.codex_message_prefix.as_ref()
     }
 
+    pub fn extra(&self, name: &str) -> Option<&RawValue> {
+        self.rare
+            .as_deref()
+            .and_then(|r| r.unknown.iter().find(|(key, _)| key.as_ref() == name))
+            .map(|(_, value)| value.as_ref())
+    }
+
+    pub fn msg_copies(&self) -> bool {
+        self.extra("msgCopies").is_some_and(|value| value.get() == "true")
+    }
+
+    pub fn msg_future_after(&self) -> Option<i64> {
+        self.extra("msgFutureAfter").and_then(|value| value.get().parse().ok())
+    }
+
     pub fn has_read_through_key(&self) -> bool {
         self.flags & FLAG_HAS_READ_THROUGH_KEY != 0
     }
