@@ -887,17 +887,17 @@ mod tests {
             .1
             .contains("not on your trusted local network")
         );
-        assert!(
-            !setup_failure(
-                Some(403),
-                Some("secure_transport_required"),
-                None,
-                None,
-                None
-            )
-            .1
-            .contains("HTTPS")
-        );
+        // Without network details the refusal gives no HTTPS or tunnel advice.
+        let unknown = setup_failure(
+            Some(403),
+            Some("secure_transport_required"),
+            None,
+            None,
+            None,
+        )
+        .1;
+        assert!(!unknown.contains("HTTPS"), "{unknown}");
+        assert!(!unknown.contains("tunnel"), "{unknown}");
         assert_eq!(
             setup_failure(Some(400), Some("invalid_username"), None, None, None).0,
             "user"
