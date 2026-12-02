@@ -740,11 +740,26 @@ pub(super) async fn analytics_view(request: Request, hop: Option<Hop>) -> Reply 
         )
         .await
         {
-            Ok(Ok(bytes)) if post_context_has_object_shape(&bytes) => {
-                serde_json::from_slice(&bytes)
+            Ok(Ok(bytes)) => parse_view_context(&bytes),
+            Ok(Err(error)) => {
+                if std::error::Error::source(&error)
+                    .is_some_and(|source| source.is::<http_body_util::LengthLimitError>())
+                {
+                    return context_too_large();
+                }
+                return refused(
+                    400,
+                    "analytics_context_read_failed",
+                    "The page context could not be read. Try again.",
+                );
             }
-            Ok(Ok(_)) => return invalid_context(),
-            _ => return context_too_large(),
+            Err(_) => {
+                return refused(
+                    408,
+                    "analytics_context_timeout",
+                    "The page context took too long to arrive. Try again.",
+                );
+            }
         }
     } else {
         let Some(context) = super::header(request.headers(), CONTEXT_HEADER) else {
@@ -767,11 +782,10 @@ pub(super) async fn analytics_view(request: Request, hop: Option<Hop>) -> Reply 
         } else {
             return invalid_context();
         };
-        serde_json::from_str(context)
+        parse_view_context(context.as_bytes())
     };
-    let context: ViewContext = match context {
-        Ok(context) => context,
-        Err(_) => return invalid_context(),
+    let Some(context) = context else {
+        return invalid_context();
     };
     let uri = match query.as_deref() {
         Some(query) => format!("/api/accounts/analytics?{query}"),
@@ -820,19 +834,19 @@ fn invalid_context() -> Reply {
     )
 }
 
-fn post_context_has_object_shape(bytes: &[u8]) -> bool {
-    let Ok(shape) = serde_json::from_slice::<Value>(bytes) else {
-        return false;
-    };
-    // Serde accepts a positional sequence for ZoneFacts. A dashboard is optional, but
-    // the composer reads its object and accounts array when they are present.
-    shape["zone"].is_object()
-        && shape
+fn parse_view_context(bytes: &[u8]) -> Option<ViewContext> {
+    let shape: Value = serde_json::from_slice(bytes).ok()?;
+    if !shape["zone"].is_object()
+        || shape
             .get("dashboard")
             .filter(|dashboard| !dashboard.is_null())
-            .is_none_or(|dashboard| {
-                dashboard.is_object() && dashboard.get("accounts").is_none_or(Value::is_array)
+            .is_some_and(|dashboard| {
+                !dashboard.is_object() || dashboard.get("accounts").is_some_and(|a| !a.is_array())
             })
+    {
+        return None;
+    }
+    serde_json::from_slice(bytes).ok()
 }
 
 /// The page state the composition runs on.
@@ -1035,6 +1049,49 @@ mod tests {
             lan_proxy: false,
             client_address: None,
         }
+    }
+
+    async fn post_view_body(body: axum::body::Body) -> Reply {
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri("/api/views/analytics")
+            .extension(access())
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(body)
+            .expect("Analytics POST request");
+        analytics_view(request, None).await
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn analytics_post_that_stalls_mid_body_times_out() {
+        use axum::body::{Body, Bytes};
+        use futures_util::{StreamExt, stream};
+
+        let initial = stream::iter([Ok::<_, std::io::Error>(Bytes::from_static(b"{"))]);
+        let reply = post_view_body(Body::from_stream(initial.chain(stream::pending()))).await;
+        assert_eq!(reply.status(), 408);
+        let body = to_bytes(reply.into_body(), 4096).await.unwrap();
+        let body: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["code"], "analytics_context_timeout");
+    }
+
+    #[tokio::test]
+    async fn analytics_post_with_an_interrupted_body_is_a_bad_request() {
+        use axum::body::{Body, Bytes};
+        use futures_util::stream;
+
+        let reply = post_view_body(Body::from_stream(stream::iter([
+            Ok(Bytes::from_static(b"{")),
+            Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "fixture stream interrupted",
+            )),
+        ])))
+        .await;
+        assert_eq!(reply.status(), 400);
+        let body = to_bytes(reply.into_body(), 4096).await.unwrap();
+        let body: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["code"], "analytics_context_read_failed");
     }
 
     /// X2: the capture write's origin gate, with same-origin assumed and no Origin header.

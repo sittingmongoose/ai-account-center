@@ -1142,21 +1142,31 @@ async fn check_saved_quota_history(client: &Client, base: &str, cookie: &str) {
     }
     context["probe"] = json!(aac_num::intl::probe(aac_num::intl::STYLES[0]));
     context["zoneName"] = json!("UTC (100% fixture)");
+    let url = format!(
+        "{base}/api/views/analytics?platform=windows&range=7d&provider=zai&account=fixture-account&tz=UTC"
+    );
     for context_header in [encoded, context.to_string()] {
         let view = client
-            .get(format!("{base}/api/views/analytics?platform=windows&range=7d&provider=zai&account=fixture-account&tz=UTC"))
+            .get(&url)
             .header(header::COOKIE, cookie)
-            .header("x-aac-analytics-context", context_header)
+            .header("x-aac-analytics-context", &context_header)
             .send()
             .await
             .unwrap();
         let view = json_reply(view, StatusCode::OK, true).await;
         assert_eq!(view["view"]["version"], 7);
+
+        let head = client
+            .head(&url)
+            .header(header::COOKIE, cookie)
+            .header("x-aac-analytics-context", &context_header)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(head.status(), StatusCode::OK);
+        assert!(head.bytes().await.unwrap().is_empty());
     }
 
-    let url = format!(
-        "{base}/api/views/analytics?platform=windows&range=7d&provider=zai&account=fixture-account&tz=UTC"
-    );
     let request = || {
         client
             .post(&url)
@@ -1183,8 +1193,26 @@ async fn check_saved_quota_history(client: &Client, base: &str, cookie: &str) {
             .send()
             .await
             .unwrap();
-        let legacy = json_reply(legacy, StatusCode::OK, true).await;
-        assert_eq!(legacy["view"]["version"], 7, "legacy {field}");
+        if legacy.status() == StatusCode::BAD_REQUEST {
+            assert_eq!(
+                json_reply(legacy, StatusCode::BAD_REQUEST, true).await["code"],
+                "analytics_context_invalid",
+                "{field}"
+            );
+        } else {
+            failures.push((reqwest::Method::GET, field, legacy.status()));
+        }
+
+        let head = client
+            .head(&url)
+            .header(header::COOKIE, cookie)
+            .header("x-aac-analytics-context", &encoded)
+            .send()
+            .await
+            .unwrap();
+        if head.status() != StatusCode::BAD_REQUEST {
+            failures.push((reqwest::Method::HEAD, field, head.status()));
+        }
 
         let reply = request()
             .header(header::ORIGIN, base)
@@ -1203,10 +1231,13 @@ async fn check_saved_quota_history(client: &Client, base: &str, cookie: &str) {
                 "{field}"
             );
         } else {
-            failures.push((field, reply.status()));
+            failures.push((reqwest::Method::POST, field, reply.status()));
         }
     }
-    assert!(failures.is_empty(), "malformed POST contexts: {failures:?}");
+    assert!(
+        failures.is_empty(),
+        "malformed Analytics contexts: {failures:?}"
+    );
 
     // A realistic dashboard can exceed a proxy's header buffer and the ordinary 100 KiB JSON
     // parser's limit. The view's bounded POST body preserves the same quota data and Unicode.
