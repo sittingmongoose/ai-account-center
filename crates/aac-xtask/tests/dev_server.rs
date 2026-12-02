@@ -384,10 +384,11 @@ fn serves_the_packaged_service_worker_and_its_import_byte_for_byte() {
         script.contains("importScripts('./sw-runtime.js');"),
         "The packaged service worker loader must import sw-runtime.js"
     );
-    let runtime = read_packaged("sw-runtime.js");
+    let manifest: Value = serde_json::from_slice(&read_packaged("ui-build-manifest.json"))
+        .expect("packaged UI manifest");
     let server = Server::start(None);
 
-    for (path, expected) in [("/sw.js", loader), ("/sw-runtime.js", runtime)] {
+    for path in ["/sw.js", "/sw-runtime.js"] {
         let reply = server.get(path);
         assert_eq!(reply.status, 200, "{path}");
         assert_eq!(
@@ -395,7 +396,18 @@ fn serves_the_packaged_service_worker_and_its_import_byte_for_byte() {
             Some("text/javascript"),
             "{path}"
         );
-        assert!(reply.body == expected, "{path} differs from dist/ui{path}");
+        let file = manifest["files"]
+            .as_array()
+            .expect("packaged files")
+            .iter()
+            .find(|entry| entry["path"] == &path[1..])
+            .expect("manifest names the worker file");
+        assert_eq!(file["bytes"], reply.body.len(), "{path} manifest length");
+        assert_eq!(
+            file["sha256"],
+            aac_core::sha256_hex(&reply.body),
+            "{path} manifest SHA-256"
+        );
         println!(
             "{path} returned HTTP {} with {} packaged bytes",
             reply.status,
@@ -411,6 +423,7 @@ fn installs_the_packaged_service_worker_from_real_fixture_responses() {
     let output = Command::new("node")
         .arg(root().join("crates/aac-xtask/tests/oracles/dev-worker-install.mjs"))
         .arg(format!("http://{}", server.address))
+        .arg(root().join("dist/ui/ui-build-manifest.json"))
         .output()
         .expect("run the packaged worker install check with Node");
     assert!(
@@ -418,6 +431,65 @@ fn installs_the_packaged_service_worker_from_real_fixture_responses() {
         "packaged worker install failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+#[test]
+fn rejects_a_worker_from_another_release_and_keeps_served_bytes_consistent() {
+    let workspace = tempfile::tempdir().expect("fixture workspace");
+    let source = root();
+    for directory in [
+        "config",
+        "crates",
+        "web-dashboard/leptos",
+        "web-dashboard/public",
+        "dist/ui",
+    ] {
+        for name in aac_xtask::ui::list_files(&source.join(directory)).expect("fixture files") {
+            let relative = Path::new(directory).join(name);
+            let destination = workspace.path().join(&relative);
+            std::fs::create_dir_all(destination.parent().expect("fixture parent"))
+                .expect("fixture directory");
+            std::fs::copy(source.join(relative), destination).expect("copy fixture asset");
+        }
+    }
+    for name in ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml"] {
+        std::fs::copy(source.join(name), workspace.path().join(name)).expect("copy fixture input");
+    }
+
+    let package = workspace.path().join("dist/ui");
+    let runtime = package.join("sw-runtime.js");
+    let compressed = package.join("sw-runtime.js.gz");
+    let original = read_packaged("sw-runtime.js");
+    let original_compressed = read_packaged("sw-runtime.js.gz");
+    let release_66_gzip = include_bytes!("fixtures/sw-runtime-r66.js.gz");
+    let mut release_66 = Vec::new();
+    flate2::read::GzDecoder::new(&release_66_gzip[..])
+        .read_to_end(&mut release_66)
+        .expect("read the published release 66 runtime");
+    assert_eq!(
+        aac_core::sha256_hex(&release_66),
+        "f19dce7dd6ca111a5255fbc23fdf38b2131ddce6a4af69955f637a16b83f0639"
+    );
+    assert_ne!(release_66, original);
+    let server = Server::start_in(workspace.path(), None);
+    assert_eq!(server.get("/sw-runtime.js").body, original);
+
+    std::fs::write(&runtime, release_66).expect("swap in the release 66 worker");
+    let mixed = Server::start_in(workspace.path(), None);
+    assert_eq!(mixed.get("/sw.js").status, 404);
+    assert_eq!(mixed.get("/sw-runtime.js").status, 404);
+    assert_eq!(server.get("/sw-runtime.js").body, original);
+
+    std::fs::write(&runtime, &original).expect("restore the matching runtime");
+    std::fs::write(&compressed, release_66_gzip).expect("swap the compressed runtime alone");
+    let mixed = Server::start_in(workspace.path(), None);
+    assert_eq!(mixed.get("/sw.js").status, 404);
+    assert_eq!(mixed.get("/sw-runtime.js").status, 404);
+
+    std::fs::write(&compressed, original_compressed).expect("restore the matching gzip copy");
+    let restored = Server::start_in(workspace.path(), None);
+    assert_eq!(restored.get("/sw.js").status, 200);
+    assert_eq!(restored.get("/sw-runtime.js").body, original);
 }
 
 #[test]

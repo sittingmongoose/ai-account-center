@@ -4,7 +4,12 @@ use crate::{
     ui,
 };
 use serde_json::Value;
-use std::{collections::BTreeSet, fs, io::Read, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    io::Read,
+    path::Path,
+};
 fn require(ok: bool, message: &str) -> Result<()> {
     if ok { Ok(()) } else { Err(message.into()) }
 }
@@ -213,6 +218,40 @@ pub fn verify(dir: &Path) -> Result<Value> {
         stamped.as_ref() == Some(&expected),
         "The packaged sw.js must download the whole app before it replaces an installed copy.",
     )?;
+    verify_precompressed(dir, &m, &files)?;
+    modes(dir)?;
+    for (f, max) in [
+        ("app/index.html".to_owned(), 64 * 1024),
+        ("app/app.css".into(), 256 * 1024),
+        ("app/MartianMono.ttf".into(), 128 * 1024),
+        (format!("pkg/{id}/aac_web.js"), 512 * 1024),
+        (format!("pkg/{id}/aac_web_bg.wasm"), 3 * 1024 * 1024),
+        // First-load shell files outside app/ and pkg/: today's sizes with headroom.
+        ("status-bar.css".into(), 32 * 1024),
+    ] {
+        let n = gzip(&fs::read(dir.join(&f))?)?;
+        require(
+            n <= max,
+            &format!("Bundle entry too large: {f} {n} bytes gzipped (max: {max} bytes)."),
+        )?;
+    }
+    let total = originals
+        .iter()
+        .try_fold(0usize, |sum, f| -> Result<usize> {
+            Ok(sum + gzip(&fs::read(dir.join(f))?)?)
+        })?;
+    require(
+        total <= 4 * 1024 * 1024,
+        &format!(
+            "Bundle too large: {:.1}KB gzipped (max: 4096KB).",
+            total as f64 / 1024.0
+        ),
+    )?;
+    read_manifest_payload(dir, &m, &files)?;
+    Ok(serde_json::json!({"totalSize":total,"manifest":m}))
+}
+
+pub(crate) fn verify_precompressed(dir: &Path, m: &Value, files: &[String]) -> Result<()> {
     let mismatch = "A precompressed dashboard file does not match its build manifest.";
     let mut listed = BTreeSet::new();
     for e in m["precompressed"].as_array().ok_or(mismatch)? {
@@ -248,49 +287,26 @@ pub fn verify(dir: &Path) -> Result<Value> {
             mismatch,
         )?;
     }
-    for f in &files {
+    for f in files {
         require(
             !(f.ends_with(".br") || f.ends_with(".gz")) || listed.contains(f),
             mismatch,
         )?;
     }
-    modes(dir)?;
-    for (f, max) in [
-        ("app/index.html".to_owned(), 64 * 1024),
-        ("app/app.css".into(), 256 * 1024),
-        ("app/MartianMono.ttf".into(), 128 * 1024),
-        (format!("pkg/{id}/aac_web.js"), 512 * 1024),
-        (format!("pkg/{id}/aac_web_bg.wasm"), 3 * 1024 * 1024),
-        // First-load shell files outside app/ and pkg/: today's sizes with headroom.
-        ("status-bar.css".into(), 32 * 1024),
-    ] {
-        let n = gzip(&fs::read(dir.join(&f))?)?;
-        require(
-            n <= max,
-            &format!("Bundle entry too large: {f} {n} bytes gzipped (max: {max} bytes)."),
-        )?;
-    }
-    let total = originals
-        .iter()
-        .try_fold(0usize, |sum, f| -> Result<usize> {
-            Ok(sum + gzip(&fs::read(dir.join(f))?)?)
-        })?;
-    require(
-        total <= 4 * 1024 * 1024,
-        &format!(
-            "Bundle too large: {:.1}KB gzipped (max: 4096KB).",
-            total as f64 / 1024.0
-        ),
-    )?;
-    // Every packaged byte is named. A file under the precompression floor has no precompressed
-    // entry, so the size budget alone cannot see words change inside one: the manifest carries the
-    // bytes and the hash of each file, and this is the boundary that compares them.
+    Ok(())
+}
+
+pub(crate) fn read_manifest_payload(
+    dir: &Path,
+    m: &Value,
+    files: &[String],
+) -> Result<BTreeMap<String, Vec<u8>>> {
     let unnamed = "The packaged dashboard manifest does not name every packaged file.";
-    let mut named = BTreeSet::new();
+    let mut payload = BTreeMap::new();
     for e in m["files"].as_array().ok_or(unnamed)? {
         let path = e["path"].as_str().unwrap_or("");
         require(
-            safe_path(path) && path != "ui-build-manifest.json" && named.insert(path.to_owned()),
+            safe_path(path) && path != "ui-build-manifest.json" && !payload.contains_key(path),
             unnamed,
         )?;
         let bytes = fs::read(dir.join(path))?;
@@ -299,12 +315,16 @@ pub fn verify(dir: &Path) -> Result<Value> {
                 && e["sha256"].as_str() == Some(sha(&bytes).as_str()),
             &format!("A packaged dashboard file does not match its build manifest: {path}."),
         )?;
+        payload.insert(path.to_owned(), bytes);
     }
-    let packaged = originals
+    let packaged = files
         .iter()
-        .filter(|f| f.as_str() != "ui-build-manifest.json")
+        .filter(|f| {
+            f.as_str() != "ui-build-manifest.json" && !f.ends_with(".br") && !f.ends_with(".gz")
+        })
         .cloned()
         .collect::<BTreeSet<_>>();
+    let named = payload.keys().cloned().collect::<BTreeSet<_>>();
     let differ = named
         .symmetric_difference(&packaged)
         .cloned()
@@ -313,5 +333,5 @@ pub fn verify(dir: &Path) -> Result<Value> {
         differ.is_empty(),
         &format!("{unnamed} ({})", differ.join(", ")),
     )?;
-    Ok(serde_json::json!({"totalSize":total,"manifest":m}))
+    Ok(payload)
 }

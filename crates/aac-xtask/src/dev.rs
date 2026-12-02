@@ -4,19 +4,22 @@ mod analytics;
 mod status;
 
 use axum::Router;
-use axum::body::{Body, to_bytes};
+use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::BTreeMap;
 use std::error::Error;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use crate::ui::{FRAME_ROUTES, SW_RUNTIME};
+use crate::{
+    bundle,
+    ui::{self, FRAME_ROUTES, SW_RUNTIME},
+};
 
 const DAY_MS: i64 = 86_400_000;
 
@@ -29,27 +32,35 @@ struct Fixtures {
 }
 
 struct PackagedUi {
-    root: PathBuf,
-    files: HashSet<String>,
+    files: BTreeMap<String, Bytes>,
 }
 
 impl PackagedUi {
-    fn load(root: PathBuf) -> Option<Self> {
-        let manifest = read_json(&root.join("ui-build-manifest.json")).ok()?;
-        let files: HashSet<_> = manifest["files"]
-            .as_array()?
-            .iter()
-            .filter_map(|entry| entry["path"].as_str())
-            .filter(|name| {
-                !name.contains(['\\', ':'])
-                    && name.split('/').all(|part| !matches!(part, "" | "." | ".."))
-            })
-            .map(str::to_owned)
-            .collect();
-        ["app/index.html", "sw.js", SW_RUNTIME]
-            .iter()
-            .all(|name| files.contains(*name) && root.join(name).is_file())
-            .then_some(Self { root, files })
+    fn load(workspace: &Path) -> crate::build::Result<Option<Self>> {
+        let dir = workspace.join("dist/ui");
+        let path = dir.join("ui-build-manifest.json");
+        if !path.is_file() {
+            return Ok(None);
+        }
+        let manifest = crate::build::read_json(&path)?;
+        if manifest["schemaVersion"] != 3 {
+            return Err("Unsupported fixture UI manifest schema.".into());
+        }
+        let files = ui::list_files(&dir)?;
+        bundle::verify_precompressed(&dir, &manifest, &files)?;
+        let payload = bundle::read_manifest_payload(&dir, &manifest, &files)?;
+        for name in ["app/index.html", "sw.js", SW_RUNTIME] {
+            if !payload.contains_key(name) {
+                return Err(format!("Missing packaged fixture file: {name}.").into());
+            }
+        }
+        ui::validate_manifest_stamps(workspace, &manifest, || Ok(payload[SW_RUNTIME].clone()))?;
+        Ok(Some(Self {
+            files: payload
+                .into_iter()
+                .map(|(name, bytes)| (name, Bytes::from(bytes)))
+                .collect(),
+        }))
     }
 
     fn route(&self, path: &str) -> Option<Response> {
@@ -58,17 +69,18 @@ impl PackagedUi {
         } else {
             path.strip_prefix('/')?
         };
-        self.files.contains(name).then(|| {
-            let mut reply = file(&self.root.join(name));
-            if reply.status().is_success() {
-                // The packaged worker rejects no-store responses when filling its offline copy.
-                reply.headers_mut().insert(
-                    header::CACHE_CONTROL,
-                    header::HeaderValue::from_static("no-cache"),
-                );
-            }
-            reply
-        })
+        let bytes = self.files.get(name)?.clone();
+        Some(
+            (
+                StatusCode::OK,
+                [
+                    (header::CONTENT_TYPE, mime(Path::new(name))),
+                    (header::CACHE_CONTROL, "no-cache"),
+                ],
+                bytes,
+            )
+                .into_response(),
+        )
     }
 }
 
@@ -88,10 +100,14 @@ pub(crate) fn run(root: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
         PathBuf::from,
     );
     let status = read_json(&status_path)?;
+    let packaged_ui = PackagedUi::load(root).unwrap_or_else(|err| {
+        eprintln!("Fixture server rejected the packaged UI: {err} Run bun run build.");
+        None
+    });
     let state = Arc::new(Fixtures {
         leptos,
         public: dashboard.join("public"),
-        packaged_ui: PackagedUi::load(root.join("dist/ui")),
+        packaged_ui,
         status_path,
         status: Mutex::new(status),
     });

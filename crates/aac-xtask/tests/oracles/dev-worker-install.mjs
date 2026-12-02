@@ -1,12 +1,27 @@
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { workerGlobals } from '../../../../web-dashboard/tests/fixtures/sw-runtime.mjs';
 
-const origin = process.argv[2];
+const [origin, manifestPath] = process.argv.slice(2);
+const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+const files = new Map(manifest.files.map((entry) => [entry.path, entry]));
+const frameRoutes = new Set(['/', '/app/home', '/app/analytics', '/app/accounts', '/app/status', '/app/scoreboard']);
+
+async function readVerified(path, response) {
+	const expected = files.get(frameRoutes.has(path) ? 'app/index.html' : path.slice(1));
+	assert.ok(expected, `manifest names ${path}`);
+	const bytes = Buffer.from(await response.arrayBuffer());
+	assert.equal(bytes.length, expected.bytes, `${path} manifest length`);
+	assert.equal(createHash('sha256').update(bytes).digest('hex'), expected.sha256, `${path} manifest SHA-256`);
+	return bytes;
+}
+
 const readScript = async (path) => {
 	const response = await fetch(new URL(path, origin));
 	assert.equal(response.status, 200, path);
-	return response.text();
+	return (await readVerified(path, response)).toString('utf8');
 };
 const loader = await readScript('/sw.js');
 const runtime = await readScript('/sw-runtime.js');
@@ -25,8 +40,9 @@ const scope = {
 			copies.set(name, entries);
 			return {
 				async put(request, response) {
-					await response.arrayBuffer();
-					entries.add(new URL(request.url ?? request, origin).href);
+					const url = new URL(request.url ?? request, origin);
+					await readVerified(url.pathname, response);
+					entries.add(url.href);
 				},
 			};
 		},

@@ -877,6 +877,14 @@ pub fn validate_stamps(root: &Path) -> Result<Value> {
         return Err("The dashboard is not built. Run cargo run -p aac-xtask -- build ui.".into());
     }
     let manifest = read_json(&manifest_path)?;
+    validate_manifest_stamps(root, &manifest, || Ok(fs::read(dir.join(SW_RUNTIME))?))
+}
+
+pub(crate) fn validate_manifest_stamps(
+    root: &Path,
+    manifest: &Value,
+    read_worker: impl FnOnce() -> Result<Vec<u8>>,
+) -> Result<Value> {
     let source = leptos_fingerprint(root)?;
     if manifest["source"] != source {
         return Err(
@@ -886,7 +894,7 @@ pub fn validate_stamps(root: &Path) -> Result<Value> {
     }
     let id = manifest["buildId"].as_str().ok_or("Missing build id")?;
     let mut staged = staged_app_files(&root.join("web-dashboard/leptos"), id)?;
-    staged.insert(SW_RUNTIME.into(), fs::read(dir.join(SW_RUNTIME))?);
+    staged.insert(SW_RUNTIME.into(), read_worker()?);
     let shell = shell_fingerprint(&root.join("web-dashboard/public"), &staged)?;
     let hash = shell["sha256"].as_str().ok_or("Missing shell hash")?;
     if manifest["shell"] != shell || manifest["shellBuildId"] != hash[..12] {
