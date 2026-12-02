@@ -678,6 +678,7 @@ pub fn compose(
                     | "Browser session"
                     | "OpenCode settings"
             )
+            && tool_inventory::computer_was_read(inventory, &login.provider, &login.computer)
         {
             continue;
         }
@@ -759,6 +760,58 @@ mod tests {
     }
 
     #[test]
+    fn codex_login_inventory_keeps_dashboard_status() {
+        let email = ["Fixture", "example.invalid"].join("@");
+        let mut inventory = empty_inventory();
+        inventory
+            .get_mut(&("ubuntu".into(), "codex"))
+            .and_then(|snapshot| snapshot.last_read.as_mut())
+            .expect("Ubuntu inventory")
+            .rows
+            .push(ToolLogin {
+                account: Some(email.to_lowercase()),
+                location: Location::CodexHome,
+                ends_at: None,
+                changed_at: None,
+            });
+        for (status, health, text) in [
+            ("needs_sign_in", "needs_you", "Sign in again"),
+            ("unavailable", "unknown", "Not read"),
+            ("cached", "ok", "Working, cached"),
+            ("ok", "ok", "Present"),
+        ] {
+            let accounts = [
+                json!({"provider": "codex", "email": email, "host": "ubuntu",
+                "source": "Codex local quota on Ubuntu", "status": status}),
+            ];
+            let view = compose(&accounts, None, &[], &[], &inventory, NOW);
+            assert_eq!(view.rows.len(), 1);
+            assert_eq!(view.rows[0].health, health);
+            assert_eq!(view.rows[0].health_text, text);
+            assert!(view.rows[0].read_at.is_some());
+        }
+    }
+
+    #[test]
+    fn codex_login_stays_visible_until_its_computer_is_read() {
+        let accounts = [
+            json!({"provider": "codex", "label": "Fixture", "host": "ubuntu",
+            "source": "Codex local quota on Ubuntu", "status": "needs_sign_in"}),
+        ];
+        let mut inventory = empty_inventory();
+        inventory
+            .get_mut(&("ubuntu".into(), "codex"))
+            .expect("Ubuntu inventory")
+            .last_read = None;
+        let view = compose(&accounts, None, &[], &[], &inventory, NOW);
+        assert_eq!(view.rows.len(), 1);
+        assert_eq!(view.rows[0].health_text, "Sign in again");
+        assert!(view.rows[0].read_at.is_none());
+        let complete = compose(&accounts, None, &[], &[], &empty_inventory(), NOW);
+        assert!(complete.rows.is_empty());
+    }
+
+    #[test]
     fn login_inventory_reports_observed_computers_and_the_last_read_after_failure() {
         let accounts = [
             json!({"id":"codex:merged", "provider":"codex", "platform":"windows",
@@ -786,7 +839,13 @@ mod tests {
             ),
         ]);
         let view = compose(&accounts, None, &[], &[], &inventory, NOW);
-        assert_eq!(view.rows.len(), 2);
+        assert_eq!(view.rows.len(), 3);
+        let windows = view
+            .rows
+            .iter()
+            .find(|row| row.computer == "Windows")
+            .expect("unread dashboard account");
+        assert!(windows.read_at.is_none());
         let mac = view
             .rows
             .iter()
@@ -860,15 +919,17 @@ mod tests {
     #[test]
     fn dashboard_accounts_read_their_kind_and_health_and_hidden_ones_stay_out() {
         let accounts = [
-            json!({"id": "qwen:1", "provider": "qwen", "providerLabel": "Qwen", "email": "a@example.com",
+            json!({"id": "codex:1", "provider": "codex", "providerLabel": "Codex", "email": "a@example.com",
                    "host": "ubuntu", "status": "needs_sign_in"}),
             json!({"id": "zai:1", "provider": "zai", "providerLabel": "Z.ai", "label": "Main key",
                    "platform": "ubuntu", "status": "ok"}),
             json!({"id": "kimi:1", "provider": "kimi-code", "email": "h@example.com", "hidden": true, "status": "ok"}),
         ];
-        let view = compose(&accounts, None, &[], &[], &empty_inventory(), NOW);
+        let mut inventory = empty_inventory();
+        inventory.remove(&("ubuntu".into(), "codex"));
+        let view = compose(&accounts, None, &[], &[], &inventory, NOW);
         assert_eq!(view.rows.len(), 2);
-        assert_eq!(view.rows[0].provider, "qwen");
+        assert_eq!(view.rows[0].provider, "codex");
         assert_eq!(view.rows[0].health, "needs_you");
         assert_eq!(view.rows[0].computer, "Ubuntu");
         assert_eq!(view.rows[0].ends_text, "Not published");
@@ -876,7 +937,11 @@ mod tests {
         assert_eq!(view.rows[1].account, "Main key");
         assert_eq!(view.rows[1].tool, "Z.ai API key");
         assert_eq!(view.rows[1].ends_text, "No set end");
-        assert_eq!(view.notes.len(), 1, "a missing renewal report is said");
+        assert!(
+            view.notes
+                .iter()
+                .any(|note| note.starts_with("No Claude renewal report"))
+        );
     }
 
     #[test]

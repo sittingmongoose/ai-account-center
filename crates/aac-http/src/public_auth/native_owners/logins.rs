@@ -170,6 +170,6 @@ mod tests {
             assert!(!text.contains(leak), "{leak} leaked: {text}");
         }
         let view: Value = serde_json::from_str(&text).expect("test value");
-        assert_eq!(view["rows"].as_array().map(Vec::len), Some(1));
+        assert_eq!(view["rows"].as_array().map(Vec::len), Some(2));
     }
 }
