@@ -51,6 +51,12 @@ if git show-ref --verify --quiet "refs/remotes/origin/$BASE_BRANCH"; then
   fi
 fi
 
+# Personal details (owner account names, computer names, home-network
+# prefixes) must not come back into tracked files. Hash-based, about 2 s.
+# The JS guard runs here, before the no-local-build exit, because the VM
+# pre-push cannot build Rust; `check personal` runs the same policy on
+# the landing gate and Push CI (guard_parity keeps the two in agreement).
+node scripts/personal-detail-guard.js
 
 # Rust never compiles on the VM (ubuntuserver), nor on any machine that sets
 # AAC_NO_LOCAL_RUST_BUILD=1. Every later step runs cargo there: build:server and
@@ -60,8 +66,8 @@ fi
 # The full gate runs on the Nas1/1070ti landing host, and Push CI runs it plus
 # `cargo test --workspace` on every push.
 if [[ "$(hostname)" == "ubuntuserver" || "${AAC_NO_LOCAL_RUST_BUILD:-}" == "1" ]]; then
-  echo "[!] No local Rust builds on this machine ($(hostname)): the build, cargo, guard and test steps are NOT CHECKED here."
-  echo "    Checked: branch ancestry and plans/."
+  echo "[!] No local Rust builds on this machine ($(hostname)): the build, cargo and test steps are NOT CHECKED here."
+  echo "    Checked: branch ancestry, plans/ and the personal-detail guard."
   echo "    Run the full gate on the landing host (bun run validate:ci-parity on Nas1 or the 1070ti);"
   echo "    Push CI also runs it and cargo test --workspace after this push."
   echo "[OK] CI parity gate: source guards passed; the build and test steps belong to the landing gate."
