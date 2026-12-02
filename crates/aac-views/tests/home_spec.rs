@@ -35,6 +35,34 @@ fn spec_dir() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/spec/views/home")
 }
 
+#[test]
+fn zai_hides_empty_pack_summaries_and_keeps_individual_records() {
+    let account = serde_json::json!({
+        "windows": [
+            {"key": "reset-packs-5h", "label": "Available 5-hour reset packs", "remaining": 0},
+            {"key": "reset-packs-weekly", "label": "Available weekly reset packs", "remaining": null},
+            {"key": "reset-pack-positive", "label": "Available reset packs", "remaining": 2},
+            {"key": "pack-spent", "label": "Individual pack", "remaining": 0, "expiresAt": "2026-11-01T00:00:00Z"},
+            {"key": "pack-adjustment", "label": "Individual pack adjustment", "remaining": -2.5},
+            {"key": "usage-4", "label": "Search", "used": 0, "unit": "requests"},
+        ]
+    });
+    let account = account.as_object().expect("account object");
+    let visible = aac_views::home::windows::visible(Some("zai"), account).expect("Z.ai windows");
+    let keys: Vec<_> = visible.iter().filter_map(|window| window.key()).collect();
+    assert_eq!(
+        keys,
+        [
+            "reset-pack-positive",
+            "pack-spent",
+            "pack-adjustment",
+            "usage-4"
+        ]
+    );
+    let qwen = aac_views::home::windows::visible(Some("qwen"), account).expect("Qwen windows");
+    assert_eq!(qwen.len(), 6);
+}
+
 /// The envelope the front door sends for this case.
 fn envelope_of(case: &Case) -> Result<Envelope, String> {
     serde_json::from_value(serde_json::json!({

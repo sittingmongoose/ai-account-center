@@ -442,6 +442,111 @@ fn dashboard_aliases_and_package_metadata_are_staged() {
     assert!(build::stage_manifest(&package).is_err());
 }
 
+#[cfg(unix)]
+fn dashboard_command_fixture(prebuilt: bool) -> tempfile::TempDir {
+    let fixture = tempfile::tempdir().expect("fixture");
+    let root = fixture.path();
+    fs::write(root.join("Cargo.toml"), "[workspace]\n").expect("workspace marker");
+    fs::create_dir_all(root.join("config/tables")).expect("config directory");
+    fs::write(root.join("config/tables/providers.json"), "{}").expect("provider marker");
+    fs::create_dir(root.join("bin")).expect("fake runner directory");
+    let cargo = root.join("bin/cargo");
+    fs::write(
+        &cargo,
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" \"$CARGO_PROFILE_RELEASE_LTO/$CARGO_PROFILE_RELEASE_CODEGEN_UNITS\" > cargo.log\n",
+    )
+    .expect("fake Cargo");
+    build::mode(&cargo, 0o755).expect("executable fake Cargo");
+    if prebuilt {
+        let release = root.join("target/release");
+        fs::create_dir_all(&release).expect("release directory");
+        fs::write(release.join("aac-http"), "server").expect("fake server");
+        fs::write(release.join("ccs"), "launcher").expect("fake launcher");
+    }
+    fixture
+}
+
+#[cfg(unix)]
+fn run_dashboard_command(root: &std::path::Path, skip_build: bool) -> std::process::Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_aac-xtask"));
+    command
+        .args(["build", "dashboard"])
+        .current_dir(root)
+        .env("PATH", root.join("bin"))
+        .env("CARGO_TARGET_DIR", "target")
+        .env("CARGO_BUILD_JOBS", "3")
+        .env_remove("CARGO_PROFILE_RELEASE_LTO")
+        .env_remove("CARGO_PROFILE_RELEASE_CODEGEN_UNITS")
+        .env_remove("AAC_NO_LOCAL_RUST_BUILD");
+    if skip_build {
+        command.env("AAC_NO_LOCAL_RUST_BUILD", "1");
+    }
+    let out = command.output().expect("dashboard command");
+    assert!(
+        out.status.success(),
+        "dashboard command: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    out
+}
+
+#[cfg(unix)]
+#[test]
+fn dashboard_opt_out_skips_cargo_and_staging_without_artifacts() {
+    let fixture = dashboard_command_fixture(false);
+    let root = fixture.path();
+    let out = run_dashboard_command(root, true);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("AAC_NO_LOCAL_RUST_BUILD=1"));
+    assert!(!root.join("cargo.log").exists());
+    assert!(!root.join("dist/native").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn dashboard_opt_out_stages_prebuilt_artifacts_without_cargo() {
+    let fixture = dashboard_command_fixture(true);
+    let root = fixture.path();
+    run_dashboard_command(root, true);
+    assert!(!root.join("cargo.log").exists());
+    for (name, bytes) in [
+        ("aac-http", "server"),
+        ("ai-account-center", "launcher"),
+        ("ccs", "launcher"),
+    ] {
+        assert_eq!(
+            fs::read_to_string(root.join("dist/native").join(name)).expect("staged binary"),
+            bytes
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn dashboard_build_calls_locked_release_cargo_with_thin_lto() {
+    let fixture = dashboard_command_fixture(true);
+    let root = fixture.path();
+    run_dashboard_command(root, false);
+    let cargo_log = fs::read_to_string(root.join("cargo.log")).expect("fake Cargo ran");
+    assert_eq!(
+        cargo_log.lines().collect::<Vec<_>>(),
+        [
+            "build",
+            "--release",
+            "--locked",
+            "-j",
+            "3",
+            "-p",
+            "aac-http",
+            "--bin",
+            "aac-http",
+            "--bin",
+            "ccs",
+            "thin/16"
+        ]
+    );
+    assert!(root.join("dist/native/ai-account-center").is_file());
+}
+
 #[test]
 fn agent_source_hash_ignores_unrelated_lock_edits_and_tracks_closure_changes() {
     let fixture = tempfile::tempdir().expect("fixture");
