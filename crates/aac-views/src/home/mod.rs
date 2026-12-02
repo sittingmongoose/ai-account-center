@@ -745,7 +745,7 @@ fn codex_section(cx: &Ctx, accounts: &[Acc]) -> R<SectionView> {
     for a in accounts {
         has_five |= windows::visible(Some("codex"), a)?
             .iter()
-            .any(|w| w.key() == Some("five_hour") && windows::used_percent(w).is_some());
+            .any(|w| w.key() == Some("five_hour"));
     }
     let mut columns = Vec::new();
     if has_five {

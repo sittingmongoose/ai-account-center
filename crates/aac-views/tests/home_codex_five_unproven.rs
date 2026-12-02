@@ -21,10 +21,7 @@ fn case(name: &str) -> Value {
 }
 
 /// The five-hour cell of `codex:a` after `edit` changes its windows.
-fn five_cell(
-    edit: impl FnOnce(&mut Vec<Value>),
-    only_failed_five: bool,
-) -> Result<Value, String> {
+fn five_cell(edit: impl FnOnce(&mut Vec<Value>), only_failed_five: bool) -> Result<Value, String> {
     let case = case("view-model#10");
     let mut dashboard = case["dashboard"].clone();
     let accounts = dashboard["accounts"]

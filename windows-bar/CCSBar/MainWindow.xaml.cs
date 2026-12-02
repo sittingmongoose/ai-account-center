@@ -829,7 +829,13 @@ public partial class MainWindow : Window
         {
             if (!account.IsMaxPlanAccount) return null; // Pro: no Fable cell
             var fable = column.Pick(account);
-            if (fable is null) return ShowMeter(key, MeterKind.Compact, new MeterSpec(null, "Fable usage is not reported yet. It appears here as its own weekly window once the dashboard sends one.", NaText: "Not reported yet"));
+            if (fable is null)
+            {
+                var missing = account.Status is ("ok" or "cached") && !account.Windows.Exists(Formatting.IsFable)
+                    ? new MeterSpec(null, "Fable usage is not reported yet. It appears here as its own weekly window once the dashboard sends one.", NaText: "Not reported yet")
+                    : new MeterSpec(null, "Fable usage is unavailable.");
+                return ShowMeter(key, MeterKind.Compact, missing);
+            }
             return ShowMeter(key, MeterKind.Compact, CompactSpec(account, fable));
         }
         var window = column.Pick(account);

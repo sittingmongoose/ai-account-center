@@ -392,13 +392,11 @@ textarea.note::placeholder { color: var(--ink-4); }
   :root[data-chrome='rail'] .rail a { min-height: 44px; }
   :root[data-chrome='rail'] .rail .rail-tools { gap: 6px; }
 }
-/* A short screen (an iPhone on its side, 402 or 375 pt) fits every tab, button and the freshness line without
-   scrolling the rail: the tabs and buttons keep their size and only the gaps close up. */
 @media (max-height: 430px) {
-  :root[data-chrome='rail'] .rail { gap: 1px; }
-  :root[data-chrome='rail'] .rail a { min-height: 40px; gap: 2px; }
+  :root[data-chrome='rail'] .rail { gap: 0px; max-height: 100dvh; }
+  :root[data-chrome='rail'] .rail a { height: 40px; min-height: 38px; gap: 2px; }
   :root[data-chrome='rail'] .rail a .ic { width: 18px; height: 18px; }
-  :root[data-chrome='rail'] .rail .rail-tools { gap: 2px; }
+  :root[data-chrome='rail'] .rail .rail-tools { gap: 1px; }
   :root[data-chrome='rail'] .rail .icon-btn { width: 38px; height: 38px; }
 }
 

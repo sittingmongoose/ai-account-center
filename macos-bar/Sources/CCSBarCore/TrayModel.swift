@@ -168,9 +168,9 @@ extension AccountDashboard {
   }
 }
 
-/// A Claude row's Fable column: only Max plans have one, and an absent window is "Not reported yet".
 public enum FableCell: Sendable {
   case notApplicable
+  case unavailable
   case notReported
   case window(AccountQuotaWindow)
 }
@@ -239,7 +239,7 @@ extension DashboardAccount {
     if let window = visibleWindows.first(where: { $0.key == "seven_day_fable" }) {
       return .window(window)
     }
-    return .notReported
+    return status == "ok" || status == "cached" ? .notReported : .unavailable
   }
 
   /// Up to three meters for a one-row provider (Cursor, Muse Code, Kimi Code, Qwen, Z.ai, OpenCode Go).

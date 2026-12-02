@@ -157,6 +157,8 @@ struct AccountRow: View {
       if column == "fable" {
         switch account.fableCell {
         case .notApplicable: Color.clear.frame(height: 1)
+        case .unavailable:
+          MeterView(key: "\(account.id)|seven_day_fable", window: nil, hovered: rowHovered)
         case .notReported:
           MeterView(key: "\(account.id)|seven_day_fable", window: nil, unavailableText: "Not reported yet",
             unavailableHelp: "Fable usage is not reported yet. It appears here as its own weekly window once the dashboard sends one.",
