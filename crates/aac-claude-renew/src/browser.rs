@@ -782,6 +782,7 @@ sqlite3 "file:$D/Default/Cookies?immutable=1" "select max(expires_utc) from cook
                             } else {
                                 "browser_window_unproved"
                             };
+                            self.quit(email);
                             return SignInByMail::Failed(reason);
                         }
                         asked = true;
@@ -824,7 +825,10 @@ sqlite3 "file:$D/Default/Cookies?immutable=1" "select max(expires_utc) from cook
         };
         let window = match self.open_flow(email, &link) {
             Ok(window) => window,
-            Err(reason) => return SignInByMail::Failed(reason),
+            Err(reason) => {
+                self.quit(email);
+                return SignInByMail::Failed(reason);
+            }
         };
         drop(link);
         let start = Instant::now();
