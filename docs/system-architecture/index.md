@@ -41,13 +41,20 @@ activation, key storage, sign-in or Claude desktop flow targets them (those APIs
 take host types that exclude them; neither Odroid nor 1070ti builds anything). The dashboard
 computer runs native `aac-agent` requests over the authenticated transport:
 
-1. The pinned agent's app-update verb for explicit Update apps jobs.
-2. The pinned agent's read-only `scan-usage` verb for Analytics.
-3. The pinned agent's `failover-inventory`, `quota-read` or `signin-expiry` verb for
-   an explicit source or verified fallback.
+1. The pinned agent's app-update verb for explicit Update apps jobs (writes only when
+   explicitly triggered by an Update apps job).
+2. The pinned agent's `scan-usage` verb for Analytics (`crates/aac-agent/src/scan.rs`),
+   which reads provider logs and may update its local scanner discovery index
+   (`<CCS_HOME or ~/.ccs>/analytics-scan-index-v1`, `native/aac-usage/src/seal.rs`)
+   when folder seals change.
+3. The pinned agent's read-only `failover-inventory`, `quota-read` or `signin-expiry`
+   verbs for an explicit source or verified fallback.
 
-No Python or Node helper is installed on these computers. Each request reads only
-that computer's existing sign-ins or logs and returns normalized, nonsecret data.
+No Python or Node helper is installed on these computers. The read verbs (`scan-usage`,
+`failover-inventory`, `quota-read`, `signin-expiry`) never modify provider sign-ins or
+logs and return normalized, nonsecret data (only `scan-usage` updates its own local
+discovery index when seals change, and only explicit Update apps jobs modify installed
+apps).
 
 A quota reading belongs to a provider account. All providers can recover a
 reading from a matching verified identity on another configured computer;
@@ -72,9 +79,13 @@ owns authentic history and source activity; helper models preserve unknown,
 zero, signed balances, overages, units, resets and separate expiration. Quota
 snapshots are not additive token totals.
 
-`GET /api/accounts/analytics` takes `range` (`24h`, `7d`, `30d`, `month`, `all`,
-or `custom` with inclusive local `from`/`to` days, at most 31 retained days) and
-an IANA `tz` for local-day buckets (ranges).
+`GET /api/accounts/analytics` takes `range` (`24h`, `7d`, `30d`, `90d`, `month`,
+`all`, or `custom` with inclusive local `from`/`to` dates) and an IANA `tz` for
+local-day buckets (`crates/aac-http/src/public_auth/analytics_routes.rs`,
+`crates/aac-views/src/analytics_owned.rs`). Query admission accepts up to 36,525
+inclusive custom days; the composer validates `from`/`to` against the store's
+history bound and today when store bounds are present, falling back to a 31-day
+retained cap only when store bounds are absent.
 The activity projection
 adds list-rate cost by token type with a reconciliation flag (none for a model
 priced only by the unknown-model fallback), per-day model rows, request counts
@@ -106,12 +117,16 @@ visit under a one-line updating strip ("Updating · data from 2m ago", "Updating
 11 tools", "Couldn't update · data from 25m ago"; the full sentence is its tip) with
 the numbers dimmed until current ones land.
 
-Usage activity covers Claude Code, Codex, OMP, Muse, zcode and Antigravity
-(`scope: 'multi-host-cli'`), grouped under the dashboard provider that served
-each call (attribution):
-Claude Code, Codex, the Muse CLI and Antigravity are their own provider, OMP and zcode
-record a route per call (Qwen, Z.ai, Kimi Code, OpenCode Go, Cursor, Muse Code,
-Antigravity, Mistral Vibe), and a route no provider claims is `other`. Every model with usage
+Usage activity covers the tools registered in `config/tables/tools.json`
+(`scope: 'multi-host-cli'`): the seven analytics tools (Claude Code, Codex, OMP,
+Muse Code, zcode, Antigravity, and Mistral Vibe), the scanner-only kinds (Cursor and
+Devin CLI; `native/aac-usage/src/protocol.rs`), and saved Generic JSONL (`jsonl`)
+sources read locally by `crates/aac-http/src/analytics_writers.rs`. Calls are grouped
+under the dashboard provider that served each call (`toolProviders` in
+`config/tables/tools.json`): Claude Code, Codex, Muse Code, Antigravity, Cursor, and
+Mistral Vibe (`vibe` -> `mistral`) map to their own provider, OMP and zcode record a
+route per call (Qwen, Z.ai, Kimi Code, OpenCode Go, Cursor, Muse Code, Antigravity,
+Mistral Vibe), and a route no provider claims is `other`. Every model with usage
 is published. Ubuntu logs are parsed in bounded worker
 scans with per-file checkpoints (each log is read from where the last pass
 stopped; a truncated, rotated or rewritten log is read again from its start).
@@ -127,23 +142,49 @@ cells, session summaries and list-rate pricing from the checkpointed rows
 (`worker_for_report` / `cells_from_rows`). Remote computers contribute
 per-model, per-hour aggregates through the pinned Rust agent's `scan-usage` verb
 over the existing SSH channel, never raw events. Nas1, a second Ubuntu computer,
-is scanned the same way with nothing installed or written there, through its fixed alias.
-Each remote computer keeps its own scan cache. The agent reads the Claude Code,
-Codex (T3 shadow homes included), OMP, Muse, zcode and Antigravity roots under its
-home folder, plus any extra usage-log roots saved for that computer (POSIX paths).
-Beside its hourly rows each answer carries per-session aggregates whose key is a digest derived on the host that read the log — the
-same key the server's own readers derive at ingest — so sessions from all configured
-computers count in Session stats and Recent sessions while no session id, path or
-directory ever leaves that host.
+is scanned the same way through its fixed alias without installing the dashboard or
+account state there; as on other remote computers, the pinned agent runs the persistent
+scanner (`crates/aac-agent/src/scan.rs`), which reads provider logs and may update its
+local scanner discovery index (`<CCS_HOME or ~/.ccs>/analytics-scan-index-v1`,
+`native/aac-usage/src/seal.rs`) when folder seals change. Each remote computer keeps its
+own scan cache. The agent reads the scanner roots defined in `config/tables/tools.json`
+(Claude Code, Codex including T3 shadow homes, OMP, Muse Code, zcode, Antigravity,
+Mistral Vibe, Cursor, and Devin CLI) under its home folder, plus any extra usage-log
+roots saved for that computer (POSIX paths); saved Generic JSONL (`jsonl`) folders are
+read locally on the dashboard host by `crates/aac-http/src/analytics_writers.rs` rather
+than by the remote scanner.
+Beside its hourly rows each answer carries per-session aggregates whose key is a digest
+derived on the host that read the log — the same key the server's own readers derive at
+ingest — so raw session IDs and log file paths stay on the scanned host and
+`GET /api/accounts/analytics` returns a path-free session sample. Folder evidence is
+separate: `capture_cwd` (`crates/aac-http/src/analytics_route.rs`) defaults to `true`
+when `analytics-capture.json` is absent or omits `cwd`, and
+`crates/aac-http/src/analytics_writers.rs` forwards that setting in every `scan-usage`
+request. With folder capture enabled and folder evidence available, the scanner's wire
+`sessions` map transmits a home-shortened (`~`-prefixed when under `$HOME`) `cwd.path`
+alongside its `cwd.key` digest (and `t3` thread/provider-instance identifiers when
+present; `native/aac-usage/src/protocol.rs`, `native/aac-usage/src/discover.rs`), though
+the live writer currently skips `sessions` unparsed
+(`crates/aac-http/src/analytics_writers/scan_answer.rs`). Owners can opt out of folder
+transmission and clear saved remote folders via `PUT /api/accounts/analytics/capture`
+with `{"cwd": false}` (`crates/aac-http/src/public_auth/analytics_routes.rs`).
 OMP rows use the logged cost when nonzero, else list rates
 under the provider that served the call (a logged 0 is "not logged"); logged
 and unlogged events never share a compact row. Muse and zcode input exclude
 cache reads. A resumed OMP session copied into a second root counts once. A
 remote scan that does not answer keeps the last remote aggregates in the
-totals. `activity.sources` lists each tool and host (Ubuntu, Mac, Windows, Nas1, Alexis PC,
-Odroid and 1070ti) as `ok`, `cached`, `unavailable` or `not_installed`, each measured by that
-host's own scan; only Cursor is a fixed "no local usage log" entry, being the
-one tool that keeps no local usage log on any host. Antigravity is read by the
+totals. `activity.sources` lists each tool from `config/tables/tools.json`
+(`activitySources` and `scannerOnlyKinds`) and host (Ubuntu, Mac, Windows, Nas1,
+Alexis PC, Odroid and 1070ti), measured by that host's own scan. Public source states
+(`crates/aac-views/src/analytics_activity.rs`, `crates/aac-http/src/analytics_writers.rs`,
+`crates/aac-store/src/contract.rs`) are `ok`, `no_usage`, `cached`, `stale`, `scanning`,
+`not_installed`, `installed_no_logs`, `no_reader`, `unreadable`, `scan_failed`, and
+`unavailable`; presence discovery distinguishes an installed tool with no logs
+(`installed_no_logs`) or no reader (`no_reader`, with cause `no_local_usage_records` or
+`no_reader_yet`) from `not_installed`. Cursor is actively scanned for local SDK run
+stores (`<home>/.cursor/projects/*/sdk-agent-store/*/index.db`,
+`native/aac-usage/src/read/cursor.rs`), reporting `no_reader` (`no_local_usage_records`)
+only when Cursor is installed without SDK usage records. Antigravity is read by the
 same packaged helper on every host, the VM included (reader):
 a port of T3 Code's reader over the conversation databases under `~/.gemini`,
 `~/.config/antigravity` and T3 Code's Antigravity instance folders, usage
@@ -172,10 +213,15 @@ sends `{"type":"accounts-changed"}` to the signed-in `/ws` clients as a hint to 
 
 The lifecycle routes under
 `/api/accounts` add, sign in again, replace keys, remove, re-check, relabel, open
-Cursor, list the 30-day trash and restore from it. They need a signed-in browser
-session (a device token gets `device_scope`), the dashboard origin, JSON and a strict
-body; keys and device codes need a secure transport (HTTPS, a trusted local TLS proxy,
-a loopback tunnel or, when the owner turns it on, the trusted local network;
+Cursor, list the 30-day trash and restore from it
+(`crates/aac-http/src/public_auth/lifecycle.rs`). Lifecycle reads
+(`GET /api/accounts/trash`, `GET /api/accounts/signin-command`) require a signed-in
+browser session (a device token gets `device_scope`) and query validation
+(`GET /api/accounts/trash` rejects query strings with `unexpected_query`). Lifecycle
+mutations additionally require the dashboard `Origin`, `application/json`, no query
+string, and a strict bounded JSON object body; destructive changes also require
+`secure_hop`, and keys and device codes need a secure transport (HTTPS, a trusted local
+TLS proxy, a loopback tunnel or, when the owner turns it on, the trusted local network;
 `DashboardAccess.secure_transport` in `crates/aac-http/src/public_auth/mod.rs` and
 transport rules in `crates/aac-http/src/public_auth/policy.rs`).
 With dashboard sign-in off (`dashboard_auth: {enabled: false}`), the reads cut over to
@@ -204,15 +250,19 @@ Browser sessions survive a dashboard restart: the
 session store keeps them in
 `~/.ccs/auth/sessions.json` (0600, keyed by a SHA-256 of the session id, never the id) and ends
 each one after its lifetime without use, 7 days by default and set in Settings. A sign-in or
-sign-out is on disk before it is answered; one dashboard process writes the file. A password set
-outside the dashboard (`ccs config auth setup` or the environment) while it was down signs every
-kept session out at the next start (`~/.ccs/auth/credential.json` holds a digest of the last
-known credential).
+sign-out is on disk before it is answered; one dashboard process writes the file. A password
+changed outside the dashboard (via environment variables or direct `config.yaml` edits) while
+it was down signs every kept session out at the next start (`~/.ccs/auth/credential.json` holds
+a digest of the last known credential; the former `dashboard auth` / `config auth` CLI family
+is retired in `crates/aac-http/src/cli.rs` and directs operators to
+`Settings -> Sign-in & connection`).
 Trays pair once with the password and then use a revocable
 device token as
-`Authorization: Bearer`; only its SHA-256 is stored, it reaches only the tray routes and the
-history store's read-only GET routes (`/api/store/status`, `/api/usage/*`, `/api/cost/*`; see
-[the store design](../store.md)) (allowlist), rotates every 30 days
+`Authorization: Bearer`; only its SHA-256 is stored, it reaches only the tray routes and an
+exact closed allowlist of history store read-only GET routes (`/api/store/status`,
+`/api/usage/history`, `/api/usage/at`, and `/api/usage/burn` in
+`crates/aac-http/src/public_auth/policy.rs`; other `/api/usage/*` paths and `/api/cost/*` are
+rejected; see [the store design](../store.md)), rotates every 30 days
 and expires after 90 days unused. Password, setup, pairing and rotation need a secure
 transport; `dashboard_tls` in config.yaml (a trusted TLS proxy - local on loopback, or
 `lan-https-proxy` with exact private `trusted_proxy_addresses` on another computer, set with

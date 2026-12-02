@@ -378,72 +378,49 @@ L2 of the M3 completion design (`DESIGN-M3-COMPLETE.md` section 2.2). No answer 
 
 ## Offline checks
 
-Build Rust only on Nas1 or the Mac, using an isolated copy, `nice -n 19`, two Cargo
-jobs and the host's memory-admission rule. Never compile it on the VM. Workspace
-`cargo test`, `cargo clippy --all-targets -- -D warnings`, `cargo fmt --check` and
+Build Rust only on a build host (Nas1, 1070ti, or the Mac), using an isolated copy, `nice -n 19`,
+two Cargo jobs and the host's memory-admission rule. Never compile it on the VM, and never run
+`bun run build:server` on the VM (`package.json` starts `build:server` with `cargo run -p aac-xtask`
+and invokes `cargo run` for each stage; `AAC_NO_LOCAL_RUST_BUILD=1` can skip only the nested
+dashboard `cargo build` once `aac-xtask` itself is already running, `crates/aac-xtask/src/build.rs`).
+Workspace `cargo test`, `cargo clippy --all-targets -- -D warnings`, `cargo fmt --check` and
 `cargo check --target wasm32-unknown-unknown -p aac-api` cover the DTO and socket
 boundary. The Linux integration test examines the child process's socket inodes
 against both TCP tables; unsigned requests are tested over the real Unix socket.
 
-On the VM use `AAC_NO_LOCAL_RUST_BUILD=1` and a temporary `CCS_HOME`. After
-`bun run build:server`, copy the Nas1-built binary into the ignored
-`dist/native/aac-http`, then run the current spec entry points:
+On the VM, copy the matching prebuilt `aac-http` binary (for example into `dist/native/aac-http`)
+and the matching prebuilt `aac-xtask` binary from the build host, set `AAC_NO_LOCAL_RUST_BUILD=1`
+and a temporary `CCS_HOME`, and run the current spec entry points:
 
 ```sh
+export AAC_NO_LOCAL_RUST_BUILD=1
 export AAC_RUST_PUBLIC_BINARY="$PWD/dist/native/aac-http"
+export AAC_XTASK_BINARY="/absolute/path/to/prebuilt/aac-xtask"
 node tests/spec/run.mjs
 ```
 
-`run.mjs` runs the inventory, the shared tables, the one-file policy and the number vectors;
-with `AAC_RUST_PUBLIC_BINARY` it adds the recorded route-contract replays (`m6-tray-parity.ts`,
-`m6-public-contract.ts`). The TypeScript-mode harnesses (`rust-lifecycle.mjs`, the `*-parity.ts`
-suites) went with `src/`; their Rust-side replacements cover the fed paths, the named declines,
-`facts-needed`, a restarted service holding no feed, an over-long socket root, and the deadline
-under a stuck read with the bound on blocking reads, in `crates/aac-http/tests/lifecycle.rs`
-(with an `LD_PRELOAD` slow-read shim on Linux, which needs `cc`). Keep-alive (20 requests, one
-connection), an in-place upgrade never attached and the startup sweep have no automated
-replacement yet.
+`run.mjs` runs the inventory, the shared tables, the one-file policy (which `run.mjs` skips in
+no-build mode unless `AAC_XTASK_BINARY` is set), and the number vectors (`read-number-vectors.mjs`,
+120,992 JS precision/fixed/`Math.round` forms); with `AAC_RUST_PUBLIC_BINARY` it adds the recorded
+route-contract replays (`m6-tray-parity.ts`, `m6-public-contract.ts`). The TypeScript-mode harnesses
+(`rust-lifecycle.mjs`, the `*-parity.ts` suites) went with `src/`; their Rust-side replacements cover
+the fed paths, the named declines, `facts-needed`, a restarted service holding no feed, an over-long
+socket root, and the deadline under a stuck read with the bound on blocking reads, in
+`crates/aac-http/tests/lifecycle.rs` (with an `LD_PRELOAD` slow-read shim on Linux, which needs `cc`).
+Keep-alive (20 requests, one connection), an in-place upgrade never attached and the startup sweep
+have no automated replacement yet.
 
-`account-read-parity.ts` runs the four account read routes through the real TS
-routers in all three modes against `contract/m3-part3-account-reads.json`, then
-compares the TS composers with the Rust socket over generated Analytics and
-registry tables (see the spec README).
-
-`settings-numeric-forms.json` and `settings-parity.ts` compare 65 numeric/document
-forms against the real TS reader and the actual Rust socket, then run them through
-the production off/on/shadow bridge with exact TS-call and reply/fallback counters.
-The table covers fractional rounding, exponents, huge numbers, negative zero,
-strings, duplicate/out-of-domain values, top-level JSON shapes, nested arrays,
-extra keys, and the canonical writer integers.
-Unsupported shadow responses also logged a fallback rather than compare a guessed
-value. *(Historical, retired 2026-11-27 in `b30b40a19`:* `bun tests/spec/settings-parity.ts --ts-only`
-was deleted with `src/`.)*
-
-The fixture permits only that exact existing binary to cross its otherwise closed
-process boundary. On/shadow checks fail when the binary is missing, and assert
-actual forwarding counts so a fallback cannot falsely prove Rust parity. All five
-roles retain their golden responses. The same sandbox injects real socket faults,
-checks spoofed caller headers, route guards, attachment, unhealthy fallback,
-response caps/deadlines and a real shadow difference. No live home or provider is
-used. See [the contract harness](../tests/spec/README.md) for capture limits.
-
-`read-route-parity.ts` adds a separate real-reader golden document under `tests/spec/contract/`.
-It builds populated Status and Scoreboard fixtures through the real TS readers, reads fixture
-media, and checks exact serialized candidate bytes in off/on/shadow modes. It also checks
-unsupported-store fallback, candidate mismatch and the input cap. The original M0 stub cases
-remain unchanged; the extra fixture does not claim all source states have been ported.
-
-*(Historical, retired 2026-11-27 in `b30b40a19`:* the optional native-field parity fixture
-`AAC_STATUS_MODULE=... bun tests/spec/read-route-parity.ts` was deleted with `src/` and
-the `aac-status` Node binding.)*
-
-
-`read-view-parity.ts`, `read-file-parity.ts` and `read-http-parity.ts` add 39 raw
-state/timezone cases, 29 guarded file cases and five actual native-store HTTP routes.
-The HTTP fixture keeps its sole writer open and asserts zero TS view-builder calls in
-on mode. The number corpus checks 120,992 JS precision/fixed/Math.round forms, including
-both adjacent binary doubles at decimal half boundaries. All fixtures use temporary private roots; no collector is refreshed
-against a live provider. See the harness README for release-binary RSS/latency commands.
+*History — retired M3 TS-vs-Rust parity harnesses (retired November 2026 with worker retirement and
+the `src/` deletion in `b30b40a19`):* `account-read-parity.ts`, `settings-parity.ts` (including
+`--ts-only`), `read-route-parity.ts` (including `AAC_STATUS_MODULE`), `read-view-parity.ts`,
+`read-file-parity.ts`, and `read-http-parity.ts` previously drove the real TypeScript routers and
+readers against the Rust socket in off/on/shadow modes using `tests/spec/settings-numeric-forms.json`,
+`tests/spec/contract/m3-part3-account-reads.json`, and temporary private roots (checking socket
+faults, spoofed caller headers, route guards, caps/deadlines, and zero TS view-builder calls in
+`on` mode). Those TypeScript parity scripts have been deleted; the retained live checks are
+`node tests/spec/run.mjs` (including `read-number-vectors.mjs`) and the Rust crate test suites
+(`cargo test --locked -p aac-http`, `aac-views`, `aac-num`, `aac-status`, `aac-store`). See
+[the contract harness](../tests/spec/README.md) for current harness notes.
 
 
 Every number and date the Rust side writes for a JavaScript, `Intl` or Python reference comes from one crate,
@@ -505,7 +482,7 @@ current key, AAC-pinned known_hosts) are answered: `bun run agent:build` builds 
 agent on each build computer (Nas1, the Mac, aac-winbuild; never the VM) into
 `crates/aac-agent/prebuilt/<target>/`, `--copy-only` carries the matching targets into
 `dist/agent/` during `build`, and the lead reviews and commits each target's pin into
-`src/web-server/services/agent-artifacts.json`. The lead then places the binary on each
+`config/agent-artifacts.json`. The lead then places the binary on each
 remote computer with `scripts/agent-install.sh` (Nas1, Mac) or `scripts/agent-install.ps1`
 (Windows): digest check, staged `.part`, re-check, atomic rename, `--version` handshake.
 The VM is Local and runs the packaged binary in place. Linux artifacts are glibc until
@@ -546,9 +523,12 @@ config's SetEnv list. Unsupported options are omitted with one compatibility war
 On a client unable to suppress SetEnv, literal values in its own config can still reach
 the host, as before; AAC process secrets remain excluded.
 
-SSH/SCP receive only PATH, HOME, USER, LOGNAME, LANG and SSH_AUTH_SOCK, plus Windows
-SYSTEMROOT/USERPROFILE/WINDIR. Local agent authentication remains available; agent
-forwarding stays disabled. Local provider verbs retain their existing environment.
+SSH capability probes and SSH/SCP job launches receive only PATH, HOME, USER, LOGNAME,
+LANG and SSH_AUTH_SOCK, plus Windows SYSTEMROOT, USERPROFILE, WINDIR and PROGRAMDATA
+(`crates/aac-transport/src/process.rs`; the one-time Unix control-master cleanup spawn
+`ask_master_exit` inherits the parent environment with optional `PATH` override). Local
+agent authentication remains available; agent forwarding stays disabled. Local provider
+verbs retain their existing environment.
 TS/Python use `ControlMaster=no` and `ControlPath=none`, because reusing a user master
 would bypass the AAC pin. Rust uses private 0700 owner-checked control directories and
 short socket paths bound to the pin path, current pin-file identity and policy options.
@@ -829,7 +809,7 @@ the history writer and its periodic jobs into this service. Off is the default;
 shadow keeps the NAPI writer. The boot validates the binding's compiled identity
 before opening the store. The internal store-method route retains the kernel
 single-writer lock and automatically rolls back to NAPI after five crashes.
-See [store.md, optional Rust store host](store.md#15-optional-rust-store-host-r3)
+See [store.md, Rust store host (final state)](store.md#15-rust-store-host-final-state)
 for the method contract, caps, shutdown order, fixture drills and turn-on soak.
 
 ## M6 dashboard authentication
@@ -880,15 +860,18 @@ a Rust restart.)*
 | `reset-claims-changed` | Existing successful claims and revocations | The owning Rust write calls `DashboardEvents::reset_claims_changed()` after commit. It assigns one id for all recipients. |
 | `signin-job` | The existing sign-in runner's state changes | Lane G supplies the public `DashboardSignInJob` to `DashboardEvent::SigninJob`. Rust applies verification and email redaction per connection. |
 
-The transitional launcher can pass an inherited private pipe to Rust. Start the
-`--public` child with piped stdin and `AAC_RUST_PUBLIC_EVENT_STDIN=1`, then
-attach the child's stdin with `attachDashboardEventFeed` in the producer
-process. `startServer({ dashboardEventFeed: child.stdin, ... })` attaches the
-same adapter for a TS fallback instance using its own private root.
-`DashboardEvents::read_feed` accepts the stream directly in an embedded
-composition. Start only one writer per private root, and detach or replace the
-old pipe when the child is restarted. This pipe carries sign-in verification
-data, so keep it out of logs, disk queues, and public routes.
+In standalone fixture mode (`aac-http --public`, where `cut = false`), starting the child
+with piped stdin and `AAC_RUST_PUBLIC_EVENT_STDIN=1` causes
+`crates/aac-http/src/public_auth/mod.rs` to spawn
+`DashboardEvents::read_feed(tokio::io::stdin())`
+(`crates/aac-http/src/public_auth/dashboard_events.rs`), reading newline-delimited
+`DashboardEvent` JSON frames from the parent process; embedded Rust owners publish directly
+via `DashboardEvents::publish` or pass a private `AsyncRead + Unpin` stream to
+`DashboardEvents::read_feed`. Start only one writer per private root, and detach or replace
+the old pipe when the child is restarted. This pipe carries sign-in verification data, so
+keep it out of logs, disk queues, and public routes. *(Historical, retired 2026-11-27 in
+`b30b40a19`:* the transitional TypeScript producer adapters `attachDashboardEventFeed` and
+`startServer({ dashboardEventFeed: child.stdin, ... })` were deleted with `src/`.)*
 
 Frames are newline-delimited JSON with a 64 KiB limit. Rust filters recipients
 when sending. Only account hints reach an auth-disabled localhost socket.
@@ -964,14 +947,19 @@ transport/app-update tests in both targets are marked
 `cargo test --locked -p aac-http --test app_updates` exercises the public
 app-updates owner over the L5 transport with a synthetic SSH recorder
 (`fixture_transport_and_service_api`, ignored outside Linux), and
-`cargo test --locked -p aac-http --test native_public_collection` exercises the
-native public listener's Accounts, Re-check, `/api/app-updates/*` routes and
-`/ws` `app-update-job` progress events with agent transport off inside its
-Linux-only `public_transport_fixture` tests
-(`the_public_boot_serves_accounts_recheck_and_app_jobs_without_the_worker` and
-siblings, ignored outside Linux; the remaining four tests in that file run on
-any Unix host and cover Home details, collection-off Accounts/Re-check, and
-shared `CCS_HOME` resolution).
+`cargo test --locked -p aac-http --test native_public_collection` contains three
+Linux-only `public_transport_fixture` tests (ignored outside Linux) plus four
+Unix-wide tests: `the_public_boot_serves_accounts_recheck_and_app_jobs_without_the_worker`
+runs with `AAC_AGENT_TRANSPORT=off` and exercises Accounts, Re-check, lifecycle
+trash/purge, `/api/app-updates/start`, and `/ws` `app-update-job` progress events;
+`the_lifecycle_session_probe_reaches_the_pinned_agent` runs with
+`AAC_AGENT_TRANSPORT=on`, verifies the lifecycle session probe, pending Re-check,
+and Claude Open reach the pinned agent, and returns before the app-update and
+WebSocket assertions; `public_usage_reads_populated_history_on_both_hosts` runs
+with `AAC_AGENT_TRANSPORT=off`, verifies populated Claude desktop-profile usage
+history on Mac and Windows, and also returns before the app-update and WebSocket
+assertions; the remaining four tests run on any Unix host and cover Home details,
+collection-off Accounts/Re-check, and shared `CCS_HOME` resolution.
 
 For the M6 contract replay in cut mode, a default `aac-http` build omits the
 `parity-fixtures` Cargo feature and refuses `AAC_RUST_CUT_APP_UPDATES_FIXTURE=1`
@@ -1172,14 +1160,14 @@ service refuses owned flags without a store boot.
   file per writer, written through the registry's leased 0644 writer. The row flips only when
   **both** owned groups run (one file, one writer); `catalog-seed` (`movesWith: scoreboard`)
   flips with the scoreboard group. TypeScript's writers refuse a row they do not own.
-- **Parity**: `tests/spec/share-read-parity.ts` pins the real TypeScript readers' snapshots
-  over a scripted virtual share; `crates/aac-status/tests/share_parity.rs` replays it byte for
-  byte. `tests/spec/model-identity.json` (2016 cases) and `tests/spec/answer-signing.json`
-  pin the display resolution and the Ed25519 signer the same way.
-  `tests/spec/owned-read-parity.mjs` runs both front doors over identical fixture shares:
-  status and scoreboard answers equal up to the scan clocks, the owned path must serve,
-  `runsAudit` ingest parity, readers-check equality, and the kill drill.
+- **Parity (retained Rust fixtures and retired TS runners)**: `crates/aac-status/tests/share_parity.rs`
+  replays the scripted virtual share fixture byte for byte, `crates/aac-status/tests/model_identity.rs`
+  checks `tests/spec/model-identity.json` (2,618 cases), and `crates/aac-status/tests/answer_signing.rs`
+  checks `tests/spec/answer-signing.json`. *(Historical, retired November 2026 with `src/` and worker
+  retirement:* `tests/spec/share-read-parity.ts` and `tests/spec/owned-read-parity.mjs` previously
+  generated TypeScript snapshots and compared both front doors over fixture shares and have been
+  deleted.)*
 
 The answer signing port (`aac-status::answer_signing`, native verbs `answerKeyLoad`,
-`answerSign`, `answerVerify`) is the G16 producer lane's starting point; the answers service
-prefers it and falls back to the TypeScript signer without the module.
+`answerSign`, `answerVerify`) runs natively in Rust (the earlier TypeScript signer fallback was
+retired with `src/` on 2026-11-27).

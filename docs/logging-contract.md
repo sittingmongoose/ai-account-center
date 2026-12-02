@@ -19,7 +19,7 @@ exact field order below, and `Log::write` serializes and appends it). Defaults c
 | `event` | `string` | yes | Stable machine-readable event name. |
 | `message` | `string` | yes | Short human-readable summary. |
 | `processId` | `number` | yes | Emitting process id. |
-| `runId` | `string` | yes | Stable for the current process. |
+| `runId` | `string` | yes | Stable for the emitting `Log` instance (generated in `Log::new`, `crates/aac-log/src/lib.rs`). |
 | `context` | object | yes | Event fields after configured redaction (always emitted as an object by `Log::entry`, even when empty; readers treat it conservatively for compatibility). |
 | `requestId` | `string` | no | Cross-stage correlation id. |
 | `stage` | `string` | no | Canonical lifecycle stage (`Extra.stage`). |
