@@ -9,9 +9,10 @@ pub(crate) fn fallback() -> Value {
     json!({"fallback":"python"})
 }
 pub(crate) fn scope_opt<T>(run: impl FnOnce() -> T) -> Option<T> {
-    UNPROVEN.set(false);
+    let prior = UNPROVEN.replace(false);
     let value = run();
-    (!UNPROVEN.replace(false)).then_some(value)
+    let failed = UNPROVEN.replace(prior);
+    (!failed).then_some(value)
 }
 pub(crate) fn scope(run: impl FnOnce() -> Value) -> Value {
     scope_opt(run).unwrap_or_else(fallback)

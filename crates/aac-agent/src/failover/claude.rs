@@ -138,15 +138,27 @@ fn configured_root(root: &Path, require_files: bool) -> Result<Option<PathBuf>, 
         }
     }
 }
+type DesktopDecrypt =
+    fn(&Path) -> Result<(String, serde_json::Map<String, Value>), crate::claude_usage::Unavailable>;
+
 /// `_claude_desktop_candidates`: Windows Desktop profiles from discovery and the manifest.
-fn desktop_candidates(home: &Path, ccs: &Path, claude_profile: Option<&Value>) -> Desktop {
+fn desktop_candidates_with(
+    home: &Path,
+    ccs: &Path,
+    claude_profile: Option<&Value>,
+    decrypt: DesktopDecrypt,
+) -> Desktop {
     let mut out = Desktop::default();
-    if !cfg!(windows) {
-        return out;
-    }
     let families = ["claude-profile:*", "claude-desktop-profile:*"];
-    let manifest = read(&ccs.join("claude-desktop-profiles.json"), CORE_CAP, true);
-    let manifest = manifest.unwrap_or(Value::Null);
+    let manifest = match proof::scope_opt(|| {
+        read(&ccs.join("claude-desktop-profiles.json"), CORE_CAP, true)
+    }) {
+        Some(value) => value.unwrap_or(Value::Null),
+        None => {
+            out.incomplete.extend(families.map(String::from));
+            Value::Null
+        }
+    };
     let mut profiles: Vec<Value> = if manifest["version"] == 1 {
         manifest["profiles"].as_array().cloned().unwrap_or_default()
     } else {
@@ -186,7 +198,14 @@ fn desktop_candidates(home: &Path, ccs: &Path, claude_profile: Option<&Value>) -
     ] {
         put(&mut roots, (root, defaults.clone(), None, "default".into()));
     }
-    for root in children(&home.join("AppData/Roaming"), true, 1024) {
+    let roaming = match proof::scope_opt(|| children(&home.join("AppData/Roaming"), true, 1024)) {
+        Some(dirs) => dirs,
+        None => {
+            out.incomplete.extend(families.map(String::from));
+            vec![]
+        }
+    };
+    for root in roaming {
         let name = root
             .file_name()
             .unwrap_or_default()
@@ -214,12 +233,22 @@ fn desktop_candidates(home: &Path, ccs: &Path, claude_profile: Option<&Value>) -
     let mut configured: Vec<String> = vec![];
     let mut assigned: Vec<String> = vec![];
     for profile in profiles.iter().take(MAX_SOURCES) {
-        let (Some(id), Some(address), Some(launcher)) = (
+        let (Some(id), Some(launcher)) = (
             profile["id"].as_str().filter(|id| matches(SAFE_NAME, id)),
-            email(&profile["email"], false),
             profile["windows"].as_object().filter(|o| !o.is_empty()),
         ) else {
             continue;
+        };
+        let address = match proof::scope_opt(|| email(&profile["email"], false)) {
+            Some(Some(address)) => address,
+            Some(None) => continue,
+            None => {
+                out.incomplete.extend([
+                    format!("claude-profile:{id}"),
+                    format!("claude-desktop-profile:{id}"),
+                ]);
+                continue;
+            }
         };
         let is_default = launcher.get("isDefault") == Some(&json!(true));
         let supplied = launcher.get("profilePath");
@@ -295,7 +324,6 @@ fn desktop_candidates(home: &Path, ccs: &Path, claude_profile: Option<&Value>) -
         selectors.dedup();
         put(&mut roots, (root, selectors, Some(address), id.to_owned()));
     }
-    let _ = families;
     for (root, selectors, address, id) in roots.iter().take(MAX_SOURCES) {
         desktop_root(
             home,
@@ -304,6 +332,7 @@ fn desktop_candidates(home: &Path, ccs: &Path, claude_profile: Option<&Value>) -
             address.as_deref(),
             id,
             &configured,
+            decrypt,
             &mut out,
         );
     }
@@ -337,6 +366,7 @@ fn desktop_cache_state(account: &str, cache: &serde_json::Map<String, Value>) ->
         DesktopCacheState::Expired
     }
 }
+#[allow(clippy::too_many_arguments)]
 fn desktop_root(
     home: &Path,
     root: &Path,
@@ -344,6 +374,7 @@ fn desktop_root(
     address: Option<&str>,
     id: &str,
     configured: &[String],
+    decrypt: DesktopDecrypt,
     out: &mut Desktop,
 ) {
     if path_key(&desktop::resolve_windows_profile_root(root, home)) != path_key(root) {
@@ -368,7 +399,7 @@ fn desktop_root(
         out.sign_in_needed
             .extend(selectors.iter().filter(|s| *s != "discover").cloned())
     };
-    match desktop::decrypt_cache(&root) {
+    match decrypt(&root) {
         Ok((account, cache)) => {
             let entries = desktop::eligible_entries(&account, &cache, true, None, 0.0);
             if path_key(&desktop::resolve_windows_profile_root(&root, home)) != path_key(&root) {
@@ -408,18 +439,26 @@ fn desktop_root(
 }
 
 fn inventory(c: &Context) -> Value {
+    inventory_with(c, cfg!(windows), desktop::decrypt_cache)
+}
+
+fn inventory_with(c: &Context, include_desktop: bool, decrypt: DesktopDecrypt) -> Value {
     if !proof::ascii(&c.home.to_string_lossy()) || !proof::ascii(&c.ccs.to_string_lossy()) {
         return proof::fallback();
     }
-    let desktop = desktop_candidates(&c.home, &c.ccs, c.claude_profile.as_ref());
-    let mut rows: Vec<Value> = core_candidates("claude", &c.home, &c.ccs)
-        .into_iter()
-        .map(|mut row| {
-            row["_mode"] = json!("cli");
-            row
-        })
-        .collect();
-    rows.extend(mac_keychain(&c.home));
+    let desktop = if include_desktop {
+        desktop_candidates_with(&c.home, &c.ccs, c.claude_profile.as_ref(), decrypt)
+    } else {
+        Desktop::default()
+    };
+    let code = claude_code_candidates(&c.home, &c.ccs);
+    let mut rows = code.rows;
+    let mut incomplete = desktop.incomplete;
+    incomplete.extend(code.incomplete);
+    match proof::scope_opt(|| mac_keychain(&c.home)) {
+        Some(found) => rows.extend(found),
+        None => incomplete.extend(["discover".to_owned(), "claude-profile:default".to_owned()]),
+    }
     rows.extend(desktop.rows);
     let mut unique: Vec<Value> = vec![];
     for row in rows {
@@ -442,7 +481,6 @@ fn inventory(c: &Context) -> Value {
     let mut needed = desktop.sign_in_needed;
     needed.sort();
     needed.dedup();
-    let mut incomplete = desktop.incomplete;
     incomplete.sort();
     incomplete.dedup();
     let mut out = json!({"candidates":unique});
@@ -803,7 +841,8 @@ mod tests {
         assert_eq!(out["candidates"].as_array().map(Vec::len), Some(1), "{out}");
     }
 
-    /// A state file that is not JSON stays unread: the inventory says so instead of guessing.
+    /// A state file that is not JSON stays unread for its own Code selectors instead of
+    /// collapsing the whole Claude inventory (including Desktop profiles and sibling instances).
     #[test]
     fn an_unparsable_claude_state_file_is_an_unread_inventory() {
         let dir = fixture();
@@ -812,7 +851,13 @@ mod tests {
         let out =
             run(&json!({"version":1,"action":"inventory","provider":"claude","homeDir":home}))
                 .expect("inventory");
-        assert_eq!(out["failed"], true, "{out}");
+        assert!(out.get("failed").is_none(), "{out}");
+        assert_eq!(out["candidates"], json!([]), "{out}");
+        assert_eq!(
+            out["incompleteSelectors"],
+            json!(["claude-profile:default", "discover"]),
+            "{out}"
+        );
     }
 
     #[test]
@@ -1030,6 +1075,513 @@ mod tests {
             out["claudeHttp"].as_array().unwrap().len(),
             1,
             "usage is never read"
+        );
+    }
+
+    fn write_code_instance(root: &Path, account: &str, org: &str, address: &str, token: &str) {
+        write(
+            &root.join(".claude.json"),
+            json!({"oauthAccount":{"accountUuid":account,"organizationUuid":org,"emailAddress":address}}),
+        );
+        write(
+            &root.join(".credentials.json"),
+            json!({"claudeAiOauth":{"accessToken":token,"expiresAt":9_000_000_000_000_i64,"subscriptionType":"max"}}),
+        );
+    }
+
+    /// R67 M1: a corrupt default `.credentials.json` must mark only its own Code selectors
+    /// incomplete, never failing the whole host inventory or hiding intact sibling profiles.
+    #[test]
+    fn corrupt_claude_credentials_keeps_sibling_profile_and_marks_only_its_selector_incomplete() {
+        let dir = fixture();
+        let home = dir.path();
+        let ccs = home.join(".ccs");
+        write_code_instance(
+            &ccs.join("instances/work"),
+            "22222222-2222-2222-2222-222222222222",
+            "44444444-4444-4444-4444-444444444444",
+            "work@example.test",
+            "synthetic-work-token",
+        );
+        // Capture the default candidate before corrupting `.credentials.json` so collect can
+        // verify it returns `unavailable` (never `source_changed`) once damaged.
+        let before = run(&json!({
+            "version": 1,
+            "action": "inventory",
+            "provider": "claude",
+            "homeDir": home.to_string_lossy(),
+            "ccsDir": ccs.to_string_lossy(),
+        }))
+        .expect("baseline inventory");
+        let default_candidate = before["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["email"] == "user@example.test")
+            .cloned()
+            .expect("default candidate");
+
+        std::fs::write(
+            home.join(".claude/.credentials.json"),
+            b"{\"claudeAiOauth\": ",
+        )
+        .unwrap();
+        let out = run(&json!({
+            "version": 1,
+            "action": "inventory",
+            "provider": "claude",
+            "homeDir": home.to_string_lossy(),
+            "ccsDir": ccs.to_string_lossy(),
+        }))
+        .expect("inventory");
+        assert!(out.get("failed").is_none(), "{out}");
+        let candidates = out["candidates"].as_array().expect("candidates");
+        assert_eq!(candidates.len(), 1, "{out}");
+        assert_eq!(candidates[0]["email"], "work@example.test");
+        assert_eq!(candidates[0]["selectors"], json!(["claude-profile:work"]));
+        let incomplete: Vec<&str> = out["incompleteSelectors"]
+            .as_array()
+            .expect("incompleteSelectors")
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert_eq!(incomplete, ["claude-profile:default", "discover"]);
+        assert!(!out.to_string().contains("synthetic-work-token"));
+
+        let collect = run(&json!({
+            "version": 1,
+            "action": "collect",
+            "provider": "claude",
+            "homeDir": home.to_string_lossy(),
+            "ccsDir": ccs.to_string_lossy(),
+            "candidate": default_candidate,
+        }))
+        .expect("collect");
+        assert_eq!(collect["failureCode"], "unavailable", "{collect}");
+    }
+
+    /// R67 M1: a corrupt default `.claude.json` must mark only its own Code selectors
+    /// incomplete, never failing the whole host inventory or hiding intact sibling profiles.
+    #[test]
+    fn corrupt_claude_json_keeps_sibling_profile_and_marks_only_its_selector_incomplete() {
+        let dir = fixture();
+        let home = dir.path();
+        let ccs = home.join(".ccs");
+        write_code_instance(
+            &ccs.join("instances/work"),
+            "22222222-2222-2222-2222-222222222222",
+            "44444444-4444-4444-4444-444444444444",
+            "work@example.test",
+            "synthetic-work-token",
+        );
+        std::fs::write(home.join(".claude.json"), b"{\"oauthAccount\": ").unwrap();
+        let out = run(&json!({
+            "version": 1,
+            "action": "inventory",
+            "provider": "claude",
+            "homeDir": home.to_string_lossy(),
+            "ccsDir": ccs.to_string_lossy(),
+        }))
+        .expect("inventory");
+        assert!(out.get("failed").is_none(), "{out}");
+        let candidates = out["candidates"].as_array().expect("candidates");
+        assert_eq!(candidates.len(), 1, "{out}");
+        assert_eq!(candidates[0]["email"], "work@example.test");
+        let incomplete: Vec<&str> = out["incompleteSelectors"]
+            .as_array()
+            .expect("incompleteSelectors")
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert_eq!(incomplete, ["claude-profile:default", "discover"]);
+        assert!(!out.to_string().contains("synthetic-work-token"));
+    }
+
+    /// R67 M1: corrupt T3 settings mark only `t3` incomplete without dropping other logins.
+    #[test]
+    fn corrupt_t3_settings_marks_only_t3_incomplete() {
+        let dir = fixture();
+        let home = dir.path();
+        let ccs = home.join(".ccs");
+        write_code_instance(
+            &ccs.join("instances/work"),
+            "22222222-2222-2222-2222-222222222222",
+            "44444444-4444-4444-4444-444444444444",
+            "work@example.test",
+            "synthetic-work-token",
+        );
+        std::fs::create_dir_all(home.join(".t3/userdata")).unwrap();
+        std::fs::write(
+            home.join(".t3/userdata/settings.json"),
+            b"{\"providerInstances\": ",
+        )
+        .unwrap();
+        let out = run(&json!({
+            "version": 1,
+            "action": "inventory",
+            "provider": "claude",
+            "homeDir": home.to_string_lossy(),
+            "ccsDir": ccs.to_string_lossy(),
+        }))
+        .expect("inventory");
+        assert!(out.get("failed").is_none(), "{out}");
+        let mut emails: Vec<&str> = out["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|c| c["email"].as_str())
+            .collect();
+        emails.sort();
+        assert_eq!(emails, ["user@example.test", "work@example.test"], "{out}");
+        assert_eq!(out["incompleteSelectors"], json!(["t3"]), "{out}");
+    }
+
+    /// R67 M1 (cross-platform Desktop path): with two Desktop profiles (`default` and `work`),
+    /// corrupt `.credentials.json` or corrupt `.claude.json` leaves both Desktop profiles intact
+    /// and marks only the Code selectors incomplete; corrupting one Desktop profile's
+    /// `config.json` marks only that profile incomplete while the healthy Desktop profile stays
+    /// present.
+    #[test]
+    fn two_desktop_profiles_survive_corrupt_credentials_and_claude_json() {
+        fn test_decrypt(
+            root: &Path,
+        ) -> Result<(String, serde_json::Map<String, Value>), crate::claude_usage::Unavailable>
+        {
+            let config = desktop::read_json(&root.join("config.json"))?;
+            let _state = desktop::read_json(&root.join("Local State"))?;
+            let account = config
+                .get("lastKnownAccountUuid")
+                .and_then(Value::as_str)
+                .filter(|a| desktop::is_uuid(a))
+                .ok_or(crate::claude_usage::Unavailable::new("needs_sign_in"))?
+                .to_owned();
+            let cache = config
+                .get("testCache")
+                .and_then(Value::as_object)
+                .cloned()
+                .ok_or(crate::claude_usage::Unavailable::new("unavailable"))?;
+            Ok((account, cache))
+        }
+        let write_desktop = |dir: &Path, account: &str, org: &str, token: &str| {
+            let key = format!(
+                "acct:{account}|22222222-2222-2222-2222-222222222222:{org}:https://api.anthropic.com:user:profile"
+            );
+            write(
+                &dir.join("Local State"),
+                json!({"os_crypt":{"encrypted_key":"synthetic"}}),
+            );
+            write(
+                &dir.join("config.json"),
+                json!({
+                    "lastKnownAccountUuid": account,
+                    "testCache": { key: { "token": token, "expiresAt": 9_000_000_000_000_i64 } }
+                }),
+            );
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let ccs = home.join(".ccs");
+        let default_dir = home.join("AppData/Roaming/Claude");
+        let work_dir = home.join("AppData/Roaming/Claude-work");
+        write_desktop(
+            &default_dir,
+            "11111111-1111-1111-1111-111111111111",
+            "33333333-3333-3333-3333-333333333333",
+            "synthetic-desktop-default",
+        );
+        write_desktop(
+            &work_dir,
+            "55555555-5555-5555-5555-555555555555",
+            "66666666-6666-6666-6666-666666666666",
+            "synthetic-desktop-work",
+        );
+        write(
+            &ccs.join("claude-desktop-profiles.json"),
+            json!({
+                "version": 1,
+                "profiles": [
+                    {"id":"default","email":"personal@example.test","windows":{"isDefault":true,"profilePath":default_dir.to_string_lossy()}},
+                    {"id":"work","email":"work@example.test","windows":{"isDefault":false,"profilePath":work_dir.to_string_lossy()}}
+                ]
+            }),
+        );
+        let ctx = Context {
+            provider: "claude".into(),
+            platform: "windows",
+            home: home.to_path_buf(),
+            ccs: ccs.clone(),
+            claude_profile: None,
+        };
+        let inv = || proof::scope(|| inventory_with(&ctx, true, test_decrypt));
+
+        let baseline = inv();
+        assert_ne!(baseline, proof::fallback(), "{baseline}");
+        assert!(baseline.get("incompleteSelectors").is_none(), "{baseline}");
+        let mut emails: Vec<&str> = baseline["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|c| c["email"].as_str())
+            .collect();
+        emails.sort();
+        assert_eq!(emails, ["personal@example.test", "work@example.test"]);
+
+        // 1. Corrupt `.credentials.json` alongside valid `.claude.json`: both Desktop profiles
+        //    stay intact; only the Code root's selectors are marked incomplete.
+        write(
+            &home.join(".claude.json"),
+            json!({"oauthAccount":{"accountUuid":"77777777-7777-7777-7777-777777777777",
+                "organizationUuid":"88888888-8888-8888-8888-888888888888","emailAddress":"other@example.test"}}),
+        );
+        std::fs::create_dir_all(home.join(".claude")).unwrap();
+        std::fs::write(
+            home.join(".claude/.credentials.json"),
+            b"{\"claudeAiOauth\": ",
+        )
+        .unwrap();
+        let with_bad_creds = inv();
+        assert_ne!(with_bad_creds, proof::fallback(), "{with_bad_creds}");
+        let mut emails: Vec<&str> = with_bad_creds["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|c| c["email"].as_str())
+            .collect();
+        emails.sort();
+        assert_eq!(
+            emails,
+            ["personal@example.test", "work@example.test"],
+            "{with_bad_creds}"
+        );
+        assert_eq!(
+            with_bad_creds["incompleteSelectors"],
+            json!(["claude-profile:default", "discover"]),
+            "{with_bad_creds}"
+        );
+
+        // 2. Corrupt `.claude.json`: both Desktop profiles still stay intact.
+        std::fs::write(home.join(".claude.json"), b"{\"oauthAccount\": ").unwrap();
+        let with_bad_state = inv();
+        assert_ne!(with_bad_state, proof::fallback(), "{with_bad_state}");
+        let mut emails: Vec<&str> = with_bad_state["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|c| c["email"].as_str())
+            .collect();
+        emails.sort();
+        assert_eq!(
+            emails,
+            ["personal@example.test", "work@example.test"],
+            "{with_bad_state}"
+        );
+        assert_eq!(
+            with_bad_state["incompleteSelectors"],
+            json!(["claude-profile:default", "discover"]),
+            "{with_bad_state}"
+        );
+
+        // 3. Corrupt `Claude-work/config.json`: `default` stays healthy, only `work` + Code are
+        //    marked incomplete.
+        std::fs::write(work_dir.join("config.json"), b"{\"lastKnownAccountUuid\": ").unwrap();
+        let with_bad_work = inv();
+        assert_ne!(with_bad_work, proof::fallback(), "{with_bad_work}");
+        let rows = with_bad_work["candidates"].as_array().unwrap();
+        assert_eq!(rows.len(), 1, "{with_bad_work}");
+        assert_eq!(rows[0]["email"], "personal@example.test");
+        assert_eq!(
+            with_bad_work["incompleteSelectors"],
+            json!([
+                "claude-desktop-profile:work",
+                "claude-profile:default",
+                "claude-profile:work",
+                "discover"
+            ]),
+            "{with_bad_work}"
+        );
+    }
+
+    /// R67 M1 on real Windows DPAPI: two Windows Desktop profiles survive a corrupt
+    /// `~/.claude/.credentials.json` and a corrupt `~/.claude.json`, and corrupting one Desktop
+    /// profile's `config.json` marks only that profile incomplete.
+    #[cfg(windows)]
+    #[allow(unsafe_code)]
+    #[test]
+    fn windows_two_desktop_profiles_survive_corrupt_claude_code_files() {
+        use ring::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
+        use windows_sys::Win32::{
+            Foundation::LocalFree,
+            Security::Cryptography::{
+                CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData,
+            },
+        };
+        let write_desktop_profile = |dir: &Path, account: &str, org: &str, token: &str| {
+            let key = [5u8; 32];
+            let input = CRYPT_INTEGER_BLOB {
+                cbData: 32,
+                pbData: key.as_ptr() as *mut u8,
+            };
+            let mut out = CRYPT_INTEGER_BLOB {
+                cbData: 0,
+                pbData: std::ptr::null_mut(),
+            };
+            // SAFETY: test-only DPAPI call with valid blobs; output freed below.
+            let ok = unsafe {
+                CryptProtectData(
+                    &input,
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    CRYPTPROTECT_UI_FORBIDDEN,
+                    &mut out,
+                )
+            };
+            assert_ne!(ok, 0);
+            // SAFETY: the API returned cbData bytes at pbData.
+            let wrapped =
+                unsafe { std::slice::from_raw_parts(out.pbData, out.cbData as usize) }.to_vec();
+            // SAFETY: allocated by CryptProtectData.
+            unsafe { LocalFree(out.pbData as _) };
+            let b64 = base64::engine::general_purpose::STANDARD;
+            let entry_key = format!(
+                "acct:{account}|22222222-2222-2222-2222-222222222222:{org}:https://api.anthropic.com:user:profile"
+            );
+            let mut cache = serde_json::to_vec(
+                &json!({entry_key: {"token": token, "expiresAt": 9_000_000_000_000_i64}}),
+            )
+            .unwrap();
+            let nonce = [1u8; 12];
+            LessSafeKey::new(UnboundKey::new(&AES_256_GCM, &key).unwrap())
+                .seal_in_place_append_tag(
+                    Nonce::assume_unique_for_key(nonce),
+                    Aad::empty(),
+                    &mut cache,
+                )
+                .unwrap();
+            let mut blob = b"v10".to_vec();
+            blob.extend_from_slice(&nonce);
+            blob.extend_from_slice(&cache);
+            let mut dpapi = b"DPAPI".to_vec();
+            dpapi.extend_from_slice(&wrapped);
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(
+                dir.join("Local State"),
+                json!({"os_crypt":{"encrypted_key": b64.encode(dpapi)}}).to_string(),
+            )
+            .unwrap();
+            std::fs::write(
+                dir.join("config.json"),
+                json!({"lastKnownAccountUuid": account, "oauth:tokenCacheV2": b64.encode(blob)})
+                    .to_string(),
+            )
+            .unwrap();
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let ccs = home.join(".ccs");
+        let default_dir = home.join("AppData/Roaming/Claude");
+        let work_dir = home.join("AppData/Roaming/Claude-work");
+        write_desktop_profile(
+            &default_dir,
+            "11111111-1111-1111-1111-111111111111",
+            "33333333-3333-3333-3333-333333333333",
+            "synthetic-desktop-default",
+        );
+        write_desktop_profile(
+            &work_dir,
+            "55555555-5555-5555-5555-555555555555",
+            "66666666-6666-6666-6666-666666666666",
+            "synthetic-desktop-work",
+        );
+        write(
+            &ccs.join("claude-desktop-profiles.json"),
+            json!({
+                "version": 1,
+                "profiles": [
+                    {"id":"default","email":"personal@example.test","windows":{"isDefault":true,"profilePath":default_dir.to_string_lossy()}},
+                    {"id":"work","email":"work@example.test","windows":{"isDefault":false,"profilePath":work_dir.to_string_lossy()}}
+                ]
+            }),
+        );
+
+        let inv = || {
+            run(&json!({
+                "version": 1,
+                "action": "inventory",
+                "provider": "claude",
+                "homeDir": home.to_string_lossy(),
+                "ccsDir": ccs.to_string_lossy(),
+            }))
+            .expect("inventory")
+        };
+
+        let baseline = inv();
+        assert!(baseline.get("failed").is_none(), "{baseline}");
+        assert_eq!(
+            baseline["candidates"].as_array().map(Vec::len),
+            Some(2),
+            "{baseline}"
+        );
+
+        // 1. Corrupt `.credentials.json` alongside valid `.claude.json`.
+        write(
+            &home.join(".claude.json"),
+            json!({"oauthAccount":{"accountUuid":"77777777-7777-7777-7777-777777777777",
+                "organizationUuid":"88888888-8888-8888-8888-888888888888","emailAddress":"other@example.test"}}),
+        );
+        std::fs::create_dir_all(home.join(".claude")).unwrap();
+        std::fs::write(
+            home.join(".claude/.credentials.json"),
+            b"{\"claudeAiOauth\": ",
+        )
+        .unwrap();
+        let with_bad_creds = inv();
+        assert!(with_bad_creds.get("failed").is_none(), "{with_bad_creds}");
+        assert_eq!(
+            with_bad_creds["candidates"].as_array().map(Vec::len),
+            Some(2),
+            "{with_bad_creds}"
+        );
+        assert_eq!(
+            with_bad_creds["incompleteSelectors"],
+            json!(["claude-profile:default", "discover"]),
+            "{with_bad_creds}"
+        );
+
+        // 2. Corrupt `.claude.json`.
+        std::fs::write(home.join(".claude.json"), b"{\"oauthAccount\": ").unwrap();
+        let with_bad_state = inv();
+        assert!(with_bad_state.get("failed").is_none(), "{with_bad_state}");
+        assert_eq!(
+            with_bad_state["candidates"].as_array().map(Vec::len),
+            Some(2),
+            "{with_bad_state}"
+        );
+        assert_eq!(
+            with_bad_state["incompleteSelectors"],
+            json!(["claude-profile:default", "discover"]),
+            "{with_bad_state}"
+        );
+
+        // 3. Also corrupt `Claude-work/config.json`: `default` stays healthy, `work` is incomplete.
+        std::fs::write(work_dir.join("config.json"), b"{\"lastKnownAccountUuid\": ").unwrap();
+        let with_bad_work = inv();
+        assert!(with_bad_work.get("failed").is_none(), "{with_bad_work}");
+        let rows = with_bad_work["candidates"].as_array().unwrap();
+        assert_eq!(rows.len(), 1, "{with_bad_work}");
+        assert_eq!(rows[0]["email"], "personal@example.test");
+        assert_eq!(
+            with_bad_work["incompleteSelectors"],
+            json!([
+                "claude-desktop-profile:work",
+                "claude-profile:default",
+                "claude-profile:work",
+                "discover"
+            ]),
+            "{with_bad_work}"
         );
     }
 }

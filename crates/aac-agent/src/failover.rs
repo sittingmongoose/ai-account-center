@@ -327,43 +327,8 @@ fn jwt(value: &Value) -> Value {
     }
     decoded.pop().unwrap_or_else(|| json!({}))
 }
-fn roots(home: &Path, ccs: &Path, provider: &str) -> Vec<(PathBuf, Vec<String>)> {
-    let mut result = vec![(
-        home.join(if provider == "codex" {
-            ".codex"
-        } else {
-            ".claude"
-        }),
-        vec!["discover".into(), format!("{provider}-profile:default")],
-    )];
-    for root in children(
-        &ccs.join(if provider == "codex" {
-            "codex-instances"
-        } else {
-            "instances"
-        }),
-        true,
-        1024,
-    ) {
-        let name = root.file_name().unwrap_or_default().to_string_lossy();
-        result.push((root.clone(), vec![format!("{provider}-profile:{name}")]));
-    }
-    let mut t3 = children(
-        &home.join(if provider == "codex" {
-            ".codex-t3"
-        } else {
-            ".claude-t3"
-        }),
-        true,
-        1024,
-    );
-    if provider == "codex" {
-        t3.extend(
-            children(&home.join(".t3/userdata/providers/codex"), true, 1024)
-                .into_iter()
-                .map(|p| p.join("shadow")),
-        );
-    }
+fn t3_settings_roots(home: &Path, ccs: &Path, provider: &str) -> Vec<PathBuf> {
+    let mut t3 = Vec::new();
     // T3 Code's settings carry non-ASCII display names; only `driver` and `config.homePath`
     // are read below, and those are proven there.
     let settings =
@@ -442,12 +407,172 @@ fn roots(home: &Path, ccs: &Path, provider: &str) -> Vec<(PathBuf, Vec<String>)>
             proof::reject();
         }
     }
+    t3
+}
+
+fn roots(home: &Path, ccs: &Path, provider: &str) -> Vec<(PathBuf, Vec<String>)> {
+    let mut result = vec![(
+        home.join(if provider == "codex" {
+            ".codex"
+        } else {
+            ".claude"
+        }),
+        vec!["discover".into(), format!("{provider}-profile:default")],
+    )];
+    for root in children(
+        &ccs.join(if provider == "codex" {
+            "codex-instances"
+        } else {
+            "instances"
+        }),
+        true,
+        1024,
+    ) {
+        let name = root.file_name().unwrap_or_default().to_string_lossy();
+        result.push((root.clone(), vec![format!("{provider}-profile:{name}")]));
+    }
+    let mut t3 = children(
+        &home.join(if provider == "codex" {
+            ".codex-t3"
+        } else {
+            ".claude-t3"
+        }),
+        true,
+        1024,
+    );
+    if provider == "codex" {
+        t3.extend(
+            children(&home.join(".t3/userdata/providers/codex"), true, 1024)
+                .into_iter()
+                .map(|p| p.join("shadow")),
+        );
+    }
+    t3.extend(t3_settings_roots(home, ccs, provider));
     result.extend(t3.into_iter().map(|p| (p, vec!["t3".into()])));
     if result.len() > 256 {
         proof::reject();
         result.truncate(256);
     }
     result
+}
+
+struct ClaudeCode {
+    rows: Vec<Value>,
+    incomplete: Vec<String>,
+}
+
+/// Claude Code logins under `~/.claude`, `~/.ccs/instances/*`, and T3 homes, with each root
+/// isolated in its own proof scope so one damaged `.claude.json` or `.credentials.json` marks
+/// only that root's selectors incomplete instead of collapsing the whole Claude inventory.
+fn claude_code_candidates(home: &Path, ccs: &Path) -> ClaudeCode {
+    let mut out = ClaudeCode {
+        rows: vec![],
+        incomplete: vec![],
+    };
+    let mut claude_roots: Vec<(PathBuf, Vec<String>)> = vec![(
+        home.join(".claude"),
+        vec!["discover".into(), "claude-profile:default".into()],
+    )];
+    match proof::scope_opt(|| children(&ccs.join("instances"), true, 1024)) {
+        Some(dirs) => {
+            for root in dirs {
+                let name = root.file_name().unwrap_or_default().to_string_lossy();
+                claude_roots.push((root.clone(), vec![format!("claude-profile:{name}")]));
+            }
+        }
+        None => out.incomplete.push("claude-profile:*".into()),
+    }
+    match proof::scope_opt(|| children(&home.join(".claude-t3"), true, 1024)) {
+        Some(dirs) => {
+            claude_roots.extend(dirs.into_iter().map(|p| (p, vec!["t3".into()])));
+        }
+        None => out.incomplete.push("t3".into()),
+    }
+    match proof::scope_opt(|| t3_settings_roots(home, ccs, "claude")) {
+        Some(t3) => {
+            claude_roots.extend(t3.into_iter().map(|p| (p, vec!["t3".into()])));
+        }
+        None => out.incomplete.push("t3".into()),
+    }
+    if claude_roots.len() > 256 {
+        for (_, selectors) in claude_roots.drain(256..) {
+            out.incomplete.extend(selectors);
+        }
+    }
+    for (root, selectors) in claude_roots {
+        if !root.starts_with(home) && !root.starts_with(ccs) {
+            out.incomplete.extend(selectors);
+            continue;
+        }
+        let read_root = proof::scope_opt(|| {
+            let metadata_path = if root == home.join(".claude") {
+                home.join(".claude.json")
+            } else {
+                root.join(".claude.json")
+            };
+            let raw = claude_metadata(&metadata_path);
+            let account = &raw["oauthAccount"];
+            let (Some(account_id), Some(org_id), Some(address)) = (
+                uuid(&account["accountUuid"]),
+                uuid(&account["organizationUuid"]),
+                email(&account["emailAddress"], false),
+            ) else {
+                return None;
+            };
+            let storage = root.join(".credentials.json");
+            let credentials = foreign(&storage, CORE_CAP).unwrap_or(Value::Null);
+            let oauth = &credentials["claudeAiOauth"];
+            let access_token = secret(&oauth["accessToken"])?;
+            let plan = desktop_text(&oauth["subscriptionType"], 64);
+            let binding = json!([account_id, org_id]);
+            let revision = json!([oauth, account_id, org_id, address]);
+            Some(json!({
+                "locator": digest(&json!(["claude", storage.to_string_lossy().replace('\\', "/")])),
+                "selectors": selectors.clone(),
+                "identity": {
+                    "kind": "claude-account-org-v1",
+                    "key": digest(&json!(["claude", binding]))
+                },
+                "revision": digest(&revision),
+                "email": address,
+                "plan": plan,
+                "_token": access_token,
+                "_account": account_id,
+                "_organization": org_id,
+                "_expires": oauth["expiresAt"]
+                    .as_f64()
+                    .filter(|n| n.is_finite())
+                    .and(oauth.get("expiresAt").cloned()),
+                "_mode": "cli"
+            }))
+        });
+        match read_root {
+            None => out.incomplete.extend(selectors),
+            Some(None) => {}
+            Some(Some(item)) => {
+                if let Some(old) = out
+                    .rows
+                    .iter_mut()
+                    .find(|v| v["locator"] == item["locator"])
+                {
+                    let mut merged: Vec<_> = old["selectors"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .chain(item["selectors"].as_array().into_iter().flatten())
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect();
+                    merged.sort();
+                    merged.dedup();
+                    old["selectors"] = json!(merged);
+                } else if out.rows.len() < 64 {
+                    out.rows.push(item);
+                }
+            }
+        }
+    }
+    out
 }
 fn core_candidates(provider: &str, home: &Path, ccs: &Path) -> Vec<Value> {
     core_candidates_captured(provider, home, ccs)
