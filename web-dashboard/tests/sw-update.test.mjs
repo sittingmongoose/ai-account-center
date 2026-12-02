@@ -188,6 +188,22 @@ test('one failed, redirected or wrong-kind answer fails the install and leaves t
 	}
 });
 
+test('a precached page needs a readable content-type header', async () => {
+	const storage = fakeCaches();
+	const { handlers } = loadWorker(async (address) => {
+		const reply = served(address);
+		if (address === '/app/status') {
+			reply.headers.get = (name) => {
+				if (name === 'content-type') throw new Error('content-type unavailable');
+				return null;
+			};
+		}
+		return reply;
+	}, storage);
+	await assert.rejects(lifecycle(handlers, 'install'), /incomplete: \/app\/status/);
+	assert.equal(storage.named.has(NEW), false);
+});
+
 test('a page address answered with something other than the page fails the install too', async () => {
 	const storage = fakeCaches();
 	const { handlers } = loadWorker(async (address) => (address === '/app/status' ? response(200, 'text/javascript') : served(address)), storage);

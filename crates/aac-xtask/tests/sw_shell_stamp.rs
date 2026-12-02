@@ -82,7 +82,8 @@ fn the_stamp_is_taken_from_the_real_packaged_shell_and_frame_page_and_is_determi
         .count()
         + staged.len();
     assert_eq!(a["files"], expected, "the shell hashes every packaged file");
-    assert!(expected >= 10, "{expected} shell files");
+    // The release has 17 public files, four staged app files and the packaged worker runtime.
+    assert!(expected >= 22, "{expected} shell files");
     assert_ne!(&a["sha256"].as_str().expect("hash")[..12], WASM_ID);
     // The staged page starts that build's runtime and its stylesheet by content.
     let page = std::str::from_utf8(&staged["app/index.html"]).expect("page");

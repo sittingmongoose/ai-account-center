@@ -126,14 +126,16 @@ fn cacheable(response: &JsValue) -> bool {
     }
     let typed: &Response = response.unchecked_ref();
     let status = typed.status();
-    let headers = Reflect::get(response, &"headers".into()).unwrap_or(JsValue::UNDEFINED);
+    let Ok(headers) = Reflect::get(response, &"headers".into()) else {
+        return false;
+    };
     let call = |method: &str, name: &str| -> Result<Option<JsValue>, ()> {
         if !truthy(&headers) {
             return Ok(None);
         }
         // `typeof === 'function'`, not `instanceof`: the headers may come from another realm (a test's fakes).
-        match Reflect::get(&headers, &method.into()) {
-            Ok(function) if function.is_function() => function
+        match Reflect::get(&headers, &method.into()).map_err(|_| ())? {
+            function if function.is_function() => function
                 .unchecked_into::<Function>()
                 .call1(&headers, &name.into())
                 .map(Some)

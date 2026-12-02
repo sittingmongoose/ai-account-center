@@ -149,3 +149,28 @@ test('the warmed runtime caches cache-first, so a cached page keeps its runtime'
 	const cached = await cache.match(req);
 	assert.equal(cached, first, 'a later load reads the warmed runtime from the cache');
 });
+
+for (const [label, unreadableHeaders] of [
+	['reading headers throws', {
+		get headers() { throw new Error('headers unavailable'); },
+	}],
+	['reading headers.has throws', {
+		headers: { get has() { throw new Error('has unavailable'); } },
+	}],
+	['calling headers.has throws', {
+		headers: { has() { throw new Error('set-cookie unavailable'); } },
+	}],
+	['calling headers.get throws', {
+		headers: { has: () => false, get() { throw new Error('cache-control unavailable'); } },
+	}],
+]) {
+	test(`the runtime stays out of the cache when ${label}`, async () => {
+		const reply = Object.defineProperties(fakeResponse(200, { contentType: 'text/javascript' }),
+			Object.getOwnPropertyDescriptors(unreadableHeaders));
+		const { handlers, cache } = loadWorker(async () => reply);
+		const waits = [];
+		assert.equal(await respond(handlers, get('/pkg/deadbeefcafe/aac_web.js'), waits), reply);
+		await Promise.all(waits);
+		assert.equal(cache.store.size, 0);
+	});
+}
