@@ -681,3 +681,56 @@ test('a fast return with the same dashboard redraws without composing again (M4 
   assert.deepEqual(quotaRowIds(sent), ids);
   controller.stop();
 });
+
+// Neon L2: a refresh superseded while its dashboard read is in flight must not still send its
+// (discarded) view request once that read lands; the generation check ran only after it.
+test('a refresh superseded during its dashboard read sends no view request (Neon L2)', async () => {
+  let releaseFirst;
+  let dashCalls = 0;
+  const routes = defaultRoutes({
+    '/api/accounts/dashboard': () => {
+      dashCalls++;
+      if (dashCalls === 1) {
+        return new Promise((resolve) => { releaseFirst = () => resolve({ status: 200, body: dashboard() }); });
+      }
+      return { status: 200, body: dashboard() };
+    },
+  });
+  const { controller, server, sent } = make(routes);
+  controller.show(); // the first refresh waits on the held dashboard read
+  await flushFakeResponses();
+  controller.act('analytics-refresh'); // the second refresh supersedes it and completes
+  await flushFakeResponses();
+  await flushFakeResponses();
+  assert.equal(viewCalls(server), 1, 'the second refresh read the view once');
+  releaseFirst(); // the first refresh's dashboard read lands, a generation late
+  await flushFakeResponses();
+  await flushFakeResponses();
+  assert.equal(viewCalls(server), 1, 'the superseded refresh sent no discarded view request');
+  assert.deepEqual(JSON.parse(last(sent, 'analytics-loading')), { loading: false, error: '' });
+  assert.equal(controller.state().hasPayload, true);
+  controller.stop();
+});
+
+// Neon L2: enter()'s own dashboard read is the one the recomposition composes with, so the
+// refresh it then starts must not read the dashboard a second time.
+test('a fast return recomposes with the dashboard enter just read, read once (Neon L2)', async () => {
+  const ids = ['fixture-1', 'fixture-2', 'fixture-3'];
+  let current = fixtureDashboard(ids);
+  const { controller, server, sent } = make(composingRoutes(() => current));
+  const dashCalls = () => server.calls.filter((p) => p.startsWith('/api/accounts/dashboard')).length;
+  controller.show();
+  await flushFakeResponses();
+  assert.deepEqual(quotaRowIds(sent), ids);
+  controller.hide();
+  current = fixtureDashboard(ids, { hiddenIds: ['fixture-2'] });
+  const dashBefore = dashCalls();
+  const viewBefore = viewCalls(server);
+  controller.show();
+  await flushFakeResponses();
+  await flushFakeResponses();
+  assert.equal(dashCalls() - dashBefore, 1, 'enter reads the dashboard once for the recomposition');
+  assert.equal(viewCalls(server) - viewBefore, 1, 'the view is composed again once');
+  assert.deepEqual(quotaRowIds(sent), ['fixture-1', 'fixture-3']);
+  controller.stop();
+});
