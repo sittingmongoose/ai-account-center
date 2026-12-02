@@ -75,7 +75,7 @@ fn home_fable_names_the_pro_entitlement_in_a_mixed_section() -> Result<(), Strin
     for (label, class, expected) in [
         ("Max 20x", serde_json::json!("pro"), "Not on plan"),
         ("Claude Pro", serde_json::Value::Null, "Not on plan"),
-        ("Future plan", serde_json::Value::Null, ""),
+        ("Future plan", serde_json::Value::Null, "Not reported"),
         ("Pro", serde_json::json!("max"), "Not reported yet"),
     ] {
         let account = &mut case.dashboard["accounts"][1];
