@@ -1114,6 +1114,33 @@ mod tests {
     }
 
     #[test]
+    fn login_events_are_admitted_by_the_store_host() -> Result<(), String> {
+        let root = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let host = StoreHost::new(boot(root.path().join("store")));
+        host.open_at_boot();
+        let mut records = json!([{
+            "transition": "delivered",
+            "observedAtMs": 1_796_169_600_000u64,
+            "operation": "0123456789abcdef0123456789abcdef",
+            "fact": {
+                "loginId": "01234567",
+                "kind": "claude-token",
+                "account": "0".repeat(64),
+                "computer": "ubuntu",
+                "fingerprint": "sha256:0000000000000000",
+                "expiresAt": null,
+            }
+        }]);
+        let record = |records: &Value| host.call_blocking("recordLoginEvents", &records.to_string());
+        assert_eq!(record(&records)?, r#"{"stored":1}"#);
+        assert_eq!(record(&records)?, r#"{"stored":0}"#);
+        records[0]["fact"]["unrecognized"] = json!("fixture");
+        assert!(record(&records).is_err());
+        host.close_engine();
+        Ok(())
+    }
+
+    #[test]
     fn the_host_opens_once_and_answers_the_method_contract() -> Result<(), String> {
         let root = tempfile::tempdir().map_err(|e| e.to_string())?;
         let dir = root.path().join("store");
