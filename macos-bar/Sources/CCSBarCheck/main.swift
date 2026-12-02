@@ -1068,7 +1068,9 @@ private func checkTrayPresentation() throws {
   }
   try expect(max.fiveHourWindow?.key == "five_hour" && max.weeklyWindow?.key == "seven_day",
     "Claude columns must use the exact five_hour and seven_day windows, not a model-scoped one")
-  guard case .notReported = try decode(account("claude-max-none", "claude", plan: "max", windows: Array(claudeWindows.prefix(3)))).fableCell
+  var maxWithoutFable = account("claude-max-none", "claude", plan: "max", windows: Array(claudeWindows.prefix(3)))
+  maxWithoutFable["status"] = "ok"
+  guard case .notReported = try decode(maxWithoutFable).fableCell
   else { throw CheckFailure(description: "A Max account without a Fable window must read Not reported yet, never zero") }
   guard case .notApplicable = try decode(account("claude-pro", "claude", plan: "Pro", windows: claudeWindows)).fableCell
   else { throw CheckFailure(description: "Pro accounts get no Fable cell in the tray") }
@@ -3258,10 +3260,11 @@ private func checkDynamicClaudeWindows() throws {
   }
   for status in ["ok", "cached", "error", "unavailable", "needs_sign_in"] {
     let row = try account("claude-max-missing", "claude", plan: "Max", windows: [], status: status)
-    let reportsNoWindow: Bool
-    if case .notReported = row.fableCell { reportsNoWindow = true } else { reportsNoWindow = false }
-    try expect(reportsNoWindow == (status == "ok" || status == "cached"),
-      "A missing Fable window may say Not reported yet only for a healthy or cached read: \(status)")
+    let healthy = status == "ok" || status == "cached"
+    switch row.fableCell {
+    case .notReported where healthy, .unavailable where !healthy: break
+    default: throw CheckFailure(description: "A missing Fable window must reflect the read status: \(status)")
+    }
   }
   let maxBothOrders = try account("claude-max-both", "claude", plan: "Max", windows: [
     rawWindow("seven_day_fable_monthly", "Weekly Fable Monthly usage", ["usedPercent": 9, "windowMinutes": 10080]),
