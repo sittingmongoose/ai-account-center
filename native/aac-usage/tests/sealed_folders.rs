@@ -263,3 +263,52 @@ fn a_sealed_folder_that_is_removed_or_replaced_is_walked_again() {
         "the folder that changed is sealed with the log that is left: {files:?}"
     );
 }
+
+#[test]
+fn sealed_folders_stay_sealed_when_messages_are_requested() {
+    let home = tempfile::tempdir().unwrap();
+    let ccs = tempfile::tempdir().unwrap();
+    fixture(home.path());
+
+    let slot = NOW / SLOT_MS;
+    let cutoff = NOW - 3 * 86_400_000;
+    let scan_msgs = |previous: Option<&Value>| {
+        let mut prints = json!({"_store": {"settledBefore": {"claude": cutoff}, "settledSlot": slot}});
+        if let Some(previous) = previous {
+            prints["claude"] = previous["kinds"]["claude"]["fingerprints"].clone();
+        }
+        let input = json!({"kinds":["claude"],"minDateMs":0,"messages":true,"fingerprints":prints,"cwd":false});
+        let request = protocol::parse_request(input.to_string().as_bytes()).unwrap();
+        let env: Env = [("CCS_HOME".to_string(), ccs.path().to_string_lossy().into_owned())]
+            .into_iter()
+            .collect();
+        protocol::scan_persistent(&request, home.path(), &env)
+    };
+
+    // First scan establishes fingerprints without messages (simulating pre-R66 store).
+    let seeded = scan(home.path(), Some(ccs.path()), None, slot);
+    // Second scan with messages=true seals all 4 settled folders without re-reading them.
+    let pass1 = scan_msgs(Some(&seeded));
+    assert_eq!(sealed_folders(ccs.path()), 4, "settled folders must seal with messages=true");
+    assert!(
+        pass1["messages"].as_array().unwrap().is_empty(),
+        "settled pre-R66 files must not emit live messages"
+    );
+
+    // Third scan with messages=true reuses the sealed folders without re-listing them.
+    fsx::reset_listings();
+    let pass2 = scan_msgs(Some(&pass1));
+    let sealed_listings = fsx::listings();
+    assert!(pass2["messages"].as_array().unwrap().is_empty());
+    assert_eq!(total_input(&pass2), 0);
+
+    // Compare against a listing pass without seals.
+    let unsealed_ccs = tempfile::tempdir().unwrap();
+    fsx::reset_listings();
+    let _ = scan(home.path(), Some(unsealed_ccs.path()), Some(&seeded), slot);
+    let listing_pass = fsx::listings();
+    assert!(
+        listing_pass >= sealed_listings + 4,
+        "sealed folders must skip directory listing with messages=true ({sealed_listings} vs {listing_pass})"
+    );
+}

@@ -647,3 +647,573 @@ fn compressed_codex_rollout_retains_message_cursor_across_scans() {
         assert_eq!(print["msgHead"], prints1[file]["msgHead"]);
     }
 }
+
+#[test]
+fn twelve_thousand_settled_claude_files_stay_under_agent_cap_with_messages() {
+    use std::io::Write;
+
+    const AGENT_BODY_CAP: usize = 8_389_552;
+    const SETTLED_COUNT: usize = 12_000;
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock")
+        .as_millis() as i64;
+    let old_ms = now_ms - 10 * 86_400_000;
+    let settled_before = now_ms - 3 * 86_400_000;
+    let slot = (now_ms as u64) / aac_usage::collector::SETTLED_CHECK_MS;
+    let old_stamp = aac_usage::util::iso_from_ms(old_ms);
+    let today_stamp = aac_usage::util::iso_from_ms(now_ms - 60_000);
+    let old_time = UNIX_EPOCH + Duration::from_millis(old_ms as u64);
+
+    let home = tempfile::tempdir().expect("temp home");
+    let ccs = tempfile::tempdir().expect("temp ccs");
+    let projects = home.path().join(".claude/projects");
+    let mut settled_map = serde_json::Map::new();
+    let sample_head = aac_usage::util::sha256_hex(b"settled-head-fixture");
+    let sample_tail = aac_usage::util::sha256_hex(b"settled-tail-fixture");
+
+    for dir_idx in 0..24usize {
+        fs::create_dir_all(projects.join(format!("proj-{dir_idx:02}"))).expect("create project dir");
+    }
+    for i in 0..SETTLED_COUNT {
+        let dir_idx = i % 24;
+        let name = format!("sess-{i:05}.jsonl");
+        let path = projects.join(format!("proj-{dir_idx:02}")).join(&name);
+        let line = json!({
+            "type": "assistant",
+            "timestamp": old_stamp,
+            "sessionId": format!("settled-{i:05}"),
+            "cwd": "/home/fixture/work",
+            "message": {
+                "id": format!("msg-settled-{i:05}"),
+                "role": "assistant",
+                "model": "claude-sonnet-5",
+                "usage": {"input_tokens": 10, "output_tokens": 2, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}
+            }
+        })
+        .to_string()
+            + "\n";
+        let mut file = fs::File::create(&path).expect("create settled file");
+        file.write_all(line.as_bytes()).expect("write settled line");
+        file.set_modified(old_time).expect("set settled mtime");
+        let meta = file.metadata().expect("settled meta");
+        let key = aac_usage::util::filekey("claude", &path);
+        let file_id = aac_usage::fsx::metadata_identity(&path, &meta)
+            .map(|(dev, ino)| format!("{dev:x}:{ino:x}"))
+            .unwrap_or_else(|| format!("1:{i:x}"));
+        let mut print = json!({
+            "pathKey": key,
+            "size": meta.len(),
+            "mtimeMs": aac_usage::util::mtime_ms(&meta),
+            "head": sample_head,
+            "tail": sample_tail,
+            "fileIdentity": file_id,
+            "newestUsageMs": old_ms,
+            "usageClock": true,
+            "settledCheckedSlot": slot,
+            "claudeName": aac_usage::util::sha256_hex(name.as_bytes()),
+            "claudeMirror": false,
+            "claudeGroup": key,
+            "appendState": {
+                "head": sample_head,
+                "tail": sample_tail,
+                "parser": {"model": null, "provider": null, "previous": null, "sessionDigest": null}
+            }
+        });
+        // Half carry Release-66 message cursors; half simulate first-upgrade Release-65 prints
+        // with no msgThrough/msgHead (whose historical messages come only from reimport-hours).
+        if i % 2 == 0 {
+            print["msgThrough"] = json!(meta.len());
+            print["msgHead"] = json!(sample_head);
+        }
+        settled_map.insert(key, print);
+    }
+
+    let active_dir = projects.join("active-today");
+    fs::create_dir_all(&active_dir).expect("create active dir");
+    let active_path = active_dir.join("today-turn.jsonl");
+    let active_line = json!({
+        "type": "assistant",
+        "timestamp": today_stamp,
+        "sessionId": "active-session-today",
+        "cwd": "/home/fixture/work",
+        "message": {
+            "id": "msg-active-today-1",
+            "role": "assistant",
+            "model": "claude-sonnet-5",
+            "usage": {"input_tokens": 123, "output_tokens": 45, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}
+        }
+    })
+    .to_string()
+        + "\n";
+    fs::write(&active_path, active_line.as_bytes()).expect("write active file");
+
+    let packed = protocol::pack_settled(&settled_map).expect("pack 12k settled prints");
+    let env = Env::from([
+        ("CCS_HOME".into(), ccs.path().to_string_lossy().into_owned()),
+        ("HOME".into(), home.path().to_string_lossy().into_owned()),
+        ("PATH".into(), String::new()),
+    ]);
+    let build_req = |messages: bool| {
+        let mut req = json!({
+            "kinds": ["claude"],
+            "minDateMs": 0,
+            "cwd": false,
+            "fingerprints": {
+                "_store": {
+                    "settledBefore": {"claude": settled_before},
+                    "settledSlot": slot,
+                    "settledPacked": {"claude": packed}
+                },
+                "claude": {}
+            }
+        });
+        if messages {
+            req["messages"] = json!(true);
+        }
+        protocol::parse_request(req.to_string().as_bytes()).expect("parse 12k request")
+    };
+
+    let without_msgs = protocol::scan_persistent_bounded_bytes(build_req(false), home.path(), &env, AGENT_BODY_CAP);
+    let with_msgs = protocol::scan_persistent_bounded_bytes(build_req(true), home.path(), &env, AGENT_BODY_CAP);
+
+    assert!(
+        without_msgs.len() <= AGENT_BODY_CAP,
+        "messages=false reply {} exceeded cap {AGENT_BODY_CAP}",
+        without_msgs.len()
+    );
+    assert!(
+        with_msgs.len() <= AGENT_BODY_CAP,
+        "messages=true reply {} exceeded agent cap {AGENT_BODY_CAP} (messages=false was {})",
+        with_msgs.len(),
+        without_msgs.len()
+    );
+    assert!(
+        with_msgs.len() <= without_msgs.len() + 65_536,
+        "messages=true reply ({}) should stay close to messages=false ({})",
+        with_msgs.len(),
+        without_msgs.len()
+    );
+
+    let parsed: Value = serde_json::from_slice(&with_msgs).expect("parse bounded reply");
+    assert_eq!(parsed["kinds"]["claude"]["settledPacked"], true);
+    let msgs = parsed["messages"].as_array().expect("messages array");
+    assert_eq!(
+        msgs.len(),
+        1,
+        "only the 1 active turn should emit a message, never settled files: got {}",
+        msgs.len()
+    );
+    assert_eq!(msgs[0]["i"], 123);
+    assert_eq!(msgs[0]["o"], 45);
+    let fps = parsed["kinds"]["claude"]["fingerprints"]
+        .as_object()
+        .expect("fingerprints");
+    let confirmed = fps
+        .values()
+        .filter(|print| print["settledConfirmed"] == true)
+        .count();
+    assert_eq!(confirmed, SETTLED_COUNT, "all 12,000 settled files must stay settledConfirmed");
+}
+
+#[test]
+fn half_paged_file_does_not_settle_before_messages_finish() {
+    let base = json!({
+        "pathKey": "k",
+        "mtimeMs": 5,
+        "newestUsageMs": 5,
+    });
+    assert!(aac_usage::collector::settled_print(&base, 10), "pre-R66 print settles");
+
+    let mut complete = base.clone();
+    complete["msgThrough"] = json!(100);
+    complete["msgHead"] = json!("abcd");
+    assert!(
+        aac_usage::collector::settled_print(&complete, 10),
+        "completed message cursor print settles"
+    );
+
+    let mut half_paged = base.clone();
+    half_paged["msgThrough"] = json!(50);
+    assert!(
+        !aac_usage::collector::settled_print(&half_paged, 10),
+        "half-paged print (msgThrough without msgHead) must not settle"
+    );
+    half_paged["msgHead"] = Value::Null;
+    assert!(
+        !aac_usage::collector::settled_print(&half_paged, 10),
+        "half-paged print (msgHead: null) must not settle"
+    );
+
+    // End-to-end: a file whose hour settled while its message cursor was still headless
+    // must still be read and deliver its remaining messages.
+    let home = tempfile::tempdir().expect("temp home");
+    let path = fixture(home.path());
+    let body = rollout(2, 100);
+    fs::write(&path, &body).expect("write rollout");
+    fs::File::options()
+        .write(true)
+        .open(&path)
+        .expect("open rollout")
+        .set_modified(UNIX_EPOCH + Duration::from_millis((AT - 10_000) as u64))
+        .expect("set mtime");
+
+    let env = Env::from([
+        ("HOME".into(), home.path().to_string_lossy().into_owned()),
+        ("PATH".into(), String::new()),
+    ]);
+    let first_req = protocol::parse_request(
+        json!({
+            "kinds": ["codex"],
+            "minDateMs": 0,
+            "messages": true,
+            "fingerprints": {"_store": {"settledBefore": {"codex": 0}, "settledSlot": 1}}
+        })
+        .to_string()
+        .as_bytes(),
+    )
+    .expect("first req");
+    let first = protocol::scan(&first_req, home.path(), &env);
+    let mut fps = first["kinds"]["codex"]["fingerprints"].clone();
+    let key = fps.as_object().expect("fps").keys().next().expect("key").clone();
+    // Simulate a half-paged cursor (offset 0, no msgHead) on a file now older than settledBefore.
+    fps[&key]["msgThrough"] = json!(0);
+    fps[&key].as_object_mut().expect("obj").remove("msgHead");
+
+    let second_req = protocol::parse_request(
+        json!({
+            "kinds": ["codex"],
+            "minDateMs": 0,
+            "messages": true,
+            "fingerprints": {
+                "_store": {"settledBefore": {"codex": AT + 10_000}, "settledSlot": 1},
+                "codex": fps
+            }
+        })
+        .to_string()
+        .as_bytes(),
+    )
+    .expect("second req");
+    let second = protocol::scan(&second_req, home.path(), &env);
+    assert_eq!(
+        second["messages"].as_array().expect("messages").len(),
+        2,
+        "half-paged settled file must still deliver its remaining messages: {second}"
+    );
+    assert!(
+        second["kinds"]["codex"]["fingerprints"][&key]["msgHead"].is_string(),
+        "completed scan must seal msgHead"
+    );
+}
+
+#[test]
+fn messages_false_growth_clears_msg_head_so_next_messages_scan_delivers_new_turn() {
+    let home = tempfile::tempdir().expect("temp home");
+    let path = fixture(home.path());
+    let turn1 = rollout(1, 100);
+    fs::write(&path, &turn1).expect("write turn1");
+    let env = Env::from([
+        ("HOME".into(), home.path().to_string_lossy().into_owned()),
+        ("PATH".into(), String::new()),
+    ]);
+    let run = |messages: bool, prior: Option<&Value>| {
+        let mut prints = json!({"_store": {"settledBefore": {}, "settledSlot": 1}});
+        if let Some(prior) = prior {
+            prints["codex"] = prior["kinds"]["codex"]["fingerprints"].clone();
+        }
+        let mut req = json!({
+            "kinds": ["codex"],
+            "minDateMs": 0,
+            "cwd": false,
+            "fingerprints": prints
+        });
+        if messages {
+            req["messages"] = json!(true);
+        }
+        let parsed = protocol::parse_request(req.to_string().as_bytes()).expect("parse");
+        protocol::scan(&parsed, home.path(), &env)
+    };
+
+    let pass1 = run(true, None);
+    assert_eq!(pass1["messages"].as_array().expect("p1").len(), 1);
+    let key1 = pass1["messages"][0]["key"].as_str().expect("k1").to_owned();
+
+    // Grow the file during a messages=false (back-pressured / hours-only) pass.
+    let turn2 = rollout(2, 100);
+    fs::write(&path, &turn2).expect("write turn2");
+    let pass2 = run(false, Some(&pass1));
+    let p2_print = print(&pass2);
+    assert_eq!(p2_print["msgThrough"], json!(turn1.len() as u64));
+    assert!(
+        p2_print["msgHead"].is_null(),
+        "grown file under messages=false must clear msgHead so next messages=true visits it: {p2_print}"
+    );
+
+    // File stops changing; back-pressure clears and messages=true resumes.
+    let pass3 = run(true, Some(&pass2));
+    let p3_msgs = pass3["messages"].as_array().expect("p3");
+    assert_eq!(p3_msgs.len(), 1, "turn 2 must be delivered once after resume: {pass3}");
+    assert_ne!(p3_msgs[0]["key"].as_str().expect("k2"), key1);
+    assert_eq!(print(&pass3)["msgThrough"], json!(turn2.len() as u64));
+    assert!(print(&pass3)["msgHead"].is_string());
+}
+
+#[test]
+fn unterminated_trailing_jsonl_line_delivers_message_once_when_complete() {
+    let home = tempfile::tempdir().expect("temp home");
+    let h = home.path();
+    let ccs = tempfile::tempdir().expect("temp ccs");
+    let env = Env::from([
+        ("CCS_HOME".into(), ccs.path().to_string_lossy().into_owned()),
+        ("HOME".into(), h.to_string_lossy().into_owned()),
+        ("PATH".into(), String::new()),
+    ]);
+
+    // 1. Codex
+    let codex_path = fixture(h);
+    let codex_prefix = format!(
+        "{HEADER}\n{MODEL}\n{}\n",
+        json!({"timestamp":"2026-11-03T03:38:31Z","type":"event_msg","payload":{
+            "type":"token_count","info":{"total_token_usage":{"input_tokens":100,"output_tokens":10}}
+        }})
+    );
+    let codex_turn2 = format!(
+        "{}\n",
+        json!({"timestamp":"2026-11-03T03:39:31Z","type":"event_msg","payload":{
+            "type":"token_count","info":{"total_token_usage":{"input_tokens":250,"output_tokens":25}}
+        }})
+    );
+
+    // 2. Claude
+    let claude_path = h.join(".claude/projects/p1/midwrite.jsonl");
+    fs::create_dir_all(claude_path.parent().expect("claude parent")).expect("mkdir claude");
+    let claude_prefix = format!(
+        "{}\n",
+        json!({"type":"assistant","timestamp":"2026-11-03T03:38:31Z","sessionId":"s-cl-1","cwd":"/home/u/p",
+            "requestId":"req-1","message":{"id":"msg-1","model":"claude-sonnet-5",
+            "usage":{"input_tokens":100,"output_tokens":10,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}})
+    );
+    let claude_turn2 = format!(
+        "{}\n",
+        json!({"type":"assistant","timestamp":"2026-11-03T03:39:31Z","sessionId":"s-cl-1","cwd":"/home/u/p",
+            "requestId":"req-2","message":{"id":"msg-2","model":"claude-sonnet-5",
+            "usage":{"input_tokens":150,"output_tokens":15,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}})
+    );
+
+    // 3. OMP
+    let omp_path = h.join(".omp/agent/sessions/2026-11-03T03-38-31_midwrite.jsonl");
+    fs::create_dir_all(omp_path.parent().expect("omp parent")).expect("mkdir omp");
+    let omp_prefix = format!(
+        "{}\n",
+        json!({"type":"message","timestamp":"2026-11-03T03:38:31Z",
+            "message":{"role":"assistant","model":"gpt-6","provider":"openai",
+            "usage":{"input":100,"output":10,"cacheRead":0,"cacheWrite":0}}})
+    );
+    let omp_turn2 = format!(
+        "{}\n",
+        json!({"type":"message","timestamp":"2026-11-03T03:39:31Z",
+            "message":{"role":"assistant","model":"gpt-6","provider":"openai",
+            "usage":{"input":150,"output":15,"cacheRead":0,"cacheWrite":0}}})
+    );
+
+    // 4. Vibe
+    let vibe_dir = h.join(".vibe/logs/session/unified/vibe-midwrite");
+    fs::create_dir_all(vibe_dir.join("journal")).expect("mkdir vibe");
+    fs::write(
+        vibe_dir.join("meta.json"),
+        json!({
+            "session_id": "vibe-midwrite",
+            "start_time": "2026-11-03T03:38:31Z",
+            "environment": {"working_directory": "/home/u/work"},
+            "config": {"active_model": "devstral", "model_name": "devstral"}
+        })
+        .to_string(),
+    )
+    .expect("write vibe meta");
+    let vibe_path = vibe_dir.join("journal/events.jsonl");
+    let vibe_record = |action: &str, at_ms: i64, input: u64, output: u64| {
+        format!(
+            "{}\n",
+            json!({
+                "type": "core_input",
+                "sequence": 1,
+                "payload": {"input": {
+                    "command": {
+                        "action_id": action,
+                        "type": "generate",
+                        "result": {"usage": {
+                            "input_tokens": input,
+                            "output_tokens": output,
+                            "cached_input_tokens": 0,
+                            "cache_write_tokens": 0,
+                            "reasoning_tokens": 0,
+                            "total_tokens": input + output
+                        }}
+                    },
+                    "determinism": {"random_seed": 0, "time_unix_ms": at_ms},
+                    "input_id": format!("in-{action}"),
+                    "protocol_version": 1
+                }}
+            })
+        )
+    };
+    let vibe_prefix = vibe_record("act-1", 1_793_677_111_000, 100, 10);
+    let vibe_turn2 = vibe_record("act-2", 1_793_677_171_000, 150, 15);
+
+    // 5. Muse
+    let muse_path = h.join(".local/share/muse/sessions/muse-midwrite/session.jsonl");
+    fs::create_dir_all(muse_path.parent().expect("muse parent")).expect("mkdir muse");
+    let muse_prefix = format!(
+        "{}\n",
+        json!({"recorded_at": 1_793_677_111, "payload": {"event": {"kind": "model_completed", "model": "glm-5",
+            "usage": {"input_tokens": 100, "output_tokens": 10, "cache_read_tokens": 0, "cache_write_tokens": 0}}}})
+    );
+    let muse_turn2 = format!(
+        "{}\n",
+        json!({"recorded_at": 1_793_677_171, "payload": {"event": {"kind": "model_completed", "model": "glm-5",
+            "usage": {"input_tokens": 150, "output_tokens": 15, "cache_read_tokens": 0, "cache_write_tokens": 0}}}})
+    );
+
+    // Also test a partial Line 1 (no newline yet at offset 0) on a second Claude file.
+    let line1_path = h.join(".claude/projects/p1/partial-first-line.jsonl");
+    let line1_full = format!(
+        "{}\n",
+        json!({"type":"assistant","timestamp":"2026-11-03T03:40:31Z","sessionId":"s-cl-line1","cwd":"/home/u/p",
+            "requestId":"req-l1","message":{"id":"msg-l1","model":"claude-sonnet-5",
+            "usage":{"input_tokens":77,"output_tokens":7,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}})
+    );
+
+    let cases: [(&str, &std::path::Path, &str, &str); 5] = [
+        ("codex", &codex_path, &codex_prefix, &codex_turn2),
+        ("claude", &claude_path, &claude_prefix, &claude_turn2),
+        ("omp", &omp_path, &omp_prefix, &omp_turn2),
+        ("vibe", &vibe_path, &vibe_prefix, &vibe_turn2),
+        ("muse", &muse_path, &muse_prefix, &muse_turn2),
+    ];
+
+    // Pass 1: Turn 1 complete + first 40 bytes of Turn 2 (no trailing newline).
+    for (_, path, prefix, turn2) in &cases {
+        let partial = format!("{prefix}{}", &turn2[..40]);
+        fs::write(path, partial.as_bytes()).expect("write pass1 partial");
+    }
+    fs::write(&line1_path, &line1_full.as_bytes()[..40]).expect("write partial line 1");
+
+    let kinds = ["codex", "claude", "omp", "vibe", "muse"];
+    let run_all = |prior: Option<&Value>| {
+        let mut fingerprints = serde_json::Map::new();
+        if let Some(prior) = prior {
+            for kind in kinds {
+                fingerprints.insert(kind.into(), prior["kinds"][kind]["fingerprints"].clone());
+            }
+        }
+        let req = protocol::parse_request(
+            json!({
+                "kinds": kinds,
+                "minDateMs": 0,
+                "messages": true,
+                "cwd": false,
+                "fingerprints": fingerprints
+            })
+            .to_string()
+            .as_bytes(),
+        )
+        .expect("parse all-kinds req");
+        protocol::scan_persistent(&req, h, &env)
+    };
+
+    let pass1 = run_all(None);
+    let mut pass1_keys: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
+    for m in pass1["messages"].as_array().expect("p1 messages") {
+        pass1_keys
+            .entry(m["k"].as_str().expect("k").to_owned())
+            .or_default()
+            .push(m["key"].as_str().expect("key").to_owned());
+    }
+    for (kind, path, prefix, _) in &cases {
+        assert_eq!(
+            pass1_keys.get(*kind).map_or(0, Vec::len),
+            1,
+            "{kind}: pass 1 must emit Turn 1 only: {pass1_keys:?}"
+        );
+        let fp_map = pass1["kinds"][*kind]["fingerprints"].as_object().expect("fps");
+        let fp = if *kind == "claude" {
+            let key = aac_usage::util::filekey("claude", path);
+            &fp_map[&key]
+        } else {
+            fp_map.values().next().expect("fp")
+        };
+        assert_eq!(
+            fp["msgThrough"].as_u64(),
+            Some(prefix.len() as u64),
+            "{kind}: msgThrough must stop at the last newline-terminated line ({}), not EOF: {fp}",
+            prefix.len()
+        );
+    }
+    let line1_key = aac_usage::util::filekey("claude", &line1_path);
+    assert_eq!(
+        pass1["kinds"]["claude"]["fingerprints"][&line1_key]["msgThrough"].as_u64(),
+        Some(0),
+        "partial line 1 must leave msgThrough at 0"
+    );
+
+    // Finish writing Turn 2 + trailing newline (and full Line 1 + newline).
+    for (_, path, prefix, turn2) in &cases {
+        let complete = format!("{prefix}{turn2}");
+        fs::write(path, complete.as_bytes()).expect("write completed file");
+    }
+    fs::write(&line1_path, line1_full.as_bytes()).expect("write completed line 1");
+
+    // Pass 2: Turn 2 must be delivered for every reader, plus Line 1 on the partial-first-line file.
+    let pass2 = run_all(Some(&pass1));
+    let mut pass2_keys: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
+    for m in pass2["messages"].as_array().expect("p2 messages") {
+        pass2_keys
+            .entry(m["k"].as_str().expect("k").to_owned())
+            .or_default()
+            .push(m["key"].as_str().expect("key").to_owned());
+    }
+    for (kind, path, prefix, turn2) in &cases {
+        let expected_msgs = if *kind == "claude" { 2 } else { 1 };
+        let got = pass2_keys.get(*kind).cloned().unwrap_or_default();
+        assert_eq!(
+            got.len(),
+            expected_msgs,
+            "{kind}: pass 2 must deliver completed Turn 2 (and Line 1 for claude), got {got:?}"
+        );
+        for key in &got {
+            assert!(
+                !pass1_keys[*kind].contains(key),
+                "{kind}: Turn 1 key {key} must not be duplicated in pass 2"
+            );
+        }
+        let events: u64 = pass2["rows"]
+            .as_array()
+            .expect("p2 rows")
+            .iter()
+            .filter(|r| r["k"] == *kind)
+            .filter(|r| *kind != "claude" || r["f"] != line1_key)
+            .map(|r| r["n"].as_u64().unwrap_or(0))
+            .sum();
+        assert_eq!(events, 2, "{kind}: hour rows must count both turns");
+        let fp_map = pass2["kinds"][*kind]["fingerprints"].as_object().expect("p2 fps");
+        let fp = if *kind == "claude" {
+            let key = aac_usage::util::filekey("claude", path);
+            &fp_map[&key]
+        } else {
+            fp_map.values().next().expect("p2 fp")
+        };
+        assert_eq!(
+            fp["msgThrough"].as_u64(),
+            Some((prefix.len() + turn2.len()) as u64),
+            "{kind}: msgThrough must advance to completed EOF"
+        );
+    }
+
+    // Pass 3: unchanged files must deliver 0 messages (delivered exactly once).
+    let pass3 = run_all(Some(&pass2));
+    assert!(
+        pass3["messages"].as_array().expect("p3 messages").is_empty(),
+        "pass 3 must emit 0 messages after completion, got {}",
+        pass3["messages"]
+    );
+}

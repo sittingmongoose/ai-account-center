@@ -530,11 +530,23 @@ mod tests {
             ("usageSkipped", json!(false)),
             ("unreadUsage", json!(true)),
             ("unreadUsage", json!(1)),
+            ("msgThrough", json!(10)),
+            ("msgThrough", json!(null)),
+            ("msgHead", json!("abcd")),
+            ("msgHead", json!(null)),
         ] {
             let mut case = base.clone();
             case[key] = value;
             cases.push(case);
         }
+        let mut both_msgs = base.clone();
+        both_msgs["msgThrough"] = json!(10);
+        both_msgs["msgHead"] = json!("abcd");
+        cases.push(both_msgs);
+        let mut half_null = base.clone();
+        half_null["msgThrough"] = json!(10);
+        half_null["msgHead"] = json!(null);
+        cases.push(half_null.clone());
         cases.push(json!(5));
         cases.push(json!({"pathKey":"k","mtimeMs":-1,"newestUsageMs":-3}));
         for case in cases {
@@ -546,6 +558,10 @@ mod tests {
                 );
             }
         }
+        assert!(
+            !settled(&print(half_null).fields(), 10),
+            "half-paged print (msgThrough without msgHead) must not be settled"
+        );
     }
 
     #[test]

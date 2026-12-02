@@ -4467,4 +4467,305 @@ mod shaped_tests {
         assert!(shaped.is_built(1));
         assert!(shaped.finish().is_none());
     }
+
+    #[test]
+    fn outbox_backpressure_never_drops_unacked_messages_or_advances_cursors() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let engine =
+            aac_store::ops::open_engine(dir.path().to_str().expect("store path"), None, None)
+                .expect("open engine");
+        let hour_ms = 3_600_000i64;
+        let now = (1_795_000_000_000i64 / hour_ms) * hour_ms;
+        let cutoff = now - 31 * DAY;
+        let pricing = ResolverPricing::new(dir.path());
+        let kinds = vec!["codex".to_owned()];
+        let h_label = |ms: i64| {
+            let s = aac_num::ecma::to_iso_string(ms).expect("iso");
+            s[..13].replace('T', " ") + ":00"
+        };
+
+        let build_pass_answer = |pass_idx: usize, read_failures: Option<usize>| {
+            let file = format!("file-{pass_idx:02}");
+            let hour = now - (pass_idx as i64 + 1) * hour_ms;
+            let mut msgs = Vec::with_capacity(20_000);
+            for i in 0..20_000usize {
+                let key = format!("{pass_idx:04x}{i:012x}");
+                msgs.push(json!({
+                    "k": "codex",
+                    "f": file,
+                    "key": key,
+                    "at": hour + (i as i64) * 100,
+                    "m": "gpt-6",
+                    "i": 1,
+                    "o": 1
+                }));
+            }
+            let mut kind_obj = json!({
+                "state": "ok",
+                "fingerprints": {
+                    file.clone(): {
+                        "size": 1_000_000,
+                        "mtimeMs": now,
+                        "head": format!("head-raw-{pass_idx:02}"),
+                        "tail": format!("tail-raw-{pass_idx:02}"),
+                        "msgThrough": 1_000_000,
+                        "msgHead": format!("head-{pass_idx:02}")
+                    }
+                }
+            });
+            if let Some(rf) = read_failures {
+                kind_obj["readFailures"] = json!(rf);
+            }
+            json!({
+                "version": 2,
+                "reader": {"name": "aac-usage-scan"},
+                "kinds": {"codex": kind_obj},
+                "rows": [{
+                    "k": "codex",
+                    "f": file,
+                    "m": "gpt-6",
+                    "h": h_label(hour),
+                    "i": 20_000,
+                    "o": 20_000,
+                    "cr": 0,
+                    "cw": 0,
+                    "c": 0.0,
+                    "n": 20_000
+                }],
+                "srows": [],
+                "messages": msgs
+            })
+        };
+
+        let apply_one = |pass_idx: usize, read_failures: Option<usize>| {
+            let answer = build_pass_answer(pass_idx, read_failures);
+            let mut cp = scan_state::Checkpoint::load(&engine, "ubuntu").expect("load cp");
+            let mut states = Vec::new();
+            let (_, saved) = apply_calls(
+                &mut cp,
+                &engine,
+                "ubuntu",
+                (now, cutoff),
+                vec![(
+                    kinds.clone(),
+                    Call::Answered {
+                        packed: HashSet::new(),
+                        answer: Ok(scan_answer::Held::Plain(
+                            serde_json::to_vec(&answer).expect("encode answer"),
+                        )),
+                    },
+                )],
+                &|_| (false, false),
+                &pricing,
+                &mut states,
+            )
+            .expect("apply_calls");
+            saved.expect("saved option").expect("saved ok");
+        };
+
+        let ingest_hours = |pass_indices: &[usize], complete: bool| {
+            let cells: Vec<Value> = pass_indices
+                .iter()
+                .map(|&pass_idx| {
+                    let hour = now - (pass_idx as i64 + 1) * hour_ms;
+                    json!({
+                        "hour": aac_store::usage::iso(hour),
+                        "modelRaw": "gpt-6",
+                        "inputTokens": 20_000,
+                        "outputTokens": 20_000,
+                        "cacheCreationTokens": 0,
+                        "cacheReadTokens": 0,
+                        "costUsd": 0.0
+                    })
+                })
+                .collect();
+            let mut report_val = json!({
+                "schema": aac_store::contract::REPORT_SCHEMA,
+                "computer": "ubuntu",
+                "tool": "codex",
+                "readAt": aac_store::usage::iso(now),
+                "state": if complete { "ok" } else { "partial" },
+                "complete": complete,
+                "cells": cells
+            });
+            if complete {
+                report_val["coverFrom"] = json!(aac_store::usage::iso(cutoff));
+            }
+            let report: aac_store::contract::Report =
+                serde_json::from_value(report_val).expect("parse report");
+            assert!(
+                ingest_live_reports(&engine, &[report])
+                    .expect("ingest_live_reports")
+                    .is_empty()
+            );
+        };
+
+        // Passes 1..=10: 20,000 Codex messages each with readFailures=1 keeping cells pending.
+        // Outbox fills cleanly to MAX_MESSAGES (200,000).
+        for pass_idx in 1..=10usize {
+            apply_one(pass_idx, Some(1));
+            let pending = scan_state::pending_messages(&engine, "ubuntu", "codex").expect("pending");
+            assert_eq!(pending.len(), pass_idx * 20_000);
+            assert!(pending.len() <= aac_store::contract::MAX_MESSAGES);
+        }
+
+        // At cap (200,000), request building must omit "messages" for codex while keeping it for claude.
+        {
+            let mut cp = scan_state::Checkpoint::load(&engine, "ubuntu").expect("load cp for reqs");
+            let both = vec!["codex".to_owned(), "claude".to_owned()];
+            let req_args = scan_request(&both, cutoff, json!({}), false, None, true);
+            let reqs = cp
+                .requests(&engine, "ubuntu", req_args, &both, &HashMap::new(), now)
+                .expect("build requests");
+            let mut saw_codex = false;
+            let mut saw_claude = false;
+            for batch in &reqs.batches {
+                let built = cp
+                    .args(&engine, "ubuntu", &reqs, batch)
+                    .expect("args")
+                    .expect("fits");
+                let parsed: Value = serde_json::from_str(built.text.get()).expect("parse req");
+                if batch.iter().any(|k| k == "codex") {
+                    saw_codex = true;
+                    assert!(
+                        parsed.get("messages").is_none(),
+                        "back-pressured codex request must omit messages: {parsed}"
+                    );
+                }
+                if batch.iter().any(|k| k == "claude") {
+                    saw_claude = true;
+                    assert_eq!(
+                        parsed.get("messages"),
+                        Some(&json!(true)),
+                        "unpaused claude request must still ask for messages: {parsed}"
+                    );
+                }
+            }
+            assert!(saw_codex && saw_claude);
+        }
+
+        // Pass 11: 20,000 more Codex messages arrive while outbox is full at 200,000.
+        // Must NOT drop pass 1's unacked messages, must NOT exceed cap, must NOT advance file-11's
+        // message cursor, and MUST keep file-11's hour rows working.
+        apply_one(11, Some(1));
+        let pending_after_11 =
+            scan_state::pending_messages(&engine, "ubuntu", "codex").expect("pending 11");
+        assert_eq!(
+            pending_after_11.len(),
+            200_000,
+            "outbox must stay at cap without dropping unacked messages"
+        );
+        assert!(
+            pending_after_11.iter().any(|m| m.key == "0001000000000000"),
+            "oldest unacked message from pass 1 must NEVER be dropped"
+        );
+        assert!(
+            !pending_after_11.iter().any(|m| m.key == "000b000000000000"),
+            "pass 11 messages must not be staged while outbox is full"
+        );
+        let cache_11 = scan_state::Cache::load(&engine, "ubuntu").expect("load cache 11");
+        let f11_print = cache_11.fingerprints["codex"]
+            .get("file-11")
+            .expect("file-11 saved for hours")
+            .to_value();
+        assert!(
+            f11_print.get("msgThrough").is_none() && f11_print.get("msgHead").is_none(),
+            "file-11 must keep its old (empty) message cursor while back-pressured: {f11_print}"
+        );
+        assert!(
+            cache_11.rows.iter().any(|r| &*r.file == "file-11"),
+            "hours for file-11 must still be saved while messages are back-pressured"
+        );
+        // Pass 1..10 sealed cursors remain intact.
+        for pass_idx in 1..=10usize {
+            let file = format!("file-{pass_idx:02}");
+            let p = cache_11.fingerprints["codex"][file.as_str()].to_value();
+            assert_eq!(p["msgThrough"], json!(1_000_000), "{file}: {p}");
+            assert_eq!(p["msgHead"], json!(format!("head-{pass_idx:02}")), "{file}: {p}");
+        }
+
+        // Publish hour 11 (hours keep working!) and hour 1 (drains 20,000 -> outbox = 180,000,
+        // still above the low-water mark of 100,000).
+        ingest_hours(&[1, 11], false);
+        assert_eq!(
+            activity::dump_cells(&engine).expect("cells").len(),
+            2,
+            "hours 1 and 11 must publish while messages are back-pressured"
+        );
+        let pending_180k =
+            scan_state::pending_messages(&engine, "ubuntu", "codex").expect("pending 180k");
+        assert_eq!(pending_180k.len(), 180_000);
+
+        // Above low-water mark (180,000 >= 100,000): still back-pressured, does not stage pass 11.
+        apply_one(11, Some(1));
+        assert_eq!(
+            scan_state::pending_messages(&engine, "ubuntu", "codex")
+                .expect("still paused")
+                .len(),
+            180_000,
+            "must stay paused until outbox drains below low-water mark"
+        );
+        let cache_11b = scan_state::Cache::load(&engine, "ubuntu").expect("load cache 11b");
+        let f11b_print = cache_11b.fingerprints["codex"]["file-11"].to_value();
+        assert!(
+            f11b_print.get("msgThrough").is_none(),
+            "file-11 cursor must stay unadvanced while above low-water: {f11b_print}"
+        );
+
+        // Drain hours 2..=6 (100,000 more messages -> outbox drops to 80,000 < low-water 100,000).
+        ingest_hours(&[2, 3, 4, 5, 6], false);
+        assert_eq!(
+            scan_state::pending_messages(&engine, "ubuntu", "codex")
+                .expect("pending 80k")
+                .len(),
+            80_000
+        );
+
+        // Below low-water mark: request resumes "messages": true, pass 11 stages and seals!
+        {
+            let mut cp = scan_state::Checkpoint::load(&engine, "ubuntu").expect("load cp resumed");
+            let req_args = scan_request(&kinds, cutoff, json!({}), false, None, true);
+            let reqs = cp
+                .requests(&engine, "ubuntu", req_args, &kinds, &HashMap::new(), now)
+                .expect("reqs resumed");
+            let built = cp
+                .args(&engine, "ubuntu", &reqs, &reqs.batches[0])
+                .expect("args resumed")
+                .expect("fits");
+            let parsed: Value = serde_json::from_str(built.text.get()).expect("parse resumed");
+            assert_eq!(
+                parsed.get("messages"),
+                Some(&json!(true)),
+                "resumed request below low-water must ask for messages again: {parsed}"
+            );
+        }
+
+        apply_one(11, None);
+        assert_eq!(
+            scan_state::pending_messages(&engine, "ubuntu", "codex")
+                .expect("pending 100k")
+                .len(),
+            100_000,
+            "pass 11's 20,000 messages must now stage cleanly"
+        );
+        let cache_resumed = scan_state::Cache::load(&engine, "ubuntu").expect("load resumed");
+        let f11_sealed = cache_resumed.fingerprints["codex"]["file-11"].to_value();
+        assert_eq!(f11_sealed["msgThrough"], json!(1_000_000));
+        assert_eq!(f11_sealed["msgHead"], json!("head-11"));
+
+        // Publish remaining hours 7..=10 and drain the outbox completely.
+        ingest_hours(&[7, 8, 9, 10], true);
+        assert!(
+            scan_state::pending_messages(&engine, "ubuntu", "codex")
+                .expect("drained")
+                .is_empty(),
+            "outbox must drain completely once all hours publish"
+        );
+        let stored = activity::dump_messages(&engine).expect("dump all messages");
+        assert_eq!(
+            stored.len(),
+            220_000,
+            "all 11 passes (220,000 messages) must be stored with 0 loss"
+        );
+    }
 }

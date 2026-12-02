@@ -1268,3 +1268,81 @@ fn live_ingest_then_additive_reimport_then_crash_and_replay_keeps_every_message_
     assert_eq!((key1.2.i, key1.2.o), (100, 10));
     engine.close().expect("close final");
 }
+
+#[test]
+fn preview_reimport_refuses_older_activity_projector_version_as_unsupported() {
+    use redb::ReadableTable;
+
+    let dir = temp_dir("msg-ro-proj-version");
+    let read = T0 + 40 * D;
+    let hour = read - 5 * H;
+    let abs_hour = (hour / H) as u32;
+    let report = typed(complete(
+        read,
+        vec![cell(hour, 110)],
+        vec![message(hour + 60_000, KEY_1, 100, 10)],
+    ));
+    {
+        let engine = open(&dir);
+        let seeded = ingest(
+            &engine,
+            vec![complete(
+                read,
+                vec![cell(hour, 110)],
+                vec![message(hour + 60_000, KEY_1, 100, 10)],
+            )],
+        );
+        assert_eq!(seeded["accepted"], 1, "{seeded}");
+        engine.close().expect("close seeded");
+    }
+
+    // Simulate a healthy Release 65 aac.redb holding messages under activity projector v1
+    // (where K_MSG_* isolated dictionaries 9..=12 did not exist yet).
+    {
+        let db = redb::Database::open(dir.join("aac.redb")).expect("open redb");
+        let txn = db.begin_write().expect("begin write");
+        {
+            let mut cp_table = txn.open_table(aac_store::db::CHECKPOINT).expect("checkpoint");
+            for name in ["activity/readings", "activity/ledger"] {
+                if let Some(mut cp) = aac_store::db::read_checkpoint(&cp_table, name).expect("read cp") {
+                    cp.projector_schema_version = 1;
+                    let bytes = aac_store::msgpack::to_bytes(&cp).expect("encode cp");
+                    cp_table.insert(name, bytes.as_slice()).expect("write v1 cp");
+                }
+            }
+        }
+        {
+            let mut dict = txn.open_table(activity::ACT_DICT).expect("act_dict");
+            let msg_keys: Vec<Vec<u8>> = dict
+                .iter()
+                .expect("iter dict")
+                .filter_map(|row| {
+                    let (k, _) = row.ok()?;
+                    matches!(k.value().first().copied(), Some(9..=12)).then(|| k.value().to_vec())
+                })
+                .collect();
+            for key in msg_keys {
+                dict.remove(key.as_slice()).expect("remove msg dict key");
+            }
+        }
+        txn.commit().expect("commit v1 simulation");
+    }
+
+    let err = activity::preview_reimport_hours(&dir, &report, abs_hour, abs_hour)
+        .expect_err("preview on projector v1 store must fail as unsupported");
+    assert_eq!(
+        err.code, "unsupported",
+        "must report unsupported (not false corrupt): {err}"
+    );
+
+    // Opening the store once rebuilds the activity projection to v2 cleanly, after which preview works.
+    {
+        let engine = open(&dir);
+        engine.close().expect("close rebuilt");
+    }
+    let preview = activity::preview_reimport_hours(&dir, &report, abs_hour, abs_hour)
+        .expect("preview after rebuild");
+    assert_eq!(preview.messages_added, 0);
+    assert_eq!(preview.messages_unchanged, 1);
+    assert_eq!(preview.message_conflicts, 0);
+}
