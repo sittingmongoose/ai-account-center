@@ -1196,6 +1196,8 @@ mod tests {
         pending_url: Mutex<Option<String>>,
         page: Mutex<String>,
         foreign_after_fill: bool,
+        /// The mailed link's window never shows its placeholder, so it cannot be proved.
+        fail_link_open: bool,
     }
 
     impl Login {
@@ -1213,6 +1215,7 @@ mod tests {
                 signed_in: Mutex::new(false),
                 flow_still_login: false,
                 other_login_window: false,
+                fail_link_open: false,
                 pending_url: Mutex::new(None),
                 page: Mutex::new(String::new()),
                 foreign_after_fill: false,
@@ -1296,9 +1299,13 @@ mod tests {
                 return ok("AACNAVIGATE\n");
             }
             if s.contains("AAC_AX_EOF") {
+                let pending = self.pending_url.lock().expect("lock").clone();
                 return if self.other_login_window && s.contains(" - 4242 10 ") {
                     ok("https://claude.ai/login")
-                } else if self.pending_url.lock().expect("lock").is_some() {
+                } else if pending.is_some()
+                    && !(self.fail_link_open
+                        && pending.as_deref().is_some_and(|u| u.contains("magic-link")))
+                {
                     ok(PLACEHOLDER)
                 } else {
                     ok(&self.page.lock().expect("lock"))
@@ -1580,6 +1587,28 @@ mod tests {
         let actions = fake.logged();
         assert!(actions.iter().any(|action| action == "set-value"));
         assert!(!actions.iter().any(|action| action.starts_with("press ")));
+        // A failed sign-in leaves no Chrome running (Neon L3).
+        assert_eq!(actions.last(), Some(&"quit".to_owned()), "{actions:?}");
+    }
+
+    #[test]
+    fn mail_sign_in_quits_chrome_when_the_mailed_link_cannot_be_shown() {
+        // Neon L3: the other failed exit in sign_in_by_mail_here, where the mailed link's
+        // window cannot be proved, also used to leave Chrome open.
+        let mut fake = Login::new(vec!["Email"], vec!["Continue with email"], None);
+        fake.fail_link_open = true;
+        let browser = login_browser(&fake);
+
+        assert_eq!(
+            browser.sign_in_by_mail("a@example.invalid", || 0),
+            SignInByMail::Failed("browser_window_unproved")
+        );
+        let actions = fake.logged();
+        assert!(
+            actions.iter().any(|action| action == "set-value"),
+            "{actions:?}"
+        );
+        assert_eq!(actions.last(), Some(&"quit".to_owned()), "{actions:?}");
     }
 
     #[test]
