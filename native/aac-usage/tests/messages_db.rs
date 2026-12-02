@@ -66,12 +66,11 @@ fn zcode_emits_one_message_per_usage_row() {
     let answer = scan(home.path(), &["zcode"], None, true);
     let sent = messages(&answer);
     assert_eq!(sent.len(), 3, "{answer}");
-    let keys: Vec<&Value> = sent.iter().map(|m| &m["key"]).collect();
-    assert!(keys.iter().all(|k| k.as_str().is_some_and(|k| k.len() == 16)));
-    let mut sorted = keys.clone();
-    sorted.sort();
-    sorted.dedup();
-    assert_eq!(sorted.len(), 3, "identical events keep distinct keys: {sent:?}");
+    let mut keys: Vec<&str> = sent.iter().map(|m| m["key"].as_str().unwrap_or("")).collect();
+    assert!(keys.iter().all(|k| k.len() == 16));
+    keys.sort();
+    keys.dedup();
+    assert_eq!(keys.len(), 3, "identical events keep distinct keys: {sent:?}");
     let one = sent
         .iter()
         .find(|m| m["at"] == 1_794_430_920_000u64)
