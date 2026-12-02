@@ -1897,13 +1897,14 @@ pub(super) async fn handle(native: &NativeOwners, action: Action, request: Reque
                     }
                     Action::View => None,
                 };
+                let received_at = now();
                 if let (Some(operation), Some(receipt)) = (operation, receipt.as_ref()) {
                     let records = activity::receipt_records(
                         prior.as_ref(),
                         &registry,
                         receipt,
                         &operation,
-                        at,
+                        received_at,
                     );
                     registry.pending_events.extend(records);
                 }
@@ -1915,7 +1916,7 @@ pub(super) async fn handle(native: &NativeOwners, action: Action, request: Reque
                 .await
                 .map_err(|_| Refuse::Registry)??;
                 if let Some(sink) = sink {
-                    flush_activity(sink, &store, &mut registry, at).await;
+                    flush_activity(sink, &store, &mut registry, received_at).await;
                 }
                 native.changed();
                 Ok(match receipt {
