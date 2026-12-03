@@ -562,7 +562,7 @@ fn the_included_usage_disclosure_is_the_scripts_own() {
 }
 
 #[test]
-fn a_source_holding_a_newer_read_after_skipped_scans_says_why_in_its_tip() {
+fn a_source_tip_describes_hours_kept_from_newer_reads() {
     let record: Value = serde_json::from_str(&read("cases.json")).expect("cases.json parses");
     let facts = facts(&record);
     let probe: Vec<String> = record["probe"]
@@ -572,12 +572,12 @@ fn a_source_holding_a_newer_read_after_skipped_scans_says_why_in_its_tip() {
         .map(|v| v.as_str().expect("a probe word").to_owned())
         .collect();
     let style = intl::proven_style(&probe).expect("the recorded probe proves a style");
-    let tip = |last_read: &str| -> String {
+    let tip = |last_read: &str, skipped_reads: u64| -> String {
         let payload = serde_json::json!({"activity": {
             "sources": [{"tool": "codex", "host": "ubuntu", "state": "ok",
                 "lastScanAt": "2026-11-30T18:50:00.000Z"}],
             "history": {"sources": [{"host": "ubuntu", "tool": "codex", "lastReadAt": last_read,
-                "skippedReads": 2, "skippedBeforeAt": "2026-11-30T18:50:00.000Z",
+                "skippedReads": skipped_reads, "skippedBeforeAt": "2026-11-30T18:50:00.000Z",
                 "lastSkippedReadAt": "2026-11-30T18:25:00.000Z"}]},
         }});
         let included =
@@ -592,23 +592,23 @@ fn a_source_holding_a_newer_read_after_skipped_scans_says_why_in_its_tip() {
             .and_then(|cell| cell["tip"].as_str().map(str::to_owned))
             .expect("the Ubuntu Codex cell")
     };
-    let holding = tip("2026-11-30T18:50:00.000Z");
+    let holding = tip("2026-11-30T18:50:00.000Z", 2);
     assert!(
         holding.contains(
-            "2 scans have been skipped for being dated before a newer saved read (the last dated Nov 30, 1:25"
+            "2 scans had hours with a newer reading already saved (last scan dated Nov 30, 1:25"
         ),
         "{holding}"
     );
+    let one = tip("2026-11-30T18:50:00.000Z", 1);
     assert!(
-        holding.contains("totals hold the read from Nov 30, 1:50"),
-        "{holding}"
+        one.contains("1 scan had hours with a newer reading already saved"),
+        "{one}"
     );
+    let caught_up = tip("2026-11-30T18:55:00.000Z", 2);
     assert!(
-        holding.ends_with("until a newer scan arrives."),
-        "{holding}"
+        !caught_up.contains("hours with a newer reading"),
+        "{caught_up}"
     );
-    let caught_up = tip("2026-11-30T18:55:00.000Z");
-    assert!(!caught_up.contains("skipped"), "{caught_up}");
 }
 
 #[test]

@@ -128,13 +128,12 @@ fn skipped_scans_note(
     let words =
         |at: i64| crate::analytics_view::time_txt(zone, style, at).ok_or(js::Decline("locale"));
     let last = match instant("lastSkippedReadAt") {
-        Some(at) => format!(" (the last dated {})", words(at)?),
+        Some(at) => format!(" (last scan dated {})", words(at)?),
         None => String::new(),
     };
     Ok(Some(format!(
-        "{count} scan{} been skipped for being dated before a newer saved read{last}; totals hold the read from {} until a newer scan arrives.",
-        if count == 1 { " has" } else { "s have" },
-        words(held)?,
+        "{count} scan{} had hours with a newer reading already saved{last}.",
+        if count == 1 { "" } else { "s" },
     )))
 }
 
