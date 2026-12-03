@@ -1794,11 +1794,16 @@ fn cursor_store_with_a_future_dated_run_past_the_cap_continues() {
 }
 
 fn cursor_bounded_scan(home: &Path, prior: Option<&Value>, cap: usize) -> Value {
-    let fingerprints = prior
-        .map(|answer| json!({"cursor": answer["kinds"]["cursor"]["fingerprints"]}))
-        .unwrap_or_else(|| json!({}));
+    bounded_scan(home, "cursor", prior, cap)
+}
+
+fn bounded_scan(home: &Path, kind: &str, prior: Option<&Value>, cap: usize) -> Value {
+    let mut fingerprints = serde_json::Map::new();
+    if let Some(answer) = prior {
+        fingerprints.insert(kind.to_string(), answer["kinds"][kind]["fingerprints"].clone());
+    }
     let body = json!({
-        "kinds": ["cursor"], "minDateMs": 0, "deadlineMs": 60000, "presence": false,
+        "kinds": [kind], "minDateMs": 0, "deadlineMs": 60000, "presence": false,
         "messages": true, "fingerprints": fingerprints,
     });
     let ask = protocol::parse_request(body.to_string().as_bytes()).unwrap();
@@ -1835,4 +1840,269 @@ fn cursor_copy_of_a_run_dropped_by_the_fallback_is_sent_after_the_original_loses
         "the copy is sent once the original no longer holds the run: {later:?}"
     );
     assert!(messages(&third).is_empty(), "steady state is quiet: {third}");
+}
+
+fn wait_until(at_ms: i64) {
+    while now_ms() < at_ms {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
+fn refused(answer: &Value, old: &Value, kind: &str) -> Value {
+    let mut refused = answer.clone();
+    let old_prints = &old["kinds"][kind]["fingerprints"];
+    if let Some(prints) = refused["kinds"][kind]["fingerprints"].as_object_mut() {
+        for (key, print) in prints.iter_mut() {
+            let Some(print) = print.as_object_mut() else {
+                continue;
+            };
+            for field in ["msgThrough", "msgHead", "msgFutureAfter", "msgCopies", "msgIds"] {
+                match old_prints[key.as_str()].get(field) {
+                    Some(value) => {
+                        print.insert(field.to_string(), value.clone());
+                    }
+                    None => {
+                        print.remove(field);
+                    }
+                }
+            }
+        }
+    }
+    refused
+}
+
+fn future_store(home: &Path, project: &str) -> (std::path::PathBuf, i64) {
+    let db = cursor_store_at(home, project, true);
+    let future_at = now_ms() + 3_600_000 + 2_500;
+    cursor_run(&db, "run-future", future_at, 250);
+    cursor_run(&db, "run-normal", now_ms() - 3_600_000, 100);
+    (db, future_at)
+}
+
+fn sent_future(answers: &[&Value]) -> bool {
+    let future_key = key16("aac-msg-v1:cursor:run-future");
+    answers
+        .iter()
+        .flat_map(|answer| messages(answer))
+        .any(|m| m["key"] == future_key.as_str())
+}
+
+#[test]
+fn cursor_future_run_matured_during_a_paused_pass_is_sent() {
+    let home = tempfile::tempdir().unwrap();
+    let (_, future_at) = future_store(home.path(), "project");
+    let first = scan(home.path(), &["cursor"], None, true);
+    wait_until(future_at - 3_600_000 + 500);
+    let paused = scan(home.path(), &["cursor"], Some(&first), false);
+    let later = scan(home.path(), &["cursor"], Some(&paused), true);
+    assert!(
+        sent_future(&[&first, &later]),
+        "a run that came due during a messages:false pass is sent: {later}"
+    );
+}
+
+#[test]
+fn cursor_future_run_matured_across_a_refused_then_paused_pass_is_sent() {
+    let home = tempfile::tempdir().unwrap();
+    let (_, future_at) = future_store(home.path(), "project");
+    let first = scan(home.path(), &["cursor"], None, true);
+    wait_until(future_at - 3_600_000 + 500);
+    let refused_pass = refused(&scan(home.path(), &["cursor"], Some(&first), true), &first, "cursor");
+    let paused = scan(home.path(), &["cursor"], Some(&refused_pass), false);
+    let later = scan(home.path(), &["cursor"], Some(&paused), true);
+    assert!(
+        sent_future(&[&first, &later]),
+        "a run that came due in a refused pass is sent after the pause: {later}"
+    );
+}
+
+#[test]
+fn cursor_future_run_matured_while_an_earlier_store_is_cut_is_sent() {
+    let home = tempfile::tempdir().unwrap();
+    let big = cursor_store_at(home.path(), "a-big", true);
+    cursor_run(&big, "big-first", now_ms() - 9 * 3_600_000, 10);
+    let (_, future_at) = future_store(home.path(), "b-future");
+    let first = scan(home.path(), &["cursor"], None, true);
+    cursor_runs(&big, 20_001, now_ms() - 8 * 3_600_000);
+    wait_until(future_at - 3_600_000 + 500);
+    let cut = scan(home.path(), &["cursor"], Some(&first), true);
+    assert_eq!(messages(&cut).len(), 20_000, "the earlier store fills the page");
+    let rest = scan(home.path(), &["cursor"], Some(&cut), true);
+    let last = scan(home.path(), &["cursor"], Some(&rest), true);
+    assert!(
+        sent_future(&[&first, &cut, &rest, &last]),
+        "a run that came due behind a cut page is sent on a later page"
+    );
+}
+
+#[test]
+fn cursor_newer_copy_is_sent_when_the_original_ages_out() {
+    let home = tempfile::tempdir().unwrap();
+    let original = cursor_store_at(home.path(), "a-original", true);
+    let copy = cursor_store_at(home.path(), "b-copy", true);
+    let now = now_ms();
+    cursor_run(&original, "shared-run", now - 10 * 3_600_000, 100);
+    cursor_run(&original, "keeper-run", now - 2 * 3_600_000, 50);
+    cursor_run(&copy, "shared-run", now - 3 * 3_600_000, 160);
+    let first = scan_from(home.path(), &["cursor"], None, true, now - 24 * 3_600_000);
+    assert_eq!(messages(&first).len(), 2, "{first}");
+    let later = scan_from(home.path(), &["cursor"], Some(&first), true, now - 5 * 3_600_000);
+    let shared = key16("aac-msg-v1:cursor:shared-run");
+    assert!(
+        messages(&later)
+            .iter()
+            .any(|m| m["key"] == shared.as_str() && m["i"].as_u64() == Some(160)),
+        "the newer copy is sent once the window drops the original's run: {later}"
+    );
+}
+
+#[test]
+fn antigravity_key_ledger_survives_a_dropped_answer() {
+    let home = tempfile::tempdir().unwrap();
+    let hour = agy_hour();
+    let conn = agy_conversation(&agy_dir(home.path()).join("conv.db"), None);
+    agy_step(&conn, 1, agy_copy(Some(hour + 60), Some(b"rec-z"), b"shared-call"));
+    let first = scan(home.path(), &["antigravity"], None, true);
+    assert_eq!(sent_keys(&first), vec![agy_key("11:rec-z")], "{first}");
+    agy_step(
+        &conn,
+        2,
+        agy_copy(Some(hour + 60 + 40 * 60), Some(b"rec-late"), b"call-late"),
+    );
+    let dropped = bounded_scan(home.path(), "antigravity", Some(&first), 1);
+    assert!(dropped.get("messages").is_none(), "hours-only answer: {dropped}");
+    agy_step(&conn, 3, agy_copy(Some(hour + 60), Some(b"rec-a"), b"shared-call"));
+    let next = scan(home.path(), &["antigravity"], Some(&dropped), true);
+    assert!(
+        !sent_keys(&next).contains(&agy_key("11:rec-a")),
+        "a replay after a dropped answer keeps the published key: {next}"
+    );
+}
+
+#[test]
+fn antigravity_untimed_copy_older_than_the_window_keeps_its_key_when_its_step_arrives() {
+    let home = tempfile::tempdir().unwrap();
+    let hour = agy_hour();
+    let conn = agy_conversation(&agy_dir(home.path()).join("conv.db"), Some(hour));
+    agy_step(&conn, 1, agy_copy(Some(hour + 35 * 60), Some(b"step-1"), b"call-1"));
+    agy_step(&conn, 2, agy_copy(None, None, b"call-2"));
+    let first = scan(home.path(), &["antigravity"], None, true);
+    assert!(sent_keys(&first).contains(&agy_key("7:call-2")), "{first}");
+    agy_step(&conn, 3, agy_copy(Some(hour + 35 * 60 + 1), Some(b"step-2"), b"call-2"));
+    let next = scan(home.path(), &["antigravity"], Some(&first), true);
+    let keys = sent_keys(&next);
+    assert!(
+        !keys.contains(&agy_key("11:step-2")),
+        "the step of an untimed copy keeps the copy's key: {next}"
+    );
+    assert!(keys.contains(&agy_key("7:call-2")), "{next}");
+}
+
+#[test]
+fn antigravity_untimed_copy_keeps_its_key_across_passes_until_its_step_arrives() {
+    let home = tempfile::tempdir().unwrap();
+    let hour = agy_hour();
+    let conn = agy_conversation(&agy_dir(home.path()).join("conv.db"), Some(hour + 5 * 60));
+    agy_step(&conn, 1, agy_copy(Some(hour + 34 * 60), Some(b"step-1"), b"call-1"));
+    agy_step(&conn, 2, agy_copy(None, None, b"call-2"));
+    let first = scan(home.path(), &["antigravity"], None, true);
+    assert!(sent_keys(&first).contains(&agy_key("7:call-2")), "{first}");
+    agy_step(&conn, 3, agy_copy(Some(hour + 36 * 60), Some(b"step-3"), b"call-3"));
+    let second = scan(home.path(), &["antigravity"], Some(&first), true);
+    agy_step(&conn, 4, agy_copy(Some(hour + 36 * 60 + 5), Some(b"step-2"), b"call-2"));
+    let third = scan(home.path(), &["antigravity"], Some(&second), true);
+    let keys = sent_keys(&third);
+    assert!(
+        !keys.contains(&agy_key("11:step-2")),
+        "an unrelated pass does not drop the copy's key: {third}"
+    );
+    assert!(keys.contains(&agy_key("7:call-2")), "{third}");
+}
+
+#[test]
+fn antigravity_record_added_in_place_keeps_the_call_key() {
+    let home = tempfile::tempdir().unwrap();
+    let hour = agy_hour();
+    let conn = agy_conversation(&agy_dir(home.path()).join("conv.db"), None);
+    agy_step(&conn, 1, agy_copy(Some(hour + 60), None, b"shared-call"));
+    let first = scan(home.path(), &["antigravity"], None, true);
+    assert_eq!(sent_keys(&first), vec![agy_key("7:shared-call")], "{first}");
+    conn.execute(
+        "UPDATE steps SET metadata = ?1 WHERE idx = 1",
+        params![agy_copy(Some(hour + 60), Some(b"rec-a"), b"shared-call")],
+    )
+    .unwrap();
+    let next = scan(home.path(), &["antigravity"], Some(&first), true);
+    assert!(
+        sent_keys(&next).iter().all(|key| *key == agy_key("7:shared-call")),
+        "a record id added to the same step keeps the published key: {next}"
+    );
+}
+
+#[test]
+fn cursor_revised_run_kept_by_a_refused_write_survives_paused_passes() {
+    let home = cursor_home();
+    let db = cursor_db(home.path());
+    let now = now_ms();
+    cursor_run(&db, "run-one", now - 3 * 3_600_000, 100);
+    cursor_run(&db, "run-two", now - 3 * 3_600_000 + 1000, 200);
+    cursor_run(&db, "run-three", now - 3 * 3_600_000 + 2000, 300);
+    let first = scan(home.path(), &["cursor"], None, true);
+    assert_eq!(messages(&first).len(), 3, "{first}");
+    Connection::open(&db)
+        .unwrap()
+        .execute(
+            "UPDATE runs SET run_id = 'run-two-b', usage_json = ?1 WHERE run_id = 'run-two'",
+            [cursor_usage(800)],
+        )
+        .unwrap();
+    let revised = refused(&scan(home.path(), &["cursor"], Some(&first), true), &first, "cursor");
+    let paused = refused(
+        &scan(home.path(), &["cursor"], Some(&revised), false),
+        &revised,
+        "cursor",
+    );
+    let paused_again = scan(home.path(), &["cursor"], Some(&paused), false);
+    let after = scan(home.path(), &["cursor"], Some(&paused_again), true);
+    let revised_key = key16("aac-msg-v1:cursor:run-two-b");
+    assert!(
+        messages(&after).iter().any(|m| m["key"] == revised_key.as_str()),
+        "paused passes keep the unproven message head, so the revised run is sent: {after}"
+    );
+}
+
+#[test]
+fn cursor_matured_run_does_not_move_the_cursor_past_held_rows() {
+    let home = tempfile::tempdir().unwrap();
+    let fill = cursor_store_at(home.path(), "a-fill", true);
+    cursor_run(&fill, "fill-first", now_ms() - 9 * 3_600_000, 10);
+    let held = cursor_store_at(home.path(), "b-held", true);
+    let start = now_ms() - 6 * 3_600_000;
+    for i in 1..=10 {
+        cursor_run(&held, &format!("held-{i:02}"), start + i * 1000, 10);
+    }
+    let future_at = now_ms() + 3_600_000 + 2_500;
+    cursor_run(&held, "held-future", future_at, 250);
+    cursor_run(&held, "held-last", start + 20_000, 10);
+    let first = scan(home.path(), &["cursor"], None, true);
+    wait_until(future_at - 3_600_000 + 500);
+    Connection::open(&held)
+        .unwrap()
+        .execute(
+            "UPDATE runs SET run_id = 'held-02-edited', usage_json = ?1 WHERE run_id = 'held-02'",
+            [cursor_usage(700)],
+        )
+        .unwrap();
+    cursor_runs(&fill, 19_999, now_ms() - 8 * 3_600_000);
+    let cut = scan(home.path(), &["cursor"], Some(&first), true);
+    let rest = scan(home.path(), &["cursor"], Some(&cut), true);
+    let last = scan(home.path(), &["cursor"], Some(&rest), true);
+    let edited = key16("aac-msg-v1:cursor:held-02-edited");
+    assert!(
+        [&cut, &rest, &last]
+            .iter()
+            .flat_map(|answer| messages(answer))
+            .any(|m| m["key"] == edited.as_str()),
+        "the edited row held behind a matured run is sent on a later page"
+    );
 }

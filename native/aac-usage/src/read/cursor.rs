@@ -511,7 +511,7 @@ fn read_delta(
         store.print.msg_through = Some(sent);
         store.print.msg_head = prior
             .msg_head()
-            .filter(|head| head.eq_str(&store.print.tail))
+            .filter(|head| head.eq_str(&store.print.tail) || !head.eq_str(&before))
             .map(|head| head.to_hex_string());
     }
     Some(Delta {
@@ -623,6 +623,11 @@ fn read_full_attempt(
                 .and_then(|prior| prior.msg_future_after());
             let mut future_seen = false;
             let mut copies = false;
+            let cutoff = collector.min_date_ms;
+            let previous_cutoff = collector
+                .prior_print("cursor", key)
+                .and_then(|prior| prior.sqlite_min_date_ms());
+            let mut aged_out = false;
             store.rows(join, has_rowid, Bound::Unbounded, |rowid, row| {
                 budget.note()?;
                 if pending_check.is_some_and(|end| rowid > end || !seal) {
@@ -639,10 +644,13 @@ fn read_full_attempt(
                 let run = run_of(row)?;
                 let at = run_time(&run[3], &run[4]);
                 future_seen |= at.is_some_and(|at| at > future_limit);
+                aged_out |= run[10] != Sql::Integer(0)
+                    && previous_cutoff.is_some_and(|previous| at.is_some_and(|at| previous <= at && at < cutoff));
                 let matured = matured_after.is_some_and(|after| at.is_some_and(|at| at > after && at <= future_limit));
                 let msg_offset = (seal && rowid >= 0).then_some(rowid as u64);
+                let forced = matured && msg_from > 0 && msg_offset.is_some_and(|offset| offset < msg_from);
                 let message = match withheld.as_mut() {
-                    _ if matured => MessageTo::Send,
+                    _ if forced => MessageTo::Send,
                     Some(withheld) => withheld.target(msg_offset),
                     None if msg_from == 0 || msg_offset.is_none_or(|off| off >= msg_from) => MessageTo::Send,
                     None => MessageTo::Skip,
@@ -655,7 +663,7 @@ fn read_full_attempt(
                     &mut unreadable,
                     &run,
                     message,
-                    msg_offset,
+                    msg_offset.filter(|_| !forced),
                 );
                 if collector.row_cap {
                     return Err(rusqlite::Error::InvalidQuery);
@@ -683,11 +691,18 @@ fn read_full_attempt(
                     withheld.release(collector, key, false);
                 }
             }
-            if !(same_msgs || prefix_held == Some(true)) {
+            if aged_out || !(same_msgs || prefix_held == Some(true)) {
                 seen.lost_proof = true;
             }
-            store.print.msg_copies = copies.then_some(true);
-            store.print.msg_future_after = future_seen.then_some(future_limit);
+            let fresh_future = future_seen.then_some(future_limit);
+            if collector.messages_wanted && !collector.messages_cut {
+                store.print.msg_copies = copies.then_some(true);
+                store.print.msg_future_after = fresh_future;
+            } else {
+                let prior = collector.prior_print("cursor", key);
+                store.print.msg_copies = (copies || prior.is_some_and(|prior| prior.msg_copies())).then_some(true);
+                store.print.msg_future_after = prior.and_then(|prior| prior.msg_future_after()).or(fresh_future);
+            }
             if let Some(creation) = creation.filter(|_| seal) {
                 store.print.head = creation;
                 finish_print(&mut store.print, prefix, collector.min_date_ms, None);

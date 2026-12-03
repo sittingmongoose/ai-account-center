@@ -1264,6 +1264,25 @@ struct Plan {
 /// `kind`: hours and file metadata still commit, while message cursors never advance past
 /// un-staged records.
 fn keep_old_message_cursor(kind: &str, saved: Print, old: Option<&Print>) -> Print {
+    let mut kept = keep_old_message_marks(kind, saved, old);
+    let old_fields = old
+        .filter(|print| print.is_object())
+        .map(Print::fields)
+        .unwrap_or_default();
+    for (name, value) in [
+        ("msgFutureAfter", old_fields.msg_future_after),
+        ("msgCopies", old_fields.msg_copies),
+        ("msgIds", old_fields.msg_ids),
+    ] {
+        kept = match value.filter(|v| v.get() != "null") {
+            Some(value) => kept.with(name, value),
+            None => kept.without(name),
+        };
+    }
+    kept
+}
+
+fn keep_old_message_marks(kind: &str, saved: Print, old: Option<&Print>) -> Print {
     let zero = RawValue::from_string("0".into()).expect("zero");
     let Some(old) = old.filter(|print| print.is_object()) else {
         return saved.with("msgThrough", &zero).without("msgHead");
@@ -1277,10 +1296,7 @@ fn keep_old_message_cursor(kind: &str, saved: Print, old: Option<&Print>) -> Pri
     let cursor_head_checked =
         kind == "cursor" && old_fields.msg_head.is_some_and(|v| v.get() != "null");
     if same || cursor_head_checked {
-        let mut with_through = saved.with("msgThrough", old_through);
-        if let Some(old_future) = old_fields.msg_future_after.filter(|v| v.get() != "null") {
-            with_through = with_through.with("msgFutureAfter", old_future);
-        }
+        let with_through = saved.with("msgThrough", old_through);
         return match old_fields.msg_head.filter(|v| v.get() != "null") {
             Some(old_head) => with_through.with("msgHead", old_head),
             None => with_through.without("msgHead"),
@@ -3685,6 +3701,80 @@ mod tests {
             "a revised store with an unchecked cursor is sent again: {headless}"
         );
         assert!(headless.get("msgHead").is_none(), "{headless}");
+    }
+
+    #[test]
+    fn refused_write_carries_the_old_message_state_whole() {
+        let make_print = |value: Value| Print::from_value(&value);
+        let cursor_saved = make_print(json!({
+            "size": 4096,
+            "mtimeMs": 80,
+            "head": "schema",
+            "tail": "tail-sent",
+            "readThrough": 2,
+            "msgThrough": 3,
+            "msgHead": "tail-sent"
+        }));
+        let cursor_old = make_print(json!({
+            "size": 4096,
+            "mtimeMs": 80,
+            "head": "schema",
+            "tail": "tail-sent",
+            "readThrough": 2,
+            "msgThrough": 3,
+            "msgHead": "tail-sent",
+            "msgCopies": true
+        }));
+        let kept =
+            keep_old_message_cursor("cursor", cursor_saved.clone(), Some(&cursor_old)).to_value();
+        assert_eq!(
+            kept["msgCopies"],
+            json!(true),
+            "a copy store stays exposed: {kept}"
+        );
+
+        let cursor_old_headless = make_print(json!({
+            "size": 4096,
+            "mtimeMs": 80,
+            "head": "schema",
+            "tail": "tail-sent",
+            "readThrough": 2,
+            "msgThrough": 2,
+            "msgCopies": true
+        }));
+        let kept =
+            keep_old_message_cursor("cursor", cursor_saved, Some(&cursor_old_headless)).to_value();
+        assert_eq!(kept["msgThrough"], json!(2), "{kept}");
+        assert_eq!(kept["msgCopies"], json!(true), "{kept}");
+
+        let ledger_old = make_print(json!({
+            "size": 10,
+            "mtimeMs": 1,
+            "head": "h",
+            "tail": "t",
+            "msgThrough": 1000,
+            "msgHead": "store",
+            "msgIds": {"sent": {"aaaa": 1000}, "pinned": {}}
+        }));
+        let ledger_saved = make_print(json!({
+            "size": 20,
+            "mtimeMs": 2,
+            "head": "h",
+            "tail": "t2",
+            "msgThrough": 5000,
+            "msgHead": "store",
+            "msgIds": {"sent": {"bbbb": 5000}, "pinned": {}},
+            "msgFutureAfter": 9
+        }));
+        let kept =
+            keep_old_message_cursor("antigravity", ledger_saved, Some(&ledger_old)).to_value();
+        assert_eq!(kept["msgThrough"], json!(1000), "{kept}");
+        assert_eq!(
+            kept["msgIds"],
+            json!({"sent": {"aaaa": 1000}, "pinned": {}}),
+            "the rewound pass keeps the ledger it rewinds to: {kept}"
+        );
+        assert!(kept.get("msgFutureAfter").is_none(), "{kept}");
     }
 
     #[test]

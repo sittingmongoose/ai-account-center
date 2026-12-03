@@ -71,6 +71,10 @@ pub(super) struct Fields<'a> {
     pub msg_head: Option<&'a RawValue>,
     #[serde(default, borrow, deserialize_with = "present")]
     pub msg_future_after: Option<&'a RawValue>,
+    #[serde(default, borrow, deserialize_with = "present")]
+    pub msg_copies: Option<&'a RawValue>,
+    #[serde(default, borrow, deserialize_with = "present")]
+    pub msg_ids: Option<&'a RawValue>,
 }
 
 fn present<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<&'de RawValue>, D::Error> {

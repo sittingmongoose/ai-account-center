@@ -3,7 +3,7 @@ use crate::discover::{AGY_DIRS, Env};
 use crate::fsx::{self, is_link, link_inside, same_or_inside};
 use crate::util::{self, abspath, path_text, realpath};
 use rusqlite::{Connection, OpenFlags, types::ValueRef as SqlRef};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -840,6 +840,8 @@ struct KeyLedger {
 }
 
 impl KeyLedger {
+    const SENT_RETAIN_MS: i64 = 3_600_000;
+
     fn from_prior(raw: Option<&serde_json::value::RawValue>) -> KeyLedger {
         let Some(value) = raw.and_then(|raw| serde_json::from_str::<serde_json::Value>(raw.get()).ok()) else {
             return KeyLedger::default();
@@ -1071,9 +1073,9 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
                 ids: candidate
                     .keys
                     .iter()
-                    .min()
                     .filter(|id| !id.is_empty())
                     .cloned()
+                    .collect::<BTreeSet<String>>()
                     .into_iter()
                     .collect(),
             });
@@ -1207,7 +1209,13 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
     if state.unreadable == 0 {
         let next_mark = if complete { mark.max(prior_mark) } else { mark };
         if !sent.is_empty() {
-            let keep_from = next_mark.saturating_sub(Collector::STORE_RESUME_LOOKBACK_MS);
+            let fresh_ledger = prior_mark <= 0;
+            let anchor = if fresh_ledger {
+                next_mark
+            } else {
+                prior_mark.min(next_mark)
+            };
+            let keep_from = anchor.saturating_sub(KeyLedger::SENT_RETAIN_MS);
             let mut next = KeyLedger {
                 sent: ledger.sent.into_iter().filter(|(_, at)| *at >= keep_from).collect(),
                 pinned: ledger
@@ -1220,8 +1228,9 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
                 if let Some(smallest) = smallest.filter(|smallest| *smallest != key) {
                     next.pinned.insert(smallest, (key.clone(), at));
                 }
-                if at >= keep_from {
-                    next.sent.insert(key, at);
+                let watermark = if fresh_ledger { at } else { at.max(next_mark) };
+                if watermark >= keep_from {
+                    next.sent.insert(key, watermark);
                 }
             }
             let ids = next.to_value();
