@@ -688,14 +688,25 @@ fn parse_scanned_profiles(value: Option<&Value>) -> Result<Option<Vec<ScannedPro
     Ok(Some(list))
 }
 
-fn profile_uses(scanned: &[ScannedProfile], holder_fp: &str) -> Vec<ProfileUse> {
+fn profile_uses(
+    scanned: &[ScannedProfile],
+    holder_fp: &str,
+    applied_fingerprints: &BTreeMap<String, String>,
+) -> Vec<ProfileUse> {
     let mut out: Vec<ProfileUse> = scanned
         .iter()
         .map(|item| {
             let state = match item.state.as_str() {
                 "unreadable" => "unreadable",
                 "absent" => "not-applied",
-                "token" if item.fingerprint.as_deref() == Some(holder_fp) => "applied",
+                "token"
+                    if item.fingerprint.as_deref() == Some(holder_fp)
+                        || item.fingerprint.as_deref().is_some_and(|fp| {
+                            applied_fingerprints.get(&item.name).map(String::as_str) == Some(fp)
+                        }) =>
+                {
+                    "applied"
+                }
                 _ => "other-token",
             };
             ProfileUse {
@@ -1069,14 +1080,16 @@ async fn put_one(
     }
     if expect != "absent" {
         if entry.kind == Kind::ClaudeToken {
-            entry.set_profiles(
-                &target.id,
-                profiles.as_deref().map(|list| profile_uses(list, &on_disk)),
-            );
             let prev_applied = entry
                 .holder(&target.id)
                 .map(|h| h.applied_fingerprints.clone())
                 .unwrap_or_default();
+            entry.set_profiles(
+                &target.id,
+                profiles
+                    .as_deref()
+                    .map(|list| profile_uses(list, &on_disk, &prev_applied)),
+            );
             let live_applied =
                 scanned_applied_profiles(profiles.as_deref(), &on_disk, &prev_applied);
             if !live_applied.is_empty() {
@@ -1350,10 +1363,14 @@ async fn write_targets(
                 match state {
                     "delivered" | "unchanged" => {
                         landed = true;
+                        let prev_applied = entry
+                            .holder(id)
+                            .map(|h| h.applied_fingerprints.clone())
+                            .unwrap_or_default();
                         let profiles = (entry.kind == Kind::ClaudeToken)
                             .then_some(scanned_profiles.as_deref())
                             .flatten()
-                            .map(|scanned| profile_uses(scanned, &fingerprint));
+                            .map(|scanned| profile_uses(scanned, &fingerprint, &prev_applied));
                         entry.hold_with_profiles(
                             id,
                             Some(&fingerprint),
@@ -1621,7 +1638,9 @@ pub(super) async fn remove(
                 if entry.kind == Kind::ClaudeToken {
                     entry.set_profiles(
                         computer,
-                        scanned.as_deref().map(|list| profile_uses(list, active_fp)),
+                        scanned
+                            .as_deref()
+                            .map(|list| profile_uses(list, active_fp, &prev_applied)),
                     );
                 }
                 let live_applied =
@@ -1817,10 +1836,14 @@ pub(super) async fn check(calls: &dyn Calls, registry: &mut Registry, known: &[T
                         .find(|s| s.login_id == entry.login_id)
                         .map(|s| s.written_at.clone())
                         .unwrap_or_default();
+                    let prev_applied = entry
+                        .holder(computer)
+                        .map(|h| h.applied_fingerprints.clone())
+                        .unwrap_or_default();
                     let profiles = (entry.kind == Kind::ClaudeToken)
                         .then_some(answer.profiles.as_deref())
                         .flatten()
-                        .map(|list| profile_uses(list, &fp));
+                        .map(|list| profile_uses(list, &fp, &prev_applied));
                     entry.hold_with_profiles(
                         computer,
                         Some(&fp),
@@ -1838,10 +1861,14 @@ pub(super) async fn check(calls: &dyn Calls, registry: &mut Registry, known: &[T
                         .find(|s| s.login_id == entry.login_id)
                         .map(|s| s.written_at.clone())
                         .unwrap_or_default();
+                    let prev_applied = entry
+                        .holder(computer)
+                        .map(|h| h.applied_fingerprints.clone())
+                        .unwrap_or_default();
                     let profiles = (entry.kind == Kind::ClaudeToken)
                         .then_some(answer.profiles.as_deref())
                         .flatten()
-                        .map(|list| profile_uses(list, &fp));
+                        .map(|list| profile_uses(list, &fp, &prev_applied));
                     entry.hold_with_profiles(
                         computer,
                         Some(&fp),
@@ -2077,14 +2104,16 @@ pub(super) async fn apply_with_accounts(
         } if on_disk_fp == fp => (key, scanned),
         Probe::Ready { .. } => return Ok(all("changed")),
     };
-    entry.set_profiles(
-        computer,
-        scanned.as_deref().map(|list| profile_uses(list, fp)),
-    );
     let prev_applied = entry
         .holder(computer)
         .map(|h| h.applied_fingerprints.clone())
         .unwrap_or_default();
+    entry.set_profiles(
+        computer,
+        scanned
+            .as_deref()
+            .map(|list| profile_uses(list, fp, &prev_applied)),
+    );
     let mut results = Vec::with_capacity(profiles.len());
     for profile in &profiles {
         let label = format!("{computer}:{profile}");
@@ -2220,9 +2249,15 @@ pub(super) async fn unapply(
         } if on_disk_fp == fp => (key, scanned),
         Probe::Ready { .. } => return Ok(all("changed")),
     };
+    let prev_applied = entry
+        .holder(computer)
+        .map(|h| h.applied_fingerprints.clone())
+        .unwrap_or_default();
     entry.set_profiles(
         computer,
-        scanned.as_deref().map(|list| profile_uses(list, fp)),
+        scanned
+            .as_deref()
+            .map(|list| profile_uses(list, fp, &prev_applied)),
     );
     let mut results = Vec::with_capacity(profiles.len());
     for profile in &profiles {
@@ -2496,7 +2531,11 @@ pub(super) fn view_with_signins(
                                     let state = match scanned_state {
                                         SigninProfileState::Unreadable => "unreadable",
                                         SigninProfileState::Token(fp)
-                                            if h.fingerprint.as_deref() == Some(fp.as_str()) =>
+                                            if h.fingerprint.as_deref() == Some(fp.as_str())
+                                                || h.applied_fingerprints
+                                                    .get(name)
+                                                    .map(String::as_str)
+                                                    == Some(fp.as_str()) =>
                                         {
                                             "applied"
                                         }
@@ -9574,5 +9613,286 @@ mod tests {
         assert_eq!(live_puts.len(), 1);
         assert_eq!(live_puts[0].1["expect"], json!(fp(TOKEN)));
         assert!(live_puts[0].1.get("expectBackup").is_none());
+    }
+
+    #[tokio::test]
+    async fn r73_m1_probe_a_normal_backup_only_marks_applied_and_unwedges_after_stop() {
+        let fake = Fake::new(&["ubuntu", "nas1"]);
+        let known = known();
+        let work_dir = fake.home("ubuntu").join(".claude-t3").join("work");
+        std::fs::create_dir_all(&work_dir).unwrap();
+        write_0600(&work_dir.join("settings.json"), br#"{"theme":"dark"}"#);
+
+        let mut reg = enrolled(&fake, &known).await;
+        let put_a = parse_put(&put_body(OTHER, &["ubuntu", "nas1"]), &accounts(), &known).unwrap();
+        let id = deliver(&fake, &mut reg, &known, put_a, AT)
+            .await
+            .unwrap()
+            .login_id;
+        let put_b = parse_put(
+            &replace_body(&id, TOKEN, &[("ubuntu", &fp(OTHER)), ("nas1", &fp(OTHER))]),
+            &accounts(),
+            &known,
+        )
+        .unwrap();
+        assert_eq!(
+            states(
+                &deliver(&fake, &mut reg, &known, put_b, AT + 1000)
+                    .await
+                    .unwrap()
+            ),
+            ["delivered", "delivered"]
+        );
+        let applied = apply(
+            &fake,
+            &mut reg,
+            &known,
+            &body(json!({
+                "loginId": id,
+                "computer": "ubuntu",
+                "fingerprint": fp(TOKEN),
+                "profiles": ["work"],
+                "confirm": "apply"
+            })),
+            AT + 1500,
+        )
+        .await
+        .unwrap();
+        assert_eq!(states(&applied), ["applied"]);
+
+        std::fs::remove_file(fake.file("ubuntu", &id)).unwrap();
+        check(&fake, &mut reg, &known, AT + 2000).await;
+
+        let entry = reg.entry(&id).unwrap().clone();
+        assert_eq!(entry.fingerprint.as_deref(), Some(fp(TOKEN).as_str()));
+        let holder = entry.holder("ubuntu").unwrap();
+        assert_eq!(entry.state(holder), "backup-only");
+        assert_eq!(holder.fingerprint.as_deref(), Some(fp(OTHER).as_str()));
+        assert_eq!(
+            holder.applied_fingerprints.get("work").map(String::as_str),
+            Some(fp(TOKEN).as_str())
+        );
+        let v = view(&reg, &known, accounts(), AT + 2000);
+        let view_holder = v.logins[0]
+            .holders
+            .iter()
+            .find(|h| h.computer == "ubuntu")
+            .unwrap();
+        assert_eq!(view_holder.state, "backup-only");
+        assert_eq!(view_holder.fingerprint, fp(OTHER));
+        assert_eq!(
+            view_holder.profiles,
+            vec![ProfileUse {
+                name: "work".into(),
+                state: "applied".into(),
+            }]
+        );
+
+        let refused_remove = remove(
+            &fake,
+            &mut reg,
+            &known,
+            &body(json!({
+                "loginId": id,
+                "targets": targets(&[("ubuntu", &fp(OTHER))]),
+                "confirm": "remove"
+            })),
+        )
+        .await
+        .unwrap();
+        assert_eq!(states(&refused_remove), ["refused"]);
+
+        let put_third = parse_put(
+            &replace_body(&id, THIRD, &[("ubuntu", &fp(OTHER))]),
+            &accounts(),
+            &known,
+        )
+        .unwrap();
+        let refused_replace = deliver(&fake, &mut reg, &known, put_third, AT + 2500)
+            .await
+            .unwrap();
+        assert_eq!(states(&refused_replace), ["refused"]);
+
+        let refused_copy = copy(
+            &fake,
+            &mut reg,
+            &known,
+            &body(json!({
+                "loginId": id,
+                "from": {"computer": "nas1", "fingerprint": fp(TOKEN)},
+                "to": targets(&[("ubuntu", &fp(OTHER))]),
+                "confirm": "copy"
+            })),
+            AT + 2750,
+        )
+        .await
+        .unwrap();
+        assert_eq!(states(&refused_copy), ["refused"]);
+
+        let stopped = unapply(
+            &fake,
+            &mut reg,
+            &known,
+            &body(json!({
+                "loginId": id,
+                "computer": "ubuntu",
+                "fingerprint": fp(OTHER),
+                "profiles": ["work"],
+                "confirm": "unapply"
+            })),
+            AT + 3000,
+        )
+        .await
+        .unwrap();
+        assert_eq!(states(&stopped), ["unapplied"]);
+        let v_after = view(&reg, &known, accounts(), AT + 3000);
+        let holder_after = v_after.logins[0]
+            .holders
+            .iter()
+            .find(|h| h.computer == "ubuntu")
+            .unwrap();
+        assert_eq!(
+            holder_after.profiles,
+            vec![ProfileUse {
+                name: "work".into(),
+                state: "not-applied".into(),
+            }]
+        );
+
+        let removed = remove(
+            &fake,
+            &mut reg,
+            &known,
+            &body(json!({
+                "loginId": id,
+                "targets": targets(&[("ubuntu", &fp(OTHER))]),
+                "confirm": "remove"
+            })),
+        )
+        .await
+        .unwrap();
+        assert_eq!(states(&removed), ["removed"]);
+    }
+
+    #[tokio::test]
+    async fn r73_m1_probe_b_live_holder_changed_after_use_marks_applied_and_unwedges_after_stop() {
+        let fake = Fake::new(&["ubuntu", "nas1"]);
+        let known = known();
+        let work_dir = fake.home("ubuntu").join(".claude-t3").join("work");
+        let party_dir = fake.home("ubuntu").join(".claude-t3").join("party");
+        std::fs::create_dir_all(&work_dir).unwrap();
+        std::fs::create_dir_all(&party_dir).unwrap();
+        write_0600(&work_dir.join("settings.json"), br#"{"theme":"dark"}"#);
+        write_0600(
+            &party_dir.join("settings.json"),
+            serde_json::to_vec(&json!({"env": {"CLAUDE_CODE_OAUTH_TOKEN": THIRD}}))
+                .unwrap()
+                .as_slice(),
+        );
+
+        let mut reg = enrolled(&fake, &known).await;
+        let id = first(&fake, &mut reg, &known, &["ubuntu"]).await.login_id;
+        let applied = apply(
+            &fake,
+            &mut reg,
+            &known,
+            &body(json!({
+                "loginId": id,
+                "computer": "ubuntu",
+                "fingerprint": fp(TOKEN),
+                "profiles": ["work"],
+                "confirm": "apply"
+            })),
+            AT + 500,
+        )
+        .await
+        .unwrap();
+        assert_eq!(states(&applied), ["applied"]);
+
+        let pin_key = reg.pin("ubuntu").unwrap().key.clone();
+        aac_agent::login_verb(
+            "login-put",
+            &json!({
+                "loginId": id,
+                "kind": "claude-token",
+                "provider": "claude",
+                "account": "claude:me",
+                "secret": OTHER,
+                "expiresAt": null,
+                "expect": fp(TOKEN),
+                "computer": pin_key,
+                "home": fake.home("ubuntu").to_str().unwrap(),
+                "nowMs": AT + 1000
+            }),
+        )
+        .unwrap();
+
+        check(&fake, &mut reg, &known, AT + 1500).await;
+        let v = view(&reg, &known, accounts(), AT + 1500);
+        let view_holder = v.logins[0]
+            .holders
+            .iter()
+            .find(|h| h.computer == "ubuntu")
+            .unwrap();
+        assert_eq!(view_holder.state, "ok");
+        assert_eq!(view_holder.fingerprint, fp(OTHER));
+        assert_eq!(
+            view_holder.profiles,
+            vec![
+                ProfileUse {
+                    name: "party".into(),
+                    state: "other-token".into(),
+                },
+                ProfileUse {
+                    name: "work".into(),
+                    state: "applied".into(),
+                },
+            ]
+        );
+
+        let refused_remove = remove(
+            &fake,
+            &mut reg,
+            &known,
+            &body(json!({
+                "loginId": id,
+                "targets": targets(&[("ubuntu", &fp(OTHER))]),
+                "confirm": "remove"
+            })),
+        )
+        .await
+        .unwrap();
+        assert_eq!(states(&refused_remove), ["refused"]);
+
+        let stopped = unapply(
+            &fake,
+            &mut reg,
+            &known,
+            &body(json!({
+                "loginId": id,
+                "computer": "ubuntu",
+                "fingerprint": fp(OTHER),
+                "profiles": ["work"],
+                "confirm": "unapply"
+            })),
+            AT + 2000,
+        )
+        .await
+        .unwrap();
+        assert_eq!(states(&stopped), ["unapplied"]);
+
+        let removed = remove(
+            &fake,
+            &mut reg,
+            &known,
+            &body(json!({
+                "loginId": id,
+                "targets": targets(&[("ubuntu", &fp(OTHER))]),
+                "confirm": "remove"
+            })),
+        )
+        .await
+        .unwrap();
+        assert_eq!(states(&removed), ["removed"]);
     }
 }

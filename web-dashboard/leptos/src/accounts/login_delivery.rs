@@ -1722,6 +1722,36 @@ mod tests {
     }
 
     #[test]
+    fn r73_m1_backup_only_older_backup_offers_stop_with_holder_fingerprint() {
+        let mut l = login();
+        l.fingerprint = B.into();
+        l.holders = vec![holder("ubuntu", A, "backup-only"), holder("nas1", B, "ok")];
+        l.holders[0].profiles = vec![ProfileUse {
+            name: "work".into(),
+            state: "applied".into(),
+        }];
+        let mut ubuntu = computer("ubuntu", "enrolled", "ubuntu-test");
+        ubuntu.profiles = vec!["work".into(), "party".into()];
+        let uses = profile_uses(&l, &ubuntu);
+        assert_eq!(
+            uses.iter()
+                .map(|u| (u.name.as_str(), holder_use_word("backup-only", &u.state)))
+                .collect::<Vec<_>>(),
+            vec![
+                ("work", "uses it"),
+                ("party", "not using it (replace first)"),
+            ]
+        );
+        assert_eq!(use_action("applied", false), Some("unapply"));
+        let (stop_raw, stop_text) =
+            use_confirmation(&l, "ubuntu", "Ubuntu", "work", "unapply").expect("stop confirmation");
+        let stop: serde_json::Value = serde_json::from_str(&stop_raw).expect("stop json");
+        assert_eq!(stop["fingerprint"], serde_json::json!(A));
+        assert_eq!(stop["confirm"], serde_json::json!("unapply"));
+        assert!(stop_text.contains("00112233") && !stop_text.contains("8899aabb"));
+    }
+
+    #[test]
     fn r72_ui_l3_non_ok_holder_not_applied_reads_replace_first() {
         assert_eq!(holder_use_word("ok", "not-applied"), "not using it");
         for state in ["differs", "other-end", "backup-only"] {

@@ -518,6 +518,33 @@ export const tests = {
 						},
 					],
 				},
+				{
+					loginId: '5f607182',
+					kind: 'claude-token',
+					provider: 'claude',
+					account: 'claude:sam',
+					accountLabel: 'sam@alpha.example',
+					fingerprint: 'sha256:bbbbccccddddeeee',
+					expiresAt: '2027-11-20T00:00:00Z',
+					endsText: '2027-11-20',
+					health: 'ok',
+					holders: [
+						{
+							computer: 'ubuntu',
+							deliveredAt: '2026-11-18T11:00:00Z',
+							fingerprint: 'sha256:aaaabbbbccccdddd',
+							state: 'backup-only',
+							profiles: [{ name: 'work', state: 'applied' }],
+						},
+						{
+							computer: 'nas1',
+							deliveredAt: '2026-11-27T11:00:00Z',
+							fingerprint: 'sha256:bbbbccccddddeeee',
+							state: 'ok',
+							profiles: [],
+						},
+					],
+				},
 			],
 		};
 		await signedInTransport(t, true);
@@ -530,7 +557,7 @@ export const tests = {
 			await route.fulfill({ json: { loginId: '0a1b2c3d', fingerprint: 'sha256:8899aabbccddeeff', results: [{ computer: 'ubuntu:work', state: 'unapplied', text: 'Stopped' }] } });
 		});
 		await t.app.open({ page: 'accounts' });
-		await t.until('the partial replace rows are drawn', (n) => document.querySelectorAll(n).length === 3, ROWS, { timeout: 30000, hard: true });
+		await t.until('the partial replace rows are drawn', (n) => document.querySelectorAll(n).length === 4, ROWS, { timeout: 30000, hard: true });
 		const differsUses = t.page.locator('[data-probe="ld-uses:0a1b2c3d"]');
 		await t.check('the refused differs computer keeps its profile list', await differsUses.locator('[data-probe="ld-use-comp:ubuntu"]').count() === 1);
 		await t.check('the applied profile on the differs computer offers Stop', await differsUses.locator('[data-probe="ld-use:ubuntu:work:unapply"]').count() === 1);
@@ -552,6 +579,17 @@ export const tests = {
 		await t.until('the Stop receipt is shown', () => !!document.querySelector('[data-probe="ld-outcome"]'), null, { timeout: 10000, hard: true });
 		const body = JSON.parse(unapplied[0] || '{}');
 		await t.check('unapply sends the differs holder fingerprint', unapplied.length === 1 && body.loginId === '0a1b2c3d' && body.computer === 'ubuntu' && body.fingerprint === 'sha256:0011223344556677' && JSON.stringify(body.profiles) === '["work"]' && body.confirm === 'unapply', unapplied[0] || 'none');
+		const olderBackupUses = t.page.locator('[data-probe="ld-uses:5f607182"]');
+		const olderBackupPartyText = (await olderBackupUses.locator('[data-probe="ld-use:ubuntu:party"]').innerText()).trim();
+		await t.check('an older backup-only holder whose applied token matches the recorded fingerprint keeps Stop and says replace first on non-applied', await olderBackupUses.locator('[data-probe="ld-use:ubuntu:work:unapply"]').count() === 1 && olderBackupPartyText === 'party not using it (replace first)' && await olderBackupUses.locator('[data-probe="ld-use:ubuntu:party"] button').count() === 0, olderBackupPartyText);
+		await olderBackupUses.locator('[data-probe="ld-use:ubuntu:work:unapply"]').click();
+		await t.until('the older backup Stop confirmation is shown', () => !!document.querySelector('[data-probe="ld-confirm"]'), null, { hard: true });
+		const backupConfirmText = await t.page.locator('[data-probe="ld-confirm"]').innerText();
+		await t.check('the older backup Stop confirmation names the backup holder fingerprint', /profile work on Ubuntu/.test(backupConfirmText) && backupConfirmText.includes('aaaabbbb') && !backupConfirmText.includes('bbbbcccc'), backupConfirmText);
+		await t.page.locator('[data-probe="ld-confirm-go"]').click();
+		await t.until('the older backup Stop request is sent', () => !document.querySelector('[data-probe="ld-confirm"]'), null, { timeout: 10000, hard: true });
+		const backupBody = JSON.parse(unapplied[1] || '{}');
+		await t.check('unapply on the older backup-only holder sends the backup holder fingerprint', unapplied.length === 2 && backupBody.loginId === '5f607182' && backupBody.computer === 'ubuntu' && backupBody.fingerprint === 'sha256:aaaabbbbccccdddd' && JSON.stringify(backupBody.profiles) === '["work"]' && backupBody.confirm === 'unapply', unapplied[1] || 'none');
 	},
 
 	async 'login delivery: a release 70 response without neverDeliverFixed hides Allow'(t) {
