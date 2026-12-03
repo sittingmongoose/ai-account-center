@@ -878,6 +878,13 @@ fn antigravity_section(
         let mut cells = Vec::new();
         for col in &columns {
             let w = own.iter().find(|w| w.key() == Some(col.key.as_str()));
+            if w.is_none() && !normal(account) {
+                cells.push(MeterView {
+                    na_text: "Unavailable".into(),
+                    ..MeterView::default()
+                });
+                continue;
+            }
             let na = match w {
                 Some(_) => "Unavailable",
                 None => antigravity::missing_window(account, &col.key)?,
