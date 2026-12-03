@@ -6783,12 +6783,15 @@ mod tests {
                 seen: "seen".into(),
                 profiles: None,
                 applied_fingerprints: BTreeMap::new(),
+                expires_at: None,
+                end_seen: true,
                 applied_tools: BTreeMap::from([("mistral-vibe".to_owned(), fp(VIBE_KEY))]),
             }],
         };
         entry.hold(
             "ubuntu",
             Some(&fp(VIBE_OTHER)),
+            None,
             "2026-12-03T01:00:00Z",
             "seen",
         );
