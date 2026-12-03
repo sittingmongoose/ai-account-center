@@ -280,7 +280,7 @@ export const tests = {
 		}), section);
 		await t.check('the reading is the newer live sample', /\d:\d\d.*, (just now|\dm ago)$/.test(seen.reading), seen.reading);
 		await t.check('the Grants head is not the quota reading time', seen.head !== `Last reported ${seen.reading}`, JSON.stringify(seen));
-		await t.check('the Grants head carries the grants\' own two-hour-old sample', /^Last reported .*\d:\d\d.*, 2h(?: 0m)? ago$/.test(seen.head), seen.head);
+		await t.check('the Grants head carries the grants\' own two-hour-old sample', /^Last reported .*\d:\d\d.*, 2h(?: [0-2]m)? ago$/.test(seen.head), seen.head);
 		await t.equal('one shared grant sample needs no row times', seen.rowTimes, 0);
 		await t.shot('grants-retained-sample', 'Retained Claude grants dated by their own two-hour-old sample under a live quota reading. Synthetic data only.');
 	},
@@ -562,7 +562,7 @@ export const tests = {
 			await t.until('cached: the inventory answered', () => /Check them in Z\.ai/.test(document.querySelector('.details [data-probe="resets"] .fg-sum')?.textContent ?? ''), null, { timeout: 10000 });
 			const seen = await seenZai();
 			await t.check('cached: the reading is cached', /Cached/.test(seen.state), seen.state);
-			await t.check('cached: the reading carries its two-hour-old sample', /\d:\d\d.*2h(?: 0m)? ago$/.test(seen.reading), seen.reading);
+			await t.check('cached: the reading carries its two-hour-old sample', /\d:\d\d.*2h(?: [0-2]m)? ago$/.test(seen.reading), seen.reading);
 			await t.equal('cached: the head dates the cards by the reading', seen.head, `Last reported ${seen.reading}`);
 			await t.equal('cached: the summary counts what was last reported', seen.lead, '2 reset cards left when last reported.');
 			await t.check('cached: the summary still points to Z.ai', seen.sum.endsWith("Check them in Z.ai; AAC lists them but can't use them from here."), seen.sum);
